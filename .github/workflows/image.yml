@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# THE BUILD IMAGE (docs/build-image.md): built from scripts/image/ and judged against the line of
+# scripts/image/image.lock that bx.toml's `[image] select` picks.
+#
+#   a pull request   builds the recipe twice from nothing and fails when the two index digests
+#                    differ; prints the lock line the recipe gives, for the change to commit
+#   a push to main   the same, and fails when the lock's line was written from another recipe or
+#                    names another digest than this build's; then hands the judged image to the
+#                    record store's incoming repository, whose reconciler checks it against the
+#                    lock line, signs it, moves it under images/ and copies it byte for byte to
+#                    the hosted registry the jobs in the image pull from (bx RFC 0033, 0034)
+#
+# It runs when a recipe input or the lock changes (the paths below; scripts/lib/image_lock.py
+# defines the recipe). A lint pin in ci.yml is a recipe input too, and Layer C0 fails the lock
+# line a moved pin outdates, so the change that moves a pin writes the new line, and that line
+# starts this workflow.
+
+name: Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/image/**
+      - scripts/lib/image_lock.py
+      - rust-toolchain.toml
+      - bx.toml
+      - .github/workflows/image.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/image/**
+      - scripts/lib/image_lock.py
+      - rust-toolchain.toml
+      - bx.toml
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+# One run a ref at a time, and a run in flight is never cancelled: a push to main may be handing
+# an image to the record store.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build the image twice and judge it against the lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # The push authenticates with this job's OIDC token, never with a stored secret.
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: The recipe, and the lock line it is judged against
+        id: lock
+        run: python3 scripts/lib/image_lock.py --workflow-recipe
+
+      - name: Refuse a lock line another recipe wrote (a push to main)
+        env:
+          RECIPE: ${{ steps.lock.outputs.recipe }}
+          LOCK_RECIPE: ${{ steps.lock.outputs.lock_recipe }}
+        run: |
+          if [[ -z "$LOCK_RECIPE" ]]; then
+            echo "::notice title=image::the lock has no line for this selection: the image is built and its line printed; nothing is judged against it or pushed"
+          elif [[ "$LOCK_RECIPE" == "$RECIPE" ]]; then
+            echo "the lock's line was written from this recipe ($RECIPE)"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "::error title=image::the lock's line was written from recipe $LOCK_RECIPE and main's recipe is $RECIPE: a recipe change commits the line its build prints"
+            exit 1
+          else
+            echo "::warning title=image::the lock's line was written from recipe $LOCK_RECIPE and this change's recipe is $RECIPE: commit the line the build below prints (Layer C0 fails until then)"
+          fi
+
+      - name: Build the image twice from nothing
+        id: build
+        run: |
+          bash scripts/image/build.sh --twice --out "$RUNNER_TEMP/image"
+          digest="$(cat "$RUNNER_TEMP/image/digest")"
+          line="$(cat "$RUNNER_TEMP/image/lock-line")"
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          echo "::notice title=image lock line::$line"
+
+      - name: Judge the built digest against the lock
+        id: judge
+        env:
+          RECIPE: ${{ steps.lock.outputs.recipe }}
+          LOCK_RECIPE: ${{ steps.lock.outputs.lock_recipe }}
+          LOCK_DIGEST: ${{ steps.lock.outputs.lock_digest }}
+          BUILT: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ -z "$LOCK_DIGEST" || "$LOCK_RECIPE" != "$RECIPE" ]]; then
+            echo "judged=false" >>"$GITHUB_OUTPUT"
+            echo "nothing to judge against: the lock has no line written from this recipe"
+          elif [[ "$BUILT" == "$LOCK_DIGEST" ]]; then
+            echo "judged=true" >>"$GITHUB_OUTPUT"
+            echo "this build is the image the lock names: $BUILT"
+          else
+            echo "::error title=image::the lock names $LOCK_DIGEST for this recipe and this runner built $BUILT: the recipe does not build the same bytes here as where its line was written"
+            exit 1
+          fi
+
+      # A step that runs on every run and says why when it pushes nothing. The address and the
+      # repository are one variable, `<record store>/incoming/images/watching-zenoh`, kept out
+      # of the tree as bx keeps the store's address out of it (bx RFC 0034, 4.1). The token
+      # service that takes this job's OIDC token for the `bump` principal (bx RFC 0033, 4.5)
+      # is the record store's; the variable stays empty until it serves this repository.
+      - name: Hand the judged image to the record store (a push to main)
+        env:
+          INCOMING: ${{ vars.WZ_IMAGE_INCOMING }}
+          JUDGED: ${{ steps.judge.outputs.judged }}
+          RECIPE: ${{ steps.lock.outputs.recipe }}
+          BUILT: ${{ steps.build.outputs.digest }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::notice title=image push::only a push to main hands an image to the record store; this run builds and judges"
+            exit 0
+          fi
+          if [[ "$JUDGED" != true ]]; then
+            echo "::notice title=image push::the lock names no image this build was judged against, so nothing is pushed"
+            exit 0
+          fi
+          if [[ -z "$INCOMING" ]]; then
+            echo "::notice title=image push::vars.WZ_IMAGE_INCOMING is empty: no record store's incoming repository is named, so the judged image $BUILT is not pushed"
+            exit 0
+          fi
+          registry="${INCOMING%%/*}"
+          token="$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$registry" | jq -r .value)"
+          echo "::add-mask::$token"
+          printf '%s' "$token" | skopeo login --username bump --password-stdin "$registry"
+          skopeo copy --all --preserve-digests \
+            "oci-archive:$RUNNER_TEMP/image/image.oci.tar" "docker://$INCOMING:$RECIPE"
+          echo "handed $BUILT to $INCOMING:$RECIPE"
