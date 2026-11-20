@@ -7133,8 +7133,19 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     if ctx.tree.tree not in _ASKS:
         _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
     entry = ctx.decls.get(lane)
+    hosted = ctx.hosted.get(lane)
+    image = runci_plan.tree_image(ctx.tree.text(BX_TOML) or "") if hosted is not None and hosted.image else None
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
-                           None if entry is None else entry.resources)
+                           None if entry is None else entry.resources, image)
+
+
+def _locked_image(ctx: Ctx, image: dict) -> str:
+    """The line of the tree's lock that a unit's `image` selects, as the tree holds it; empty when
+    the lock has none, and the unit then runs on the machine (docs/build-image.md)."""
+    import image_lock
+
+    line, _ = image_lock.select_line(ctx.tree.text(image["lock"]) or "", tuple(image["select"]))
+    return "" if line is None else " ".join(line.columns)
 
 
 class _Record(dict):
@@ -7175,16 +7186,20 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
     a = analyse(ctx, lane, part)
     entry = ctx.decls[lane]
     hosted = ctx.hosted.get(lane)
+    unit = _unit(ctx, lane, part)
     spec = {
         "lane": lane,
         "part": part,
         "fn": ctx.dispatch[lane],
         "decl": lane_decl.canonical(entry),
-        "unit": _unit(ctx, lane, part),
+        "unit": unit,
         "hosted": None if hosted is None else {"env": hosted.env, "prep": [[e, argv] for e, argv in hosted.prep]},
         "runci": a.runci,
         "scripts": sorted([p, oid] for p, oid in a.scripts.items()),
     }
+    if "image" in unit:
+        # The plan line names the image by its lock, so the line the lock holds is the environment.
+        spec["image"] = _locked_image(ctx, unit["image"])
     inputs = _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a)
     return _Record({
         "schema": SCHEMA,
@@ -7438,7 +7453,8 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
                                     tables.get("packages"), parted, listed, tables.get("tools"),
                                     doors=_doors(ctx), modules_by_lane=tables.get("modules"),
                                     resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
-                                                       if e.resources is not None})
+                                                       if e.resources is not None},
+                                    image=runci_plan.tree_image(ctx.tree.text(BX_TOML) or ""))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -11305,6 +11321,30 @@ def selftest() -> int:
         expect("--tests prints one package|target|prefix line per module",
                (shown.returncode, shown.stdout) == (0, "core|mods|files::t::\n"), (shown.returncode, shown.stdout,
                                                                                   shown.stderr[-400:]))
+    # Red if a unit whose hosted job runs in the build image is keyed without the line its lock
+    # holds (its plan line names only the lock), if a unit on the runner is keyed by the lock, or if
+    # a line for another variant moves the unit.
+    with Fixture() as fxi:
+        imaged_ci = _CI_FIXTURE.replace("      - run: bash scripts/run-ci.sh --layer C\n", "") + (
+            "  image:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo the lock\n"
+            "  cost:\n    needs: image\n    runs-on: ubuntu-22.04\n"
+            "    container: ${{ " + runci_plan.IMAGE_CONTAINER + " }}\n"
+            "    steps:\n      - run: bash scripts/run-ci.sh --layer C\n")
+        lock = "scripts/image/image.lock"
+        bx_image = f'[image]\nlock = "{lock}"\nselect = ["noble", "build"]\nrepository = "images/x"\n'
+        built = f"noble build {'a' * 64} sha256:{'b' * 64}\n"
+        other = f"noble reference {'c' * 64} sha256:{'d' * 64}\n"
+        i0 = fxi.commit({**FIXTURE, WORKFLOWS[0]: imaged_ci, BX_TOML: bx_image, lock: "# no line\n"},
+                        lane_graph.FIXTURE_LINKS)
+        i1 = fxi.commit({lock: "# no line\n" + built})
+        i2 = fxi.commit({lock: "# no line\n" + built + other})
+
+        def di(rev: str, lane: str) -> str:
+            return digest(fxi.root, rev, lane, env_reader=reader)
+
+        expect("a unit in the build image is keyed by the line its lock holds", di(i0, "C") != di(i1, "C"))
+        expect("a unit on the runner is not keyed by the image's lock", di(i0, "G") == di(i1, "G"))
+        expect("a line for another variant does not move a unit in the image", di(i1, "C") == di(i2, "C"))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
