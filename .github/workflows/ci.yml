@@ -310,7 +310,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -2250,6 +2250,37 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
+  # THE BUILD IMAGE a job that runs in it is given (docs/build-image.md): the line of
+  # scripts/image/image.lock that bx.toml's `[image] select` picks, at the repository the hosted
+  # copy of the record store's image is kept in (`vars.WZ_IMAGE_REPOSITORY`, `<registry>/<name>`).
+  # Its one output is the whole `container:` value of such a job, or empty: a job whose
+  # `container:` is empty runs on the runner as before, and the notice this step writes says
+  # which of the two it is and why. A lane run by such a job runs in the image in the fleet too
+  # (`scripts/lib/runci_plan.py`, `IMAGE_CONTAINER`). It runs on the night, the run of the one
+  # job that needs it; a job that needs it on the push moves it to both runs.
+  image:
+    name: the build image the lock names
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'image')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      container: ${{ steps.lock.outputs.container }}
+    steps:
+      - name: Checkout (the lock, bx.toml and the reader)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: |
+            scripts/image
+            scripts/lib
+
+      - name: Read the lock
+        id: lock
+        env:
+          WZ_IMAGE_REPOSITORY: ${{ vars.WZ_IMAGE_REPOSITORY }}
+        run: python3 scripts/lib/image_lock.py --container "$WZ_IMAGE_REPOSITORY"
+
   # R3397 -- Layer C1cs, what a capability costs in the two C ABI binaries.
   #
   # ITS OWN JOB, because it is release builds of two cdylibs, a case a build, and no other job
@@ -2275,12 +2306,20 @@ jobs:
   #
   # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_C1CS_SHARDS-1]
   # (`scripts/lib/shard_matrix_binding.py`).
+  #
+  # IN THE BUILD IMAGE, when the lock names one (the `image` job above): the bytes it reads depend
+  # on the compiler and the C toolchain, and a build machine and the hosted runner read the same
+  # commit differently only for as long as they build with different ones. Until the lock has a
+  # line the job runs on the runner, provisioned by the steps marked "runner only"; in the image
+  # those steps do not run, and the step after the checkout shows that the image holds what they
+  # would have installed.
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
-    needs: plan
+    needs: [plan, image]
     # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capability-cost')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
+    container: ${{ needs.image.outputs.container }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -2302,7 +2341,12 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+      - name: The build image holds this job's packages and the pinned toolchain
+        if: needs.image.outputs.container != ''
+        run: python3 scripts/lib/image_lock.py --in-image ".github/apt-packages/ci/${GITHUB_JOB}.list"
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path; runner only)
+        if: needs.image.outputs.container == ''
         id: apt-archives
         uses: actions/cache/restore@v4
         with:
@@ -2311,10 +2355,11 @@ jobs:
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
 
-      - name: Install system dependencies
+      - name: Install system dependencies (runner only)
         # `cmake`: the gate builds zenoh-pico from the submodule as the same build as each pico
         # case, the denominator of the size it prints (capability_cost_gate.py "The
         # denominator").
+        if: needs.image.outputs.container == ''
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -2325,9 +2370,11 @@ jobs:
           path: ~/.cache/wz-apt
           key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml; runner only)
         # The pin matters here as it does for `footprint`: a floating compiler moves codegen
-        # size, and this job is one that gates on bytes.
+        # size, and this job is one that gates on bytes. The image holds the same pin and refuses
+        # a download, so there is nothing to install in it.
+        if: needs.image.outputs.container == ''
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
       - name: Cache Cargo registry + build artifacts
