@@ -51,6 +51,10 @@ workspace_dir = "crates"
 [platform.linux]
 os = "linux"
 needs = ["cargo", "python3", "git"]
+# On the machine, whatever `[image]` below locks (bx RFC 0034, 4.4 and 4.5): an action, a set of
+# checks or a unit runs in the build image only when it names the image itself, so one added
+# later stays where it was written to run until it is moved by name (docs/build-image.md).
+image = "none"
 
 # MEASURED by RUNNING the full sweep there once (R311y752/y753, sentinel
 # `REMOTE_BUILD_EXIT=1`), which corrected two guesses this file made before the
@@ -431,6 +435,27 @@ prefix_link     = "~/.local/python/{version}"
 install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
 install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
 needed_by       = ["python_selftest_determinism --member"]
+
+# THE IMAGE THIS TREE'S BUILDS RUN IN (bx RFC 0034, 4.1; docs/build-image.md). The lock is the
+# tree's file and its line for `select` is the image; a lock with no such line, as now, is no
+# image, and what names it runs on the machine and says why. The recipe is
+# scripts/image/ and `bash scripts/image/build.sh --twice --print-lock-line` writes the line.
+#
+# Moved one by one, not all at once: `[platform.linux] image = "none"` above keeps every action,
+# every set of checks and every unit on the machine, and a thing moves when it names this image
+# itself. A `[checks.ci]` unit names it when the hosted job of its lane runs in it
+# (`scripts/lib/runci_plan.py` reads that from the workflows); nothing else names it yet. So a
+# line in the lock moves what was moved and nothing that was added since. The oracles stay
+# machine tools (`[tools.*]` above).
+#
+# No `trust` yet: the image is signed by the record store's reconciler once it holds the image
+# (bx RFC 0033, 4.3), and the commit that writes the first line here also adds the trust store
+# and its policy that verify that signature. Until then a line would be refused by every run that
+# checks signatures, which is every run of a fleet that says `signed`.
+[image]
+lock = "scripts/image/image.lock"
+select = ["noble", "build"]
+repository = "images/watching-zenoh"
 
 [commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on

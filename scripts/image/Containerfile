@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# THE BUILD IMAGE of this tree (docs/build-image.md): the programs its lanes build and lint with,
+# at versions this file and the inputs it names fix. Built only by scripts/image/build.sh, which
+# passes the pins kept elsewhere (the lint binaries' in .github/workflows/nightly.yml, SOURCE_DATE_EPOCH
+# derived from APT_SNAPSHOT below) and the options that make two builds the same bytes. Its OCI
+# index digest is the last column of a line of scripts/image/image.lock.
+#
+# scripts/lib/image_lock.py holds the package list against every package a lane names: what a lane
+# builds and lints with is here, and the oracles, emulators and adjudicators stay machine tools,
+# each left out by name with its reason.
+
+FROM docker.io/library/ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289
+
+# The moment of the Ubuntu archive every package comes from (snapshot.ubuntu.com). build.sh passes
+# the same moment as SOURCE_DATE_EPOCH, so no time in the image is later than the archive it was
+# made from: BuildKit dates the image and rewrites every file time of these layers to it.
+ARG APT_SNAPSHOT=20261115T000000Z
+ARG SOURCE_DATE_EPOCH
+# rustup-init at a release, checked against the digest that release publishes. The toolchain it
+# installs is rust-toolchain.toml's.
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+# The lint binaries, at the pins .github/workflows/nightly.yml installs on the hosted runners.
+ARG SHELLCHECK_VERSION
+ARG SHELLCHECK_SHA256
+ARG ACTIONLINT_VERSION
+ARG ACTIONLINT_SHA256
+
+SHELL ["/bin/bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", "-c"]
+
+# The packages, from the snapshot and nothing else. What makes the archive trusted is its signature
+# (InRelease, checked against the ubuntu-keyring the base image carries), the trust Ubuntu's own
+# default sources have over plain http. The snapshot answers https only and the base image has no
+# CA roots, so the first fetch, of ca-certificates alone, does not check the server's certificate,
+# and every fetch after it does. Perl's hash order is fixed so that debconf writes its database in
+# one order, and what apt, dpkg and Python leave behind that depends on the clock (logs, caches,
+# bytecode) is removed in the step that made it.
+COPY --chmod=0644 packages.list /tmp/image/packages.list
+RUN export DEBIAN_FRONTEND=noninteractive PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0 \
+ && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && printf '%s\n' \
+      'Types: deb' \
+      "URIs: https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}" \
+      'Suites: noble noble-updates noble-security' \
+      'Components: main universe' \
+      'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+      >/etc/apt/sources.list.d/snapshot.sources \
+ && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update \
+ && apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
+      install -y --no-install-recommends ca-certificates \
+ && apt-get update \
+ && xargs --arg-file=/tmp/image/packages.list apt-get install -y --no-install-recommends \
+ && apt-get clean \
+ && rm -rf /tmp/image /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old \
+      /var/lib/dpkg/*-old /var/cache/ldconfig/aux-cache \
+ && find /var/log -type f -delete \
+ && find / -xdev -depth -type d -name __pycache__ -exec rm -rf {} +
+
+# The Rust toolchain rust-toolchain.toml pins, with its components and targets. RUSTUP_HOME is the
+# image's and fixed, so the toolchain is the same whatever HOME a run has; /opt/cargo holds only
+# rustup's proxies. A run's CARGO_HOME, where cargo writes its registry and git caches, is not set
+# here: it is $HOME/.cargo of whoever runs, so the image is never written and the caches are the
+# runner's to keep. RUSTUP_TOOLCHAIN is not set either: the tree's rust-toolchain.toml chooses.
+ENV RUSTUP_HOME=/opt/rustup \
+    PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY --chmod=0644 rust-toolchain.toml /tmp/image/rust-toolchain.toml
+RUN export CARGO_HOME=/opt/cargo \
+ && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /tmp/image/rustup-init \
+      "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+ && echo "${RUSTUP_SHA256}  /tmp/image/rustup-init" | sha256sum --check --strict - \
+ && chmod 0755 /tmp/image/rustup-init \
+ && /tmp/image/rustup-init -y --no-modify-path --profile minimal --default-toolchain none \
+ && pin="$(python3 -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb"))["toolchain"]; print(chr(10).join([t["channel"]] + [w for f, k in (("--component", "components"), ("--target", "targets")) if t.get(k) for w in (f, ",".join(t[k]))]))' /tmp/image/rust-toolchain.toml)" \
+ && mapfile -t install <<<"${pin}" \
+ && rustup toolchain install --profile minimal "${install[@]}" \
+ && rustup default "${install[0]}" \
+ && rustup set auto-self-update disable \
+ && (cd /tmp/image && RUSTUP_AUTO_INSTALL=0 rustc --version --verbose) \
+ && rm -rf /tmp/image
+
+# The lint binaries Layer 0 runs, from their releases, checked against the digests nightly.yml pins.
+RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /tmp/shellcheck.tar.gz \
+      "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz" \
+ && echo "${SHELLCHECK_SHA256}  /tmp/shellcheck.tar.gz" | sha256sum --check --strict - \
+ && tar -xzf /tmp/shellcheck.tar.gz -C /tmp --no-same-owner "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" \
+ && install -m 0755 "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck \
+ && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /tmp/actionlint.tar.gz \
+      "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+ && echo "${ACTIONLINT_SHA256}  /tmp/actionlint.tar.gz" | sha256sum --check --strict - \
+ && tar -xzf /tmp/actionlint.tar.gz -C /tmp --no-same-owner actionlint \
+ && install -m 0755 /tmp/actionlint /usr/local/bin/actionlint \
+ && rm -rf /tmp/shellcheck.tar.gz "/tmp/shellcheck-v${SHELLCHECK_VERSION}" /tmp/actionlint.tar.gz \
+      /tmp/actionlint \
+ && shellcheck --version \
+ && actionlint --version
+
+# The account a run has when nothing says otherwise. Its uid is the hosted runner's (1001), so a
+# job that runs in this image writes the workspace the runner checked out; bx runs a unit under its
+# own account and home. The password's last change is dated at the snapshot, not at the build, and
+# the backups and logs the account tools write are removed.
+RUN groupadd --gid 1001 wz \
+ && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash wz \
+ && chage --lastday "$(date --utc --date="@${SOURCE_DATE_EPOCH}" +%F)" wz \
+ && rm -f /etc/passwd- /etc/group- /etc/shadow- /etc/gshadow- /etc/subuid- /etc/subgid- \
+ && find /var/log -type f -delete
+
+# A download the toolchain would need at run time is refused, not made: the image already holds
+# everything rust-toolchain.toml names, so one means the image is not the tree's.
+ENV RUSTUP_AUTO_INSTALL=0 \
+    LANG=C.UTF-8
+USER 1001:1001
+WORKDIR /home/wz

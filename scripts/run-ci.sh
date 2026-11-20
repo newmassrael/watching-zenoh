@@ -5257,6 +5257,11 @@ layer_c0_test_discipline() {
     # Item 861 -- its BINDGEN_FREE arm drives the same code over fixtures first.
     _runci_leg apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py --selftest
     _runci_leg apt_package_census --after apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py
+    # The build image's census (scripts/image/, docs/build-image.md), the same SET shape held
+    # against the image: every package a lane names is in the image or left out by name, every
+    # package of the image has a reason, and the lock's line was written from the recipe as it is.
+    _runci_leg image_lock.selftest -- python3 scripts/lib/image_lock.py --selftest
+    _runci_leg image_lock --after image_lock.selftest -- python3 scripts/lib/image_lock.py --check
     # A `cargo test <filter>` exits 0 having selected nothing, and the lane's
     # summed decline reading cannot see one zero-selecting leg beside legs that
     # ran. Every filtered run is wrapped in `_runci_guarded_test`, which holds it
