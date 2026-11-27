@@ -295,7 +295,9 @@ impl MulticastTxProducer {
         }
     }
 
-    /// The attached link's pipeline, read and let go of at once (see [`Self::push`]).
+    /// The attached link's pipeline, read and let go of at once (see [`Self::push`]). Read by the
+    /// batch window and the reservation; a push reaches the link through the shared state.
+    #[cfg(any(feature = "transport-batching", feature = "codec-push"))]
     fn attached(&self) -> Option<Arc<Link>> {
         self.shared
             .link
