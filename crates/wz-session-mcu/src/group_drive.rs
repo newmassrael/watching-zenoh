@@ -151,8 +151,6 @@ use alloc::rc::Rc;
 use core::mem::MaybeUninit;
 use wz_runtime_coop::group_transport::GroupSend;
 pub use wz_runtime_coop::group_transport::GroupTransport;
-#[cfg(feature = "resource-snapshot")]
-use wz_session_core::interval_meter::BuildIntervalMeter;
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
@@ -319,6 +317,11 @@ mod driver;
     feature = "codec-push"
 ))]
 pub use driver::{GroupDriver, HeldFrame};
+// What a group's holder and its session share, made as one value where the group is joined.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+mod shared;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub use shared::GroupShared;
 
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
@@ -1191,10 +1194,10 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     // holder that keeps none.
     #[cfg(feature = "transport-stats")]
     stats: Option<alloc::rc::Rc<TransportStats>>,
-    // The meter the transport messages the group receives are spaced on; `None` for a holder that
-    // keeps none.
-    #[cfg(feature = "resource-snapshot")]
-    meter: Option<alloc::rc::Rc<BuildIntervalMeter>>,
+    // The cells of the join whose meter the transport messages the group receives are spaced on;
+    // `None` for a holder that keeps none.
+    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
+    meter: Option<GroupShared>,
 }
 
 impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
@@ -1267,12 +1270,12 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         self.stats = Some(stats);
     }
 
-    /// Space on `meter`, which the holder keeps a clone of and reads, each transport message the
-    /// group receives, at the seam its counters count it (`IntervalTap`), whether or not the
-    /// build counts them.
-    #[cfg(feature = "resource-snapshot")]
-    pub fn attach_meter(&mut self, meter: alloc::rc::Rc<BuildIntervalMeter>) {
-        self.meter = Some(meter);
+    /// Space on the meter of `shared` ([`GroupShared::meter`]), the cells of the join its holder
+    /// keeps and reads, each transport message the group receives, at the seam its counters count
+    /// it (`IntervalTap`), whether or not the build counts them.
+    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
+    pub fn attach_meter(&mut self, shared: GroupShared) {
+        self.meter = Some(shared);
     }
 
     #[cfg_attr(not(feature = "reassembly"), allow(unused_variables))]
@@ -1346,7 +1349,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             input_gate: None,
             #[cfg(feature = "transport-stats")]
             stats: None,
-            #[cfg(feature = "resource-snapshot")]
+            #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
             meter: None,
         }
     }
@@ -1522,12 +1525,15 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         #[cfg(not(feature = "transport-stats"))]
         let stats = &();
         // The low 32 bits of the microsecond clock: the meter reads spans modulo 2^32.
+        #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
+        let meter = self.meter.as_ref().map(|shared| shared.meter());
+        // The slot profile's holder steps its group itself and keeps no meter.
+        #[cfg(all(feature = "resource-snapshot", feature = "session-slot"))]
+        let meter = None;
         #[cfg(feature = "resource-snapshot")]
-        let tapped = wz_session_core::multicast_stats::IntervalTap::new(
-            stats,
-            self.meter.as_deref(),
-            || clock.now_monotonic_us() as u32,
-        );
+        let tapped = wz_session_core::multicast_stats::IntervalTap::new(stats, meter, || {
+            clock.now_monotonic_us() as u32
+        });
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
 
@@ -1949,12 +1955,13 @@ where
 }
 
 /// What the holder of a group session shares with the session's task on the heap profile: the
-/// JOIN it asks for between two beacons, the stage its producers push onto, and where the task
-/// says when it is next due. Empty on the slot profile, whose image steps its group itself.
+/// cells of its join (the JOIN it asks for between two beacons, where the task says when it is
+/// next due, the meter), the stage its producers push onto, and its input gate. Empty on the slot
+/// profile, whose image steps its group itself.
 #[derive(Default)]
 struct GroupHolding {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    join_ask: Option<JoinAsk>,
+    shared: Option<GroupShared>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -1962,13 +1969,9 @@ struct GroupHolding {
     ))]
     tx_stage: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    due: Option<GroupDue>,
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_gate: Option<GroupInputGate>,
     #[cfg(feature = "transport-stats")]
     stats: Option<alloc::rc::Rc<TransportStats>>,
-    #[cfg(feature = "resource-snapshot")]
-    meter: Option<alloc::rc::Rc<BuildIntervalMeter>>,
 }
 
 /// The loop of a multicast session task over a dispatcher it is lent: the part of
@@ -1997,7 +2000,7 @@ where
 {
     let GroupHolding {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        join_ask,
+        shared,
         #[cfg(all(
             feature = "alloc",
             not(feature = "session-slot"),
@@ -2005,13 +2008,9 @@ where
         ))]
         tx_stage,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        due,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_gate,
         #[cfg(feature = "transport-stats")]
         stats,
-        #[cfg(feature = "resource-snapshot")]
-        meter,
     } = holding;
     let mut pump = MulticastPump::new(
         dispatcher,
@@ -2040,14 +2039,14 @@ where
     if let Some(stats) = stats {
         pump.attach_stats(stats);
     }
-    #[cfg(feature = "resource-snapshot")]
-    if let Some(meter) = meter {
-        pump.attach_meter(meter);
+    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
+    if let Some(shared) = &shared {
+        pump.attach_meter(shared.clone());
     }
     loop {
         // A JOIN the session's holder asked for is sent at this step.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        if join_ask.as_ref().is_some_and(JoinAsk::take) {
+        if shared.as_ref().is_some_and(|shared| shared.take_join_ask()) {
             pump.join_now();
         }
         if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, Some(&mut should_stop)) {
@@ -2055,8 +2054,8 @@ where
         }
         // The holder waits for the group's input no longer than this.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        if let Some(due) = &due {
-            due.publish(pump.next_due_us());
+        if let Some(shared) = &shared {
+            shared.publish_due(pump.next_due_us());
         }
         yield_now().await;
     }
@@ -2078,8 +2077,8 @@ pub struct MulticastSessionSeed<T: GroupTransport, const MAX_PEERS: usize> {
     policy: SessionPolicy,
     tick_ms: u64,
     max_iters: Option<usize>,
-    /// What the session's holder shares with it ([`Self::with_join_ask`],
-    /// [`Self::with_tx_stage`], [`Self::with_due`]).
+    /// What the session's holder shares with it ([`Self::with_shared`], [`Self::with_tx_stage`],
+    /// [`Self::with_input_gate`]).
     holding: GroupHolding,
 }
 
@@ -2110,20 +2109,16 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
         self
     }
 
-    /// The session sends its JOIN at the step after `ask` is asked, as well as on its cadence:
-    /// the holder keeps a clone of `ask` and asks through it.
+    /// The session shares the cells of its join with its holder, who keeps the value typed
+    /// ([`GroupShared`]): it sends its JOIN at the step after the holder asks for one
+    /// ([`GroupShared::ask_join`]), as well as on its cadence; it publishes there, after each of
+    /// its steps, when it is next due with nothing arriving on it ([`GroupShared::due_us`]), which
+    /// the holder waits for the group's input no longer than; and, with `resource-snapshot`, it
+    /// spaces each transport message it receives on the value's meter
+    /// (`MulticastPump::attach_meter`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_join_ask(mut self, ask: JoinAsk) -> Self {
-        self.holding.join_ask = Some(ask);
-        self
-    }
-
-    /// The session publishes in `due`, after each of its steps, when it is next due with nothing
-    /// arriving on it: the holder keeps a clone of `due` and waits for the group's input no longer
-    /// than that.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_due(mut self, due: GroupDue) -> Self {
-        self.holding.due = Some(due);
+    pub fn with_shared(mut self, shared: GroupShared) -> Self {
+        self.holding.shared = Some(shared);
         self
     }
 
@@ -2141,14 +2136,6 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     #[cfg(feature = "transport-stats")]
     pub fn with_stats(mut self, stats: alloc::rc::Rc<TransportStats>) -> Self {
         self.holding.stats = Some(stats);
-        self
-    }
-
-    /// The session spaces each transport message it receives on `meter`
-    /// ([`MulticastPump::attach_meter`]): the holder keeps a clone of `meter` and reads it.
-    #[cfg(feature = "resource-snapshot")]
-    pub fn with_meter(mut self, meter: alloc::rc::Rc<BuildIntervalMeter>) -> Self {
-        self.holding.meter = Some(meter);
         self
     }
 
@@ -2208,50 +2195,6 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for GatedEvents<'_, F>
             return gate.takes();
         }
         true
-    }
-}
-
-/// A JOIN the holder of a group session asks for between two of its beacons: the session sends
-/// it at its next step and keeps its cadence from there, as the AP group loop does when a JOIN is
-/// asked of it (zenoh-pico's `zp_send_join`). One clone is the holder's and one the session's
-/// ([`MulticastSessionSeed::with_join_ask`]); asks made before the session steps are one JOIN.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-#[derive(Clone, Debug, Default)]
-pub struct JoinAsk(alloc::rc::Rc<core::cell::Cell<bool>>);
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl JoinAsk {
-    /// Ask the session for its JOIN at its next step.
-    pub fn ask(&self) {
-        self.0.set(true);
-    }
-
-    /// Whether a JOIN was asked since the last look; the ask is answered by the look.
-    fn take(&self) -> bool {
-        self.0.replace(false)
-    }
-}
-
-/// When a group session is next due with nothing arriving on it ([`MulticastPump::next_due_us`]),
-/// as of the session's last step: what the session's holder waits for the group's input no longer
-/// than, beside that input. Whether its socket holds a datagram back is the stage's to say, live
-/// (`GroupTxStage::holds`), since the holder sends through the stage too. One clone is the holder's and
-/// one the session's ([`MulticastSessionSeed::with_due`]).
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-#[derive(Clone, Debug, Default)]
-pub struct GroupDue(alloc::rc::Rc<core::cell::Cell<Option<u64>>>);
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl GroupDue {
-    /// When the session is next due, as a reading of its runtime's clock in microseconds; `None`
-    /// until it has stepped, which makes it due at once.
-    pub fn due_us(&self) -> Option<u64> {
-        self.0.get()
-    }
-
-    /// The session's step published when it is next due.
-    fn publish(&self, due_us: u64) {
-        self.0.set(Some(due_us));
     }
 }
 
@@ -2435,10 +2378,10 @@ pub struct MulticastSessionPlace<
     cell: core::ptr::NonNull<HeldSession<C, T, MAX_PEERS>>,
     /// Whether the place holds a session: from each build to the next `Self::leave`.
     holds: bool,
-    /// The JOIN the holder asks between two beacons, taken before each step.
-    join_ask: Option<JoinAsk>,
-    /// Where each step that leaves the session running says when it is next due.
-    due: Option<GroupDue>,
+    /// The cells the session shares with its holder: the JOIN the holder asks between two
+    /// beacons, taken before each step, and where each step that leaves the session running says
+    /// when it is next due.
+    shared: Option<GroupShared>,
 }
 
 /// The place of a [`MulticastSessionPlace`]'s session: the runtime it reads its clock from, kept
@@ -2465,10 +2408,7 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
     /// # Safety
     /// The place holds no session: none was built in it, or the last was let go of
     /// ([`Self::clear`]). The place is not moved until that session is let go of.
-    unsafe fn build(
-        &self,
-        seed: MulticastSessionSeed<T, MAX_PEERS>,
-    ) -> (Option<JoinAsk>, Option<GroupDue>) {
+    unsafe fn build(&self, seed: MulticastSessionSeed<T, MAX_PEERS>) -> Option<GroupShared> {
         let MulticastSessionSeed {
             config,
             transport,
@@ -2479,15 +2419,12 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
             holding,
         } = seed;
         let GroupHolding {
-            join_ask,
+            shared,
             #[cfg(feature = "codec-push")]
             tx_stage,
-            due,
             input_gate,
             #[cfg(feature = "transport-stats")]
             stats,
-            #[cfg(feature = "resource-snapshot")]
-            meter,
         } = holding;
         // SAFETY: each part is reached through its own cell and is empty (the caller's contract),
         // so each is written once here. The borrows the pump takes are of parts that stay where
@@ -2525,12 +2462,12 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
             pump.attach_stats(stats);
         }
         #[cfg(feature = "resource-snapshot")]
-        if let Some(meter) = meter {
-            pump.attach_meter(meter);
+        if let Some(shared) = &shared {
+            pump.attach_meter(shared.clone());
         }
         // SAFETY: as above: the pump's cell is empty.
         unsafe { (*self.pump.get()).write(pump) };
-        (join_ask, due)
+        shared
     }
 
     /// Let go of the session the place holds: the pump first, since it borrows the rest.
@@ -2566,12 +2503,11 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
         let cell = core::ptr::NonNull::from(alloc::boxed::Box::leak(cell));
         // SAFETY: the place was just made and holds no session; it is freed only by this
         // handle's drop, after the session is let go of.
-        let (join_ask, due) = unsafe { cell.as_ref().build(seed) };
+        let shared = unsafe { cell.as_ref().build(seed) };
         Self {
             cell,
             holds: true,
-            join_ask,
-            due,
+            shared,
         }
     }
 
@@ -2586,8 +2522,7 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
         // handle on it, so nothing borrows it. It is marked empty before it is cleared, so a
         // clear that does not return leaves no session to be let go of twice.
         unsafe { self.cell.as_ref().clear() };
-        self.join_ask = None;
-        self.due = None;
+        self.shared = None;
     }
 
     /// Build the session `seed` holds in the place, as [`Self::new`] builds it, the session the
@@ -2595,10 +2530,8 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
     pub fn rejoin(&mut self, seed: MulticastSessionSeed<T, MAX_PEERS>) {
         self.leave();
         // SAFETY: the place holds no session now, and `&mut self` is the one handle on it.
-        let (join_ask, due) = unsafe { self.cell.as_ref().build(seed) };
+        self.shared = unsafe { self.cell.as_ref().build(seed) };
         self.holds = true;
-        self.join_ask = join_ask;
-        self.due = due;
     }
 
     /// Whether the place holds a session: from its making or a rejoin to the next leave.
@@ -2696,7 +2629,10 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
         &mut self,
         step: impl FnOnce(&mut MulticastPump<'static, C, T, MAX_PEERS>) -> Option<MulticastOutcome>,
     ) -> Option<MulticastOutcome> {
-        let asked = self.join_ask.as_ref().is_some_and(JoinAsk::take);
+        let asked = self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| shared.take_join_ask());
         let Some(pump) = self.pump() else {
             return Some(MulticastOutcome::Stopped);
         };
@@ -2705,8 +2641,8 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
         }
         let outcome = step(&mut *pump);
         let running_due_us = outcome.is_none().then(|| pump.next_due_us());
-        if let (Some(due_us), Some(due)) = (running_due_us, &self.due) {
-            due.publish(due_us);
+        if let (Some(due_us), Some(shared)) = (running_due_us, &self.shared) {
+            shared.publish_due(due_us);
         }
         outcome
     }
@@ -3112,7 +3048,7 @@ mod tests {
     use wz_session_core::qos::Priority;
 
     use super::{
-        GroupDue, GroupSend, GroupTransport, JoinAsk, MulticastPump, MulticastReplyQueue,
+        GroupSend, GroupShared, GroupTransport, MulticastPump, MulticastReplyQueue,
         MulticastSessionPlace, MulticastSessionSeed,
     };
 
@@ -3297,7 +3233,7 @@ mod tests {
     /// first session's transport.
     #[test]
     fn a_session_held_in_its_place_steps_as_its_task_would_and_is_joined_again_there() {
-        let seed = |wire: &Rc<RefCell<Wire>>, ask: &JoinAsk, due: &GroupDue| {
+        let seed = |wire: &Rc<RefCell<Wire>>, shared: &GroupShared<()>| {
             MulticastSessionSeed::<Socket, 4>::new(
                 MulticastConfig::new(5_000),
                 Socket(Rc::clone(wire)),
@@ -3308,30 +3244,28 @@ mod tests {
                 SessionPolicy::defaults(),
                 5,
             )
-            .with_join_ask(ask.clone())
-            .with_due(due.clone())
+            .with_shared(shared.unnamed())
         };
         let first = Rc::new(RefCell::new(Wire {
             room: 8,
             ..Wire::default()
         }));
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let ask = JoinAsk::default();
-        let due = GroupDue::default();
-        let mut place = MulticastSessionPlace::new(runtime, seed(&first, &ask, &due));
+        let shared = GroupShared::new(());
+        let mut place = MulticastSessionPlace::new(runtime, seed(&first, &shared));
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut nothing = || None::<MulticastTxItem>;
-        assert_eq!(due.due_us(), None, "due at once until it has stepped");
+        assert_eq!(shared.due_us(), None, "due at once until it has stepped");
 
         assert!(place.step(&mut quiet, &mut nothing, None).is_none());
         assert_eq!(taken(&first), ["join"], "the first beacon");
         // The clock stands at zero, so the next beacon is one interval away.
-        assert_eq!(due.due_us(), Some(1_000_000));
+        assert_eq!(shared.due_us(), Some(1_000_000));
 
         assert!(place.step(&mut quiet, &mut nothing, None).is_none());
         assert_eq!(taken(&first), ["join"], "CONTROL: no beacon is due");
 
-        ask.ask();
+        shared.ask_join();
         assert!(place.step(&mut quiet, &mut nothing, None).is_none());
         assert_eq!(taken(&first), ["join", "join"], "the JOIN asked for");
 
@@ -3339,8 +3273,8 @@ mod tests {
             room: 8,
             ..Wire::default()
         }));
-        let again = GroupDue::default();
-        place.rejoin(seed(&second, &ask, &again));
+        let again = GroupShared::new(());
+        place.rejoin(seed(&second, &again));
         assert!(place.step(&mut quiet, &mut nothing, None).is_none());
         assert_eq!(taken(&second), ["join"], "the new session's first beacon");
         assert_eq!(
@@ -3362,7 +3296,7 @@ mod tests {
         use super::MulticastOutcome;
         use crate::test_heap::counted;
 
-        let seed = |wire: &Rc<RefCell<Wire>>, due: &GroupDue| {
+        let seed = |wire: &Rc<RefCell<Wire>>, shared: &GroupShared<()>| {
             MulticastSessionSeed::<Socket, 4>::new(
                 MulticastConfig::new(5_000),
                 Socket(Rc::clone(wire)),
@@ -3373,7 +3307,7 @@ mod tests {
                 SessionPolicy::defaults(),
                 5,
             )
-            .with_due(due.clone())
+            .with_shared(shared.unnamed())
         };
         let first = Rc::new(RefCell::new(Wire {
             room: 8,
@@ -3384,8 +3318,8 @@ mod tests {
             ..Wire::default()
         }));
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let (due, again) = (GroupDue::default(), GroupDue::default());
-        let (first_seed, second_seed) = (seed(&first, &due), seed(&second, &again));
+        let (shared, again) = (GroupShared::new(()), GroupShared::new(()));
+        let (first_seed, second_seed) = (seed(&first, &shared), seed(&second, &again));
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut nothing = || None::<MulticastTxItem>;
 
@@ -3570,8 +3504,6 @@ mod tests {
     #[cfg(feature = "resource-snapshot")]
     #[test]
     fn what_the_group_receives_is_spaced_on_the_meter_its_holder_attached() {
-        use wz_session_core::interval_meter::BuildIntervalMeter;
-
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let params = params();
@@ -3591,8 +3523,9 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let meter = Rc::new(BuildIntervalMeter::new());
-        pump.attach_meter(Rc::clone(&meter));
+        let shared = GroupShared::new(());
+        pump.attach_meter(shared.unnamed());
+        let meter = shared.meter();
         assert_eq!(meter.reading().messages, 0, "nothing received yet");
 
         let mut theirs = params.clone();

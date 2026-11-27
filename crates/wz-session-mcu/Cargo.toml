@@ -139,7 +139,7 @@ transport-batching = ["wz-session-core/transport-batching"]
 # that counts nothing.
 transport-stats = ["alloc", "wz-session-core/transport-stats"]
 # The group session spaces each transport message it receives on the meter its holder attaches
-# (`MulticastSessionSeed::with_meter`), at the seam its counters count it, for the node's resource
+# (`MulticastSessionSeed::with_shared`), at the seam its counters count it, for the node's resource
 # snapshot. Without it no meter is held and the receive counts as it did.
 resource-snapshot = ["alloc", "wz-session-core/resource-snapshot"]
 # Transport reassembly on the group loop: the router that stages a fragment chain
