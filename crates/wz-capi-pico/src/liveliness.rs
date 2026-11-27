@@ -43,7 +43,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-use crate::keyexpr::{declared_of, DeclaredKeyexpr, EntityKey};
+use crate::keyexpr::{declared_of, DeclaredKeyexpr};
 // The engine's operations, which a build of the cooperative engine reaches as its own type; a
 // build that reaches it as the port's object calls them on that object.
 #[cfg(not(feature = "engine-tokio"))]
@@ -52,7 +52,7 @@ use crate::pubsub::{
     fill_subscriber_place, liveliness_sink, settle_subscriber, z_moved_closure_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, CClosure, SubscriberState,
 };
-use crate::refusal::{refusal_code, Door};
+use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, z_loaned_session_t, EngineHold};
 use crate::write_filter::PicoSession;
@@ -153,18 +153,19 @@ pub(crate) fn declare_token(
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
 ) -> Result<EntityRow, ZResult> {
-    let key = EntityKey::whole(session.engine, keyexpr, existing)?;
-    let row = session
+    let request = wz_capi_port::DeclareRequest {
+        keyexpr,
+        own: wz_capi_port::OwnPrefix::Whole,
+        held: existing.and_then(|existing| existing.held_on(session.engine)),
+        kind: wz_capi_port::DeclareKind::Token,
+    };
+    // The session's record holds the declaration from here on, by the hold the engine's key step
+    // took.
+    let declared = session
         .engine
-        .declare_liveliness_token_on_wire(
-            keyexpr,
-            key.owning_in(key.wire()),
-            Some(key.retraction_key()),
-        )
-        .map_err(|refused| refusal_code(refused, Door::Token))?;
-    // The session's record holds the declaration from here on, by the hold the door handed it.
-    key.recorded();
-    Ok(row)
+        .declare_entity(request)
+        .map_err(|refused| declare_refusal_code(refused, Door::Token))?;
+    Ok(declared.id)
 }
 
 /// Default token options (pico `z_liveliness_token_options_default`).
@@ -441,20 +442,17 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
     let state = fill_subscriber_place(slot, engine);
-    let declared = EntityKey::whole(engine, keyexpr, existing).and_then(|key| {
-        let declared = engine
-            .declare_liveliness_subscriber_on_wire(
-                keyexpr,
-                key.owning_in(key.wire()),
-                history,
-                sink,
-            )
-            .map_err(|refused| refusal_code(refused, Door::Entity))?;
-        // The session's record holds the declaration the key is announced on from here on, by
-        // the hold the door handed it; the key is lent from the record.
-        key.recorded();
-        Ok(declared)
-    });
+    let request = wz_capi_port::DeclareRequest {
+        keyexpr,
+        own: wz_capi_port::OwnPrefix::Whole,
+        held: existing.and_then(|existing| existing.held_on(engine)),
+        kind: wz_capi_port::DeclareKind::LivelinessSubscriber { history, sink },
+    };
+    // The session's record holds the declaration the key is announced on from here on, by the
+    // hold the engine's key step took; the key is lent from the record.
+    let declared = engine
+        .declare_entity(request)
+        .map_err(|refused| declare_refusal_code(refused, Door::Entity));
     settle_subscriber(state, declared)
 }
 
@@ -780,5 +778,47 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+    }
+
+    /// A token's door declares its whole key by one request: the token's record holds the
+    /// declaration by the hold the engine's key step took, which is the declaration's one count
+    /// while the token stands, and a hold the program takes of the same key is the second.
+    ///
+    /// Turned red by a request that covers the key's non-wild prefix alone (the program's hold
+    /// declares the whole key anew, a count of one), or a key step whose hold the record does not
+    /// take over (a count of three).
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let token =
+            TokenState::declare(PicoSession::of(handle), "demo/tok/*", None).expect("declared");
+        let held = engine
+            .acquire_keyexpr("demo/tok/*")
+            .expect("room for a hold");
+        // SAFETY: the declaration's row stands while the token's record holds it, which it does
+        // until the token is dropped below, after the last read of the count.
+        let count = unsafe { &*(held.row_address() as *const KeyexprCount) };
+        assert_eq!(
+            count.holds(),
+            2,
+            "the token's record and the program's hold"
+        );
+        held.release(EngineHold::as_ref(&engine));
+        assert_eq!(count.holds(), 1, "the token's record holds it alone");
+        drop(token);
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 }
