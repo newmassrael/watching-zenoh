@@ -1485,3 +1485,23 @@ computed from its alignment (a few instructions a step where the two `Rc<Cell>`s
 directly).
 
 Next: T3d over a one-place construction of a group's link, driver and stage.
+
+### 20.12 The reds of T3c-3 and T3c-4 repaired
+
+- **A group's send gate in a group-only build** (0a7251c3fe). `GroupTx::new` opens its link's
+  send gate at once, and `SendGate::open` was compiled only with `session-unicast` (the doors
+  that settle a unicast link's limits), so a build with `session-multicast` alone did not compile.
+  The gate's opener now takes the transmit state's own gate (`storage-profile` and either
+  transport): a group's limits are its own from the start, so the rule that an open gate has its
+  limits in place holds for it too. Held by the multicast-only build of `wz-session-core`.
+- **The tokio producer's link read compiled for its readers** (3cd7d23cfb). Since a push reaches
+  the link through the shared state (20.9), `MulticastTxProducer::attached` is read only by the
+  batch window and the reservation; it takes `any(transport-batching, codec-push)`.
+- **A pooled frame takes its own class at once** (280e2e65c0). The slot choice is right and the
+  test's premise was the queue walk's: that walk encoded into a small slot first and gave it back
+  when the frame did not fit (`returned` 2). `GroupWriteDriver` asks the pool for the frame's own
+  size and `TxPool::acquire` gives the smallest class that holds it, so no slot goes back
+  unwritten. `every_pooled_multicast_slot_comes_home_through_its_lifecycle` now expects
+  `returned` 0 (red if a frame is tried in a class too small for it first).
+
+Expected: 0 bytes in every build that compiled before; the group-only core build compiles.
