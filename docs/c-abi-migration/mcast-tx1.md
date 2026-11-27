@@ -1311,3 +1311,74 @@ Expected: the no-hold group builds 0 to a few words (a counter cell and its add 
 0 bytes in every build (generic code is instantiated only where called); receive Ir none.
 
 Next: T3c-3, the tokio group over `GroupTx`.
+
+### 20.9 T3c-3: the tokio group onto its transmit state, as landed
+
+- **A group's limits and its items' bodies read in one place** (02aba257d0).
+  `GroupTxLimits::of_group` reads a group's limits off its `MulticastParams` (the frame budget,
+  the ring, the conduits, the compression, the queue's waits, no bound on a chain); the MCU stage
+  takes them and overrides only its held-drop rule. `MulticastTxMeta` (`of_item`, `conduit`,
+  `group_message`) and `multicast_tx_item_body` compile for every item a group sends (the gate
+  that makes `MulticastTxItem` inhabited), where they asked for `codec-push`; `of_encoded`,
+  `of_reply` and the arms of the items only `codec-push` builds keep it. Held by
+  `bundle_tests::group_tx_tests::a_groups_limits_are_read_off_its_parameters` (red if a limit is
+  read off another parameter or a chain is bounded).
+- **The tokio group sends through `GroupTx<TokioRuntime>`** (8d52217e3d). The pipeline's `Link`
+  holds the group's transmit state over `GroupWriteDriver`, its lanes as a `BoxedLinkDriver`:
+  their room, their reservation and their fence, and under `runtime-zero-copy` the pool's slots
+  lent through `LendTable` up to the group's batch, as `UdpWriteDriver` lends them. A push is
+  namespaced, framed by `MulticastTxMeta::of_item(..).group_message(multicast_tx_bytes(..))` and
+  sent with `GroupTx::send` and the item's body; an error of the link (its lanes closed) is
+  answered pushed, lost with the link, as before. A reservation is `GroupTx::try_reserve` of the
+  item's `multicast_tx_frames` (a `RoomPermit`), and the push under it `send_reserved`. What a
+  push did behind a held conduit is `GroupTx`'s (`HeldDrop` and its sender flags), where the
+  pipeline kept its own (`droppable_stage`, `SenderInside`).
+- **The JOIN and the Close leave behind what they pass.** `MulticastTxPlane::enqueue_control`
+  takes the encoder of the message: `Link::enqueue_control` calls `GroupTx::advertise` (the
+  window's open frames handed over, each conduit read under its lock, the lanes fenced), encodes
+  the message from those numbers and queues it on the Control lane. The Close takes the same way
+  and ignores the numbers, so a window's frames still leave before it.
+- **Gone**: `Stage`, `Stages`, `Queued`, `StageQueue`, `SenderInside`, `droppable_stage`,
+  `Link::flush_window`, the tap's settling of stage records, the plane's `on_wire` and its
+  per-priority report: the written channel carries each written datagram's size alone.
+- **The batch window** stays the producer's (`window_open`, now under `transport-batching`, which
+  the producer's `batch_*` take, as the session's callers already did). It is applied to a link's
+  transmit state when the link is attached, under the slot's write lock, and to the attached link
+  after the flag is written, so a window opened or closed while a link attaches reaches it.
+- **Tests.** Three tokio tests that held a stage's lock or called `droppable_stage` are removed
+  (`under_the_pico_profile_a_droppable_push_behind_a_held_stage_asks_nothing`,
+  `under_the_pico_profile_a_droppable_push_waits_for_a_holder_that_is_not_a_push`,
+  `a_droppable_push_whose_lane_has_room_waits_for_a_held_stage`): a conduit of `GroupTx` cannot
+  be held from outside the core, and the behaviour is `GroupTx::send_within`'s, held there by
+  `behind_a_holder_picos_profile_drops_at_once` and
+  `behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait`. The tests that wait
+  for a blocking push to hold its conduit read `GroupTx::sending`. Added, in
+  `multicast_pipeline::tests`: `a_join_reads_past_what_was_handed_over_and_leaves_behind_it`
+  (QoS; red if the JOIN is not fenced behind the data or reads numbers before the frame handed
+  over), `a_join_hands_the_windows_open_frame_over_first` and
+  `a_window_opened_before_the_link_attaches_holds_its_messages` (batching; red if the open frame
+  stays behind the JOIN, or an attach leaves the producer's window off the link). The window tests
+  take `transport-batching`.
+- **Allocation figures, predicted from the walk's code and not measured by this lane**
+  (`tests/datagram_tx_pool_allocations.rs`): the heap queue allocates two per datagram (the frame
+  the walk encodes when no slot is lent, and the queue's copy of it; one before), and the fragments
+  of a frame past the batch are written into lent slots from the message's encoder (none per push;
+  four before, from the heap). The pooled steady state, burst and large class stay at none.
+
+Expected: the pico preset cases 0 bytes (no tokio). A tokio build with both transports loses the
+pipeline's own push (`multicast_tx_push_in` over `StageQueue`, `MulticastBatch`), its walk being
+the unicast session's, already instantiated; a multicast-only tokio build trades that push for the
+walk. Receive Ir none (the receive path is untouched).
+
+Residue, stated:
+- The heap queue's second copy: a `BoxedLinkDriver` takes a frame by borrow, so a heap link copies
+  it, unicast and group alike. An owned send on the driver would remove it for both.
+- `GroupTx`'s emit counts into its own `TransportStats` beside the plane's recorder: the open item
+  of 20.7 (one home for the tokio group's counters).
+- A JOIN takes each conduit's lock, so it waits behind a blocking push that waits for room under
+  it, as the plane's record of stages did before.
+- A reservation on a link whose lanes are closed is answered no room, where it was `Unlinked`.
+
+Next: T3c-4 (`multicast_tx_push`, `multicast_tx_push_batched`, `MulticastBatch`,
+`MulticastTxConduit` and the lent arm of `MulticastTxQueue` out of the core, which no build reads
+now but the stageless pump's emit), then T3d.
