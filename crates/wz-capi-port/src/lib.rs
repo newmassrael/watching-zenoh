@@ -79,6 +79,7 @@ use wz_session_core::sink::{SampleRef, SampleView};
 
 pub mod cancellation;
 pub mod decl_watch;
+mod declare_request;
 mod deliveries;
 mod drive;
 mod engine;
@@ -138,6 +139,9 @@ pub mod sync;
 pub mod time_base;
 pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+pub use declare_request::{
+    non_wild_prefix, DeclareKind, DeclareRefusal, DeclareRequest, HeldDeclaration, OwnPrefix,
+};
 pub use deliveries::EngineDeliveries;
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,

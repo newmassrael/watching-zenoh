@@ -38,6 +38,7 @@ use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
+use crate::declare_request::{DeclareRefusal, DeclareRequest};
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
@@ -413,6 +414,30 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         self.publish_on_wire_all(keyexpr, wire, payload.bytes(), opts)
+    }
+
+    /// Declare the entity `request` names on its own key, in one body for every kind: the key's
+    /// own declaration first, whole or up to its non-wild prefix as the request states (none for
+    /// an empty prefix, and the caller's own when its key is that declaration already), then the
+    /// entity, announced and recorded as its kind's declaration below is, its row taking over the
+    /// hold the key's declaration took, so no hold is taken twice and none is given back while the
+    /// entity stands.
+    ///
+    /// Refused with nothing held and nothing left declared, the request's callback let go of: at
+    /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
+    /// before anything is sent, or a declaration the session refuses; at the entity
+    /// ([`DeclareRefusal::Entity`]) as its kind's declaration is refused, the key's declaration
+    /// given back. Every engine carries it out with its own declarations of the kinds and its own
+    /// count of a declaration's holders, so none overrides it.
+    ///
+    /// Out of line: every declaring door of an ABI calls it with its own kind, and each copy
+    /// inlined there would carry the key step again.
+    #[inline(never)]
+    fn declare_entity(
+        &self,
+        request: DeclareRequest<'_>,
+    ) -> Result<Declared<EntityId>, DeclareRefusal> {
+        crate::declare_request::declare(self, request)
     }
 
     /// Declare a subscriber on `keyexpr`, announced as `wire`, receiving what `allowed_origin`

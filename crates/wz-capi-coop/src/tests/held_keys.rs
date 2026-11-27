@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    HeldKey, KeyAsk, KeyHold, KeyNotHeld, SessionDrive, SessionEngine, SessionKeys, SubscriberSink,
+    DeclareKind, DeclareRefusal, DeclareRequest, HeldDeclaration, HeldKey, KeyAsk, KeyHold,
+    KeyNotHeld, OwnPrefix, Refusal, SessionDrive, SessionEngine, SessionKeys, SubscriberSink,
     WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
@@ -751,4 +752,341 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
         );
         assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
     });
+}
+
+/// A subscriber's request on `keyexpr` with `own` as its own declaration's cover and `held` as
+/// the caller's declaration, announced on its literal and retracted naming its key, its callback
+/// counting its drop in `dropped`.
+fn subscriber_request<'a>(
+    keyexpr: &'a str,
+    own: OwnPrefix,
+    held: Option<HeldDeclaration>,
+    dropped: &Arc<AtomicUsize>,
+) -> DeclareRequest<'a> {
+    DeclareRequest {
+        keyexpr,
+        own,
+        held,
+        kind: DeclareKind::Subscriber {
+            announced_on: WireKey::literal(),
+            allowed_origin: Locality::Any,
+            retracts_naming_key: true,
+            sink: sink(dropped),
+        },
+    }
+}
+
+/// One request declares the entity's own key up to its non-wild prefix and the entity on it, and
+/// the entity's row takes over the hold the key step took: no hold is left live, the key the
+/// declaration answers names the prefix's declaration, and the declaration goes with the entity.
+///
+/// # Control
+///
+/// A key step that keeps its hold past the row (`settle` releasing nothing, or the row taking a
+/// hold of its own) reds the tally or leaves the declaration after the undeclaration; one that
+/// declares the whole key reds the declared text.
+#[test]
+fn a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let declared = engine
+        .declare_entity(subscriber_request(
+            "demo/req/**",
+            OwnPrefix::NonWild,
+            None,
+            &dropped,
+        ))
+        .expect("declared");
+    let declarations = engine.keyexpr_declarations();
+    assert_eq!(declarations.len(), 1, "the own key's one declaration");
+    let (id, text) = &declarations[0];
+    assert_eq!(text, "demo/req", "up to the non-wild prefix");
+    assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
+    assert_eq!(
+        declared.key.own.map(|own| (own.mapping, own.prefix_len)),
+        Some((*id, "demo/req".len())),
+        "the key is lent with its own declaration"
+    );
+    engine.undeclare_subscriber(declared.id);
+    assert!(
+        engine.keyexpr_declarations().is_empty(),
+        "the declaration goes with the subscriber"
+    );
+    assert_eq!(dropped.load(Ordering::SeqCst), 1, "the sink was let go of");
+}
+
+/// A caller whose key is the declaration the entity's own would be names it: nothing is declared
+/// again and the row takes a hold of its own, so the declaration outlives the caller's hold while
+/// the entity stands. One that covers less than the entity's own is not its own, and the entity's
+/// is declared.
+///
+/// # Control
+///
+/// A request that declares beside the caller's declaration reds the first list; a row that holds
+/// the caller's declaration nowhere loses it at the caller's release; one that takes the caller's
+/// for a whole key it does not cover reds the second list.
+#[test]
+fn a_callers_declaration_that_covers_the_prefix_is_the_entitys_own() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let program = engine
+        .acquire_keyexpr("demo/own")
+        .expect("room for a declaration");
+    let id = program.mapping_id();
+    let held = HeldDeclaration {
+        declaration: KeyexprRef {
+            id,
+            row: program.row(),
+        },
+        prefix_len: "demo/own".len(),
+    };
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let named = engine
+        .declare_entity(subscriber_request(
+            "demo/own/**",
+            OwnPrefix::NonWild,
+            Some(held),
+            &dropped,
+        ))
+        .expect("declared")
+        .id;
+    assert_eq!(
+        engine.keyexpr_declarations(),
+        vec![(id, "demo/own".to_owned())],
+        "nothing declared beside the caller's"
+    );
+    assert_eq!(live_holds(&engine), 1, "the caller's hold alone");
+    program.release(&*engine);
+    assert_eq!(
+        engine.keyexpr_declarations(),
+        vec![(id, "demo/own".to_owned())],
+        "the row holds it past the caller's release"
+    );
+
+    let whole = engine
+        .declare_entity(subscriber_request(
+            "demo/own/x",
+            OwnPrefix::Whole,
+            Some(held),
+            &dropped,
+        ))
+        .expect("declared")
+        .id;
+    let texts: Vec<String> = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        texts,
+        ["demo/own", "demo/own/x"],
+        "the whole key is declared"
+    );
+    engine.undeclare_subscriber(named);
+    engine.undeclare_subscriber(whole);
+    assert!(engine.keyexpr_declarations().is_empty());
+    assert_eq!(live_holds(&engine), 0, "no hold is live");
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+}
+
+/// A key that opens wild declares nothing and the entity stands on its literal.
+///
+/// # Control
+///
+/// A key step that declares an empty prefix reds the list.
+#[test]
+fn a_request_whose_key_opens_wild_declares_no_key() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let declared = engine
+        .declare_entity(subscriber_request(
+            "**/x",
+            OwnPrefix::NonWild,
+            None,
+            &dropped,
+        ))
+        .expect("declared");
+    assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+    assert!(declared.key.own.is_none(), "no declaration names the key");
+    engine.undeclare_subscriber(declared.id);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+/// A refused request holds nothing and leaves nothing declared, its callback let go of, and says
+/// which step refused it: a key past a row of the session and a closed session at the key, before
+/// anything is declared; a full table at the entity, its key's declaration given back.
+///
+/// # Control
+///
+/// A refused entity whose key step keeps its hold reds the list after the refusal (the second
+/// key's declaration left); a key too long that is declared before the refusal reds the tally;
+/// a refusal read at the wrong step reds the match.
+#[test]
+fn a_refused_request_holds_nothing_and_names_the_step_that_refused_it() {
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(1)));
+    let router = Router::start(CatchAll::None);
+    let engine = open_under(&router, limits);
+    let dropped = Arc::new(AtomicUsize::new(0));
+
+    let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
+    let too_long = "k".repeat(longest + 1);
+    assert_eq!(
+        engine
+            .declare_entity(subscriber_request(
+                &too_long,
+                OwnPrefix::Whole,
+                None,
+                &dropped
+            ))
+            .err(),
+        Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+    );
+    assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+    assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink let go of");
+
+    let first = engine
+        .declare_entity(subscriber_request(
+            "demo/one/**",
+            OwnPrefix::NonWild,
+            None,
+            &dropped,
+        ))
+        .expect("the one row")
+        .id;
+    let refused = engine.declare_entity(subscriber_request(
+        "demo/two/**",
+        OwnPrefix::NonWild,
+        None,
+        &dropped,
+    ));
+    assert!(
+        matches!(refused, Err(DeclareRefusal::Entity(_))),
+        "the table refused the entity: {refused:?}"
+    );
+    let texts: Vec<String> = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        texts,
+        ["demo/one"],
+        "the refused key's declaration went back"
+    );
+    assert_eq!(live_holds(&engine), 0, "no hold is live");
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        2,
+        "the refused sink let go of"
+    );
+    engine.undeclare_subscriber(first);
+
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        engine
+            .declare_entity(subscriber_request(
+                "demo/closed/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped
+            ))
+            .err(),
+        Some(DeclareRefusal::Key(Refusal::Closed))
+    );
+    assert_eq!(dropped.load(Ordering::SeqCst), 4, "every sink let go of");
+    assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
+}
+
+/// A token's request declares its whole key and announces it there, answering no key; a
+/// liveliness subscriber's declares its whole key too. Each row takes over the hold and lets the
+/// declaration go with the entity.
+///
+/// # Control
+///
+/// A token or a liveliness subscriber declared up to its non-wild prefix reds its declared text;
+/// a row that keeps no hold of it loses the declaration before the undeclaration is checked.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let token = engine
+        .declare_entity(DeclareRequest {
+            keyexpr: "demo/tok/*",
+            own: OwnPrefix::Whole,
+            held: None,
+            kind: DeclareKind::Token,
+        })
+        .expect("the engine has liveliness");
+    assert!(token.key.is_absent(), "a token answers no key");
+    let subscriber = engine
+        .declare_entity(DeclareRequest {
+            keyexpr: "demo/ls/**",
+            own: OwnPrefix::Whole,
+            held: None,
+            kind: DeclareKind::LivelinessSubscriber {
+                history: false,
+                sink: LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+            },
+        })
+        .expect("the engine has liveliness");
+    let texts: Vec<String> = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(texts, ["demo/tok/*", "demo/ls/**"], "each whole key");
+    assert_eq!(live_holds(&engine), 0, "each row took its key's hold");
+    engine.undeclare_liveliness_token(token.id);
+    engine.undeclare_subscriber(subscriber.id);
+    assert!(
+        engine.keyexpr_declarations().is_empty(),
+        "each declaration went with its entity"
+    );
+}
+
+/// A queryable's request declares its key's non-wild prefix and announces the queryable on it;
+/// the row holds it until the queryable goes.
+///
+/// # Control
+///
+/// A queryable declared on its whole key reds the declared text; a key step whose hold the row
+/// does not take over reds the tally.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_queryables_request_declares_its_non_wild_prefix() {
+    use wz_capi_port::{QueryHolder, QueryableSink};
+    use wz_session_core::query_sink::{QueryView, ReplyOut};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let queryable = engine
+        .declare_entity(DeclareRequest {
+            keyexpr: "demo/qr/*/x",
+            own: OwnPrefix::NonWild,
+            held: None,
+            kind: DeclareKind::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                retracts_naming_key: true,
+                sink: QueryableSink::shared(
+                    |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
+                ),
+            },
+        })
+        .expect("the engine has queryables");
+    let texts: Vec<String> = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(texts, ["demo/qr"], "up to the non-wild prefix");
+    assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
+    engine.undeclare_queryable(queryable.id);
+    assert!(engine.keyexpr_declarations().is_empty());
 }
