@@ -968,9 +968,10 @@ mod multicast {
     }
 
     /// The pool's own counts after a mixed run: every slot taken was lent a
-    /// frame or given back unwritten (a frame tried in the small class first
-    /// and found too large), every slot lent was armed, started and completed
-    /// without a failure, and every slot is home.
+    /// frame, none given back unwritten (the walk asks for a frame's own size,
+    /// and the pool gives the smallest class that holds it, so no frame is tried
+    /// in a class too small for it first), every slot lent was armed, started
+    /// and completed without a failure, and every slot is home.
     #[test]
     fn every_pooled_multicast_slot_comes_home_through_its_lifecycle() {
         let (producer, mut tap) = MulticastTxTap::attach_pooled(&params());
@@ -983,8 +984,8 @@ mod multicast {
         assert_eq!(stats.lent, 7, "each datagram was encoded into its slot");
         assert_eq!(stats.copied, 0, "nothing came through the byte door");
         assert_eq!(
-            stats.returned, 2,
-            "each large frame first tried a small slot"
+            stats.returned, 0,
+            "each frame took the smallest class that holds it at once"
         );
         assert_eq!(stats.acquired, stats.lent + stats.returned);
         assert_eq!(
