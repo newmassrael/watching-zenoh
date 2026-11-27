@@ -1445,3 +1445,43 @@ at once, so it is one item and not one a transport.
 
 Next: the join's shared cells as one value in `wz-session-mcu`, then T3d over it; the tokio
 group's counters in one home (20.7).
+
+### 20.11 The join's shared cells as one value
+
+- **One value for the cells a group's join shares** (2b911bff12). `GroupShared<X>`
+  (`wz_session_mcu::group_drive`) is what the holder of a group session and the session share,
+  made where the group is joined: the JOIN the holder asks for between two beacons (`ask_join`, taken by the
+  session's step), when the session is next due (`due_us`, published after each step), the meter
+  the session spaces what it receives on (`resource-snapshot`), and the holder's own cells `X`,
+  its last field, in one allocation. The session holds the same value with `X` unnamed
+  (`GroupShared<dyn Any>`, `GroupShared::unnamed`), so `MulticastSessionSeed`,
+  `MulticastSessionPlace` and the task keep their types. It replaces `JoinAsk`, `GroupDue`,
+  `with_join_ask`, `with_due` and `with_meter` (one `with_shared`); the pump's meter is read
+  off it (`attach_meter` takes the value), and a slot build, whose holder steps its group itself
+  and never attached a meter, keeps none.
+- **The coop face's cells are its `X`** (`FaceCells`): the members' rows, the keyexpr asks of
+  the members, the mark of input, the stop, where the read leaves how the session ended (without
+  `wz_round`; the face keeps only whether it read that end), and the connectivity events. A join
+  made nine allocations for these (eight under `wz_round`), each its own `Rc` type with its own
+  drop; it makes one. The read's `GroupReads` and the task's closures hold one clone of it where
+  they held up to eight.
+- **What stays apart, and why.** The link (`GroupLink`) is freed by the face that lets it go
+  while the stage still lives, so a join of the group again finds the stack's table free; the
+  driver lives in the link arena (`CellRc`, counted against the links); the stage is shared by
+  the reply sinks. Three lifetimes, three values; folding them into the join's cells would tie the
+  transport's release to the last reply sink.
+- **Tests.** `group_drive::shared::tests::the_sessions_clone_is_the_holders_value` (red if the
+  unnamed clone copies the cells, or a look leaves an ask standing; two asks before a look are one
+  JOIN) and `the_meter_the_session_spaces_on_is_the_one_the_holder_reads` (`resource-snapshot`).
+  The place's tests (`a_session_held_in_its_place_steps_as_its_task_would_and_is_joined_again_there`,
+  `a_session_let_go_of_in_its_place_leaves_the_place_for_the_next_join`) and the pump's meter test
+  read the new value; the coop engine's group tests hold the face unchanged.
+
+Expected: a coop build that joins a group loses the per-type reference-count code of eight cells
+(their `Rc::new`, drop and `drop_slow` instances) for one; the zenoh-pico preset cases that
+carry the coop group shrink by that, those with none 0. Receive Ir: the unicast receive 0; a group
+step reads the join ask and publishes the due through the unnamed value, whose field offset is
+computed from its alignment (a few instructions a step where the two `Rc<Cell>`s were read
+directly).
+
+Next: T3d over a one-place construction of a group's link, driver and stage.
