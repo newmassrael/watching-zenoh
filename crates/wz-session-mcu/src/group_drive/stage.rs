@@ -223,8 +223,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
         self.inner.dropped.get()
     }
 
-    /// Every message the group dropped before the socket took it: the session's own of every
-    /// conduit, the replies, and the frames the driver dropped once they had their numbers.
+    /// Every message the group dropped before it took a frame number: the session's own of every
+    /// conduit and the replies. A frame the driver dropped once it had its number is the
+    /// transport's drop, counted once, where the walk's emit is told so (`transport-stats`).
     pub fn drops_total(&self) -> u32 {
         let inner = &*self.inner;
         inner
@@ -232,7 +233,6 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
             .iter()
             .map(Cell::get)
             .fold(inner.dropped.get(), u32::saturating_add)
-            .saturating_add(inner.driver.congested())
     }
 
     /// The counters the group's sends and receives are counted into.
@@ -867,18 +867,21 @@ mod tests {
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver
-    /// drops it, counted among the group's drops. Turned red by a reply that waits on the host, or
-    /// a drop the group's total does not count.
+    /// drops it once it has its number, which is the transport's drop, counted once there and not
+    /// again among the drops before a number. Turned red by a reply that waits on the host, a drop
+    /// the transport does not count, or one counted twice.
     #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
-    fn a_reply_the_socket_has_no_room_for_is_a_counted_drop() {
+    fn a_reply_the_socket_has_no_room_for_is_the_transports_drop() {
         let wire = wire(1);
         let (stage, _link) = joined(&wire, &SessionLimits::defaults());
         stage.enqueue(put("first"));
         stage.enqueue(put("second"));
         assert_eq!(taken(&wire), ["first"]);
         assert_eq!(wire.borrow().room, 0, "no wait freed room for the second");
-        assert_eq!(stage.drops_total(), 1);
+        assert_eq!(stage.drops_total(), 0, "no drop before a number");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(stage.stats().report().tx.n_dropped, 1);
     }
 
     /// The frame the driver holds takes a reply slot: with `MAX_MULTICAST_REPLIES` stated as one,

@@ -1015,10 +1015,10 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
     }
 
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
-    /// the session's own, of every priority, that found no room within their wait, the replies
-    /// past the reply limit or the socket's room, and the frames its driver dropped
-    /// (`GroupTxStage::drops_total`), as the tokio engine's group counts every message it drops,
-    /// a reply among them, as the transport's.
+    /// the session's own, of every priority, that found no room within their wait, and the replies
+    /// past the reply limit or the socket's room (`GroupTxStage::drops_total`), as the tokio
+    /// engine's group counts every message it drops, a reply among them, as the transport's. A
+    /// frame its driver dropped once numbered is in [`Self::stats_report`] already.
     #[cfg(feature = "transport-stats")]
     pub(super) fn drops_total(&self) -> u32 {
         self.tx.drops_total()

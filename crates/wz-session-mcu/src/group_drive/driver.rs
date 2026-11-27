@@ -20,7 +20,9 @@
 //! waited on, so a socket that stays full is offered a frame once a wait, and never twice in a
 //! row. A frame whose ask for room allowed no wait (a group's own step answers with such sends,
 //! from inside the wait its senders wait with) waits in no build: refused by a full socket it is
-//! a congestion drop, counted ([`HeldFrame::congested`]). The transport's own wait (`GroupTransport::wait_for_room`) is not asked: a stack whose
+//! a congestion drop, answered to the walk's emit, which counts it as the transport's drop where
+//! every frame a link dropped is counted. The transport's own wait
+//! (`GroupTransport::wait_for_room`) is not asked: a stack whose
 //! socket can be full but which gives no wait of its own answers it at once, and an offer after
 //! such an answer is an offer after none.
 
@@ -70,11 +72,6 @@ pub trait HeldFrame {
     /// How many frames a send the stack failed lost since the driver was made.
     fn lost(&self) -> u32;
 
-    /// How many frames the walk handed over that the driver dropped for want of room on the
-    /// socket since it was made: without the hold, one whose ask allowed no wait. Congestion drops
-    /// the walk's answer does not carry, since the frame had its number when the socket refused it.
-    fn congested(&self) -> u32;
-
     /// Hand `each` the lane of every held frame, read off its head (its priority, channel and
     /// number), from the last held to the first. The group's JOIN advertises the number of the
     /// first held frame of each lane, which is handed last, so a member told the group's numbers
@@ -93,8 +90,6 @@ pub struct GroupDriver<T, P> {
     tx: TxLender<HeapTx>,
     /// How many frames a send the stack failed lost.
     lost: core::cell::Cell<u32>,
-    /// How many frames handed over were dropped for want of room.
-    congested: core::cell::Cell<u32>,
     /// Whether the frame handed over next may wait for the socket: what the last ask for room
     /// allowed, taken by the send. A frame handed over with no ask (a window's flush) may.
     #[cfg(not(feature = "multicast-send-hold"))]
@@ -114,20 +109,11 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
             pace,
             tx: TxLender::new(HeapTx::new(SLOTS, batch)),
             lost: core::cell::Cell::new(0),
-            congested: core::cell::Cell::new(0),
             #[cfg(not(feature = "multicast-send-hold"))]
             may_wait: core::cell::Cell::new(true),
             #[cfg(feature = "multicast-send-hold")]
             held: core::cell::RefCell::new(alloc::collections::VecDeque::with_capacity(SLOTS)),
         }
-    }
-
-    /// A frame handed over that the socket had no room for and that may not wait: dropped and
-    /// counted ([`HeldFrame::congested`]).
-    #[cfg(not(feature = "multicast-send-hold"))]
-    fn congestion_drop(&self) -> LinkSendOutcome {
-        self.congested.set(self.congested.get().saturating_add(1));
-        LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
     }
 
     /// Offer `frame` to the socket: whether it is done with, taken or lost, or the socket had no
@@ -207,10 +193,6 @@ impl<T: GroupTransport, P: GroupTxPace> HeldFrame for GroupDriver<T, P> {
         self.lost.get()
     }
 
-    fn congested(&self) -> u32 {
-        self.congested.get()
-    }
-
     #[cfg(feature = "multicast-send-hold")]
     fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
         for held in self.held.borrow().iter().rev() {
@@ -234,10 +216,6 @@ impl<X: HeldFrame + ?Sized, N: CountKind> HeldFrame for CellRc<X, N> {
 
     fn lost(&self) -> u32 {
         (**self).lost()
-    }
-
-    fn congested(&self) -> u32 {
-        (**self).congested()
     }
 
     #[cfg(feature = "multicast-send-hold")]
@@ -278,8 +256,11 @@ impl<T: GroupTransport, P: GroupTxPace> BoxedLinkDriver for GroupDriver<T, P> {
         loop {
             match self.offer(frame) {
                 // A frame whose ask allowed no wait is not waited for: its sender may be the
-                // group's own step, which runs inside the wait the host would pass to.
-                Some(GroupSend::Full) if !may_wait => return self.congestion_drop(),
+                // group's own step, which runs inside the wait the host would pass to. The frame
+                // has its number, so its drop is the emit's to count, as the transport's.
+                Some(GroupSend::Full) if !may_wait => {
+                    return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+                }
                 // A group whose session ended is written by nothing: the frame is lost with its
                 // link, as a stage's wait answers a producer of an ended group.
                 Some(GroupSend::Full) if self.pace.ended() => {
@@ -585,10 +566,11 @@ mod tests {
     }
 
     /// Without the hold a frame whose ask for room allowed no wait is not waited for: a full socket
-    /// refusing it is a counted congestion drop, with no pass of the host and no wait on the
-    /// socket, and the next frame, handed over with no ask, waits as before. The CONTROL is a frame
-    /// whose ask allowed a wait, which waits once and leaves. Turned red by an at-once frame that
-    /// passes or waits, one not counted, or an ask whose zero wait outlives its frame.
+    /// refusing it is a congestion drop answered to the walk, with no pass of the host and no wait
+    /// on the socket, and the next frame, handed over with no ask, waits as before. The CONTROL is
+    /// a frame whose ask allowed a wait, which waits once and leaves. Turned red by an at-once
+    /// frame that passes, waits or is answered anything but a drop, or an ask whose zero wait
+    /// outlives its frame.
     #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
     fn a_frame_asked_at_once_is_not_waited_for_on_a_full_socket() {
@@ -611,7 +593,7 @@ mod tests {
             (1, 0, 0),
             "offered once, with no wait and no pass"
         );
-        assert_eq!((driver.congested(), driver.lost()), (1, 0));
+        assert_eq!(driver.lost(), 0, "a refusal is not a loss");
 
         let _ = driver.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 });
         assert_eq!(
@@ -635,7 +617,6 @@ mod tests {
         let wire = wire.borrow();
         assert_eq!(wire.seen, [vec![8], vec![10]]);
         assert_eq!((wire.waits, wire.passes), (2, 2));
-        assert_eq!(driver.congested(), 2);
     }
 
     /// Without the hold a frame a full socket refuses after the group's session ended is a drop,
@@ -770,7 +751,7 @@ mod tests {
                 LinkSendOutcome::Sent
             );
         }
-        assert_eq!((driver.congested(), driver.lost()), (0, 0));
+        assert_eq!(driver.lost(), 0);
         assert!(driver.offer_held(), "the socket still refuses the first");
         wire.borrow_mut().room = 1;
         assert!(driver.offer_held(), "the second waits for room of its own");
