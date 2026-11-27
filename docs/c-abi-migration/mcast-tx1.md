@@ -1060,4 +1060,25 @@ Expected: `pico-api-coop-nostd` and `pico-client-coop-nostd` 0 bytes (no group i
 host builds a few hundred bytes (the halves' forwards, the refusal); receive Ir none (the read
 borrows the same half it read through, one `RefCell` borrow where the cell was borrowed).
 
+### 20.3 Main's rulings on the switch's two questions, and a test repaired
+
+- **The runtime is named statically.** `GroupFace<W, C>` names the engine's link runtime by its
+  critical-section type, as the engine names it for its links (`engine.rs` @
+  `type LinkRuntime<C>`), and the types that hold the stage (the face's replies, reads and seat,
+  the records of its replies) follow. No trait object stands at the face: base-td's step 3
+  removed exactly such an indirect call from the send path, and the stage is a send path.
+- **The face owns the group's transport; the driver holds it weakly.** The driver and its pace
+  hold a weak handle on the face's `GroupLink` (`GroupSender`), whose send upgrades it for
+  the one datagram. Clearing the face's link (the leave, an ended carrier) then frees the
+  transport even while the stage, and the driver it holds, live on in a reply's record, and a
+  rejoin finds the stack's group table free. Held, with the switch, by a test that a rejoin
+  after a leave takes the table again.
+- **The raw Ethernet group's routing test, repaired** (ea03c2a318).
+  `raweth_group::tests::a_datagram_leaves_for_its_entry_and_a_named_source_is_read` was red
+  for a cause of the test and not of the split: `wz-runtime-coop`'s tests build the session
+  core without its default features, so the key matcher has no wildcards, a mapping's
+  `demo/b/**` met no key, and every datagram took the first entry. The mappings name their keys
+  literally (`demo/b/x`), in that test and in the reassembly test's `MAPPED`. The routing
+  under the group's split is unchanged.
+
 Next: the switch of 20.1 over the split, then the D2 rows, F8b, T3c.
