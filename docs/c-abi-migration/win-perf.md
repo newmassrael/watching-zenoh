@@ -3,9 +3,10 @@
 Status: design of the Windows performance lane (branch `win-perf-design`). Nothing here was built,
 run or measured by this lane. The figures of section 1 are those of the run it names; every other
 figure is derived from them or read from the code, and says so. A cell with no reading says
-**measure**, and section 7 names the command that fills it. Step S1 of section 5 is on main; S2 is
-on the branch `win-s2` (section 6b); S2b needs no code of its own, the engine's read making it
-already (section 6b); the rest is design. It extends `docs/coop-engine-cpu-cost.md` (the engine's
+**measure**, and section 7 names the command that fills it. Steps S1 and S2 of section 5 are on
+main (sections 6 and 6b); S2b needs no code of its own, the engine's read making it already
+(section 6b); S3 stops on the code, which makes no read for it to take away (section 6c); the rest
+is design. It extends `docs/coop-engine-cpu-cost.md` (the engine's
 own work a message), `docs/windows-multicast-rtt.md` (the group put written by the putting thread) and
 `docs/c-abi-migration/base-rss.md` (the resident set on Linux, part by part); it changes none of them.
 
@@ -45,8 +46,9 @@ and lose Windows' CPU, and the losses of section 1 follow the calls of section 3
   four calls (section 3.2). The difference, 4.8, 3.0 and 3.0 us a message over three calls, is 1.0
   to 1.6 us a call. Derived from this row alone, assuming the calls are the whole difference; M1
   counts them.
-- **The tcp pong** pays +2.2 to +3.5 us a round trip: one or two calls at that price, which is what
-  section 3.2 counts (a read that answers `WSAEWOULDBLOCK`, **measure**).
+- **The tcp pong** pays +2.2 to +3.5 us a round trip: one or two calls at that price, but by the
+  code W makes zenoh-pico's three (section 3.2, section 6c), so the gap is what a call costs or the
+  work beside the calls, not a call more: M1 counts the calls, M1b and M2 place the rest.
 - **The tcp subscriber**'s kernel time is 1.13 to 1.50 times P's while its user time is 0.93 to 1.32.
 
 What is not the cause, by the code: no allocation a message on W (zenoh-pico allocates and frees on
@@ -83,8 +85,8 @@ libraries pass over it in their read.
 | multicast subscriber, a datagram a wake | 1 (`recvfrom` that waits) | 4 (`WSAPoll`; `WSAPoll(0)`, `recvfrom`; `WSAPoll(0)` that finds it empty) | 3 (`WSAPoll`, `recvfrom`, `recvfrom` answering `WSAEWOULDBLOCK`) | 1 | 1 |
 | multicast publisher, a put | 2 (`sendto`; the executor's `recvfrom` of its own datagram) | 5 (`sendto`; the read task's 4 for its own datagram) | 4 | 2 | 2 |
 | multicast pong, a round trip | 3 (two `recvfrom`, the ping and its own answer; `sendto`) | 7 to 9 (`sendto`; the two datagrams in one wake or two) | 5 to 7 | 3 | 3 |
-| tcp pong, a round trip | 3 (`select`, `recv`, `send`) | 3 or 4 (`WSAPoll`, `recv`, `WSASend`, and a `recv` answering `WSAEWOULDBLOCK` when the turn reads the link again before its next wait: **measure**) | the same | the same | 3 |
-| tcp subscriber, a wake | 2 (`select`, `recv`) | 2 or 3, as the pong | the same | the same | 2 |
+| tcp pong, a round trip | 3 (`select`, `recv`, `send`) | 3 (`WSAPoll`, `recv`, `WSASend`; by the code no `recv` answers `WSAEWOULDBLOCK` before the next wait, section 6c) | the same | the same | the same |
+| tcp subscriber, a wake | 2 (`select`, `recv`) | 2 (`WSAPoll`, `recv`), as the pong | the same | the same | the same |
 | tcp publisher, a put | 1 (`send`, which waits for room inside) | 1 (`WSASend`); 3 when the stream is full (`WSAEWOULDBLOCK`, `WSAPoll`, `WSASend`) | the same | the same | the same |
 
 S2b is that `read_awaited`, on main before the package of section 1 was built: on Windows it was
@@ -130,10 +132,10 @@ step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
 | step | what | where | expected | state |
 |---|---|---|---|---|
 | S1 | A socket made non-blocking is read with no poll before the read: `WSAEWOULDBLOCK` is nothing queued, as the stream seam already reads (`stream.rs:395`). A socket that blocks is still asked first, so a read that must not wait does not | `crates/wz-runtime-posix/src/windows/net.rs` (`try_recv`, `make_nonblocking`), Windows only | one call less for each datagram a group reads, its own included: the multicast subscriber -1.0 to -1.6 us of its +3.0 to +4.8, the publisher the same for its own datagram, pong -2 to -3 us a round trip; multicast `cpu_ns_per_msg` from 1.075 to 1.084 to about 1.06 to 1.07; no tcp row moves | on main |
-| S2 | A group's receive waits in its `recvfrom` on Windows too: `make_receive_wait` arms `SO_RCVTIMEO` at the socket's wait and marks the socket as one whose receive waits; `set_receive_timeout` arms the option on such a socket as well; `recv_waiting` of it turns the socket back to blocking at its first call (the mark S1 keeps is cleared then) and is the one `recvfrom` (`WSAETIMEDOUT` is already nothing, `receive`); a read that must not wait polls a socket that blocks first, as before S1. The turn waits for the first receive that waits, so a group read beside other links, which waits in `WSAPoll` and never in its receive, keeps S1's one call. Every socket is opened with `WSA_FLAG_OVERLAPPED` (`open_socket`), which the option needs on a `WSASocketW` socket | `windows/net.rs`, `windows/group.rs` (`MulticastSocket for WindowsUdpSocket`), Windows only | the lone group's read is taken (S2b): per datagram the wait's `WSAPoll` and the read that finds the queue empty go, the subscriber from 3 calls to 1, the publisher's own datagram the same, pong from 5 to 7 to 3; the subscriber's +3.0 to +4.8 us to about 0, the publisher's +9 to +12 us to about +4 to +7, pong to about P's; no tcp row moves | branch `win-s2` |
+| S2 | A group's receive waits in its `recvfrom` on Windows too: `make_receive_wait` arms `SO_RCVTIMEO` at the socket's wait and marks the socket as one whose receive waits; `set_receive_timeout` arms the option on such a socket as well; `recv_waiting` of it turns the socket back to blocking at its first call (the mark S1 keeps is cleared then) and is the one `recvfrom` (`WSAETIMEDOUT` is already nothing, `receive`); a read that must not wait polls a socket that blocks first, as before S1. The turn waits for the first receive that waits, so a group read beside other links, which waits in `WSAPoll` and never in its receive, keeps S1's one call. Every socket is opened with `WSA_FLAG_OVERLAPPED` (`open_socket`), which the option needs on a `WSASocketW` socket | `windows/net.rs`, `windows/group.rs` (`MulticastSocket for WindowsUdpSocket`), Windows only | the lone group's read is taken (S2b): per datagram the wait's `WSAPoll` and the read that finds the queue empty go, the subscriber from 3 calls to 1, the publisher's own datagram the same, pong from 5 to 7 to 3; the subscriber's +3.0 to +4.8 us to about 0, the publisher's +9 to +12 us to about +4 to +7, pong to about P's; no tcp row moves | on main |
 | S2b | After a datagram a waiting receive took, the lone group's read goes back to that receive and makes no read that does not wait: the read that finds the queue empty goes | `read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`, every host: it steps the datagram the wait kept alone (a step of one, `NonZeroUsize::MIN`) and waits in the receive again | with S2, as there | on main (D10 of `docs/size/win-budget/ir-multicast.md`); no code: on Windows it is reached once S2 makes the receive half wait |
 | S2c | The receive's timeout armed again only when the time left of the read's deadline is shorter than the armed one by more than the host's timer can tell apart, in place of whenever its whole milliseconds change | `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`), every host | about one `setsockopt` in five datagrams less at 5,000 a second (section 3.2) | design, after M1 counts it |
-| S3 | A short stream read means the stream is drained: the link answers nothing to the next read until a wait reports input, instead of a `recv` that answers `WSAEWOULDBLOCK`. The poll is level-triggered, so what came after the short read ends the next wait at once, and a peer's close is input too | `crates/wz-runtime-coop/src/stream_link.rs` (the receive's read of the part of a batch), every host | if M1 finds that read: -1 call a wake, tcp pong -1.0 to -1.6 us of +2.2 to +3.5, the tcp subscriber the same a wake | design, after M1 |
+| S3 | A short stream read means the stream is drained: the link answers nothing to the next read until a wait reports input, instead of a `recv` that answers `WSAEWOULDBLOCK`. The poll is level-triggered, so what came after the short read ends the next wait at once, and a peer's close is input too | `crates/wz-runtime-coop/src/stream_link.rs` (the receive's read of the part of a batch), every host | none: by the code the read it takes away is not made a message on any cell of section 1, only after a wait that ended without the link's input (section 6c) | stopped (section 6c) |
 | S4 | The clock: the frequency read once (it is fixed at boot), and a reading at 10 MHz one multiplication by a constant's reciprocal; one body for `WindowsClock` and `monotonic_ns` | `mod.rs`, `windows_arith.rs`, `crates/wz-host-sync/src/windows.rs` and `counter.rs`, Windows only | a call and two divisions less a reading, some 10 to 30 ns (an estimate); worth a row only at 20 or more readings a message (M1b) | design, after M1b |
 | S5 | The putting thread and the read task: a publisher's own datagram is read under the session's hold, and a put that finds it held spins (`live_to_publish`, `coop-engine-cpu-cost.md` row 7); the publisher's +4 to +6 us of user time a put that S1 to S2b do not explain | `crates/wz-capi-coop/src/engine.rs` | **measure** (M2) first | design, after M2 |
 | S6 | The longest round trips: W's `rtt_max_us` 2.9 to 4.4 ms on tcp against 0.64; a wait that ended by its timeout, a `WaitOnAddress` sleep or the read task off its CPU | the read task's waits | the p99 rows' intervals | **measure** (M2) first |
@@ -145,7 +147,8 @@ step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
 **S1 alone.** It is the step no measurement needs: a non-blocking socket answers `WSAEWOULDBLOCK`
 when nothing is queued, which `receive` already reads as nothing, so the poll before it said nothing
 the read does not. It removes about a third of the gap the multicast rows show and none of the tcp
-gap; S2 carries the rest of the multicast rows (with S2b, already there), S3 the tcp ones.
+gap; S2 carries the rest of the multicast rows (with S2b, already there). The tcp rows are not a
+call more by the code (section 6c): what they are is M1's, M1b's and M2's to say.
 
 ## 6. S1, and why Linux does not see it
 
@@ -197,6 +200,62 @@ gap; S2 carries the rest of the multicast rows (with S2b, already there), S3 the
   `set_receive_timeout` and of `waits_in_receive`); `windows/group.rs`
   `a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams` (the override of
   `make_receive_wait` in `MulticastSocket for WindowsUdpSocket`).
+
+## 6c. S3, and why it stops
+
+S3 was to take away a `recv` that answers `WSAEWOULDBLOCK`, made when a turn reads a link again
+before its next wait (section 3.2, the tcp rows). The code makes no such read a message, so the step
+would move no row of section 1, and it is not made.
+
+- **The receive reads the socket only for the rest of a batch.** `StreamDriver::receive`
+  (`crates/wz-runtime-coop/src/stream_link.rs:1241`) hands over a whole batch its buffer holds with
+  no read, and reads the stream (`:1331`) only where the front is the part of one. After the batch
+  it lent, what is left is looked at and not read: the part of a batch, or nothing, is
+  `Behind::Part` (`:1278`), and the link holds input only for `Behind::Whole` (`batch_held`,
+  `:1230`).
+- **A step's run of input ends where the link holds no whole batch.** The pump takes units while
+  the link holds one (`take_held_input`, `crates/wz-capi-coop/src/engine/direct.rs:2730`, the test
+  at `:2742`), so the batch a short read brought ends the run with no second read; a step that took
+  input serves nothing (`step_pump`, `:2707` to `:2710`), and the service of a link its owner waits
+  on waits for nothing (`StreamDriver::service`, `stream_link.rs:1837`).
+- **Every read on Windows waits before it steps.** A host build reads its faces itself: its locks
+  set `wz_value_locks`, so `wz_round` is not set (`crates/wz-capi-coop/build.rs:32`, `:36`), and
+  the round's gate is the other form's. The read waits first (`read_faces`, `direct.rs:1795` to
+  `:1801`), the quiet run waits at each pass where its face holds no input (`read_quiet`, `:1978`
+  to `:1983`), and on a tcp cell a read makes no wait only where a face holds a whole batch
+  (`link_wait`, `:2389`), whose step reads no socket. A publish reads nothing (`wait_leg`,
+  `try_leg`, `:3279`, `:3306`).
+- **So the calls are zenoh-pico's.** A tcp pong's round trip is one `WSAPoll`
+  (`crates/wz-runtime-posix/src/windows/mod.rs:649`), one `recv` (`windows/stream.rs:399`) and one
+  `WSASend` (`windows/stream.rs:336`), against zenoh-pico's `select`, `recv` and `send`; a tcp
+  subscriber's wake is a `WSAPoll` and a `recv`, against `select` and `recv`. The pong's +2.2 to
+  +3.5 us is then what each call costs or the work beside the calls, not a call more, and the
+  subscriber's kernel time what its calls cost or how many messages a wake carries: M1 counts the
+  calls on the tcp cells, M1b the clock readings S4 is about, and M2 places the time by thread.
+- **Where such a read is made.** After a wait that ended without the link's input (the session's
+  wait bound, `Z_CONFIG_SOCKET_TIMEOUT` as in zenoh-pico, `crates/wz-capi-pico/src/session.rs:2665`;
+  a lease or keep-alive deadline; a connection on a port): one a wake of that kind, not one a
+  message. And in a session of several faces: the read turns every face that holds a link
+  (`DirectFaces::turned`, `direct.rs:1505`) and steps each pump, so each face the wait did not find
+  ready is read and answers `WSAEWOULDBLOCK`, one call a face a wake. The round form passes over
+  such a link until a wait finds input in it (`RoundGate::passes_over`,
+  `crates/wz-capi-coop/src/round.rs:307`, told by `LinkSupervisor::waited`,
+  `crates/wz-runtime-coop/src/faces.rs:2988`); the direct form's links are told nothing
+  (`LinkSession::input_seen` is the round form's, `crates/wz-capi-coop/src/engine.rs:3334`).
+- **Why not S3 for those.** The mark would be the link's, but what clears it is every wait of every
+  form: the link's own (`wait_readable`), the owner's (`IdleWait::wait`), the quiet run's
+  (`wait_ready`) and the read task's behind another read (`held_elsewhere`, `direct.rs:1712`). A
+  wait that did not clear it would leave input queued behind a level-triggered wait that ends at
+  once: a read that spins and reads nothing. Every host compiles `stream_link.rs`, so the mark's
+  store at each short read and its test at each receive would be instructions of the Linux receive
+  (`docs/win-budget/ir-receive.md`), for no call a message on any cell of section 1. What takes the
+  reads of a session of several faces away is the direct read stepping only the faces its wait found
+  ready or that hold input, as the round form's gate does: a step of the read (`direct.rs`), not of
+  the link, judged on a cell of several links, which section 1 has none of.
+- **Nor a wait in the `recv`.** A lone link could wait in its `recv`, as S2 makes a group wait in
+  its `recvfrom`. Not on Windows: a TCP socket whose receive timed out is left in a state Winsock
+  calls indeterminate, with data that may be lost (section 6b), and a socket blocks or does not as a
+  whole, where the link's writes need it not to (`WRITES_NOW`, `windows/stream.rs:321`).
 
 ## 7. Measurements for the main session
 
@@ -258,8 +317,9 @@ ssh pc3-win "tracerpt C:\wzperf\afd.etl -o C:\wzperf\afd.csv -of CSV -y"
 
 Count the events of each process by event name and divide by what the cell's lines say it did
 (`received=`, `sent=`, `answered=`); the run's `cells.jsonl` and the probes' outputs name each
-side. Then the same with `-Transports tcp -Workloads rtt` and `-Workloads thr`. The cells of section 3.2
-marked **measure** are the tcp rows' fourth call. Where the provider is not enough, the kernel's own
+side. Then the same with `-Transports tcp -Workloads rtt` and `-Workloads thr`. On the tcp cells the count
+confirms what section 6c reads off the code: three calls a round trip, none a `recv` that answers
+`WSAEWOULDBLOCK`. Where the provider is not enough, the kernel's own
 system call events: `xperf -on PROC_THREAD+LOADER+SYSCALL`, the cell, `xperf -d C:\wzperf\sys.etl`
 (the Windows Performance Toolkit; `where xperf` says whether the host has it).
 
