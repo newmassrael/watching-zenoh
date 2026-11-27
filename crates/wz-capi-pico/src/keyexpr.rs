@@ -940,6 +940,24 @@ impl DeclaredKeyexpr {
             .filter(|d| d.is_on(self.literal.engine(), shared))
     }
 
+    /// This key's declaration on `engine` as a declaring request names the caller's
+    /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
+    /// covers; `None` when the key is not declared on that session. The key holds it through the
+    /// call, so the engine takes no hold of it for the request.
+    pub(crate) fn held_on(
+        &self,
+        engine: &crate::session::EngineHold,
+    ) -> Option<wz_capi_port::HeldDeclaration> {
+        self.declared_on(crate::session::EngineHold::as_ref(engine))
+            .map(|d| wz_capi_port::HeldDeclaration {
+                declaration: wz_session_core::session_tables::KeyexprRef {
+                    id: d.mapping_id(),
+                    row: d.hold.row(),
+                },
+                prefix_len: d.prefix_len,
+            })
+    }
+
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
     /// for its loan.
     #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
@@ -1078,6 +1096,15 @@ impl Drop for DeclaredKeyexpr {
             declaration.release(self.literal.engine());
         }
     }
+}
+
+/// Whether an entity retracts itself naming its own key beside its id on a session whose role is
+/// `mode`. pico names the entity's OWN key in every mode but client
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&s)->_key, zn);`): for a
+/// subscriber that is not the key the subscription was announced on, which is the caller's.
+pub(crate) fn retraction_names_key(mode: WhatAmI) -> bool {
+    mode != WhatAmI::Client
 }
 
 /// The declaration a door holds of an entity's own key while it declares the entity: pico's
@@ -1249,7 +1276,7 @@ impl<'a> EntityKey<'a> {
     /// for a subscriber that is not the key the subscription was announced on, which is the
     /// caller's.
     pub(crate) fn retraction_naming_in(&self, mode: WhatAmI) -> Option<RetractionKey> {
-        (mode != WhatAmI::Client).then(|| self.retraction_key())
+        retraction_names_key(mode).then(|| self.retraction_key())
     }
 }
 
@@ -3342,6 +3369,30 @@ mod tests {
         );
     }
 
+    /// A declared key names its declaration to a declaring request on the session it was made on,
+    /// its id and the bytes of the key it covers, and nothing on another session; an entity names
+    /// its own key in its retraction in every role but a client's.
+    ///
+    /// Turned red by a `held_on` that names a declaration on a session it was not made on, or one
+    /// that names the wrong length, and by `retraction_names_key` read the other way round.
+    #[test]
+    fn a_declared_key_names_its_declaration_to_a_request_on_its_own_session_alone() {
+        let shared = session();
+        let engine = shared.as_engine();
+        let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("declared");
+        let held = program.held_on(&engine).expect("declared on this session");
+        let declarations = shared.keyexpr_declarations();
+        assert_eq!(held.declaration.id, declarations[0].0);
+        assert_eq!(held.prefix_len, "demo/kd/held".len());
+        let other = session().as_engine();
+        assert!(
+            program.held_on(&other).is_none(),
+            "another session's declaration is not ours"
+        );
+        assert!(retraction_names_key(WhatAmI::Peer));
+        assert!(!retraction_names_key(WhatAmI::Client));
+    }
+
     /// An entity's key that opens wild declares nothing and is named whole, on the wire and in
     /// its retraction; a client names no key in a retraction. Turned red by a declaration of an
     /// empty prefix, or a retraction a client names.
@@ -4637,6 +4688,29 @@ mod arena_key_tests {
         );
         drop(program);
         give_back(&engine, held);
+        close(session);
+    }
+
+    /// A declared key names its declaration to a declaring request on its own session: the
+    /// declaration its wire names, and the bytes of the key it covers.
+    ///
+    /// Turned red by a `held_on` that names another declaration than the key's, or the wrong
+    /// length, which would have a request take a declaration that does not cover its prefix.
+    #[test]
+    fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
+        let (session, engine) = listening();
+        let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
+        let held = program.held_on(&engine).expect("declared on this session");
+        assert_eq!(
+            held.declaration.id,
+            program
+                .wire(crate::session::EngineHold::as_ref(&engine))
+                .mapping_id
+        );
+        assert_ne!(held.declaration.id, 0, "a declaration names an id");
+        assert_eq!(held.prefix_len, "demo/kd/held".len());
+        drop(program);
+        drop(engine);
         close(session);
     }
 

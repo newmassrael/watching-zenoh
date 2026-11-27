@@ -7,7 +7,7 @@
 //! file again, and that library names no crate of the engine port: this table reads the port's
 //! [`Refusal`] and the doors of this build's features.
 
-use wz_capi_port::Refusal;
+use wz_capi_port::{DeclareRefusal, Refusal};
 
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED,
@@ -149,9 +149,44 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     }
 }
 
+/// The code of an entity's declaration the engine refused
+/// ([`wz_capi_port::SessionEngine::declare_entity`]), by the step that refused it: the declaration
+/// of the entity's own key at the key's door, as zenoh-pico's declaring call answers the
+/// declaration it makes first, and the entity at `door`.
+pub(crate) fn declare_refusal_code(refused: DeclareRefusal, door: Door) -> ZResult {
+    match refused {
+        DeclareRefusal::Key(refusal) => refusal_code(refusal, Door::Keyexpr),
+        DeclareRefusal::Entity(refusal) => refusal_code(refusal, door),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused declaration of an entity's own key answers the key's door's code whatever door
+    /// declared the entity, and a refused entity its own door's: a closed session is pico's closed
+    /// code at the key and out of memory at a subscriber's registration. Turned red by a
+    /// `declare_refusal_code` that reads both steps at the entity's door.
+    #[test]
+    fn a_refused_request_answers_the_code_of_the_step_that_refused_it() {
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Key(Refusal::Closed), Door::Entity),
+            Z_ERR_SESSION_CLOSED
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::Entity),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Key(Refusal::KeyTooLong), Door::Entity),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Entity(Refusal::KeyHoldsFull), Door::Entity),
+            Z_ERR_OVERFLOW
+        );
+    }
 
     /// Each refusal at a write filter's door answers the code pico's door answers, and every code
     /// is a failure to a caller's `< 0` test: none reads as the `Z_OK` of a declaration that

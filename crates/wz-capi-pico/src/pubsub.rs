@@ -54,13 +54,13 @@ use crate::result::{
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
+use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionEngine as _;
-use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
 /// a publication its queue profile dropped behind a held conduit is pico's failed send
@@ -3812,24 +3812,6 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sam
 
 // --- subscriber exports ----------------------------------------------------
 
-/// The wire form a subscriber on `keyexpr` is announced in: the CALLER's key
-/// (see the declare site for why it is not the subscription's own), stating
-/// the declaration of the subscription's own `key`, which its retraction
-/// names, and handing the session's record the door's hold of it. The record
-/// holds both in the engine's own count, the one holder a background
-/// subscriber has; the wire key holds nothing, and nothing is placed on the
-/// heap for it.
-///
-/// # Safety
-/// `keyexpr` must be null or a live loaned keyexpr.
-unsafe fn subscriber_wire(
-    keyexpr: *const z_loaned_keyexpr_t,
-    shared: &Engine,
-    key: &crate::keyexpr::EntityKey<'_>,
-) -> WireKey {
-    key.owning_in(wire_key_of(keyexpr, shared))
-}
-
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
 /// `local-subscriber`, `Z_LOCALITY_ANY` for NULL options there (what
 /// `z_subscriber_options_default` writes), and remote only without the switch.
@@ -3961,9 +3943,9 @@ unsafe fn declare_subscriber_with(
     settle_subscriber(state, declared)
 }
 
-/// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: the
-/// subscription's own key declared, then the subscription recorded and announced. A refusal
-/// answers pico's code for its cause, `sink` dropped with it.
+/// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: one request to
+/// the engine, which declares the subscription's own key and then records and announces the
+/// subscription. A refusal answers pico's code for its cause, `sink` dropped with it.
 ///
 /// # Safety
 /// `keyexpr` is a live loan whose key is `ke`; `options` null or valid.
@@ -3980,23 +3962,27 @@ unsafe fn declare_subscriber_in(
     // (`vendor/zenoh-pico/src/net/primitives.c` @
     // `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr),`);
     // the `DeclSubscriber` is then announced on the CALLER's key, a literal for a view
-    // (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on).
-    let key = crate::keyexpr::EntityKey::non_wild_prefix(engine, ke, declared_of(keyexpr))?;
-    let wire = subscriber_wire(keyexpr, crate::session::EngineHold::as_ref(engine), &key);
-    // A peer or router-hat session retracts the subscription naming ITS key
-    // (`_z_undeclare_subscriber`), which is the prefix declaration above and not the caller's key
-    // the announce went out on. A background subscriber's record holds that declaration
-    // (`EntityKey::owning_in`), so the id it names stays declared as long as it can retract.
-    let retraction = key.retraction_naming_in(crate::write_filter::session_mode(handle));
-    // A refused subscriber answers pico's code for its cause; the engine dropped the sink, so
-    // the closure's drop has run.
-    let declared = engine
-        .declare_subscriber_on_wire(ke, wire, subscriber_origin(options), retraction, sink)
-        .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
-    // The session's record holds the subscription's own declaration from here on, by the hold
-    // the door handed it; the key is lent from the record.
-    key.recorded();
-    Ok(declared)
+    // (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)` a few lines on). A peer or router-hat
+    // session retracts the subscription naming ITS key (`_z_undeclare_subscriber`), the prefix's
+    // declaration and not the caller's key, which the record holds as long as it can retract.
+    let request = wz_capi_port::DeclareRequest {
+        keyexpr: ke,
+        own: wz_capi_port::OwnPrefix::NonWild,
+        held: declared_of(keyexpr).and_then(|existing| existing.held_on(engine)),
+        kind: wz_capi_port::DeclareKind::Subscriber {
+            announced_on: wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine)),
+            allowed_origin: subscriber_origin(options),
+            retracts_naming_key: crate::keyexpr::retraction_names_key(
+                crate::write_filter::session_mode(handle),
+            ),
+            sink,
+        },
+    };
+    // A refused subscriber answers pico's code for the step that refused it; the engine dropped
+    // the sink, so the closure's drop has run.
+    engine.declare_entity(request).map_err(|refused| {
+        crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity)
+    })
 }
 
 /// Undeclare a subscriber (pico `z_undeclare_subscriber`): drops the wz
