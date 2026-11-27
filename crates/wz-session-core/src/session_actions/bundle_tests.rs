@@ -4659,6 +4659,48 @@ mod group_tx_tests {
         }
     }
 
+    /// A group's limits are read off its parameters: the frame budget its batch leaves past the
+    /// compression header, the ring its resolution names, its conduits, its compression and the
+    /// waits of its queue, and no bound on a chain. Turned red by a field of
+    /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
+    #[test]
+    fn a_groups_limits_are_read_off_its_parameters() {
+        let tx_queue = TxQueueConf {
+            wait_before_drop_us: 1_234,
+            ..TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            )
+        };
+        let params = crate::multicast_params::MulticastParams {
+            whatami: crate::WhatAmI::Peer,
+            zid: [1, 2, 3, 4].into(),
+            lease_ms: 5_000,
+            join_interval_ms: 100,
+            seq_num_res: 0x01,
+            req_id_res: 0x02,
+            batch_size: 512,
+            is_qos: true,
+            compression: true,
+            tx_queue,
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: crate::multicast_params::GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        };
+        let limits = GroupTxLimits::of_group(&params);
+        assert_eq!(
+            limits.frame_budget, 511,
+            "the batch less the compression header"
+        );
+        assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
+        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
+        assert!(limits.qos, "the group runs a conduit per priority");
+        assert!(limits.compresses, "the group compresses its batches");
+        assert_eq!(limits.tx_queue, tx_queue);
+    }
+
     /// A group of [`limits`] numbered from 7.
     fn group() -> (GroupTx<PlainRuntime>, Arc<Socket>) {
         let socket = Arc::new(Socket::default());

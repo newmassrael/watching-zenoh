@@ -697,13 +697,30 @@ where
 /// `ext_qos`, its channel, whether it may be dropped and whether it is express. A group that keeps
 /// a message's encoded body until a sequence number can be minted for it keeps this beside the
 /// bytes, so the frame it is put in later is the one it would have been put in at once.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
+))]
 #[derive(Clone, Copy)]
 pub struct MulticastTxMeta(FrameMeta);
 
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
+))]
 impl MulticastTxMeta {
     /// How the lent `message` is framed onto a group of `params`.
+    #[cfg(feature = "codec-push")]
     pub fn of_encoded(
         message: &MulticastTxEncoded<'_>,
         params: &crate::multicast_params::MulticastParams,
@@ -722,7 +739,7 @@ impl MulticastTxMeta {
     /// How a reply that goes out with `qos` is framed onto a group of `params`: on the reliable
     /// channel, on the band its QoS names. The one reading of a reply's framing, of its owned
     /// record ([`MulticastTxReply::meta`]) and of its parts.
-    #[cfg(feature = "codec-response")]
+    #[cfg(all(feature = "codec-push", feature = "codec-response"))]
     pub fn of_reply(
         qos: crate::sample::QosLevel,
         params: &crate::multicast_params::MulticastParams,
@@ -909,7 +926,15 @@ impl crate::tx_buf::WireWrite for ReplyBody<'_> {
 /// body until its sequence number can be minted encodes it with. The encoder is `ItemBody`, so a
 /// crate that instantiates this function for its own `f` hands on this crate's one writer and
 /// compiles no encoder of its own.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
+))]
 pub fn multicast_tx_item_body<R>(
     item: &MulticastTxItem,
     f: impl FnOnce(&crate::frame_encode::BodyEncoder<'_>) -> R,
@@ -921,18 +946,35 @@ pub fn multicast_tx_item_body<R>(
 /// it is compiled once, here. A closure per kind made inside [`multicast_tx_item_body`] would be
 /// generic with it and compiled again, with every encoder it reaches, in each crate that
 /// instantiates it for its own `f` (the group's stage does, in its own crate).
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
+))]
 struct ItemBody<'a>(&'a MulticastTxItem);
 
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    )
+))]
 impl crate::tx_buf::WireWrite for ItemBody<'_> {
     fn write_wire(
         &self,
         sink: &mut crate::tx_buf::TxSink<'_>,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         match self.0 {
+            #[cfg(feature = "codec-push")]
             MulticastTxItem::Push { push, .. } => push.encode(sink),
-            #[cfg(feature = "codec-request")]
+            #[cfg(all(feature = "codec-push", feature = "codec-request"))]
             MulticastTxItem::Request { request } => request.encode(sink),
             #[cfg(feature = "codec-response")]
             MulticastTxItem::Response { response } => response.encode(sink),
@@ -942,8 +984,9 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
             }
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
             MulticastTxItem::DeclareReply { declare } => declare.encode(sink),
-            #[cfg(feature = "codec-declare")]
+            #[cfg(all(feature = "codec-declare", feature = "codec-push"))]
             MulticastTxItem::Declare { declare } => declare.encode(sink),
+            #[cfg(feature = "codec-push")]
             MulticastTxItem::Interest { interest } => interest.encode(sink),
         }
     }

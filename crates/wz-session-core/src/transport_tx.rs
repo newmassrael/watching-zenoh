@@ -2695,6 +2695,23 @@ pub struct GroupTxLimits {
     pub tx_queue: crate::session_init_params::TxQueueConf,
 }
 
+impl GroupTxLimits {
+    /// The limits of the group `params` describes, which its JOIN states and every member frames
+    /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
+    /// compression as it runs them, the waits of its queue, and no bound on a chain, since a
+    /// member's reassembly cap is its own.
+    pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
+        Self {
+            frame_budget: params.frame_budget(),
+            sn_mask: crate::sn::mask_from_res(params.seq_num_res),
+            max_reassembly_bytes: usize::MAX,
+            qos: params.is_qos,
+            compresses: params.compression,
+            tx_queue: params.tx_queue,
+        }
+    }
+}
+
 /// One message a group sends: how it is framed, and the bound its codec gives its bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct GroupTxMessage {

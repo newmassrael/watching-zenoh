@@ -40,7 +40,7 @@ use wz_session_core::multicast_tx::{
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
-use wz_session_core::sn::{self, MulticastTxConduits};
+use wz_session_core::sn::MulticastTxConduits;
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
 use wz_session_core::tx_deadline::PushOutcome;
 #[cfg(feature = "transport-stats")]
@@ -142,11 +142,6 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
         limits: &SessionLimits,
     ) -> Self {
         let tx_limits = GroupTxLimits {
-            frame_budget: params.frame_budget(),
-            sn_mask: sn::mask_from_res(params.seq_num_res),
-            max_reassembly_bytes: usize::MAX,
-            qos: params.is_qos,
-            compresses: params.compression,
             // A message behind a held conduit drops at once here, whatever the profile: a sender of
             // the group may share the host's one thread with the holder, which is below it and
             // cannot let go while it waits.
@@ -154,6 +149,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
                 held_drop: HeldDrop::DropAtOnce,
                 ..params.tx_queue
             },
+            ..GroupTxLimits::of_group(params)
         };
         Self {
             inner: Rc::new(Inner {
@@ -343,7 +339,11 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
         }
         #[cfg(feature = "multicast-send-hold")]
         self.driver.held_lanes(&mut |lane| {
-            on.set_next(lane.priority, lane.reliable, sn::from_wire(lane.sn));
+            on.set_next(
+                lane.priority,
+                lane.reliable,
+                wz_session_core::sn::from_wire(lane.sn),
+            );
         });
     }
 
