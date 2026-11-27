@@ -1300,16 +1300,15 @@ where
             // SNs (the single-conduit beacon); a qos group additionally carries
             // the per-priority `ext_qos` advertisement (C2). `advertise_default`
             // is the DEFAULT (Data) conduit either way.
-            // R2929 — from the conduits as WRITTEN, not as minted: this JOIN
-            // may pass data still queued, and a receiver re-seeds from it
+            // From the numbers the transmit state handed the lanes, fenced so the JOIN
+            // passes no frame below them: a receiver re-seeds from it
             // ([`MulticastTxPlane`]).
-            let dgram = encode_join(params, tx.on_wire());
             // Best-effort: a failed multicast send is non-fatal (the next
             // cadence retries), so unlike the scout path there is no
             // tx-failed transition to drive.
             // R2848 — one transport message, counted once written, as the
             // pin counts its JOIN after `link.send` returns.
-            tx.enqueue_control(dgram);
+            tx.enqueue_control(|advertised| encode_join(params, advertised));
             next_join_ms = now.saturating_add(params.join_interval_ms);
             // What must leave after a JOIN (a member's answer to an interest) goes now, behind
             // it on the wire.
@@ -1448,8 +1447,7 @@ where
                 // R2929 — queued on the Control lane; the transmission side
                 // is finished before the outcome is reported, so the Close is
                 // written first.
-                let dgram = wz_session_core::handshake_encode::encode_multicast_close();
-                tx.enqueue_control(dgram);
+                tx.enqueue_control(|_| wz_session_core::handshake_encode::encode_multicast_close());
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
