@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    DeclareKind, DeclareRefusal, DeclareRequest, HeldDeclaration, HeldKey, KeyAsk, KeyHold,
-    KeyNotHeld, OwnPrefix, Refusal, SessionDrive, SessionEngine, SessionKeys, SubscriberSink,
-    WireKey,
+    DeclareKind, DeclareRefusal, DeclareRequest, FilterPlane, FilteredRequest, HeldDeclaration,
+    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionDrive,
+    SessionEngine, SessionKeys, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;
@@ -1089,4 +1089,213 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
     assert_eq!(live_holds(&engine), 0, "the row took the key step's hold");
     engine.undeclare_queryable(queryable.id);
     assert!(engine.keyexpr_declarations().is_empty());
+}
+
+/// A request for a publisher declares its whole key, takes the entity's id, then its write filter,
+/// whose row takes over the hold the key step took: no hold is left live, the key and the wire
+/// name the whole key's declaration, the filter's Interest takes the id after the entity's, and
+/// the declaration goes with the filter.
+///
+/// # Control
+///
+/// A filter whose row takes a hold of its own, or a key step that keeps its hold, reds the tally
+/// or leaves the declaration after the undeclaration; an id taken after the filter's reds the
+/// order; a key declared up to its non-wild prefix reds the declared text.
+#[test]
+fn a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let key = "demo/pub/*";
+    let declared = engine
+        .declare_filtered(publisher_request(key, None))
+        .expect("declared");
+    let declarations = engine.keyexpr_declarations();
+    assert_eq!(declarations.len(), 1, "the own key's one declaration");
+    let (id, text) = &declarations[0];
+    assert_eq!(text, key, "the whole key");
+    assert_eq!(
+        live_holds(&engine),
+        0,
+        "the filter's row took the key step's hold"
+    );
+    assert_eq!(declared.wire.names_in(key), (*id, None));
+    assert_eq!(
+        declared.key.own.map(|own| (own.mapping, own.prefix_len)),
+        Some((*id, key.len())),
+        "the key is lent with its own declaration"
+    );
+    let next = engine.next_entity_id().expect("ids left");
+    assert!(
+        next > declared.entity + 1,
+        "the entity's id was taken before its filter's Interest"
+    );
+    assert!(
+        engine.write_filter_active(declared.filter),
+        "nothing matches yet"
+    );
+    engine.undeclare_write_filter(declared.filter);
+    assert!(
+        engine.keyexpr_declarations().is_empty(),
+        "the declaration goes with the filter"
+    );
+    assert_eq!(live_holds(&engine), 0);
+}
+
+/// A caller whose key is the whole key's declaration names it: nothing is declared again and the
+/// filter's row takes a hold of its own, so the declaration outlives the caller's hold while the
+/// filter stands.
+///
+/// # Control
+///
+/// A request that declares beside the caller's reds the list; a row that holds the caller's
+/// declaration nowhere loses it at the caller's release.
+#[test]
+fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let program = engine
+        .acquire_keyexpr("demo/pub/own")
+        .expect("room for a declaration");
+    let id = program.mapping_id();
+    let held = HeldDeclaration {
+        declaration: KeyexprRef {
+            id,
+            row: program.row(),
+        },
+        prefix_len: "demo/pub/own".len(),
+    };
+    let declared = engine
+        .declare_filtered(publisher_request("demo/pub/own", Some(held)))
+        .expect("declared");
+    assert_eq!(
+        engine.keyexpr_declarations(),
+        vec![(id, "demo/pub/own".to_owned())],
+        "nothing declared beside the caller's"
+    );
+    assert_eq!(declared.wire.names_in("demo/pub/own"), (id, None));
+    program.release(&*engine);
+    assert_eq!(
+        engine.keyexpr_declarations(),
+        vec![(id, "demo/pub/own".to_owned())],
+        "the row holds it past the caller's release"
+    );
+    engine.undeclare_write_filter(declared.filter);
+    assert!(engine.keyexpr_declarations().is_empty());
+    assert_eq!(live_holds(&engine), 0, "no hold is live");
+}
+
+/// A refused filtered request holds nothing and leaves nothing declared, and says which step
+/// refused it: a key past a row of the session and a closed session at the key; no id left at the
+/// id, its key's declaration given back; a table at its bound at the filter, likewise. A
+/// declaration another holder keeps stands through each refusal.
+///
+/// # Control
+///
+/// An id step that keeps the key step's hold, or a refused filter that does, reds the list after
+/// the refusal; a refusal read at the wrong step reds its match.
+#[test]
+fn a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it() {
+    let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
+    let router = Router::start(CatchAll::None);
+    let engine = open_under(&router, limits);
+
+    let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+    assert_eq!(
+        engine
+            .declare_filtered(publisher_request(&too_long, None))
+            .err(),
+        Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+    );
+    assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+
+    engine.entity_ids_from(None);
+    assert_eq!(
+        engine
+            .declare_filtered(publisher_request("demo/pub/id", None))
+            .err(),
+        Some(DeclareRefusal::Id)
+    );
+    assert!(
+        engine.keyexpr_declarations().is_empty(),
+        "the refused key's declaration went back"
+    );
+    engine.entity_ids_from(Some(7));
+
+    let first = engine
+        .declare_filtered(publisher_request("demo/pub/one", None))
+        .expect("the one filter");
+    let refused = engine.declare_filtered(publisher_request("demo/pub/two", None));
+    assert_eq!(
+        refused.err(),
+        Some(DeclareRefusal::Entity(Refusal::TableFull)),
+        "the table refused the filter"
+    );
+    let texts: Vec<String> = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        texts,
+        ["demo/pub/one"],
+        "the refused key's declaration went back"
+    );
+    assert_eq!(live_holds(&engine), 0, "no hold is live");
+    engine.undeclare_write_filter(first.filter);
+
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        engine
+            .declare_filtered(publisher_request("demo/pub/closed", None))
+            .err(),
+        Some(DeclareRefusal::Key(Refusal::Closed))
+    );
+    assert_eq!(live_holds(&engine), 0, "no hold is live after the close");
+}
+
+/// A filter that finds no id left for an Interest it asks no peer is refused after its row was
+/// made, and gives back only the hold its row took of its own: a hold the caller handed goes back
+/// to the caller, which gives it back once, so a declaration another holder keeps stands.
+///
+/// # Control
+///
+/// An engine that lets the handed hold go with the refused row, besides the caller's giving it
+/// back, retracts the declaration the program still holds and reds the list.
+#[test]
+fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let program = engine
+        .acquire_keyexpr("demo/pub/n")
+        .expect("room for a declaration");
+    let hold = engine
+        .acquire_keyexpr("demo/pub/n")
+        .expect("one more hold of the same declaration");
+    let id = hold.mapping_id();
+    let wire = WireKey::aliased_tail(id, 0)
+        .at_row(hold.row())
+        .handing_own(&hold);
+    engine.entity_ids_from(None);
+    let refused =
+        engine.declare_write_filter(FilterPlane::Subscribers, "demo/pub/n", &wire, None, false);
+    assert_eq!(refused.err(), Some(Refusal::NoEntityId));
+    hold.release(&*engine);
+    assert_eq!(
+        engine.keyexpr_declarations(),
+        vec![(id, "demo/pub/n".to_owned())],
+        "the program's hold is the one left"
+    );
+    program.release(&*engine);
+    assert!(engine.keyexpr_declarations().is_empty());
+}
+
+/// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
+fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRequest<'_> {
+    FilteredRequest {
+        keyexpr,
+        held,
+        plane: FilterPlane::Subscribers,
+        interest: InterestRule::Aggregated,
+        count_local: false,
+    }
 }

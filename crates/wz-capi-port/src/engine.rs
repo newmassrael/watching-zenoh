@@ -38,7 +38,7 @@ use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
-use crate::declare_request::{DeclareRefusal, DeclareRequest};
+use crate::declare_request::{DeclareRefusal, DeclareRequest, DeclaredFiltered, FilteredRequest};
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
@@ -438,6 +438,28 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         request: DeclareRequest<'_>,
     ) -> Result<Declared<EntityId>, DeclareRefusal> {
         crate::declare_request::declare(self, request)
+    }
+
+    /// Declare the entity that writes through a write filter `request` names (a publisher, a
+    /// querier), in zenoh-pico's order: the declaration of its whole key, as
+    /// [`Self::declare_entity`] makes it, then its own id ([`Self::next_entity_id`]), then its
+    /// write filter ([`Self::declare_write_filter`]), named by that declaration, asking the peers
+    /// as the request's [`InterestRule`](crate::InterestRule) says on this session now, and whose
+    /// record takes over the hold the key's declaration took.
+    ///
+    /// Refused with nothing held and nothing left declared: at the key
+    /// ([`DeclareRefusal::Key`]) as [`Self::declare_entity`] is; for want of an id
+    /// ([`DeclareRefusal::Id`]); at the filter ([`DeclareRefusal::Entity`]) as
+    /// [`Self::declare_write_filter`] refuses it, the key's declaration given back. Every engine
+    /// carries it out with its own write filter, so none overrides it.
+    ///
+    /// Out of line, as [`Self::declare_entity`] is.
+    #[inline(never)]
+    fn declare_filtered(
+        &self,
+        request: FilteredRequest<'_>,
+    ) -> Result<DeclaredFiltered, DeclareRefusal> {
+        crate::declare_request::declare_filtered(self, request)
     }
 
     /// Declare a subscriber on `keyexpr`, announced as `wire`, receiving what `allowed_origin`

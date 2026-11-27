@@ -150,12 +150,15 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
 }
 
 /// The code of an entity's declaration the engine refused
-/// ([`wz_capi_port::SessionEngine::declare_entity`]), by the step that refused it: the declaration
-/// of the entity's own key at the key's door, as zenoh-pico's declaring call answers the
-/// declaration it makes first, and the entity at `door`.
+/// ([`wz_capi_port::SessionEngine::declare_entity`], `declare_filtered`), by the step that
+/// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
+/// call answers the declaration it makes first, and the entity at `door`. A publisher or a querier
+/// that finds no id left is refused with the generic error: zenoh-pico's `_z_get_entity_id` never
+/// runs out, so it has no code of its own for it.
 pub(crate) fn declare_refusal_code(refused: DeclareRefusal, door: Door) -> ZResult {
     match refused {
         DeclareRefusal::Key(refusal) => refusal_code(refusal, Door::Keyexpr),
+        DeclareRefusal::Id => Z_ERR_GENERIC,
         DeclareRefusal::Entity(refusal) => refusal_code(refusal, door),
     }
 }
@@ -185,6 +188,19 @@ mod tests {
         assert_eq!(
             declare_refusal_code(DeclareRefusal::Entity(Refusal::KeyHoldsFull), Door::Entity),
             Z_ERR_OVERFLOW
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Id, Door::WriteFilter),
+            Z_ERR_GENERIC
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Entity(Refusal::Closed), Door::WriteFilter),
+            Z_ERR_GENERIC,
+            "a filter refused on a closed session"
+        );
+        assert_eq!(
+            declare_refusal_code(DeclareRefusal::Key(Refusal::Closed), Door::WriteFilter),
+            Z_ERR_SESSION_CLOSED
         );
     }
 

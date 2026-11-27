@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! One request for the declaration of an entity on its own key: [`DeclareRequest`], which a
-//! declaring door reads its arguments into and [`SessionEngine::declare_entity`] carries out.
+//! declaring door reads its arguments into and [`SessionEngine::declare_entity`] carries out, and
+//! [`FilteredRequest`] for an entity that writes through a write filter (a publisher, a querier),
+//! which [`SessionEngine::declare_filtered`] carries out with the same key step.
 //!
 //! A door states what its ABI's reference library states of an entity: its kind, its key, how
 //! much of the key the entity's own declaration covers, the declaration the caller holds when its
@@ -11,14 +13,14 @@
 //! which takes over the hold the key's declaration took. So no door declares a key, hands a hold
 //! or gives one back, and no hold of the declaration is taken twice.
 
-use wz_session_core::declare_form::RetractionKey;
+use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::wire_id::EntityId;
 
 use crate::{
-    Declared, KeyHold, KeyView, LivelinessSink, QueryableSink, Refusal, SessionEngine,
-    SubscriberSink, WireKey,
+    Declared, FilterId, FilterPlane, KeyHold, KeyView, LivelinessSink, QueryableSink, Refusal,
+    SessionEngine, SubscriberSink, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -130,6 +132,82 @@ pub enum DeclareRefusal {
     Key(Refusal),
     /// The entity itself, its key's declaration given back.
     Entity(Refusal),
+    /// The entity's own id, which an entity numbered apart from its row takes between its key
+    /// and its write filter ([`SessionEngine::declare_filtered`]): the session has handed out
+    /// every one. Its key's declaration given back.
+    Id,
+}
+
+/// When a write filter asks the peers, through an Interest on its entity's key, whether anything
+/// there would receive what the entity sends: the declaring ABI's reference library's rule by the
+/// session's role, which the door knows and the engine does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestRule {
+    /// Always, for one answer aggregated over the key: zenoh-pico's client.
+    Aggregated,
+    /// Only while some peer of the session is a router, for answers one by one: zenoh-pico's
+    /// peer, which otherwise learns what its peers volunteer.
+    WhileRouterPeer,
+}
+
+impl InterestRule {
+    /// The Interest asked on `keyexpr` named as `wire` names it, or `None` for none (zenoh-pico's
+    /// `_z_add_interest` and the flags `_z_write_filter_create` gives it). `router_peer` is read
+    /// only where the rule asks it.
+    fn ask<'k>(
+        self,
+        router_peer: impl FnOnce() -> bool,
+        keyexpr: &'k str,
+        wire: &'k WireKey,
+    ) -> Option<InterestAsk<'k>> {
+        let aggregate = match self {
+            Self::Aggregated => true,
+            Self::WhileRouterPeer if router_peer() => false,
+            Self::WhileRouterPeer => return None,
+        };
+        let (mapping_id, suffix) = wire.names_in(keyexpr);
+        Some(InterestAsk {
+            mapping_id,
+            suffix,
+            aggregate,
+        })
+    }
+}
+
+/// What a door declaring an entity that writes through a write filter asks of the engine
+/// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
+/// `_z_declare_querier`, whose entity's own declaration covers the whole key.
+pub struct FilteredRequest<'a> {
+    /// The entity's key, read where the caller keeps it for the call.
+    pub keyexpr: &'a str,
+    /// The declaration the caller's key is on this session, when it is one.
+    pub held: Option<HeldDeclaration>,
+    /// What the filter counts: subscribers for a publisher, queryables for a querier.
+    pub plane: FilterPlane,
+    /// When the filter asks the peers.
+    pub interest: InterestRule,
+    /// Whether the session's own entities count too.
+    pub count_local: bool,
+}
+
+/// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
+/// entity's own id, and its key as the filter's record keeps it and as the wire names it.
+///
+/// The filter and the id are two facts, as zenoh-pico's entity keeps its `_filter` and its `_id`:
+/// a write reaches the filter's row by its handle, which the id, a number the wire carries, is
+/// not.
+pub struct DeclaredFiltered {
+    /// The write filter, by which every write of the entity and its undeclaration reach the
+    /// filter's row.
+    pub filter: FilterId,
+    /// The entity's own id, taken after its key's declaration and before its filter's Interest.
+    pub entity: EntityId,
+    /// The entity's key, where the filter's record keeps it ([`Declared::key`]).
+    pub key: KeyView,
+    /// The entity's key as every write of it names it on the wire: its own declaration's id, or
+    /// the literal when nothing covers it. It holds nothing: the filter's record holds the
+    /// declaration.
+    pub wire: WireKey,
 }
 
 /// The declaration of an entity's own key, as the request's key step left it.
@@ -289,10 +367,82 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     declared.map_err(DeclareRefusal::Entity)
 }
 
+/// [`SessionEngine::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
+/// the entity's id, then its write filter, whose record takes over the key step's hold.
+pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
+    engine: &E,
+    request: FilteredRequest<'_>,
+) -> Result<DeclaredFiltered, DeclareRefusal> {
+    let FilteredRequest {
+        keyexpr,
+        held,
+        plane,
+        interest,
+        count_local,
+    } = request;
+    let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
+        .map_err(DeclareRefusal::Key)?;
+    // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
+    // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+    let Some(entity) = engine.next_entity_id() else {
+        own.settle(engine, false);
+        return Err(DeclareRefusal::Id);
+    };
+    let wire = own.wire(keyexpr);
+    let owning = own.owning_in(own.wire(keyexpr));
+    let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
+    let declared = engine.declare_write_filter(plane, keyexpr, &owning, ask, count_local);
+    own.settle(engine, declared.is_ok());
+    let declared = declared.map_err(DeclareRefusal::Entity)?;
+    Ok(DeclaredFiltered {
+        filter: declared.id,
+        entity,
+        key: declared.key,
+        wire,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{non_wild_prefix, OwnDeclaration, OwnPrefix};
+    use super::{non_wild_prefix, InterestRule, OwnDeclaration, OwnPrefix};
+    use crate::WireKey;
     use wz_session_core::session_tables::KeyexprRef;
+
+    /// zenoh-pico's rule for a write filter's Interest: a client asks always, for an aggregated
+    /// answer, and reads nothing of its peers to decide; a peer asks for answers one by one, and
+    /// only while a router is among its peers. Both name the key as the entity's wire names it.
+    /// Turned red by an aggregate read the other way, a peer that asks with no router peer, or a
+    /// client that reads the peers.
+    #[test]
+    fn a_filters_interest_is_asked_by_the_rule_of_the_sessions_role() {
+        let key = "demo/pub";
+        let wire = WireKey::aliased_tail(5, 0);
+        let fields = |rule: InterestRule, router: bool| {
+            rule.ask(|| router, key, &wire)
+                .map(|ask| (ask.mapping_id, ask.suffix, ask.aggregate))
+        };
+        assert_eq!(
+            fields(InterestRule::Aggregated, false),
+            Some((5, None, true))
+        );
+        assert_eq!(
+            fields(InterestRule::WhileRouterPeer, true),
+            Some((5, None, false))
+        );
+        assert_eq!(fields(InterestRule::WhileRouterPeer, false), None);
+        let client = InterestRule::Aggregated.ask(
+            || panic!("a client asks whatever its peers are"),
+            key,
+            &wire,
+        );
+        assert!(client.is_some());
+        let literal = WireKey::literal();
+        let named = InterestRule::Aggregated
+            .ask(|| false, key, &literal)
+            .map(|ask| (ask.mapping_id, ask.suffix));
+        assert_eq!(named, Some((0, Some(key))), "no declaration: the key whole");
+    }
 
     /// The entity's own key names the rest past its declaration by its length, on the wire and in
     /// its retraction, so nothing of the key is copied; with nothing declared it is named whole.
