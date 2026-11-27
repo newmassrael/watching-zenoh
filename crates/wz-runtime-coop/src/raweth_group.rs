@@ -276,9 +276,12 @@ mod tests {
     #[cfg(feature = "reassembly")]
     const ENTRY_A: [u8; 6] = [0x02, 0, 0, 0, 0, 0xaa];
     const ENTRY_B: [u8; 6] = [0x02, 0, 0, 0, 0, 0xbb];
+    // The mappings name their keys literally: this crate's tests build the session core without
+    // its default features, so its matcher has no wildcards and a pattern's entry would meet no
+    // key, which would route every datagram by the first entry whatever its key.
     #[cfg(feature = "reassembly")]
     const MAPPED: &str = "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
-                          demo/b/**#02:00:00:00:00:bb#0005";
+                          demo/b/x#02:00:00:00:00:bb#0005";
 
     /// The medium the devices share: the frames written to it, the frames queued to be read, and
     /// whether it is full and takes no more.
@@ -399,7 +402,7 @@ mod tests {
         let mut group = joined(
             &medium,
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
-             demo/b/**#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
+             demo/b/x#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
         );
         assert_eq!(group.frame_budget(), Some(1514 - 20));
         let datagram = put(0x25, b"demo/b/x");
