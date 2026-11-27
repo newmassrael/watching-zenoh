@@ -1635,24 +1635,26 @@ pub(crate) fn declare_queryable_on(
     allowed_origin: wz_session_core::locality::Locality,
     sink: QueryableSink,
 ) -> Result<wz_capi_port::Declared<EntityRow>, ZResult> {
-    let key = crate::keyexpr::EntityKey::non_wild_prefix(session.engine, keyexpr, existing)?;
-    let declared = wz_capi_port::SessionEngine::declare_queryable_on_wire(
-        crate::session::EngineHold::as_ref(session.engine),
+    let request = wz_capi_port::DeclareRequest {
         keyexpr,
-        // Announced on its own key's declaration, whose hold the door hands the record.
-        key.owning_in(key.wire()),
-        complete,
-        allowed_origin,
-        // A peer or router-hat session retracts the queryable naming its key
-        // (`_z_undeclare_queryable`) — the announced one, for a queryable.
-        key.retraction_naming_in(session.mode),
-        sink,
-    )
-    .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
+        own: wz_capi_port::OwnPrefix::NonWild,
+        held: existing.and_then(|existing| existing.held_on(session.engine)),
+        kind: wz_capi_port::DeclareKind::Queryable {
+            complete,
+            allowed_origin,
+            // A peer or router-hat session retracts the queryable naming its key
+            // (`_z_undeclare_queryable`) — the announced one, for a queryable.
+            retracts_naming_key: crate::keyexpr::retraction_names_key(session.mode),
+            sink,
+        },
+    };
     // The session's record holds the declaration the wire and the retraction name from here on,
-    // by the hold the door handed it; the key is lent from the record.
-    key.recorded();
-    Ok(declared)
+    // by the hold the engine's key step took; the key is lent from the record.
+    wz_capi_port::SessionEngine::declare_entity(
+        crate::session::EngineHold::as_ref(session.engine),
+        request,
+    )
+    .map_err(|refused| crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity))
 }
 
 /// A pico queryable with no C handle around it, for a composite that answers with something other

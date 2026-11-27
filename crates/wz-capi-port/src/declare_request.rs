@@ -291,7 +291,31 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::{non_wild_prefix, OwnPrefix};
+    use super::{non_wild_prefix, OwnDeclaration, OwnPrefix};
+    use wz_session_core::session_tables::KeyexprRef;
+
+    /// The entity's own key names the rest past its declaration by its length, on the wire and in
+    /// its retraction, so nothing of the key is copied; with nothing declared it is named whole.
+    /// Turned red by a rest cut at another length than the declaration covers, or a declaration
+    /// of id `0` named on the wire.
+    #[test]
+    fn the_own_declaration_names_the_rest_of_the_key_by_its_length() {
+        let key = "demo/kd/ret/**";
+        let own = OwnDeclaration {
+            declaration: KeyexprRef::by_id(5),
+            prefix_len: "demo/kd/ret".len(),
+            taken: None,
+        };
+        assert_eq!(own.retraction(key).names(key), (5, "/**"));
+        assert_eq!(own.wire(key).names_in(key), (5, Some("/**")));
+        let whole = OwnDeclaration {
+            declaration: KeyexprRef::by_id(0),
+            prefix_len: 0,
+            taken: None,
+        };
+        assert_eq!(whole.retraction(key).names(key), (0, key));
+        assert!(whole.wire(key).is_literal());
+    }
 
     /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the
     /// first `*`, the whole key without one, nothing when the key opens wild.
