@@ -1134,3 +1134,62 @@ Least sure before the build: the inference of the engine's `LinkSink` through th
 engine tests that read the old staging's order or counts.
 
 Next: the D2 capability rows, F8b, T3c with the gate widening of 17.1.
+
+### 20.5 The pump's JOIN repaired, D2's rows, and F8b read again
+
+- **The pump's JOIN, repaired.** The switch left the beacon's arm half written: the step offered
+  a stage's held frame with the argument the old writer took (`GroupTxAnswers::offer_held` takes
+  none), offered it a second time inside the beacon's arm through a name the arm does not bind,
+  and encoded the JOIN from `advertised`, which no line made any more. The beacon's arm now
+  flushes a stage's batch window (`transport-batching`) and writes the stage's numbers into the
+  pump's own conduits (`GroupTxAnswers::advertised`), which a pump given a stage numbers nothing
+  with, and the JOIN is encoded from them. The core's `flush_conduit` took a conduit index beside
+  the priority it is the index of, and read it only under `transport-qos` and the lent arms, so
+  the session core with `transport-batching` and none of those (the build a group's stage now
+  asks of it) warned of it; the flush now takes the priority alone and reads the index off it
+  where it needs one, and `conduit_index` is compiled for `transport-tx-lend` too, which is that
+  reader's gate. Held by the stage's tests of 20.4, which build the pump (red while the arm did not
+  compile), `the_pumps_beacon_advertises_the_numbers_the_stage_handed_over` in particular.
+- **D2's rows, as landed.** Capability `multicast-send-hold` (`WZ_CAP_MULTICAST_SEND_HOLD`) in
+  `deploy/wz-config.toml`, as section 9.4 settled it: `upstream_off = ["zenoh-pico"]`,
+  `abis = ["core", "pico"]`, implying nothing. `wz-capi-core` carries the name (its group writes
+  from a task of its own), `wz-capi-pico` forwards it weakly to both engines, `wz-capi-coop`
+  forwards it to `wz-session-mcu/multicast-send-hold`; each has it in its default set. The host
+  profiles (`host-peer`, `host-peer-ext`, `host-peer-raweth`) keep it as they keep the send's
+  behaviours, and the fuzz package of the extension library forwards it. What derives from the
+  declaration is not written by hand: the main session runs `python3 scripts/lib/wz_config.py
+  --write` (Kconfig, the conformance items and statement vectors, `configs/zenoh-pico_defconfig`)
+  and `python3 scripts/lib/sce_feature_model.py --write` (no change expected: the step names no
+  feature of `wz-session-core`).
+- **The engine's tests of a full group socket follow the driver.** They were written for the
+  lanes, which are gone. `tests::group_congested` holds, with the hold: the first put's frame held
+  and no drop, each droppable put behind it dropped and counted after its `wait_before_drop`, the
+  held frame leaving at the group's next step once the socket is writable
+  (`a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted`); a blocking put
+  behind it waiting its `wait_before_close`, dropped, the group still joined, and the next put
+  offering the held frame before its own (`a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing`);
+  the held session's room and the pico profile's told drop, each behind a held frame. Without the
+  hold: a put on a full socket returns only once the socket took its frame, which another thread
+  frees after 100 ms (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
+  red if the put returns first or its frame is dropped). In both, with `transport-stats`: replies
+  are sent at once and each the full socket has no room for is the transport's drop, less the one
+  whose frame the driver holds (`replies_the_full_socket_has_no_room_for_are_the_transports_drops`,
+  red if a reply waits or is counted twice). The non-default tests gate names the reply test by its
+  new name and runs the module without the hold, over the crate's other defaults.
+- **F8b read again: moot as written.** Its premise was the stage's `Rc<RefCell>` cells and its
+  queue, which carried the language support of section 2's row G (`Rc` and its `RefCell` cells
+  831, the queue's growth 151). After 20.4 the queue and every `RefCell` of the stage are gone;
+  what is left is one `Rc<Inner>` of `Cell`s, which the face, the reply sinks and the pump share.
+  A group's join makes several such cells beside it (the members' rows, the link, the driver, the
+  stop and the take flags, the connectivity events), so moving the stage's alone into the
+  session's arena would remove none of `Rc`'s code from the build and would split one group's
+  memory between two homes. The gain row G names is the join's: its shared cells made as one
+  value in one place, which is a step of the group's face and not of its stage, and it is left to
+  the register with that name.
+
+Expected: glw16 0 bytes against the switch's expectation (it repairs what did not compile);
+D2 off in the zenoh-pico preset, where the group driver keeps no held slot and its hold's code
+(`offer_again`, `held_lane` and the frame head's decode it reads) leaves the build: 500 to
+1,500 bytes in a build that joins a group, 0 in the preset cases with none; receive Ir none.
+
+Next: T3c with the gate widening of 17.1.
