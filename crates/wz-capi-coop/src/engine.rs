@@ -256,6 +256,11 @@ use {
     wz_session_core::declare_form::GroupDeclaration,
 };
 
+/// A group joined where the read steps its session: the face the session's state holds, and what
+/// the group's read slot takes of the join.
+#[cfg(all(feature = "group", not(wz_round)))]
+type JoinedGroup<W, C> = (GroupFace<W, C>, group::GroupSeat<W, C>);
+
 mod deliveries;
 use deliveries::Deliveries;
 
@@ -6151,7 +6156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         face: HeldFace,
         join: GroupJoin,
-    ) -> Result<(GroupFace<L::Waits, C>, group::GroupSeat<L::Waits, C>), OpenError> {
+    ) -> Result<JoinedGroup<L::Waits, C>, OpenError> {
         let joining = self.group_joining(face, join)?;
         // SAFETY: the plane is read by the group's read slot, which the session lets go of at its
         // links' end (`Core::end_links`), or a read that holds it lets go of once it finds the

@@ -1632,13 +1632,22 @@ struct GroupReads<W, C: ClockSource> {
     events: Rc<MemberEvents>,
 }
 
+/// The records of a group's replies, a set for each face, that the group's read hands out.
+#[cfg(not(wz_round))]
+pub(super) type GroupRecords<W, C> = FaceRecords<GroupReplies<W, C>>;
+
+/// What a step of a group's session hands each event it reads to, with the group's records.
+#[cfg(not(wz_round))]
+pub(super) type StepHand<'h, W, C> =
+    dyn for<'r, 'e, 'f> FnMut(&'r mut GroupRecords<W, C>, IterationEvent<'e, 'f>) + 'h;
+
 /// What one join of a group gives the group's read slot: the seed of the join's session, what
 /// the read notes each event against, and what it hands each record out with.
 #[cfg(not(wz_round))]
 pub(super) struct GroupSeat<W, C: ClockSource> {
     seed: MulticastSessionSeed<SessionLink, GROUP_MEMBERS>,
     reads: GroupReads<W, C>,
-    records: FaceRecords<GroupReplies<W, C>>,
+    records: GroupRecords<W, C>,
     rx: Option<ReceiveHalf>,
 }
 
@@ -1657,7 +1666,7 @@ pub(super) struct GroupPump<W, C: ClockSource + 'static> {
     reads: GroupReads<W, C>,
     /// What each record is handed out with: the group's face, the sink of its replies, and the
     /// generation a member's query is answered under.
-    records: FaceRecords<GroupReplies<W, C>>,
+    records: GroupRecords<W, C>,
     /// The receive half of the session's transport, which a read waits in before a step.
     rx: Option<ReceiveHalf>,
 }
@@ -1747,7 +1756,7 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
     }
 
     /// What the group's records are handed out with, which the read ends a step's records with.
-    pub(super) fn records(&mut self) -> &mut FaceRecords<GroupReplies<W, C>> {
+    pub(super) fn records(&mut self) -> &mut GroupRecords<W, C> {
         &mut self.records
     }
 
@@ -1766,7 +1775,7 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
     /// session to read.
     pub(super) fn step(
         &mut self,
-        hand: &mut dyn FnMut(&mut FaceRecords<GroupReplies<W, C>>, IterationEvent<'_, '_>),
+        hand: &mut StepHand<'_, W, C>,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
