@@ -7740,14 +7740,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The waits for room a publish that finds the session held asks. Compiled where its
     /// readers are: the tests of a full group's stage over the program's transport, in both forms
-    /// of the engine's calls, where a held session waits for room (`tests::group_congested`,
-    /// under `tx-held-wait`).
+    /// of the engine's calls, where a held session waits for room on a group whose driver holds
+    /// the frame its socket refused (`tests::group_congested`, under `tx-held-wait` and
+    /// `multicast-send-hold`).
     #[cfg(all(
         test,
         feature = "std",
         feature = "group",
         feature = "app-transport",
-        feature = "tx-held-wait"
+        feature = "tx-held-wait",
+        feature = "multicast-send-hold"
     ))]
     pub(crate) fn rooms(&self) -> &LinkRooms<L::Waits> {
         &self.rooms
