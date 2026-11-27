@@ -3601,7 +3601,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     key,
                     count_local,
                     ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
-                    form.prefix,
+                    // A filter's own declaration is the one its key is named by, its hold the
+                    // caller's where the caller hands that one.
+                    form.prefix.map(|prefix| OwnDeclaration {
+                        handle: prefix,
+                        handed: form.handed() == Some(prefix),
+                    }),
                     FilterOwner::Entity,
                 )
                 .map(Declared::entity)
@@ -3873,14 +3878,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `ask` says, or none for a filter that asks the peers nothing, and `own`, the declaration the
     /// entity's key is named by, until it is undeclared. One no longer declared is not held; one
     /// whose count holds as many holders as it can refuses the filter
-    /// ([`RegisterError::KeyexprHoldsFull`]), keeping nothing.
+    /// ([`RegisterError::KeyexprHoldsFull`]), keeping nothing, unless the caller hands the row the
+    /// hold it took ([`OwnDeclaration::handed`]), which the count holds already: the row then takes
+    /// none of its own, and a refusal leaves the hold with the caller.
     pub fn declare_write_filter_as(
         &mut self,
         plane: Plane,
         key: &str,
         count_local: bool,
         ask: Option<InterestName<'_>>,
-        own: Option<KeyexprHandle>,
+        own: Option<OwnDeclaration>,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         self.declare_filter(plane, key, count_local, ask, own, FilterOwner::Entity)
     }
@@ -3893,7 +3900,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         count_local: bool,
         ask: Option<InterestName<'_>>,
-        own: Option<KeyexprHandle>,
+        own: Option<OwnDeclaration>,
         owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         let asks = ask.is_some();
@@ -3911,7 +3918,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Put the write filter of `plane` on `key` for `owner` as every entity is put: admitted by
     /// the one admission ([`Declaring::admit`]), which keeps its key, finds room for a hold of
     /// `own`, the declaration its key is named by, and takes its id, and written by the one insert
-    /// ([`EntityPlace::put`]). The id is its Interest's when it asks one (`number`), one Interest
+    /// ([`EntityPlace::put`]), which takes no hold of `own` when the caller hands the row the one
+    /// it took ([`OwnDeclaration::handed`]). The id is its Interest's when it asks one (`number`), one Interest
     /// for each filter, as zenoh-pico adds one for each write filter whatever is open on the same
     /// key already; one that asks none takes an id only where it is numbered all the same
     /// ([`FilterNumber`]). Refused, keeping nothing and spending no id, when the table or its
@@ -3923,7 +3931,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         count_local: bool,
         number: FilterNumber<'_>,
-        own: Option<KeyexprHandle>,
+        own: Option<OwnDeclaration>,
         owner: FilterOwner,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
         // Tables that keep no write filter have no room for one, nor has an owner at its own
@@ -3943,10 +3951,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <F::FilterPresence as Presence>::get_mut::<WriteFilters<P>>(&mut self.write_filters)
                 .ok_or(RegisterError::TableFull)?;
         // A filter's retraction is its Interest's Final, which names no key, and its row holds
-        // the one declaration its key is named by.
+        // the one declaration its key is named by: the caller's own hold of it where the caller
+        // hands it.
         let form = KeyForm {
-            prefix: own,
-            own: None,
+            prefix: own.map(|own| own.handle),
+            own: own.filter(|own| own.handed),
             retraction: Retraction::ById,
         };
         let place = Declaring {

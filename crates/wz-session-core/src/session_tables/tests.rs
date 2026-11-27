@@ -4944,7 +4944,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             "demo/pub",
             false,
             None,
-            Some(declared.handle),
+            Some(OwnDeclaration::held(declared.handle)),
         )
         .unwrap();
     assert_eq!(holds(&tables), Some(2), "the declarer's and the row's");
@@ -4986,7 +4986,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             "demo/full",
             false,
             Some(InterestName::whole("demo/full")),
-            Some(full.handle),
+            Some(OwnDeclaration::held(full.handle)),
         ),
         Err(RegisterError::KeyexprHoldsFull)
     ));
@@ -4995,6 +4995,88 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
         tables.keyexprs().get(full.handle).map(|row| row.holds()),
         Some(KeyexprHolds::MAX),
         "CONTROL: the count is full"
+    );
+}
+
+/// A write filter's row takes over the hold its caller hands of the declaration its key is named
+/// by: held once, by the row, until the filter goes; a full count that holds the handed hold
+/// already does not refuse it; and a refused filter leaves the hold with the caller.
+///
+/// # Control
+///
+/// `declare_filter` holding the handed declaration once more reds the first count (two) and the
+/// last retraction; `Declaring::holdable` refusing a handed full count reds the full filter; a
+/// refusal that takes the hold reds the last `undeclare_keyexpr`.
+#[test]
+fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        publishers: 1,
+        ..rows()
+    });
+    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    // The caller's hold is the declaration's one count; it hands it to the filter's row.
+    let own = tables.declare_keyexpr("demo/pub").unwrap();
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/pub",
+            false,
+            Some(InterestName::whole("demo/pub")),
+            Some(OwnDeclaration::handed(own.handle)),
+        )
+        .unwrap();
+    assert_eq!(holds(&tables, own.handle), Some(1), "the row's hold alone");
+    assert_eq!(
+        tables.write_filters().get(filter.handle).unwrap().own(),
+        Some(own.handle)
+    );
+    let unwatched = tables
+        .undeclare_write_filter(filter.handle, |_, _| {})
+        .unwrap();
+    assert_eq!(unwatched.held, Some(own.handle), "the row's hold goes out");
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        Some(own.id),
+        "the row's hold was the last"
+    );
+
+    // A full count with the handed hold among its holders is not refused, and takes none more.
+    let full = tables.declare_keyexpr("demo/full").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let filter = tables
+        .declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/full",
+            false,
+            None,
+            Some(OwnDeclaration::handed(full.handle)),
+        )
+        .expect("the handed hold is counted already");
+    assert_eq!(holds(&tables, full.handle), Some(KeyexprHolds::MAX));
+    assert!(tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .is_some());
+
+    // Refused for want of room: the caller keeps the hold it handed.
+    let kept = tables.declare_keyexpr("demo/kept").unwrap();
+    assert!(tables
+        .declare_write_filter_as(Plane::Subscribers, "demo/x", false, None, None)
+        .is_ok());
+    assert!(matches!(
+        tables.declare_write_filter_as(
+            Plane::Subscribers,
+            "demo/kept",
+            false,
+            None,
+            Some(OwnDeclaration::handed(kept.handle)),
+        ),
+        Err(RegisterError::TableFull)
+    ));
+    assert_eq!(
+        tables.undeclare_keyexpr(kept.handle),
+        Some(kept.id),
+        "the caller's hold is the one left"
     );
 }
 

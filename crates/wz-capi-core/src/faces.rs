@@ -7533,11 +7533,12 @@ impl SharedSession {
         let mut guard = self.lock();
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
         // id spent either; with it the entry's hold of the declaration its key is named by, a
-        // count with no room refusing the filter.
+        // count with no room refusing the filter, or the hold the caller hands of it, which the
+        // entry keeps as its own.
         let (interest_id, [held, _]) = Self::admit_entry(
             &mut guard,
             [wire.declared(), KeyexprRef::default()],
-            KeyexprRef::default(),
+            declaration_handed(wire),
         )?;
         guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
         let id = guard.next_filter_id;

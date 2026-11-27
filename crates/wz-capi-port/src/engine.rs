@@ -592,7 +592,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// copy of its key and lends it from the record, as the declaration answers it with the id
     /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
     /// by, when it holds one. The caller holds that declaration through the call; a count with no
-    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
+    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
+    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
+    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
+    /// full count for it; a refused filter leaves the hold with the caller.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
