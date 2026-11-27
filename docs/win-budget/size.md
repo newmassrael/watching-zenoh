@@ -1086,3 +1086,104 @@ fewer; the put and the receive are not touched (the receive's 3,078 a message st
 
 What S1 has left in this preset is F6's one declaring request (section 3.2.1): the door's key step
 beside the engine's, and the composition of the declaring doors.
+
+## 12. F6: a declaring door's one request (landed on the T-DECL lane)
+
+Section 3.2.1's second part and `docs/c-abi-migration/arch-l4-facade.md`'s F6, for every declaring
+door whose entity the session records with its own key: the subscriber, the liveliness subscriber,
+the liveliness token and the queryable. Section 11 made the record take over the door's hold; this
+step moves the hold, and the key step that takes it, out of the doors.
+
+### 12.1 What a declaring door did
+
+Each of the four doors composed the declaration itself: its key step (`EntityKey::up_to`: the
+key's bound, an empty prefix declaring nothing, the caller's declaration taken when it covers the
+prefix exactly, else `acquire_keyexpr`), the wire stating that declaration as the entity's own
+(`EntityKey::owning_in`), the retraction naming it (`retraction_key`, `retraction_naming_in`), the
+kind's engine method, and after it the hold let go unreturned (`EntityKey::recorded`) or given back
+by the key's drop, each refusal answered at the door its step belongs to. The rule of the non-wild
+prefix lived in the door crate.
+
+### 12.2 The step
+
+- `wz-capi-port` (`src/declare_request.rs`): `DeclareRequest { keyexpr, own, held, kind }`, where
+  `own` is how much of the key the entity's own declaration covers (`OwnPrefix::Whole`,
+  `OwnPrefix::NonWild`), `held` the declaration the caller's key is on this session
+  (`HeldDeclaration`: its id and row and the bytes it covers), and `kind` the kind with the facts it
+  alone states (`DeclareKind::Subscriber { announced_on, allowed_origin, retracts_naming_key, sink }`,
+  `Queryable { complete, allowed_origin, retracts_naming_key, sink }`, `Token`,
+  `LivelinessSubscriber { history, sink }`). `SessionEngine::declare_entity` is a provided method,
+  out of line, whose one body (`declare_request::declare`) does the key step, states the declaration
+  as the entity's own (handing the row the hold it took, or naming the caller's), makes the kind's
+  declaration, and then lets the hold go unreturned to the row that stands or gives it back on a
+  refusal. A refusal names its step (`DeclareRefusal::Key`, `DeclareRefusal::Entity`). The rule
+  of the non-wild prefix is the port's (`non_wild_prefix`), one copy for the doors and the engine.
+- Both engines carry it through their own declarations of the kinds and their own count of a
+  declaration's holders: the cooperative engine and the tokio engine (`SharedSession`) take the
+  provided body as it is, and so does the router node's engine, whose `acquire_keyexpr` answers
+  `NotBuilt` (a request that declares a key is refused at the key there; no door calls it).
+- `wz-capi-pico`: the subscriber's body (`declare_subscriber_in`, both subscriber doors), the token
+  (`TokenState::declare`, its door and the advanced plane's), the liveliness subscriber
+  (`declare_liveliness_subscriber_in`, its door and the advanced subscriber's) and the queryable
+  (`declare_queryable_on`, its door and `PlainQueryable`) read their arguments into one request.
+  `DeclaredKeyexpr::held_on` names a caller's declaration to it, `keyexpr::retraction_names_key` is
+  pico's rule that every role but a client's names the own key in a retraction, and
+  `refusal::declare_refusal_code` answers a refused key at the key's door and a refused entity at
+  the entity's. `EntityKey` keeps only the key step the write filter and the program's own
+  declarations take (`whole`, `up_to`, `into_held`, `wire`, its drop).
+
+Each case: a key longer than a row of the session holds is refused at the key before anything is
+declared (`Refusal::KeyTooLong`, pico's out of memory, as the door's bound answered); a key that
+opens wild declares nothing and the entity is named whole; a caller's declaration that covers the
+prefix exactly is the entity's own, nothing is declared and the row takes a hold of its own; one that
+covers another length is not, and the entity's own is declared; a declaration the session refuses
+(full, no id, closed) refuses the request at the key with nothing held; an entity the session
+refuses gives the key's hold back, so nothing stays declared; the request's callback is let go of on
+every refusal. The codes are the ones the doors answered: a refused key at `Door::Keyexpr`, a
+refused entity at the door's own.
+
+### 12.3 Not in this step, and why
+
+- **The write filter (publisher, querier)**, whose record keeps its `WireKey` and takes a hold of its
+  own (section 11.2). Three facts of the current code keep it out of one request: the filter's
+  Interest is asked on the wire the key step makes, by pico's rule of the session's role and its
+  router peer (`write_filter::interest_ask`), so the engine would build pico's ask; the entity's id
+  is taken between the key step and the filter, as pico's `_z_declare_publisher` takes it; and
+  `declare_write_filter` answers a `FilterId`, not an entity's id, and its row takes no handed
+  hold. Its one row is S-FILTER's, which is where its request belongs.
+- **The matching listener**, which declares on its entity's filter and takes no key step.
+- **The zenoh-c ABI's doors** (`wz-capi-c`), which name their keys whole on the wire and declare no
+  own key; they keep the kinds' methods, as the Rust API and the tests do.
+
+### 12.4 Tests, and the line each turns red on
+
+| test | red when |
+|------|----------|
+| `wz-capi-port` `declare_request::tests::the_own_declaration_names_the_rest_of_the_key_by_its_length` | `OwnDeclaration::wire` or `retraction` cuts the rest at another length, or names a declaration of id `0` |
+| `wz-capi-port` `declare_request::tests::the_non_wild_prefix_*` (two, moved from the pico crate) and `a_whole_declaration_covers_the_wild_chunks_and_a_non_wild_one_stops_before_them` | the prefix rule cuts elsewhere; `OwnPrefix::of` reads both covers the same |
+| `wz-capi-coop` `tests::held_keys::a_request_declares_the_entitys_own_key_and_its_row_takes_over_the_hold` | `settle` gives the hold back or the row takes its own (tally, declaration left); the whole key declared |
+| `wz-capi-coop` `tests::held_keys::a_callers_declaration_that_covers_the_prefix_is_the_entitys_own` | a declaration beside the caller's; the row holding the caller's nowhere; a held declaration of another length taken as the own |
+| `wz-capi-coop` `tests::held_keys::a_request_whose_key_opens_wild_declares_no_key` | an empty prefix declared |
+| `wz-capi-coop` `tests::held_keys::a_refused_request_holds_nothing_and_names_the_step_that_refused_it` | the bound checked after a declaration; a refused entity's hold kept; a refusal read at the wrong step |
+| `wz-capi-coop` `tests::held_keys::a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys` (`liveliness`) | either declared up to its prefix; a hold not taken over |
+| `wz-capi-coop` `tests::held_keys::a_queryables_request_declares_its_non_wild_prefix` (`queryable`) | the whole key declared; a hold not taken over |
+| `wz-capi-pico` `refusal::tests::a_refused_request_answers_the_code_of_the_step_that_refused_it` | both steps read at the entity's door |
+| `wz-capi-pico` `keyexpr::arena_key_tests::a_declared_key_names_its_declaration_and_its_cover_to_a_request` and the tokio twin `keyexpr::tests::a_declared_key_names_its_declaration_to_a_request_on_its_own_session_alone` | `held_on` names another declaration, another length, or another session's |
+| `wz-capi-pico` `keyexpr::arena_key_tests::a_subscribers_request_leaves_its_record_the_one_hold_of_its_own_key` | a count of two while the subscriber stands, or the declaration left after it |
+| `wz-capi-pico` `liveliness::tests::a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once` | the token's request covers its prefix alone (a count of one), or its hold is not taken over (three) |
+
+The door test that went through the subscriber's body before holds the same path now:
+`pubsub::tests::a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration`
+(its own prefix and the record's hold of it).
+
+### 12.5 Expected
+
+On the case's explain report, doors: the four declaring bodies lose their key step's call and its
+result's handling (`EntityKey::up_to`'s call site, the wire and retraction built from it,
+`recorded`, the drop of the key on each path) and their per-door refusal folds, and
+`declare_subscriber_with` the inlined `subscriber_wire`: about -400 to -700. Sessions (the port's
+body is placed with the engine it is instantiated for): `declare_entity` once, with the kind's four
+declarations behind one match, about +300 to +500. Net -100 to -300; the share section 3.2.1 counted
+for `declare_at` (695) and `EntityKey::up_to` (355) stays with the write filter until S-FILTER.
+Instructions: a declaration does the same work (one key step, one hold, no search), one call fewer
+at the door; the put and the receive are not touched (the receive's 3,078 a message stays).

@@ -753,3 +753,13 @@ hold go unreturned once the entity stands (`EntityKey::recorded`) and gives it b
 No search by id, no second hold, no release. The write filter is not in it (its record keeps its
 `WireKey`; S-FILTER's one row). What it does in each case, its tests and its expected reading are
 `docs/win-budget/size.md` section 11, the one record of the step.
+
+## 8. F6, landed on the T-DECL lane for the entities a session records with their own key
+
+The subscriber's, the liveliness subscriber's, the token's and the queryable's doors read their
+arguments into one `DeclareRequest` and make one call, `SessionEngine::declare_entity`, whose one
+body in the port does the key step, the kind's declaration and the hold's hand-over for both
+engines; the non-wild prefix is the port's rule. The publisher's and the querier's write filter is
+not in it: its Interest is asked on the wire the key step makes, its entity id is taken between the
+two, and its row takes no handed hold, so its request is S-FILTER's. What the step does in each
+case, its tests and its expected reading are `docs/win-budget/size.md` section 12.
