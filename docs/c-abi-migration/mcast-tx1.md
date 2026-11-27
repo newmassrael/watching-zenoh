@@ -1271,3 +1271,43 @@ engine a few words (the fence's call, the queue of held frames); receive Ir none
 - **Open: the tokio group's counters.** `GroupTx`'s emit counts what it hands the link into its
   own `TransportStats`; the tokio loop counts what its writer wrote into its recorder. One home
   a counter (as the MCU stage has) is a step after T3c.
+
+### 20.8 A numbered drop counted once, and T3c's gate
+
+- **A drop the driver decides is the transport's, counted once** (1cb75e6d3a). Without the hold a
+  frame whose ask allowed no wait and that a full socket refused was counted twice: the driver
+  answered the walk's emit `Dropped(NoTxSlot)`, which the emit counts in the group's
+  `TransportStats` as it counts every frame a link dropped, and the driver kept a count of its
+  own (`HeldFrame::congested`, section 20.1), which `GroupTxStage::drops_total` added. The
+  driver's count is gone: the emit is the one home of a frame dropped once it had its number, and
+  `drops_total` counts what was dropped before a number (the session's drops of each conduit and
+  the replies). Held by `stage::tests::a_reply_the_socket_has_no_room_for_is_the_transports_drop`
+  (no hold; red if `drops_total` counts the numbered drop, or, with `transport-stats`, the
+  transport does not count it once), `driver::tests::a_frame_asked_at_once_is_not_waited_for_on_a_full_socket`
+  (red if the at-once frame is answered anything but the drop, or counted as lost), and by the
+  engine's `tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops`.
+- **T3c's gate, as landed** (6f79365718). `transport_tx` compiles with the storage profile and
+  either transport. Section 17.1 read the module as dead code without a unicast session until the
+  tokio group sends through it; read again, `GroupTx` is public, so the walk it reaches has a
+  reader in any build that compiles it, and what needs a gate is what only a unicast session
+  reads. An audit of the module over twenty-odd builds with `session-multicast` and no
+  `session-unicast` (each item's reachability from the public items under the build's `cfg`, the
+  fields read, the names a live item calls) gave the conjuncts: `session-unicast` on the reopen's
+  resets (`TransportTx`, `TxConduits`, `BatchTx`), the fragment credit's setter and reader,
+  `shape_lanes`, `send_wire_this_link` and its urgent twin, the windows' `is_active`,
+  `is_auto`, `set_auto`, `replies_held`, `caller_window_open` and `REPLIES_HOLD`, the three
+  lend sums and their `add`s, every `transport-multilink` arm (which names `LinkState`), and the
+  session's arms of the emit's, the refusal's and the lend's gates (the establishment codecs, the
+  Close, the keepalive); `any(session-unicast, <a sending codec>)` on what a send reads too (the
+  fragment credit's cell, `windows`, `WINDOW_LINK`, `WINDOW_REPLIES`, the fragment and frame
+  lend counts' fields), and `any(session-unicast, <a sending codec>, transport-batching)`, the
+  emit's own gate without the session, on what only the emit reads (the registry partition, its
+  accessor and `record_on_link`, `compresses_batches`). Doc links into `session_actions` and
+  `drive` are words. `MulticastTxMeta::group_message` and its test drop `session-unicast`.
+  No behaviour changes in a build with `session-unicast`; the window tests that name
+  `WINDOW_REPLIES` take its gate.
+
+Expected: the no-hold group builds 0 to a few words (a counter cell and its add gone); T3c's gate
+0 bytes in every build (generic code is instantiated only where called); receive Ir none.
+
+Next: T3c-3, the tokio group over `GroupTx`.
