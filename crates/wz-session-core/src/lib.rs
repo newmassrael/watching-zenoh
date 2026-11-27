@@ -2237,10 +2237,13 @@ pub mod session_timeouts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod session_actions;
 
-/// What one transport transmits with, held apart from the session around it so that a transport
-/// that is not a unicast session holds the same state: the conduits, the frame numbers and what
-/// its emit counts.
-#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+/// What one transport transmits with, held apart from the session around it so that a unicast
+/// session and a multicast group hold the same state: the conduits, the frame numbers and what
+/// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 pub mod transport_tx;
 
 // The sends a sender's owner defers while it holds a lock of its own, kept in order: a unicast

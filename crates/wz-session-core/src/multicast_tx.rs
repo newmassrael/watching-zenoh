@@ -736,10 +736,9 @@ impl MulticastTxMeta {
     }
 
     /// The message a group's transmit state sends for one framed so, whose body encodes to at
-    /// most `size` bytes ([`GroupTx::send`](crate::transport_tx::GroupTx::send)): its conduit,
+    /// most `size` bytes (`GroupTx::send`): its conduit,
     /// channel, congestion control and express flag as this framing reads them, so a group that
     /// sends through the walk frames a message as its stage did.
-    #[cfg(feature = "session-unicast")]
     pub fn group_message(self, size: usize) -> crate::transport_tx::GroupTxMessage {
         crate::transport_tx::GroupTxMessage {
             priority: self.0.priority,
@@ -3428,7 +3427,7 @@ mod push_tests {
     /// A framing's message for a group's transmit state carries the framing's conduit, channel,
     /// congestion control and express flag, and the size it is given. Turned red by a field taken
     /// from another, or a size that is not the one given.
-    #[cfg(all(feature = "codec-response-final", feature = "session-unicast"))]
+    #[cfg(feature = "codec-response-final")]
     #[test]
     fn a_framing_is_the_group_message_it_reads_as() {
         use crate::qos::CongestionControl;
