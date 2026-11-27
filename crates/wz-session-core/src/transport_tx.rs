@@ -2632,10 +2632,12 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// conduit's lock on: the conduit locked, the frame opened or joined, its room asked within
     /// the message's wait, its sequence number minted and the frame handed to the group's link,
     /// or cut into a chain past the frame budget. A message that may be dropped and finds its
-    /// conduit held by another sender is dropped at once (`PushOutcome::Held`), as zenoh-pico's
-    /// dropping send fails its try of the transmit lock; one that may not waits for the lock. A
-    /// body the codec refuses is `PushOutcome::Refused`; a group whose link's writer is gone,
-    /// or a send the link refused, is the error.
+    /// conduit held by another sender does what the queue profile of the group's limits says
+    /// (`TxQueueConf::held_drop`): zenoh's asks the link for room within its wait, pico's drops it
+    /// at once (`PushOutcome::Held`), as zenoh-pico's dropping send fails its try of the transmit
+    /// lock; one that may not be dropped waits for the lock. A control message is sent behind what
+    /// the link holds. A body the codec refuses is `PushOutcome::Refused`; a group whose link's
+    /// writer is gone, or a send the link refused, is the error.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -2653,16 +2655,20 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: GroupTxMessage,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        let deadline =
-            crate::tx_deadline::PushDeadline::new(message.droppable, &self.limits.tx_queue);
-        self.send_within(message, body, deadline, message.droppable)
+        self.send_within(
+            message,
+            body,
+            &self.limits.tx_queue,
+            message.droppable,
+            false,
+        )
     }
 
     /// [`Self::send`] of a message that may not wait, whatever its congestion control: its room is
     /// asked with a wait of zero, and a conduit another sender holds drops it at once
-    /// (`PushOutcome::Held`). What the group's own step sends (a reply its dispatch answers) runs
-    /// inside the wait a sender of the group waits with, so a wait of its own could only wait on
-    /// itself.
+    /// (`PushOutcome::Held`), whatever the queue profile says. What the group's own step sends (a
+    /// reply its dispatch answers) runs inside the wait a sender of the group waits with, so a
+    /// wait of its own could only wait on itself.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -2685,14 +2691,105 @@ impl<R: SessionRuntime> GroupTx<R> {
             max_wait_before_drop_fragments_us: 0,
             wait_before_close_us: 0,
             no_progress_us: None,
+            held_drop: crate::session_init_params::HeldDrop::DropAtOnce,
             ..self.limits.tx_queue
         };
-        let deadline = crate::tx_deadline::PushDeadline::new(message.droppable, &at_once);
-        self.send_within(message, body, deadline, true)
+        self.send_within(message, body, &at_once, true, false)
     }
 
-    /// The one body of [`Self::send`] and [`Self::send_at_once`]: `message` written within
-    /// `deadline`, and dropped at once behind another sender of its conduit when `try_lock`.
+    /// Promise the group's link the room of `frames` frames of `message` now, on the conduit and
+    /// channel it rides, without waiting and without marking the link congested: what a sender that
+    /// must reach every destination or none takes before it sends on any. `None` is a link that
+    /// cannot take them all now, and nothing is held; a group whose link's writer is gone is the
+    /// error, as its send is. The message is then sent under the promise
+    /// ([`Self::send_reserved`]) while the permit lives.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn try_reserve(
+        &self,
+        message: GroupTxMessage,
+        frames: usize,
+    ) -> Result<Option<crate::link::RoomPermit>, crate::send_wire_error::SendWireError> {
+        if !self.link.transport_available.is_open() {
+            return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
+        }
+        Ok(crate::link::BoxedLinkDriver::try_reserve_rooms_for(
+            self.link.link_driver(),
+            crate::reliability::Reliability::from_reliable_bool(message.reliable),
+            self.conduit_of(message.priority),
+            frames,
+        ))
+    }
+
+    /// [`Self::send`] of a message whose sender holds the room of every frame it leaves in
+    /// ([`Self::try_reserve`]): no frame of it asks the link for room, so none counts the sender's
+    /// own promise against the link, and it waits for its conduit's lock where a droppable send
+    /// would give up, since a promise that a held conduit could drop would break what it was taken
+    /// for.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn send_reserved(
+        &self,
+        message: GroupTxMessage,
+        body: &dyn crate::tx_buf::WireWrite,
+    ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
+        self.send_within(message, body, &self.limits.tx_queue, false, true)
+    }
+
+    /// Write into `on` the next number of every conduit and channel: what a JOIN the group sends
+    /// next advertises. Each conduit is read under its lock, after the frame a batch window holds
+    /// open there is handed to the link, and the link is then told that what it holds leaves before
+    /// the Control message handed to it next, which the JOIN is. So no frame the JOIN can pass
+    /// carries a number below what it advertises, and a frame numbered after the read carries that
+    /// number or one past it, wherever it leaves.
+    pub fn advertise(&self, on: &mut crate::sn::MulticastTxConduits) {
+        for wire in 0..Priority::NUM {
+            let priority = Priority::from_wire(wire as u8);
+            R::with_mutex_mut(
+                self.tx.conduits.conduit(priority),
+                |_batch: &mut BatchTx| {
+                    #[cfg(feature = "transport-batching")]
+                    self.route().flush_conduit(priority, _batch);
+                    for reliable in [true, false] {
+                        on.set_next(priority, reliable, self.next_sn(priority, reliable));
+                    }
+                },
+            );
+        }
+        crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
+    }
+
+    /// The conduit a message of `priority` rides: its own where the group runs QoS, the group's
+    /// one conduit otherwise.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    fn conduit_of(&self, priority: Priority) -> Priority {
+        #[cfg(feature = "transport-qos")]
+        {
+            if self.limits.qos {
+                priority
+            } else {
+                Priority::DEFAULT
+            }
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            let _ = priority;
+            Priority::DEFAULT
+        }
+    }
+
+    /// The one body of the group's sends: `message` written within the waits of `conf`, its
+    /// conduit's lock tried (`try_lock`) or waited for, and its room asked for or, where its
+    /// sender holds it (`reserved`), not.
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -2709,33 +2806,38 @@ impl<R: SessionRuntime> GroupTx<R> {
         &self,
         message: GroupTxMessage,
         body: &dyn crate::tx_buf::WireWrite,
-        deadline: crate::tx_deadline::PushDeadline,
+        conf: &crate::session_init_params::TxQueueConf,
         try_lock: bool,
+        reserved: bool,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        use crate::tx_deadline::PushOutcome;
+        use crate::tx_deadline::{PushDeadline, PushOutcome};
         if !self.link.transport_available.is_open() {
             return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
         }
-        #[cfg(feature = "transport-qos")]
-        let priority = if self.limits.qos {
-            message.priority
-        } else {
-            Priority::DEFAULT
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let priority = Priority::DEFAULT;
+        let priority = self.conduit_of(message.priority);
         // A frame of the default priority carries no QoS extension, as a unicast frame does not.
         #[cfg(feature = "transport-qos")]
         let ext_qos = (priority != Priority::DEFAULT).then_some(priority);
         #[cfg(not(feature = "transport-qos"))]
         let ext_qos = None;
+        // A control message is a barrier, as the unicast dispatch makes it on its link: what the
+        // link holds leaves before it, so a retraction never overtakes data sent before it that
+        // still names what it retracts.
+        if priority == Priority::Control {
+            crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
+        }
+        let deadline = core::cell::Cell::new(if reserved {
+            PushDeadline::covered(message.droppable, conf)
+        } else {
+            PushDeadline::new(message.droppable, conf)
+        });
         let route = self.route();
         let write = |batch: &mut BatchTx| {
             route.write(
                 batch,
                 false,
                 priority,
-                false,
+                reserved,
                 FrameEmit {
                     ext_qos,
                     sn: 0,
@@ -2743,7 +2845,7 @@ impl<R: SessionRuntime> GroupTx<R> {
                     mtu: self.limits.frame_budget,
                     sn_mask: self.limits.sn_mask,
                     max_reassembly_bytes: self.limits.max_reassembly_bytes,
-                    deadline,
+                    deadline: deadline.get(),
                     #[cfg(not(feature = "tx-lend-only"))]
                     worst_case_payload: message.worst_case_payload,
                 },
@@ -2761,6 +2863,27 @@ impl<R: SessionRuntime> GroupTx<R> {
                     // The write runs in the one call that takes the lock.
                     Some(None) => break Ok(UnicastPush::Congested),
                     None => {}
+                }
+                // Behind a holder, zenoh's profile asks the link for room out of the message's
+                // own deadline, without the lock, as the unicast dispatch does: none within it is
+                // a congestion drop, and room means the holder is about to let go. A group whose
+                // senders share one thread with the holder drops at once instead, which its owner
+                // says by the profile it gives the group.
+                #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+                if conf.held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+                    let mut left = deadline.get();
+                    let full = route.congested_within(
+                        crate::reliability::Reliability::from_reliable_bool(message.reliable),
+                        priority,
+                        false,
+                        &mut left,
+                    );
+                    deadline.set(left);
+                    if full {
+                        break Ok(UnicastPush::Congested);
+                    }
+                    core::hint::spin_loop();
+                    continue;
                 }
                 // Dropped behind another sender only: a holder that is not one (a drain of the
                 // window) lets go once it has written, and is waited for.
@@ -3478,21 +3601,7 @@ pub(crate) const TX_CONDUITS: usize = crate::link::SESSION_TX_CONDUITS;
 const _: () = assert!(TX_CONDUITS == 1);
 
 /// The entry of `rows`, one per conduit, that `priority` rides: its own under `transport-qos`,
-/// where the wire priority is the conduit, and the single one otherwise. Gated as its readers
-/// (`TxConduits::sender_flag` and `TxConduits::conduit`) are.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-    feature = "transport-batching",
-))]
+/// where the wire priority is the conduit, and the single one otherwise.
 fn conduit_row<T>(rows: &[T; TX_CONDUITS], priority: Priority) -> &T {
     #[cfg(feature = "transport-qos")]
     {
@@ -3566,21 +3675,8 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// NOT negotiate QoS, because `SessionLinkActions::dispatch_network_message_at`
     /// forces `Priority::DEFAULT` there before reaching this seam.
     ///
-    /// Gated on the union of its two callers' gates: the emit chokepoint's
-    /// (`dispatch_network_message_at`) and the batch drain's.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-        feature = "transport-batching",
-    ))]
+    /// Read by every build: a group's JOIN reads each conduit under its lock
+    /// (`GroupTx::advertise`) whether or not the build sends a network message.
     pub(crate) fn conduit(&self, priority: Priority) -> &R::Mutex<BatchTx> {
         conduit_row(&self.conduits, priority)
     }

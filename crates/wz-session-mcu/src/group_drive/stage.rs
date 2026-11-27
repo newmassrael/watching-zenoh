@@ -39,6 +39,7 @@ use wz_session_core::multicast_tx::{
     MulticastTxMeta, MulticastTxTally,
 };
 use wz_session_core::qos::Priority;
+use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sn::{self, MulticastTxConduits};
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
 use wz_session_core::tx_deadline::PushOutcome;
@@ -146,7 +147,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
             max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
             compresses: params.compression,
-            tx_queue: params.tx_queue,
+            // A message behind a held conduit drops at once here, whatever the profile: a sender of
+            // the group may share the host's one thread with the holder, which is below it and
+            // cannot let go while it waits.
+            tx_queue: TxQueueConf {
+                held_drop: HeldDrop::DropAtOnce,
+                ..params.tx_queue
+            },
         };
         Self {
             inner: Rc::new(Inner {
