@@ -1382,3 +1382,66 @@ Residue, stated:
 Next: T3c-4 (`multicast_tx_push`, `multicast_tx_push_batched`, `MulticastBatch`,
 `MulticastTxConduit` and the lent arm of `MulticastTxQueue` out of the core, which no build reads
 now but the stageless pump's emit), then T3d.
+
+### 20.10 T3c-4: the queue walk out of the core, and T3d read
+
+- **What only a queue read leaves the core** (4938f518e8). No build reads `MulticastTxQueue`
+  since the tokio group sends through `GroupTx` (20.9): its one implementation was the collector
+  under `multicast_tx_emit`, which always had room and lent nothing. Gone with it:
+  `multicast_tx_push`, `multicast_tx_push_batched`, `multicast_tx_push_encoded`,
+  `multicast_tx_push_meta`, `multicast_tx_push_staged`, `multicast_tx_encode_into`,
+  `multicast_tx_encoded_conduit`, `multicast_tx_conduit`, `multicast_tx_droppable`,
+  `MulticastTxDatagram`, `MulticastBatch`, `MulticastTxMint`, `MulticastTxConduit`, the
+  lent arm (`enqueue_lent`), `push_frame` and its `FramedBody`, `enqueue_wire`, and
+  `MulticastTxLanes`, whose one reader was a test since the coop group's stage moved onto
+  `GroupTx`. `push_body` loses its group arm (no group writes a Push with it now).
+- **The heap emit is the frame and its chain, with no queue.** `multicast_tx_emit` reads the
+  item's framing once (`frame_meta`, the reading `MulticastTxMeta::of_item` gives `GroupTx`),
+  mints, writes the frame with the item's one writer (`multicast_tx_item_body` over
+  `encode_frame_envelope`, one instance for every kind where the walk was instantiated per kind),
+  cuts it with `multicast_frame_or_fragments` at the group's frame budget, and makes each datagram
+  a batch when the group compresses. A body its encoder refuses sends nothing and skips its number,
+  as before. The bytes and the numbers are the ones the collector took.
+- **Tests.** The tests of the queue (room asked before a number, the waits a congestion control
+  names, a chain stopped by a drop marker, the window, the held conduit, the lend's slots and its
+  fallbacks, the lanes) went with it: `GroupTx` holds that behaviour, in
+  `bundle_tests::group_tx_tests` and the walk's own tests. Rewritten against what is left:
+  `a_message_is_counted_no_fewer_datagrams_than_it_is_sent_as` (fragmentation; red if a chain is
+  counted one), `a_lent_message_is_framed_as_the_owned_one_is` and
+  `a_response_final_written_from_its_numbers_is_framed_as_the_owned_one_is` (red if the lent form
+  hands `GroupTx` another band, channel, congestion control, bound or body than the owned item),
+  `a_chain_is_the_frame_its_message_fragments_into` (fragmentation; red if the emit mints or
+  writes otherwise), `a_compressing_group_sends_its_frame_as_a_batch` and
+  `a_compressing_groups_fragments_fit_the_batch_with_their_header` (compression), and a new
+  `a_message_mints_on_the_ring_of_its_channel` (red if the channel is read off anything but the
+  item's framing).
+
+Expected: no group builds 0 bytes; a heap build whose pump frames its pull seam's items loses the
+per-kind instances of the walk (each kind's closure instantiated `push_frame` with the queue's
+room, lend and window arms) for one frame writer and the chain cutter it already links; the coop
+and tokio groups 0 (they reached none of it); receive Ir none.
+
+**T3d read: the stageless pump over a `GroupTx` is not a step of its own.** `push_frame` left
+every build with T3c-4. What frames the pull seam's items of a pump with no stage is now the
+emit above on the heap and `multicast_tx_emit_lent` with no allocator, both over the frame and
+fragment writers every send uses. Putting a `GroupTx` under that pump does not hold as one step:
+- the slot profile's runtime names a concrete driver (`SlotSink<D>`), so a group there would
+  compile a second instance of the walk beside the unicast one (section 18), which grows the
+  no-heap cases that carry a group; the no-allocator emit is the smaller framer there;
+- a heap build without `codec-push` has no stage (the stage's gate), and its items are replies;
+- a heap pump with `codec-push` needs a driver over its socket and a pace of its host
+  (`GroupDriver`, `GroupTxPace`), which the coop engine's face makes with the join's other
+  shared cells. For `wz-session-lwip`'s pump that is the open item of 20.7 (one value for the
+  join's shared cells, made in `wz-session-mcu` and not in the engine), and T3d follows it: the
+  pump makes its stage from that value when its host attaches none, and `multicast_tx_emit` then
+  has no heap caller but the tests.
+
+**Debt, one item for both transports: the heap link's second copy.** A `BoxedLinkDriver` takes a
+frame by borrow (`send`), so a link with no lent slot copies the frame the walk built into a
+vector of its own: the unicast link and the group alike (20.9, the tokio group's two allocations
+a datagram). The repayment is one door on the driver, an owned send that takes the frame the walk
+built, which the walk calls where it holds an owned frame; it removes the copy on every heap link
+at once, so it is one item and not one a transport.
+
+Next: the join's shared cells as one value in `wz-session-mcu`, then T3d over it; the tokio
+group's counters in one home (20.7).
