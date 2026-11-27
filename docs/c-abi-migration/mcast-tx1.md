@@ -1081,4 +1081,56 @@ borrows the same half it read through, one `RefCell` borrow where the cell was b
   literally (`demo/b/x`), in that test and in the reassembly test's `MAPPED`. The routing
   under the group's split is unchanged.
 
-Next: the switch of 20.1 over the split, then the D2 rows, F8b, T3c.
+### 20.4 The switch, as landed
+
+- **The stage is the transmit state over the driver.** `GroupTxStage<R, D>` holds a
+  `GroupTx<R>` made from the driver's sink, numbered from 0, its limits read off
+  `MulticastParams` (no bound on a chain), the typed handle `D` on the driver, the parameters,
+  the quota, a drop count per conduit and the replies' drop count. `push_encoded` sends through
+  `GroupTx::send`: pushed is one network message counted into `GroupTx::stats`, congested or
+  held is a drop of the conduit, refused is answered, an error of the link is answered pushed. A
+  reply is admitted while `quota.admits(holds + 1)` and sent with `send_at_once`; one refused by
+  the quota or by the socket's room is counted in `dropped`. `drops_total` adds the driver's
+  `congested`. The lanes, `LaneRing`, `Record`, `next_out`, `StageQueue`, `Staged`,
+  `Writer`, `Through`, `SendNow` and `GroupLink::write_staged` and `push_encoded` are gone.
+- **The pump reads the stage through `GroupTxAnswers`** (`Rc<dyn ..>`, the pump's one object;
+  the send path never reads it): `offer_held` and `holds` at the step and the stop, `lost`,
+  `advertised` (`set_next` of every conduit and channel from `GroupTx::next_sn`, then the held
+  lane's number with the hold) into the announcer the JOIN is encoded from, `has_reply_slot` and
+  `admit_reply` at the pull seam, `batch_flush` before the beacon and the Close, and `stats`,
+  which a pump with a stage counts its receives and beacons into: the group's counters have one
+  home, and the face's `Rc<TransportStats>` and its `attach_stats` are gone.
+- **`transport-batching` of `wz-session-mcu`** forwards the core's and gates the stage's window
+  and the pump's flushes; `wz-capi-coop` names it in its dependency (it compiles the core's in
+  every build).
+- **The face names its runtime** (20.3): `GroupFace<W, C>`, its `GroupStage<W, C>` over
+  `LinkRuntime<C>` and `CellRc<FaceDriver<W>, LinkCount>`; `GroupReplies`, `GroupReads`,
+  `GroupSeat` and `GroupPump` follow, and the round form's join takes the face's `C`. The driver
+  is made on the heap with the face (`None` from the heap refuses the join:
+  `SpawnRefusal::HeapRefused` in the round form, `OpenError::HeapRefused` otherwise).
+- **The driver holds the transport weakly** (20.3): `GroupLink::sender` is a `GroupSender`
+  (`Weak`), which the driver sends through and `DriverPace` reads the group's end off
+  (`is_open`). `DriverPace` holds the session's pace, the stack's waits and the room the face
+  held, so the face no longer implements `GroupTxPace`. `GroupFace::write_staged`,
+  `GroupRecord::write_staged`, `TransportState::write_answers` and the engine's writes after a
+  settle and after a kept query's answers are gone: what is sent leaves at once.
+
+Held by `group_drive::stage::tests`: `a_message_leaves_as_it_is_sent_and_the_join_reads_past_it`
+(red if a send does not reach the socket in the call or the JOIN reads another number),
+`the_pumps_beacon_advertises_the_numbers_the_stage_handed_over` (red if the pump advertises its
+own numbers beside a stage), `a_rejoin_after_a_leave_takes_the_stacks_table_again` (red if the
+driver holds the transport, which leaves the table held), without the hold
+`a_reply_the_socket_has_no_room_for_is_a_counted_drop` (red if a reply waits or its drop is not
+counted), with the hold `a_held_frame_takes_a_reply_slot_and_its_number_is_advertised` (red if
+the quota does not count the held frame or the JOIN advertises past it), with `transport-stats`
+`each_message_and_reply_sent_is_counted_once`, with `transport-batching`
+`a_batch_window_holds_its_messages_in_one_frame_until_the_flush`; and by the driver's tests, whose
+host now holds the link the driver reaches weakly.
+
+Expected: the cases with no group (`pico-api-coop-nostd`, `pico-client-coop-nostd`) 0 bytes;
+a build that joins a group loses section 2's framer and stage (6,559 and 19,458 bytes) less the
+driver and the walk's second caller (2,000 to 4,000); receive Ir none (the read is not touched).
+Least sure before the build: the inference of the engine's `LinkSink` through the aliases, and
+engine tests that read the old staging's order or counts.
+
+Next: the D2 capability rows, F8b, T3c with the gate widening of 17.1.
