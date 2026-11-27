@@ -1842,17 +1842,31 @@ impl RowCallbacks for CoreRows {
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
 /// at the row the ABI found it at ([`WireKey::declared`]), and the one of the entity's own key when
-/// that is another, the one the ABI states ([`WireKey::own_declaration`]) or else the one its
-/// retraction names; the id `0` for none.
+/// that is another, the one the ABI states at its row ([`WireKey::own_declared`]) or else the
+/// one its retraction names; the id `0` for none.
 fn declarations_named(wire: &WireKey, retraction: Option<RetractionKey>) -> [KeyexprRef; 2] {
-    let own = match wire.own_declaration() {
-        0 => retraction.map_or(0, |key| key.mapping_id),
+    let own = match wire.own_declared() {
+        KeyexprRef { id: 0, .. } => KeyexprRef::by_id(retraction.map_or(0, |key| key.mapping_id)),
         stated => stated,
     };
     [
         wire.declared(),
-        KeyexprRef::by_id(if own == wire.mapping_id { 0 } else { own }),
+        if own.id == wire.mapping_id {
+            KeyexprRef::default()
+        } else {
+            own
+        },
     ]
+}
+
+/// The declaration whose hold the ABI hands the entry with `wire` ([`WireKey::handing_own`]),
+/// which the entry keeps as its own; the id `0` for none.
+fn declaration_handed(wire: &WireKey) -> KeyexprRef {
+    if wire.hands_own() {
+        wire.own_declared()
+    } else {
+        KeyexprRef::default()
+    }
 }
 
 /// `key`, the text an entry of the registry keeps, lent with the declaration the entry holds that
@@ -3840,9 +3854,11 @@ impl SharedSession {
     /// The entity id of an entry the registry records from here on, and each declaration it names
     /// ([`declarations_named`]) held in the session's one count of a declaration's holders, as
     /// zenoh-pico counts its resource's `_refcount`: the key the entry was declared on holds none
-    /// of its own. One no longer declared takes none. Refused, taking nothing, when a declaration
-    /// it names has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses the
-    /// copy of the key its entity keeps), and when every entity id was handed out
+    /// of its own. One no longer declared takes none, and the one whose hold the ABI hands
+    /// (`handed`, [`declaration_handed`]) takes none either: the entry keeps that hold as its own.
+    /// Refused, taking nothing and leaving a handed hold with the ABI, when a declaration it would
+    /// take a hold of has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses
+    /// the copy of the key its entity keeps), and when every entity id was handed out
     /// (`NoEntityId`). The rows held, for the entry to keep.
     ///
     /// A caller answers a refusal with `?`: the lock it holds is a local of its body and goes
@@ -3851,16 +3867,23 @@ impl SharedSession {
     fn admit_entry(
         guard: &mut Inner,
         named: [KeyexprRef; 2],
+        handed: KeyexprRef,
     ) -> Result<(EntityId, [Option<KeyexprHandle>; 2]), wz_capi_port::Refusal> {
         let rows = named.map(|declared| guard.tables.keyexpr_at(declared));
+        let handed = guard.tables.keyexpr_at(handed);
         // Every count is read before any is taken, so a refusal has no hold to give back.
-        if rows.into_iter().flatten().any(|row| {
-            guard
-                .tables
-                .keyexprs()
-                .get(row)
-                .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
-        }) {
+        if rows
+            .into_iter()
+            .flatten()
+            .filter(|&row| Some(row) != handed)
+            .any(|row| {
+                guard
+                    .tables
+                    .keyexprs()
+                    .get(row)
+                    .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
+            })
+        {
             return Err(wz_capi_port::Refusal::KeyHoldsFull);
         }
         let id = guard
@@ -3868,7 +3891,9 @@ impl SharedSession {
             .ok_or(wz_capi_port::Refusal::NoEntityId)?;
         Ok((
             id,
-            rows.map(|row| row.filter(|&row| guard.tables.retain_keyexpr(row))),
+            rows.map(|row| {
+                row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row))
+            }),
         ))
     }
 
@@ -5945,7 +5970,11 @@ impl SharedSession {
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the local plane is in this walk. MEASURED against
         // `libzenohc.so` before the repair: a token declared here and a
@@ -6088,7 +6117,11 @@ impl SharedSession {
         sink: LivelinessSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
@@ -7032,7 +7065,11 @@ impl SharedSession {
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} declares subscriber key={keyexpr} to faces {:?}",
             zid_text(&self.zid),
@@ -7497,8 +7534,11 @@ impl SharedSession {
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
         // id spent either; with it the entry's hold of the declaration its key is named by, a
         // count with no room refusing the filter.
-        let (interest_id, [held, _]) =
-            Self::admit_entry(&mut guard, [wire.declared(), KeyexprRef::default()])?;
+        let (interest_id, [held, _]) = Self::admit_entry(
+            &mut guard,
+            [wire.declared(), KeyexprRef::default()],
+            KeyexprRef::default(),
+        )?;
         guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
         let id = guard.next_filter_id;
         #[cfg(feature = "multicast-transport")]
@@ -8063,7 +8103,11 @@ impl SharedSession {
         sink: QueryableSink,
     ) -> Result<wz_capi_port::Declared<QblId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
 
         // R311y557 — the LOCAL PLANE is in this walk, which is what an
         // in-process `z_get` reaches. The sink factory receives each target's

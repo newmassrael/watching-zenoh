@@ -639,18 +639,57 @@ pub struct KeyForm {
     /// of the key. One that names no live declaration, or one the key does not start with, is not
     /// used: the key goes on the wire whole.
     pub prefix: Option<KeyexprHandle>,
-    /// The declaration of the entity's own key, when the declaring ABI states one besides the one
-    /// its key is named by: the row holds it while it stands, as zenoh-pico's subscription keeps
-    /// its own declared key. One that names no live declaration is not held.
-    pub own: Option<KeyexprHandle>,
+    /// The declaration of the entity's own key, when the declaring ABI states one: the row holds
+    /// it while it stands, as zenoh-pico's subscription keeps its own declared key. One that names
+    /// no live declaration is not held.
+    pub own: Option<OwnDeclaration>,
     /// What the retraction names beside the id.
     pub retraction: Retraction,
 }
 
 impl KeyForm {
     /// This form, its row holding `own`, the declaration of the entity's own key, as well.
-    pub fn owning(self, own: Option<KeyexprHandle>) -> Self {
+    pub fn owning(self, own: Option<OwnDeclaration>) -> Self {
         Self { own, ..self }
+    }
+
+    /// The declaration whose hold the declaring caller hands the row ([`OwnDeclaration::handed`]),
+    /// `None` when it hands none.
+    fn handed(&self) -> Option<KeyexprHandle> {
+        self.own.filter(|own| own.handed).map(|own| own.handle)
+    }
+}
+
+/// The declaration of an entity's own key as its declaring caller states it ([`KeyForm::own`]),
+/// and whose hold of it the entity's row keeps.
+///
+/// A caller that took a hold of the declaration for the entity hands it to the row: the row then
+/// takes none of its own and the caller gives none back, so the declaration is held once from the
+/// caller's take to the row's removal, as zenoh-pico's entity keeps the declared key its
+/// declaration made. A declaration refused hands nothing: the caller keeps its hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnDeclaration {
+    /// The declaration.
+    pub handle: KeyexprHandle,
+    /// Whether the caller hands the row the hold it took of it, which the row keeps as its own.
+    pub handed: bool,
+}
+
+impl OwnDeclaration {
+    /// `handle`, of which the row takes a hold of its own.
+    pub const fn held(handle: KeyexprHandle) -> Self {
+        Self {
+            handle,
+            handed: false,
+        }
+    }
+
+    /// `handle`, of which the caller hands the row the hold it took.
+    pub const fn handed(handle: KeyexprHandle) -> Self {
+        Self {
+            handle,
+            handed: true,
+        }
     }
 }
 
@@ -2767,28 +2806,34 @@ impl<'a, P: Storage> Declaring<'a, P> {
     /// hold has as many holders as its count holds: a row that named it holding nothing would name
     /// a declaration its last counted holder's going retracts.
     fn entity_key(&self, text: &str, form: KeyForm) -> Result<EntityKey<P::Key>, RegisterError> {
+        let handed = form.handed();
         // Each declaration is looked up once, and its count read off the row that look found.
-        let prefix = Self::holdable(form.prefix.and_then(|prefix| {
-            self.keyexprs
-                .get(prefix)
-                .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
-                .map(|row| (prefix, row.holds()))
-        }))?;
-        // The declaration of the entity's own key: the one the form states, or else the one a
-        // named retraction names, found by its id once, here, and held by handle from here on.
-        // One no longer declared is not held, and a retraction that named it names the key whole.
+        let prefix = Self::holdable(
+            form.prefix.and_then(|prefix| {
+                self.keyexprs
+                    .get(prefix)
+                    .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
+                    .map(|row| (prefix, row.holds()))
+            }),
+            handed,
+        )?;
+        // The declaration of the entity's own key: the one the form states, at its handle, or else
+        // the one a named retraction names, found by its id once, here, and held by handle from
+        // here on. One no longer declared is not held, and a retraction that named it names the
+        // key whole.
         let stated = form
             .own
-            .and_then(|own| Some((own, self.keyexprs.get(own)?.holds())));
-        let named = Self::holdable(stated.or_else(|| {
-            match form.retraction {
+            .and_then(|own| Some((own.handle, self.keyexprs.get(own.handle)?.holds())));
+        let named = Self::holdable(
+            stated.or_else(|| match form.retraction {
                 Retraction::Named(named) if named.mapping_id != 0 => {
                     keyexpr_row_by_id(&*self.keyexprs, named.mapping_id)
                         .map(|(handle, row)| (handle, row.holds()))
                 }
                 _ => None,
-            }
-        }))?;
+            }),
+            handed,
+        )?;
         let key = KeyMaker::shared(self.keys, text).map_err(unkept)?;
         // A key the gate refuses is kept unproven, and each send of it judges it and refuses it
         // as before.
@@ -2805,13 +2850,16 @@ impl<'a, P: Storage> Declaring<'a, P> {
     }
 
     /// A declaration found standing, with the holders its count has: its handle where the count
-    /// has room for one more; `None` where none was found, which is held by nothing; refused
-    /// where its count is full.
+    /// has room for one more, or where it is `handed`, whose count holds the row's hold already;
+    /// `None` where none was found, which is held by nothing; refused where its count is full.
     fn holdable(
         found: Option<(KeyexprHandle, KeyexprHolds)>,
+        handed: Option<KeyexprHandle>,
     ) -> Result<Option<KeyexprHandle>, RegisterError> {
         match found {
-            Some((_, holds)) if holds == KeyexprHolds::MAX => Err(RegisterError::KeyexprHoldsFull),
+            Some((handle, holds)) if holds == KeyexprHolds::MAX && Some(handle) != handed => {
+                Err(RegisterError::KeyexprHoldsFull)
+            }
             stands => Ok(stands.map(|(handle, _)| handle)),
         }
     }
@@ -2873,6 +2921,7 @@ impl<'a, P: Storage> Declaring<'a, P> {
             keyexprs: self.keyexprs,
             id,
             key,
+            handed: form.handed(),
         })
     }
 }
@@ -2885,17 +2934,23 @@ struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
     keyexprs: &'a Keyexprs<P>,
     id: EntityId,
     key: EntityKey<P::Key>,
+    /// The declaration whose hold the declaring caller handed the row ([`KeyForm::handed`]),
+    /// counted already: the row takes none of its own of it.
+    handed: Option<KeyexprHandle>,
 }
 
 impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     /// Write the row `make` builds of the entity's id and key in the slot taken for it, and hold
     /// the declarations its key names: what the entity is declared as.
     fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
-        let holds = self.key.holds();
+        let (prefix, named) = self.key.holds();
+        let handed = self.handed;
+        let unhanded = |held: Option<KeyexprHandle>| held.filter(|&held| Some(held) != handed);
         let (handle, row) = self.vacant.insert(make(self.id, self.key));
         let key = row.row_key();
-        // The counts were found to have room when the entity was admitted.
-        hold_keyexprs(self.keyexprs, holds);
+        // The counts were found to have room when the entity was admitted; the hold the caller
+        // handed is the row's from here on, counted already.
+        hold_keyexprs(self.keyexprs, (unhanded(prefix), unhanded(named)));
         Declared {
             handle,
             id: self.id,
@@ -3317,6 +3372,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let declared = kept.key();
         key.starts_with(declared)
             .then_some((kept.id(), declared.len()))
+    }
+
+    /// The declaration of an entity's own key its holder names (`own`, at the row it names), as
+    /// the entity's form states it ([`KeyForm::owning`]): `handed` when the holder hands the
+    /// entity's row the hold it took of it. `None` for the id `0` and for a declaration no longer
+    /// standing.
+    pub fn own_at(&self, own: KeyexprRef, handed: bool) -> Option<OwnDeclaration> {
+        self.keyexpr_at(own)
+            .map(|handle| OwnDeclaration { handle, handed })
     }
 
     /// The declaration the wire names by `id`: a search of the declarations, which a holder that

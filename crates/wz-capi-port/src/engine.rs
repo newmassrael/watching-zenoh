@@ -90,9 +90,10 @@ pub trait KeyHolds: Send + Sync {
     ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
 
     /// Told of a hold taken (`1`) or given back (`-1`) at its row's address
-    /// ([`KeyHold::placed_at`](crate::KeyHold::placed_at)), which reaches the session no other
-    /// way: for an engine that keeps a tally of the holds it handed out. Nothing, the provided
-    /// answer, for one that keeps none.
+    /// ([`KeyHold::placed_at`](crate::KeyHold::placed_at)), or handed to the session's record of
+    /// an entity ([`KeyHold::handed_over`](crate::KeyHold::handed_over), `-1`), which reaches
+    /// the session no other way: for an engine that keeps a tally of the holds it handed out.
+    /// Nothing, the provided answer, for one that keeps none.
     fn counted_at_row(&self, change: isize) {
         let _ = change;
     }

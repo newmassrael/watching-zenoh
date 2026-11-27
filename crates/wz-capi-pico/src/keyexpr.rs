@@ -1078,9 +1078,9 @@ impl Drop for DeclaredKeyexpr {
 /// The declaration a door holds of an entity's own key while it declares the entity: pico's
 /// `_z_declared_keyexpr_declare` / `_declare_non_wild_prefix` of the entity's `_key`, whose copy
 /// pico's entity keeps. Here the session's record of the entity is that copy: it keeps the key in
-/// its row and takes its own hold of the declaration the wire and the retraction name, so the door
-/// keeps no text of the key, and its hold goes with this once the record stands or the entity is
-/// refused.
+/// its row and holds the declaration, so the door keeps no text of the key. The door hands the
+/// record the hold it took ([`Self::owning_in`]), which the record keeps once it stands
+/// ([`Self::recorded`]) and the door gives back when the entity is refused.
 ///
 /// The key is the caller's, read where it lies for the call.
 pub(crate) struct EntityKey<'a> {
@@ -1195,6 +1195,29 @@ impl<'a> EntityKey<'a> {
         wz_session_core::session_tables::KeyexprRef {
             id: self.mapping,
             row: self.row,
+        }
+    }
+
+    /// `wire`, stating this key's declaration as the entity's own at its row, so the session's
+    /// record of the entity holds it with no search of its id: handing the record the door's hold
+    /// where the door took one (`WireKey::handing_own`), so the record takes none of its own and
+    /// the door gives none back once the entity stands ([`Self::recorded`]); naming it alone where
+    /// the caller's key holds it for the call, of which the record takes a hold of its own.
+    pub(crate) fn owning_in(&self, wire: WireKey) -> WireKey {
+        match &self.taken {
+            Some(hold) => wire.handing_own(hold),
+            None => wire.with_own(self.declaration()),
+        }
+    }
+
+    /// The entity declared with [`Self::owning_in`]'s key stands: the session's record took over
+    /// the hold the door handed it, so the door lets it go unreturned.
+    pub(crate) fn recorded(self) {
+        // The hold is the only part of the key its drop gives back, and it goes here: the drop has
+        // nothing left to do.
+        let mut key = ManuallyDrop::new(self);
+        if let Some(hold) = key.taken.take() {
+            hold.handed_over(crate::session::EngineHold::as_ref(key.engine));
         }
     }
 
@@ -4654,6 +4677,60 @@ mod arena_key_tests {
         );
         drop(program);
         give_back(&engine, held);
+        close(session);
+    }
+
+    /// An entity's key hands the session's record the hold its door took of the entity's own
+    /// declaration: once the record stands the declaration's count is the one the door took, the
+    /// record's now, and the declaration goes with the entity.
+    ///
+    /// Turned red by an `owning_in` that names the declaration without handing the hold, or an
+    /// engine that takes a hold of its own beside it (one hold more after the record, and the
+    /// declaration left after the undeclaration), or by a `recorded` that gives the hold back (one
+    /// hold less).
+    #[test]
+    fn a_subscribers_record_takes_over_the_doors_hold_of_its_own_key() {
+        use wz_capi_port::SessionEngine as _;
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let (session, engine) = listening();
+        let key = EntityKey::non_wild_prefix(&engine, "demo/hand/**", None).expect("declared");
+        let declared = key.declaration().id;
+        let at = key
+            .taken
+            .as_ref()
+            .expect("the door took a hold")
+            .row_address();
+        // SAFETY: the declaration's row stands while a hold of it is held, which the door's and
+        // then the record's is until the subscriber is undeclared below.
+        let count = unsafe { &*(at as *const KeyexprCount) };
+        let holds = count.holds();
+        let wire = key.owning_in(WireKey::literal());
+        assert!(wire.hands_own(), "the door's hold is handed");
+        let closure = crate::ffi::CClosure::uncounted(core::ptr::null_mut(), None, None);
+        let sink = crate::pubsub::subscriber_sink(closure, None);
+        let subscriber = engine
+            .declare_subscriber_on_wire(
+                "demo/hand/**",
+                wire,
+                wz_session_core::locality::Locality::Any,
+                None,
+                sink,
+            )
+            .expect("declared");
+        key.recorded();
+        assert_eq!(count.holds(), holds, "the record's hold is the door's");
+        engine.undeclare_subscriber(subscriber.id);
+        let again = engine
+            .acquire_keyexpr("demo/hand")
+            .expect("room for a declaration");
+        assert_ne!(
+            again.mapping_id(),
+            declared,
+            "the declaration went with the subscriber"
+        );
+        again.release(crate::session::EngineHold::as_ref(&engine));
+        drop(engine);
         close(session);
     }
 

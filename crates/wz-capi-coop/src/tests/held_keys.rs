@@ -295,6 +295,56 @@ fn live_holds(engine: &SimEngine) -> isize {
     engine.takes.holds.load(Ordering::SeqCst)
 }
 
+/// A key that hands the session's record of its entity the hold it names makes that hold the
+/// record's: the record takes none of its own and the holder lets it go unreturned, so the
+/// declaration goes with the entity, by the row the holder named and not by a search of its id.
+///
+/// # Control
+///
+/// An engine that takes a hold of its own for a handed declaration, or one that names it
+/// nowhere, reds the assertion after the undeclaration (the declaration outlives the entity); a
+/// `handed_over` that tells the session nothing reds the tally.
+#[test]
+fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let program = engine
+            .acquire_keyexpr("demo/handed")
+            .expect("room for a declaration");
+        let handed = engine
+            .acquire_keyexpr("demo/handed")
+            .expect("one more hold of the same declaration");
+        let id = handed.mapping_id();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let sub = engine
+            .declare_subscriber_on_wire(
+                "demo/handed/**",
+                WireKey::literal().handing_own(&handed),
+                Locality::Any,
+                None,
+                sink(&dropped),
+            )
+            .expect("declared")
+            .id;
+        handed.handed_over(&*engine);
+        program.release(&*engine);
+        assert_eq!(live_holds(&engine), 0, "the handed hold left its holders");
+        assert_eq!(
+            engine.keyexpr_declarations(),
+            vec![(id, "demo/handed".to_owned())],
+            "the record holds the hold it was handed"
+        );
+        engine.undeclare_subscriber(sub);
+        assert!(
+            engine.keyexpr_declarations().is_empty(),
+            "the declaration goes with the record's hold"
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the sink was let go of");
+    });
+}
+
 /// A declaration the session's rows name stays declared until the last of them goes, whatever
 /// order the program lets go of its own key in: a subscriber whose key is named by it and one
 /// whose retraction names it and one whose key states it as its own each hold it in the session's

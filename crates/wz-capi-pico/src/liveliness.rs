@@ -156,10 +156,14 @@ pub(crate) fn declare_token(
     let key = EntityKey::whole(session.engine, keyexpr, existing)?;
     let row = session
         .engine
-        .declare_liveliness_token_on_wire(keyexpr, key.wire(), Some(key.retraction_key()))
+        .declare_liveliness_token_on_wire(
+            keyexpr,
+            key.owning_in(key.wire()),
+            Some(key.retraction_key()),
+        )
         .map_err(|refused| refusal_code(refused, Door::Token))?;
-    // The session's record holds the declaration from here on: the door's hold goes.
-    drop(key);
+    // The session's record holds the declaration from here on, by the hold the door handed it.
+    key.recorded();
     Ok(row)
 }
 
@@ -438,11 +442,18 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     let sink = liveliness_sink(closure, session);
     let state = fill_subscriber_place(slot, engine);
     let declared = EntityKey::whole(engine, keyexpr, existing).and_then(|key| {
-        engine
-            .declare_liveliness_subscriber_on_wire(keyexpr, key.wire(), history, sink)
-            // The session's record holds the declaration the key is announced on from here on:
-            // the door's hold goes with `key`, and the key is lent from the record.
-            .map_err(|refused| refusal_code(refused, Door::Entity))
+        let declared = engine
+            .declare_liveliness_subscriber_on_wire(
+                keyexpr,
+                key.owning_in(key.wire()),
+                history,
+                sink,
+            )
+            .map_err(|refused| refusal_code(refused, Door::Entity))?;
+        // The session's record holds the declaration the key is announced on from here on, by
+        // the hold the door handed it; the key is lent from the record.
+        key.recorded();
+        Ok(declared)
     });
     settle_subscriber(state, declared)
 }

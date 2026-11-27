@@ -1639,7 +1639,8 @@ pub(crate) fn declare_queryable_on(
     let declared = wz_capi_port::SessionEngine::declare_queryable_on_wire(
         crate::session::EngineHold::as_ref(session.engine),
         keyexpr,
-        key.wire(),
+        // Announced on its own key's declaration, whose hold the door hands the record.
+        key.owning_in(key.wire()),
         complete,
         allowed_origin,
         // A peer or router-hat session retracts the queryable naming its key
@@ -1648,9 +1649,9 @@ pub(crate) fn declare_queryable_on(
         sink,
     )
     .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
-    // The session's record holds the declarations the wire and the retraction name from here on:
-    // the door's hold goes, and the key is lent from the record.
-    drop(key);
+    // The session's record holds the declaration the wire and the retraction name from here on,
+    // by the hold the door handed it; the key is lent from the record.
+    key.recorded();
     Ok(declared)
 }
 

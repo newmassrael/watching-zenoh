@@ -3815,9 +3815,10 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sam
 /// The wire form a subscriber on `keyexpr` is announced in: the CALLER's key
 /// (see the declare site for why it is not the subscription's own), stating
 /// the declaration of the subscription's own `key`, which its retraction
-/// names. The session's record of the subscriber holds both in the engine's
-/// own count, the one holder a background subscriber has; the wire key holds
-/// nothing, and nothing is placed on the heap for it.
+/// names, and handing the session's record the door's hold of it. The record
+/// holds both in the engine's own count, the one holder a background
+/// subscriber has; the wire key holds nothing, and nothing is placed on the
+/// heap for it.
 ///
 /// # Safety
 /// `keyexpr` must be null or a live loaned keyexpr.
@@ -3826,7 +3827,7 @@ unsafe fn subscriber_wire(
     shared: &Engine,
     key: &crate::keyexpr::EntityKey<'_>,
 ) -> WireKey {
-    wire_key_of(keyexpr, shared).with_own(key.declaration())
+    key.owning_in(wire_key_of(keyexpr, shared))
 }
 
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
@@ -3985,16 +3986,16 @@ unsafe fn declare_subscriber_in(
     // A peer or router-hat session retracts the subscription naming ITS key
     // (`_z_undeclare_subscriber`), which is the prefix declaration above and not the caller's key
     // the announce went out on. A background subscriber's record holds that declaration
-    // (`WireKey::with_own`), so the id it names stays declared as long as it can retract.
+    // (`EntityKey::owning_in`), so the id it names stays declared as long as it can retract.
     let retraction = key.retraction_naming_in(crate::write_filter::session_mode(handle));
     // A refused subscriber answers pico's code for its cause; the engine dropped the sink, so
     // the closure's drop has run.
     let declared = engine
         .declare_subscriber_on_wire(ke, wire, subscriber_origin(options), retraction, sink)
         .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
-    // The session's record holds the subscription's own declaration from here on
-    // (`WireKey::with_own`): the door's hold goes, and the key is lent from the record.
-    drop(key);
+    // The session's record holds the subscription's own declaration from here on, by the hold
+    // the door handed it; the key is lent from the record.
+    key.recorded();
     Ok(declared)
 }
 

@@ -224,7 +224,12 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         retraction: Retraction::ById,
     };
     let sub = tables
-        .declare_subscriber("demo/s", Locality::Any, form.owning(Some(own.handle)), 1)
+        .declare_subscriber(
+            "demo/s",
+            Locality::Any,
+            form.owning(Some(OwnDeclaration::held(own.handle))),
+            1,
+        )
         .unwrap();
     let row = tables.subscribers().get(sub.handle).unwrap().key().as_str();
     // SAFETY: the subscriber's row stands.
@@ -3306,7 +3311,7 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let own = tables.declare_keyexpr("demo/l").unwrap();
     let form = KeyForm {
         prefix: Some(prefix.handle),
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let live = tables
@@ -3618,7 +3623,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
     let own = tables.declare_keyexpr("demo/o").unwrap();
     let form = KeyForm {
         prefix: None,
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let sub = tables
@@ -3633,8 +3638,93 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
     assert_eq!(undeclared.named, Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
-        KeyForm::default().owning(Some(own.handle)).own,
-        Some(own.handle)
+        KeyForm::default()
+            .owning(Some(OwnDeclaration::held(own.handle)))
+            .own,
+        Some(OwnDeclaration::held(own.handle))
+    );
+}
+
+/// A row takes over the hold its declaring caller hands it of the declaration of its own key: it
+/// takes none of its own, so the declaration goes with the row once the caller let go of it no
+/// other way; a full count does not refuse the hold it already counts; and a refused entity
+/// leaves the hold with the caller. The same holds where the handed declaration is also the one
+/// the key is named by, as a queryable's and a token's are.
+///
+/// # Control
+///
+/// `Declaring::declare` holding the handed declaration once more reds the first and the third
+/// retractions (the declaration outlives the row); `Declaring::holdable` refusing a handed full
+/// count reds the full declaration's token; a refusal that takes the hold reds the last
+/// `undeclare_keyexpr`.
+#[test]
+fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
+    let mut tables = Tables::new();
+    // The caller's hold is the declaration's one count; it hands it to the subscriber's row.
+    let own = tables.declare_keyexpr("demo/h").unwrap();
+    let form = KeyForm::default().owning(Some(OwnDeclaration::handed(own.handle)));
+    let sub = tables
+        .declare_subscriber("demo/h/**", Locality::Any, form, 1)
+        .unwrap();
+    let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
+    assert_eq!(
+        undeclared.named,
+        Some(own.id),
+        "the row's hold was the last"
+    );
+    assert_eq!(tables.keyexpr_by_id(own.id), None);
+
+    // A declaration whose count is full with the caller's hold among its holders is not refused.
+    let full = tables.declare_keyexpr("demo/f").unwrap();
+    while tables.retain_keyexpr(full.handle) {}
+    let handed_full = KeyForm {
+        prefix: Some(full.handle),
+        own: Some(OwnDeclaration::handed(full.handle)),
+        retraction: Retraction::ById,
+    };
+    let token = tables
+        .declare_token("demo/f/x", handed_full)
+        .expect("the handed hold is counted already");
+    assert_eq!(
+        tables.keyexprs().get(full.handle).unwrap().holds(),
+        KeyexprHolds::MAX,
+        "no hold was taken"
+    );
+    assert_eq!(tables.undeclare_token(token.handle).unwrap().keyexpr, None);
+
+    // Named by the declaration it hands too: held once, and let go of with the row.
+    let both = tables.declare_keyexpr("demo/q").unwrap();
+    let form = KeyForm {
+        prefix: Some(both.handle),
+        own: Some(OwnDeclaration::handed(both.handle)),
+        retraction: Retraction::ById,
+    };
+    let token = tables.declare_token("demo/q/x", form).unwrap();
+    let row = tables.tokens().get(token.handle).unwrap().key();
+    assert_eq!(row.holds(), (Some(both.handle), None));
+    let undeclared = tables.undeclare_token(token.handle).unwrap();
+    assert_eq!(
+        undeclared.keyexpr,
+        Some(both.id),
+        "the row's hold was the last"
+    );
+
+    // Refused for a declaration it would hold besides: the caller keeps the hold it handed.
+    while tables.retain_keyexpr(full.handle) {}
+    let kept = tables.declare_keyexpr("demo/k").unwrap();
+    let refusing = KeyForm {
+        prefix: Some(full.handle),
+        own: Some(OwnDeclaration::handed(kept.handle)),
+        retraction: Retraction::ById,
+    };
+    let Err(refused) = tables.declare_subscriber("demo/f/k", Locality::Any, refusing, 2) else {
+        panic!("a subscriber holding the full declaration was declared");
+    };
+    assert_eq!(refused.why, RegisterError::KeyexprHoldsFull);
+    assert_eq!(
+        tables.undeclare_keyexpr(kept.handle),
+        Some(kept.id),
+        "the caller's hold is the one left"
     );
 }
 
@@ -3666,7 +3756,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
         tables.declare_token("demo/f/x", by_prefix).map(|_| ()),
         Err(RegisterError::KeyexprHoldsFull)
     );
-    let by_own = KeyForm::default().owning(Some(full.handle));
+    let by_own = KeyForm::default().owning(Some(OwnDeclaration::held(full.handle)));
     let Err(refused) = tables.declare_subscriber("demo/f/x", Locality::Any, by_own, 7) else {
         panic!("a subscriber holding the full declaration was declared");
     };
@@ -3702,7 +3792,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     assert_eq!(tables.retract_keyexpr(gone.handle), Some(gone.id));
     let whole = KeyForm {
         prefix: Some(gone.handle),
-        own: Some(gone.handle),
+        own: Some(OwnDeclaration::held(gone.handle)),
         retraction: Retraction::ById,
     };
     let token = tables.declare_token("demo/g/x", whole).unwrap();
@@ -5700,7 +5790,7 @@ fn a_rows_declaration_names_the_keys_it_starts_and_an_entity_lends_its_own() {
     assert_eq!(tables.declared_prefix(announced.handle, "other/x"), None);
     let form = KeyForm {
         prefix: Some(announced.handle),
-        own: Some(own.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
         retraction: Retraction::ById,
     };
     let sub = tables

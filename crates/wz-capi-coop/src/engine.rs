@@ -11793,10 +11793,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Err(Declined::NoEntityId);
             };
             let wire = pending.wire();
-            let form = core
-                .session
-                .key_form(wire.declared(), retraction)
-                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
+            let form = core.session.key_form(wire.declared(), retraction).owning(
+                tables(&core.session.registry).own_at(wire.own_declared(), wire.hands_own()),
+            );
             // What a write filter asks the groups, read off its order before the order is taken
             // apart.
             #[cfg(feature = "group")]
