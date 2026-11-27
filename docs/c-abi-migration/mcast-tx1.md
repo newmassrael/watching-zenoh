@@ -805,7 +805,7 @@ Next: T3b with D2.
   full socket is waited on inside the send until it takes the frame (`GroupTransport::wait_for_room`).
   On, the frame's slot is held and the send returns; `wait_for_room` offers the held frame first
   and waits on the socket while it is refused, and a frame handed over with no room asked (a
-  window's flush) while one is held is a drop.
+  window's flush) while one is held is a drop (withdrawn in 20.6: it is held behind it).
 
 Held by `bundle_tests::group_tx_tests` (`codec-push`, not `tx-lend-only`):
 `a_group_frames_a_message_on_its_link_and_its_join_reads_past_it` (red if the send mints on
@@ -980,7 +980,7 @@ count per conduit and the replies' drop count:
   conduit; a frame whose ask allowed a wait, or that was handed over with no ask (a window's
   flush), waits through the host's pace as before. With the hold the ask is answered congested
   at once while the held frame is refused, and a frame handed over with no ask while one is held
-  is the same counted drop. So the round form without the hold never runs the session's tasks
+  is the same counted drop (withdrawn in 20.6: it is held behind it). So the round form without the hold never runs the session's tasks
   from inside the group's own task for a reply. The frame had its number when the socket refused
   it, so the drop is the driver's count and not the walk's answer; the stage adds it to the
   group's drops.
@@ -1193,3 +1193,81 @@ D2 off in the zenoh-pico preset, where the group driver keeps no held slot and i
 1,500 bytes in a build that joins a group, 0 in the preset cases with none; receive Ir none.
 
 Next: T3c with the gate widening of 17.1.
+
+### 20.6 The reds of the switch repaired, and T3c's first piece
+
+- **A cut chain's drop marker was dropped** (4a0918a553). With the hold, the first fragment of a
+  chain the full socket refused was held, the next fragment's ask found no room and the walk cut
+  the chain with its drop marker, which it hands over without an ask, as upstream's stop batch is
+  outside its pool; the driver dropped any frame handed over while one was held, so the marker
+  never left and a member waited on a chain that never ended (`tests::group::cut`). The section
+  18 rule that made such a frame a drop is withdrawn: the held frames are a queue in the slots
+  they were written in (no more than the slots the driver lends), offered first to last, and a
+  frame handed over while others are held follows them. The JOIN advertises the first held
+  frame's number on each lane (`HeldFrame::held_lanes`, last to first, so the first of a lane is
+  told last). Held by `driver::tests::a_frame_handed_over_while_one_is_held_follows_it` (red if
+  it is dropped or overtakes) and `held_frames_answer_their_lanes_until_they_leave` (red if the
+  first held is handed before the frames behind it), and by the cut test itself.
+- **Clippy's type complexity** (6dd46b85b3): a step's hand (`StepHand`, `GroupRecords`) and a
+  group joined where the read steps it (`JoinedGroup`) are named by type aliases.
+- **`CoopEngine::rooms` dead in a build without the hold** (9c5c88b1b7): its one reader is a
+  test of the hold, so it takes `multicast-send-hold` too.
+- **T3c's first piece: the group's send keeps the dispatch's rules** (c935b1c55b). What the tokio
+  engine's group needs of `GroupTx` that the unicast dispatch already does: a droppable message
+  behind a holder follows the group's queue profile (`HeldDrop::WaitForRoom` asks the link for
+  room within the message's wait, under `tx-held-wait`; `DropAtOnce` is `PushOutcome::Held`);
+  `send_at_once` drops at once whatever the profile; a Control message fences the link
+  (`BoxedLinkDriver::tx_fence`); `try_reserve` and `send_reserved` are the reservation a
+  publish that reaches every destination or none takes; `advertise` reads each conduit under its
+  lock, hands a window's open frame over first, and fences the link, so the JOIN queued next
+  advertises numbers no frame it can pass is below. A group of `wz-session-mcu` keeps
+  `DropAtOnce` (its senders may share one thread with the holder). `TxConduits::conduit` is
+  compiled in every build, as `advertise` reads it. Held by `bundle_tests::group_tx_tests`:
+  `a_join_reads_past_the_frames_handed_over_and_fences_the_link`,
+  `a_join_hands_the_open_frame_over_before_it_reads_past_it` (batching),
+  `a_control_message_is_sent_behind_what_the_link_holds` (QoS),
+  `a_message_sent_under_reserved_room_asks_the_link_for_none`,
+  `behind_a_holder_picos_profile_drops_at_once` and
+  `behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait` (`tx-held-wait`). The
+  bundle tests' runtime tries its lock (`try_lock`) where it waited, so a test can send from
+  inside a send's body.
+
+Expected: 0 bytes on the pico preset cases (no group); a build that joins a group in the coop
+engine a few words (the fence's call, the queue of held frames); receive Ir none.
+
+### 20.7 T3c read again, and the open items
+
+- **"`push_frame` leaves every build" is not T3c's alone.** `push_frame` has a second caller
+  besides the tokio pipeline: `multicast_tx_emit` (over `UnboundedCollect`), which the MCU pump
+  given no stage frames its pull seam's items with (`multicast_tx_emit_offer` on the heap
+  profile, `wz-session-mcu::group_drive`'s TxData drain) and the lwIP group tests call. T3c moves
+  the tokio group onto `GroupTx` and removes what only it reads (`multicast_tx_push`,
+  `multicast_tx_push_batched`, `MulticastBatch`, `MulticastTxConduit`, the lent arm of
+  `MulticastTxQueue`); `push_frame` and `multicast_tx_emit` leave with a step of their own
+  (T3d), which gives the stageless pump a `GroupTx` over its socket.
+- **The tokio group's JOIN, as T3c is to write it.** The plane's record of what each lane queued
+  (`Stage::queued`, the written conduits `on_wire`) is how the JOIN avoids advertising past a
+  frame still queued behind it; upstream keeps the same by the latest number a written batch
+  carries (`io/zenoh-transport/src/multicast/link.rs` @ `if let Some(sn) = batch.codec.latest_sn.reliable {`).
+  The walk hands the driver bytes and not numbers, and a compressing group's bytes cannot be
+  read for them, so the record is replaced, not moved: the JOIN reads `GroupTx::advertise`,
+  which hands the open frames over and fences the lanes, and is queued as the Control message
+  the fence holds behind them. The written channel keeps only the counts.
+- **The rest of T3c**: the gate widening of 17.1 (an audit of `transport_tx`'s items against
+  a build with `session-multicast` and no `session-unicast` found the readers `GroupTx` does not
+  reach: `reset` of `TransportTx`, `BatchTx` and `TxConduits`, the fragment credit's setters,
+  `shape_lanes`, `send_wire_this_link` and its urgent twin, the windows' `is_active`,
+  `is_auto`, `set_auto`, `replies_held` and `caller_window_open`, the three lend sums and their
+  `add`s, `REPLIES_HOLD`; every `transport-multilink` arm, which names `LinkState`; and the doc
+  links into `session_actions` and `drive`. `transport-qos` implies `session-unicast`, so its
+  arms need nothing); then the tokio pipeline's `Link` over `GroupTx<TokioRuntime>` and a group
+  write driver over its lanes (the UDP write driver's shape, with its pool's lend), the tap over
+  the same, the reservation through `try_reserve`/`send_reserved`, the window kept as the
+  producer's and applied to each link it attaches.
+- **Open for the group's face: one value for the join's shared cells.** F8b's gain (section 20.5)
+  is the join's: the cells a group's join makes beside the stage (the members' rows, the link,
+  the driver, the stop and the take flags, the connectivity events) made as one value in one
+  place. Left to the register as a step of the group's face.
+- **Open: the tokio group's counters.** `GroupTx`'s emit counts what it hands the link into its
+  own `TransportStats`; the tokio loop counts what its writer wrote into its recorder. One home
+  a counter (as the MCU stage has) is a step after T3c.
