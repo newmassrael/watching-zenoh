@@ -381,20 +381,6 @@ impl<T: TransportFaces> TransportState<T> {
             .min()
     }
 
-    /// Write on its group what the answers to a query that came in under `generation` put on the
-    /// group's stage, on this thread, as a put on the group is written by the thread that puts it.
-    /// Nothing is done for a query that came in on a link.
-    #[cfg(all(feature = "queryable", feature = "group"))]
-    pub fn write_answers(&self, generation: u64) {
-        if let Some(group) = self
-            .groups
-            .iter()
-            .find(|group| group.answer_sink(generation).is_some())
-        {
-            group.write_staged();
-        }
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.

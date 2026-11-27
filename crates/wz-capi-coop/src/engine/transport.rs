@@ -28,7 +28,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     #[cfg(not(any(feature = "listen", feature = "group")))]
     type Places = wz_runtime_coop::faces::OneFace<Self, L::Dial>;
     #[cfg(feature = "group")]
-    type Group = GroupFace<L::Waits>;
+    type Group = GroupFace<L::Waits, C>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
     #[cfg(wz_round)]

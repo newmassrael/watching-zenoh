@@ -34,7 +34,7 @@ use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use super::{GroupLink, GroupTxPace};
+use super::{GroupSender, GroupTxPace};
 
 /// The slots the driver lends: what a session needs of its link, and with the hold one more,
 /// which the frame the socket refused keeps out.
@@ -81,11 +81,12 @@ pub trait HeldFrame {
     fn held_lane(&self) -> Option<FrameLane>;
 }
 
-/// A group's socket as a link driver: the transport it shares with the group's session task, the
-/// host's wait for the socket's room (`P`), and the slots its frames are encoded into, each a
-/// batch of the group.
+/// A group's socket as a link driver: a weak handle on the transport the group's face and session
+/// task hold, the host's wait for the socket's room (`P`), and the slots its frames are encoded
+/// into, each a batch of the group. The face that lets its link go frees the transport whatever
+/// holds the driver.
 pub struct GroupDriver<T, P> {
-    link: GroupLink<T>,
+    link: GroupSender<T>,
     pace: P,
     tx: TxLender<HeapTx>,
     /// How many frames a send the stack failed lost.
@@ -101,9 +102,9 @@ pub struct GroupDriver<T, P> {
 }
 
 impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
-    /// The driver of `link`, whose frames are at most `batch` bytes, waiting on the socket's
-    /// room with `pace`.
-    pub fn new(link: GroupLink<T>, pace: P, batch: usize) -> Self {
+    /// The driver that sends through `link`, whose frames are at most `batch` bytes, waiting on
+    /// the socket's room with `pace`.
+    pub fn new(link: GroupSender<T>, pace: P, batch: usize) -> Self {
         Self {
             link,
             pace,
@@ -125,8 +126,8 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
     }
 
     /// Offer `frame` to the socket: whether it is done with, taken or lost, or the socket had no
-    /// room. `None` where nothing may be written now: the session does not hold the link open,
-    /// or its task has the transport in hand.
+    /// room. `None` where nothing may be written now: the transport is gone, the session does
+    /// not hold it open, or a send on this thread has it in hand.
     fn offer(&self, frame: &[u8]) -> Option<GroupSend> {
         self.link.send_now(frame)
     }
@@ -437,12 +438,16 @@ mod tests {
         }
     }
 
-    /// The host the driver waits with: its passes and waits counted on the wire.
-    struct Host(Rc<RefCell<Wire>>);
+    /// The host the driver waits with: its passes and waits counted on the wire. It holds the
+    /// group's link as the group's face does, which the driver only reaches weakly.
+    struct Host {
+        wire: Rc<RefCell<Wire>>,
+        _link: GroupLink<Socket>,
+    }
 
     impl GroupTxPace for Host {
         fn pass(&self) {
-            self.0.borrow_mut().passes += 1;
+            self.wire.borrow_mut().passes += 1;
         }
 
         fn now_us(&self) -> u64 {
@@ -450,7 +455,7 @@ mod tests {
         }
 
         fn wait_writable(&self, _wait_us: u64) -> bool {
-            let mut wire = self.0.borrow_mut();
+            let mut wire = self.wire.borrow_mut();
             wire.waits += 1;
             if wire.fills > 0 {
                 wire.fills -= 1;
@@ -461,7 +466,7 @@ mod tests {
         }
 
         fn ended(&self) -> bool {
-            self.0.borrow().ended
+            self.wire.borrow().ended
         }
     }
 
@@ -476,7 +481,11 @@ mod tests {
         if open {
             assert!(link.open());
         }
-        (GroupDriver::new(link, Host(Rc::clone(&wire)), 64), wire)
+        let host = Host {
+            wire: Rc::clone(&wire),
+            _link: link.clone(),
+        };
+        (GroupDriver::new(link.sender(), host, 64), wire)
     }
 
     /// A frame handed over leaves on the socket as it was written, from the slot it was copied

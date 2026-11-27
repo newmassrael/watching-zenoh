@@ -3051,7 +3051,7 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// steps the group's session itself: `None` while a read holds it; one whose session ended
     /// holds its place, empty, for the group's next join (`CoopEngine::read_groups`).
     #[cfg(all(feature = "group", not(wz_round)))]
-    group_pumps: Vec<Option<group::GroupPump<C>>>,
+    group_pumps: Vec<Option<group::GroupPump<L::Waits, C>>>,
     /// How many places for a group's session the session made (`Self::seat_group`), which a
     /// test of a group of one thread joined again counts.
     #[cfg(all(
@@ -5884,7 +5884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // A link another holder has now is settled at its next event.
             let _ = wire.try_session(move |session| settle(&session.actions));
         }
-        // A group's stage is written by the thread that put on it outside the group's own step.
+        // What a group's records owe its members is sent through its stage at once.
         #[cfg(feature = "group")]
         for group in self
             .transport
@@ -5895,7 +5895,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.session
                 .registry
                 .settle(HeldFace::new(group.at(), group.id()), group.replies());
-            group.write_staged();
         }
     }
 
@@ -6107,7 +6106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         face: HeldFace,
         join: GroupJoin,
-    ) -> Result<GroupFace<L::Waits>, OpenError> {
+    ) -> Result<GroupFace<L::Waits, C>, OpenError> {
         let endpoint = join.endpoint.clone();
         let joining = self.group_joining(face, join)?;
         #[cfg(feature = "queryable")]
@@ -6116,14 +6115,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // SAFETY: the dispatch is held by the group's task, which the engine's links' end stops
         // and runs to its end (`Core::end_links`) before the session's state, which owns the
         // plane, is dropped.
-        let dispatch = group::dispatch(
+        let dispatch = group::dispatch::<L::Waits, C>(
             self.registry_lend.clone(),
             face,
             unsafe { self.session.plane.share() },
             generation,
         );
         #[cfg(not(feature = "queryable"))]
-        let dispatch = group::dispatch(self.registry_lend.clone(), face);
+        let dispatch = group::dispatch::<L::Waits, C>(self.registry_lend.clone(), face);
         let group = GroupFace::join(&self.local, joining, dispatch, self.rooms.waits().clone())
             .map_err(OpenError::NoTask)?;
         self.run_tasks();
@@ -6152,7 +6151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         face: HeldFace,
         join: GroupJoin,
-    ) -> Result<(GroupFace<L::Waits>, group::GroupSeat), OpenError> {
+    ) -> Result<(GroupFace<L::Waits, C>, group::GroupSeat<L::Waits, C>), OpenError> {
         let joining = self.group_joining(face, join)?;
         // SAFETY: the plane is read by the group's read slot, which the session lets go of at its
         // links' end (`Core::end_links`), or a read that holds it lets go of once it finds the
@@ -6164,7 +6163,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "queryable")]
             plane,
             self.rooms.waits().clone(),
-        );
+        )
+        .ok_or(OpenError::HeapRefused)?;
         // A droppable publish that finds the session held asks the group's socket for room as it
         // asks a link's, and its wait goes with the face, at the face's place.
         if let Some(on) = group.room() {
@@ -6178,7 +6178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// for the group then. A slot a read holds now (none, as a group is joined again only between
     /// two of its steps) is given a place of its own.
     #[cfg(all(feature = "group", not(wz_round)))]
-    fn seat_group(&mut self, at: usize, seat: group::GroupSeat) {
+    fn seat_group(&mut self, at: usize, seat: group::GroupSeat<L::Waits, C>) {
         if let Some(Some(pump)) = self.group_pumps.get_mut(at) {
             pump.rejoin(seat);
             return;
@@ -10271,10 +10271,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     sink.send_response_final(rid, qos);
                 }
                 sink.release_replies(replies);
-                // A group's sink only stages: a kept query answered from the program's own thread
-                // would otherwise leave when the read task's wait ends, up to the group's tick a
-                // leg.
-                core.transport.write_answers(generation);
                 return;
             }
             // The Final joins the frame the turn's replies were held in, and the hold the turn

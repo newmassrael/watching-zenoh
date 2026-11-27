@@ -189,7 +189,9 @@ impl<C: ClockSource + 'static> RecordActions for CellRc<LinkActions<C>, LinkCoun
 /// one peer a declaration watch is told of, and none of which names a key by the shared
 /// dictionary a reply mirrors.
 #[cfg(feature = "group")]
-impl RecordActions for super::group::GroupReplies {
+impl<W: wz_runtime_coop::session_drive::LinkWaits + 'static, C: ClockSource + 'static> RecordActions
+    for super::group::GroupReplies<W, C>
+{
     type Sink = Self;
 
     #[inline(always)]
@@ -486,7 +488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A: RecordActions>
 #[cfg(feature = "group")]
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
-    pump: &'a mut super::group::GroupPump<C>,
+    pump: &'a mut super::group::GroupPump<L::Waits, C>,
 }
 
 #[cfg(feature = "group")]
@@ -2211,7 +2213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "group")]
     fn step_group(
         &self,
-        pump: &mut super::group::GroupPump<C>,
+        pump: &mut super::group::GroupPump<L::Waits, C>,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {

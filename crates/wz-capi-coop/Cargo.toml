@@ -115,6 +115,8 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
     "dial",
     "transport-keepalive",
     "reassembly",
+    # A group's batch window is the session core's, which every build of the engine compiles.
+    "transport-batching",
 ] }
 
 # The host's own multicast sockets, without `std`: the interface table, a scouting window's sockets

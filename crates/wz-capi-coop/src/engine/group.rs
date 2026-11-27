@@ -32,6 +32,7 @@ use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
+use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::GroupRecord;
 use wz_runtime_coop::ClockSource;
@@ -67,8 +68,6 @@ use wz_session_core::qos::Priority;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::session_tables::WireForm;
-#[cfg(feature = "transport-stats")]
-use wz_session_core::stats::TransportStats;
 use wz_session_core::tx_deadline::PushOutcome;
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(not(wz_round))]
@@ -79,7 +78,8 @@ use super::direct::FaceRecords;
 #[cfg(wz_round)]
 use wz_session_mcu::group_drive::{try_spawn_multicast_session_seeded, GroupInputGate};
 use wz_session_mcu::group_drive::{
-    GroupDue, GroupLink, GroupTxPace, GroupTxStage, JoinAsk, MulticastSessionSeed,
+    GroupDriver, GroupDue, GroupLink, GroupSender, GroupTxPace, GroupTxStage, JoinAsk,
+    MulticastSessionSeed,
 };
 #[cfg(feature = "connectivity")]
 use {
@@ -324,8 +324,17 @@ pub(super) const GROUP_TICK_MS: u32 = 50;
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
 
-/// What a group's dispatch hands what it staged to: the group's stage, which its task writes.
-pub(super) type GroupReplies = MulticastReplySink<GroupTxStage>;
+/// The driver a group's transmit state sends through: the face's link, held weakly, waited on
+/// with the session's pace and its stack's waits.
+pub(super) type FaceDriver<W> = GroupDriver<alloc::boxed::Box<dyn GroupTransport>, DriverPace<W>>;
+
+/// A group's stage, in the runtime the engine's links run on, over its typed driver: one instance
+/// of the walk a build holds, as its links send with, and no call through an object on a send.
+pub(super) type GroupStage<W, C> =
+    GroupTxStage<super::LinkRuntime<C>, CellRc<FaceDriver<W>, super::LinkCount>>;
+
+/// What a group's dispatch hands what it answers to: the group's stage, which sends it at once.
+pub(super) type GroupReplies<W, C> = MulticastReplySink<GroupStage<W, C>>;
 
 /// How the session reports a member of a group as a transport of its own: the group's locator,
 /// which this node's end of the member's link is labelled by too (the address the program's stack
@@ -387,8 +396,9 @@ impl MemberEvents {
     }
 }
 
-/// The stack's group transport, its receive taken out at the join, as the group's face and its
-/// session send on it: one cell both write through (`GroupLink`), which no read holds.
+/// The stack's group transport, its receive taken out at the join, which the group's face holds and
+/// its session opens, beacons on and lets go of: one cell, which no read holds, and which the
+/// group's driver reaches only weakly (`GroupLink::sender`).
 type FaceLink = GroupLink<alloc::boxed::Box<dyn GroupTransport>>;
 
 /// The group's transport as its session holds it, in either form: the half that sends in the cell
@@ -567,9 +577,8 @@ impl GroupTransport for GroupSide {
     }
 }
 
-/// What a message of the session waits with when the group's stage has no room for it: a pass of
-/// the session's tasks, in which the group's own task writes what the group's socket takes, and
-/// the session's clock, which the wait is spent on.
+/// What the group's driver waits with when the group's socket has no room for a frame: a pass of
+/// the session's tasks, and the session's clock, which the wait is spent on.
 pub(super) trait Pace {
     /// One pass of the session's tasks.
     fn pass(&self);
@@ -596,8 +605,7 @@ impl<C: ClockSource> Pace for SessionPace<C> {
 }
 
 /// The session's clock, as a group's waits use it where the read steps the group's session
-/// itself: a wait for room runs no task, the group's own write of its stage
-/// (`GroupTxPace::pass`) being what frees it.
+/// itself: a wait for room runs no task, the socket's own drain being what frees it.
 #[cfg(not(wz_round))]
 pub(super) struct ClockPace<C: ClockSource> {
     pub(super) clock: C,
@@ -644,9 +652,10 @@ pub(super) struct GroupJoining {
     pub(super) watchers: PlacedRef<FacePlane>,
 }
 
-/// One group of the session: its face, its task, its queue, its members and its stop, the group's
-/// socket waited on with `W`, the waits of the session's stack.
-pub(super) struct GroupFace<W> {
+/// One group of the session: its face, its task, its stage, its members and its stop, the group's
+/// socket waited on with `W`, the waits of the session's stack, and its transmit state made in the
+/// runtime of the session's clock `C`.
+pub(super) struct GroupFace<W, C: ClockSource> {
     face: HeldFace,
     join: GroupJoin,
     /// The group's session; `None` once the session's end was read ([`Self::take_outcome`]).
@@ -658,21 +667,19 @@ pub(super) struct GroupFace<W> {
     end: Option<Rc<GroupEnd>>,
     /// When the group, whose session ended on its own, is joined again.
     rejoin_at_us: Option<u64>,
-    /// The group's stage, which the session's messages and the group's replies are pushed onto,
-    /// framed and numbered, and which the face writes after each push and its task at each step.
-    tx: GroupTxStage,
-    /// The group's transport, which the task opens, reads and lets go of, and which the face
-    /// writes the stage on ([`Self::write_staged`]); `None` once the session's end was read
-    /// ([`Self::take_outcome`]), the transport then dropped with what it holds of the session's
-    /// (its receive buffer, one of the groups' table), so a join of the group again finds it free.
+    /// The group's stage, which the session's messages and the group's replies are sent through,
+    /// framed and numbered, on the thread that sends them.
+    tx: GroupStage<W, C>,
+    /// The group's transport, which the task opens and lets go of, and which the stage's driver
+    /// reaches only weakly; `None` once the session's end was read ([`Self::take_outcome`]), the
+    /// transport then dropped with what it holds of the session's (its receive buffer, one of the
+    /// groups' table), so a join of the group again finds it free whatever still holds the stage.
     link: Option<FaceLink>,
     /// The receive half of this join, until the join's read slot takes it (`GroupSeat`).
     #[cfg(not(wz_round))]
     rx: Option<ReceiveHalf>,
-    /// What a message of the session waits with on a full lane ([`Self::push_lent`]).
+    /// The session's tasks and clock, which the group's driver waits with too.
     pace: Rc<dyn Pace>,
-    /// The waits of the session's stack, which the group's socket is waited on with.
-    waits: W,
     /// What a wait for room on the group's socket waits on, asked from outside its task; `None`
     /// for a stack that gives none.
     room: Option<WaitOn>,
@@ -686,10 +693,6 @@ pub(super) struct GroupFace<W> {
     stop: Rc<Cell<bool>>,
     /// The JOIN the session asks of the group between two beacons ([`Self::ask_join`]).
     join_ask: JoinAsk,
-    /// What the group's session counted of what it sent and received (`transport-stats`), shared
-    /// with its task and its stage; it leaves with the group's join.
-    #[cfg(feature = "transport-stats")]
-    stats: Rc<TransportStats>,
     /// The spacing of the transport messages this join of the group received (`resource-snapshot`),
     /// fed by its task; retired into the session's reading when the join is replaced or the
     /// session closes (`Core::retired_groups`).
@@ -713,14 +716,14 @@ pub(super) struct GroupFace<W> {
     generation: u64,
     /// The sink a member's query is answered through and a declaration of the application's
     /// answers the members' Interests on ([`Self::replies`]).
-    replies: GroupReplies,
+    replies: GroupReplies<W, C>,
     /// The request id the group's next get is asked under: the group's own, as each link's are
     /// its own, so a member's answer names it on this face alone (`query`).
     #[cfg(feature = "query")]
     next_request: Cell<RequestId>,
 }
 
-impl<W: LinkWaits> GroupFace<W> {
+impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
     /// Join the group `joining` names, whose tables the registry holds already, its session
     /// spawned on `local`: each event of it goes through `dispatch`, with the sink the group's
     /// replies are queued on, after the members it admits and loses are noted. The task opens the
@@ -729,17 +732,16 @@ impl<W: LinkWaits> GroupFace<W> {
     /// opens), the transport let go of with what the task was to be made of. The group's socket is
     /// waited on with `waits`, those of the session's stack.
     #[cfg(wz_round)]
-    pub(super) fn join<C, D>(
+    pub(super) fn join<D>(
         local: &CoopLocalSet<C>,
         joining: GroupJoining,
         dispatch: D,
         waits: W,
     ) -> Result<Self, SpawnRefusal>
     where
-        C: ClockSource + 'static,
-        D: FnMut(IterationEvent<'_, '_>, &GroupReplies) + 'static,
+        D: FnMut(IterationEvent<'_, '_>, &GroupReplies<W, C>) + 'static,
     {
-        let (mut face, seed) = Self::made(joining, waits);
+        let (mut face, seed) = Self::made(joining, waits).ok_or(SpawnRefusal::HeapRefused)?;
         let on_event = {
             let members = Rc::clone(&face.members);
             let replies = MulticastReplySink::new(face.tx.clone());
@@ -776,14 +778,14 @@ impl<W: LinkWaits> GroupFace<W> {
     /// `plane` (`queryable`). The session is built in the slot's place when the seat is taken
     /// (`GroupPump::new`, `GroupPump::rejoin`), and opens the transport as its link then; one
     /// that does not open is told by the first step. The group's socket is waited on with
-    /// `waits`, those of the session's stack.
+    /// `waits`, those of the session's stack. `None` when the heap refused the group's driver.
     #[cfg(not(wz_round))]
     pub(super) fn join(
         joining: GroupJoining,
         #[cfg(feature = "queryable")] plane: PlacedRef<super::query::QueryPlane>,
         waits: W,
-    ) -> (Self, GroupSeat) {
-        let (mut face, seed) = Self::made(joining, waits);
+    ) -> Option<(Self, GroupSeat<W, C>)> {
+        let (mut face, seed) = Self::made(joining, waits)?;
         let end = Rc::new(GroupEnd::default());
         face.end = Some(Rc::clone(&end));
         let reads = GroupReads {
@@ -812,15 +814,16 @@ impl<W: LinkWaits> GroupFace<W> {
             records,
             rx: face.rx.take(),
         };
-        (face, seat)
+        Some((face, seat))
     }
 
     /// The face of the group `joining` names, and the seed of its session, which holds what the
-    /// face shares with it: the one body both forms of the join make them in.
+    /// face shares with it: the one body both forms of the join make them in. `None` when the
+    /// heap refused the group's driver.
     fn made(
         joining: GroupJoining,
         waits: W,
-    ) -> (Self, MulticastSessionSeed<SessionLink, GROUP_MEMBERS>) {
+    ) -> Option<(Self, MulticastSessionSeed<SessionLink, GROUP_MEMBERS>)> {
         let GroupJoining {
             face,
             join,
@@ -844,13 +847,10 @@ impl<W: LinkWaits> GroupFace<W> {
             watchers,
             label: GroupLabel::of(&join),
         });
-        // Bounded as the tokio engine bounds its group's pipeline: the queue's sizes, in batches
-        // of the group's batch, one lane when it runs no QoS. The replies it holds are bounded by
-        // the session's limits. A transport whose datagram carries less than the group's batch (a
-        // raw Ethernet frame) has the group's frames cut to it, and the group's JOIN still states
-        // its batch, as the tokio engine's group pipeline frames to its link's budget.
+        // A transport whose datagram carries less than the group's batch (a raw Ethernet frame) has
+        // the group's frames cut to it, and the group's JOIN still states its batch, as the tokio
+        // engine's group pipeline frames to its link's budget.
         let framed = params.framed_to(transport.frame_budget());
-        let tx = GroupTxStage::with_limits(framed.as_ref().unwrap_or(&params), &limits);
         let room = transport.room_wait();
         let input = receive.input_wait();
         let due = GroupDue::default();
@@ -858,19 +858,28 @@ impl<W: LinkWaits> GroupFace<W> {
         let took = Rc::new(Cell::new(false));
         let stop = Rc::new(Cell::new(false));
         let join_ask = JoinAsk::default();
-        // What the group's session receives and its beacons are counted by its task, and each
-        // datagram of the stage by whichever writer wrote it.
-        #[cfg(feature = "transport-stats")]
-        let stats = Rc::new(TransportStats::default());
-        #[cfg(feature = "transport-stats")]
-        tx.attach_stats(Rc::clone(&stats));
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
         let config = MulticastConfig::of_group(&params, true);
-        // Shared by the session, which opens it as its link, and the face, which writes on it
-        // what the session pushes. The receive half is the session's alone: a receive then holds
-        // nothing a send, the session's own reply among them, reaches.
+        // Held by the face and the session, which opens it as its link; the driver the group's
+        // sends leave by reaches it weakly, so the face that lets it go frees it. The receive half
+        // is the session's alone: a receive then holds nothing a send, the session's own reply
+        // among them, reaches.
         let link: FaceLink = GroupLink::new(transport);
+        let framing = framed.as_ref().unwrap_or(&params);
+        let driver = FaceDriver::<W>::new(
+            link.sender(),
+            DriverPace {
+                pace: Rc::clone(&pace),
+                waits,
+                room,
+                link: link.sender(),
+            },
+            usize::from(framing.batch_size),
+        );
+        let driver = CellRc::<_, super::LinkCount>::try_on_heap(driver)?;
+        // The replies it admits are bounded by the session's limits.
+        let tx = GroupStage::<W, C>::new(driver.clone().into_sink(), driver, framing, &limits);
         #[cfg(wz_round)]
         let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
             inner: receive,
@@ -888,7 +897,7 @@ impl<W: LinkWaits> GroupFace<W> {
             u64::from(GROUP_TICK_MS),
         )
         .with_join_ask(join_ask.clone())
-        .with_tx_stage(tx.clone())
+        .with_tx_stage(tx.answers())
         .with_due(due.clone());
         // The round's room for a record of the group's batch gates what the group is handed; a
         // read that hands each record out as it is read needs no room for it. Nothing is handed
@@ -902,8 +911,6 @@ impl<W: LinkWaits> GroupFace<W> {
                 !stage.sending() && input_gate.takes()
             }))
         };
-        #[cfg(feature = "transport-stats")]
-        let seed = seed.with_stats(Rc::clone(&stats));
         #[cfg(feature = "resource-snapshot")]
         let messages = Rc::new(wz_session_core::interval_meter::BuildIntervalMeter::new());
         #[cfg(feature = "resource-snapshot")]
@@ -928,7 +935,6 @@ impl<W: LinkWaits> GroupFace<W> {
             #[cfg(not(wz_round))]
             rx: Some(half),
             pace,
-            waits,
             room,
             input,
             due,
@@ -936,8 +942,6 @@ impl<W: LinkWaits> GroupFace<W> {
             took,
             stop,
             join_ask,
-            #[cfg(feature = "transport-stats")]
-            stats,
             #[cfg(feature = "resource-snapshot")]
             messages,
             keyexprs,
@@ -947,46 +951,24 @@ impl<W: LinkWaits> GroupFace<W> {
             #[cfg(feature = "connectivity")]
             events,
         };
-        (face, seed)
+        Some((face, seed))
     }
 
-    /// Push `message`, a message of the session written from its parts and lent for the call, onto
-    /// the group's stage as the tokio engine's group producer pushes one
-    /// (`MulticastTxProducer::push`), through the same session core walk
-    /// (`multicast_tx_push_encoded`, [`GroupTxStage::push_encoded`]): nothing of it is built on the
-    /// heap. Its lane is asked for room before its
-    /// sequence number is minted and again before each further fragment, within the message's
-    /// `wait_before_drop` when it may be dropped and its `wait_before_close` when it may not; while
-    /// the lane is full, the session's tasks are run, in which the group's own writes what its
-    /// socket takes, and the socket is waited on for room. A message that finds none is a
-    /// congestion drop, counted on its lane, blocking or not, and a chain that runs out of room
-    /// between two fragments is stopped by the drop marker: a multicast transport closes nothing on
-    /// one, where a unicast one closes its link
+    /// Send `message`, a message of the session written from its parts and lent for the call,
+    /// through the group's stage, as zenoh-pico's put writes a multicast message on its caller's
+    /// thread (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`): nothing of it is built on the
+    /// heap, its conduit is asked for room within the message's `wait_before_drop` when it may be
+    /// dropped and its `wait_before_close` when it may not, and the frame is offered to the socket
+    /// from where it was encoded, the driver waiting on the socket with the session's tasks and
+    /// clock while it is full. A message that finds no room is a congestion drop, counted on its
+    /// conduit, blocking or not: a multicast transport closes nothing on one, where a unicast one
+    /// closes its link
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
-    /// What is pushed while the group's session ends is lost with its link.
-    ///
-    /// The face writes what the push put on the stage on the caller's thread, before this returns,
-    /// as zenoh-pico's put writes it (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_send_n_msg_inner(`); a datagram of it that finds nothing
-    /// queued or held ahead of it is offered to the socket from where it was written and put on no
-    /// lane ([`GroupLink::push_encoded`]). A batch window that holds the message puts nothing on a
-    /// lane, and its flush writes it.
+    /// What is sent once the group's link was let go is lost with it. A batch window that holds
+    /// the message hands it over at its flush.
     fn push_lent(&self, message: &MulticastTxEncoded<'_>) -> PushOutcome {
-        match &self.link {
-            Some(link) => link.push_encoded(&self.tx, message, self),
-            None => self.tx.push_encoded(message, self),
-        }
-    }
-
-    /// Write what the group's stage holds on the group's socket, on this thread, until the stage
-    /// is empty or the socket has no room; what it refuses is offered again first at the next
-    /// write, the face's or the task's. Whatever the session puts on the stage outside the group's
-    /// own step is written so, by the thread that put it: a read already waiting on the group's
-    /// socket is not woken by a push, and would hold it until that wait ends.
-    pub(super) fn write_staged(&self) {
-        if let Some(link) = &self.link {
-            link.write_staged(&self.tx);
-        }
+        self.tx.push_encoded(message)
     }
 
     /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport):
@@ -1006,7 +988,6 @@ impl<W: LinkWaits> GroupFace<W> {
             return false;
         }
         self.tx.batch_flush();
-        self.write_staged();
         true
     }
 
@@ -1017,7 +998,6 @@ impl<W: LinkWaits> GroupFace<W> {
             return false;
         }
         self.tx.batch_stop();
-        self.write_staged();
         true
     }
 
@@ -1035,21 +1015,20 @@ impl<W: LinkWaits> GroupFace<W> {
     }
 
     /// How many messages the group dropped before they reached its socket (`transport-stats`):
-    /// the session's own, of every priority, that found no room on their lane, and the replies its
-    /// dispatch staged past the reply limit (`GroupTxStage::dropped`), as the tokio engine's
-    /// group counts every message it drops, a reply among them, as the transport's.
+    /// the session's own, of every priority, that found no room within their wait, the replies
+    /// past the reply limit or the socket's room, and the frames its driver dropped
+    /// (`GroupTxStage::drops_total`), as the tokio engine's group counts every message it drops,
+    /// a reply among them, as the transport's.
     #[cfg(feature = "transport-stats")]
     pub(super) fn drops_total(&self) -> u32 {
-        (0..Priority::NUM)
-            .map(|at| self.tx.drops(Priority::from_wire(at as u8)))
-            .fold(self.tx.dropped(), u32::saturating_add)
+        self.tx.drops_total()
     }
 
     /// What the group's session counted (`transport-stats`): the bytes and transport messages of
     /// the datagrams it sent and received, and the network messages read out of those received.
     #[cfg(feature = "transport-stats")]
     pub(super) fn stats_report(&self) -> wz_session_core::stats::TransportStatsReport {
-        self.stats.report()
+        self.tx.stats().report()
     }
 
     /// What this join of the group received, spaced (`resource-snapshot`): cumulative.
@@ -1068,7 +1047,7 @@ impl<W: LinkWaits> GroupFace<W> {
         feature = "app-transport",
         feature = "transport-stats"
     ))]
-    pub(super) fn reply_stage(&self) -> &GroupTxStage {
+    pub(super) fn reply_stage(&self) -> &GroupStage<W, C> {
         &self.tx
     }
 
@@ -1091,9 +1070,8 @@ impl<W: LinkWaits> GroupFace<W> {
     }
 
     /// The sink a member's query is answered through, and what a declaration of the application's
-    /// owes the members' Interests: the group's stage. What is put on it outside the group's step
-    /// is written after it by the thread that put it (`Self::write_staged`).
-    pub(super) fn replies(&self) -> &GroupReplies {
+    /// owes the members' Interests: the group's stage, which sends each at once.
+    pub(super) fn replies(&self) -> &GroupReplies<W, C> {
         &self.replies
     }
 
@@ -1211,7 +1189,7 @@ impl<W: LinkWaits> GroupFace<W> {
         let outcome = local.block_on_local(task).ok();
         #[cfg(not(wz_round))]
         let outcome = end.outcome.take();
-        self.link = None;
+        drop(self.link.take());
         outcome
     }
 
@@ -1254,10 +1232,9 @@ impl<W: LinkWaits> GroupFace<W> {
 
     /// When the group must next be looked at, on the session's clock in microseconds, with nothing
     /// arriving on it: its session's next beacon or sweep, as its last step said, or at once when
-    /// it has not stepped yet, when it ended and its end is still to be read, or when its stage
-    /// holds what its socket has room for (a reply its dispatch staged); no later than its tick
-    /// while the socket holds a datagram back, whichever write it refused, as the task's own sweep
-    /// tick offers it again; once its end was read, when it is joined again. `None`: nothing is
+    /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
+    /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
+    /// it again; once its end was read, when it is joined again. `None`: nothing is
     /// due.
     pub(super) fn due_us(&self) -> Option<u64> {
         match self.finished() {
@@ -1266,7 +1243,6 @@ impl<W: LinkWaits> GroupFace<W> {
                 let tick_us = self.pace.now_us().saturating_add(GROUP_TICK_US);
                 Some(self.due.due_us().map_or(0, |due_us| due_us.min(tick_us)))
             }
-            Some(false) if !self.tx.is_empty() => Some(0),
             Some(false) => Some(self.due.due_us().unwrap_or(0)),
             None => self.rejoin_at_us,
         }
@@ -1644,12 +1620,12 @@ pub(super) struct GroupEnd {
 /// hold, the members, the keyexpr asks, the JOIN ask, the stage, its stop, and where its end is
 /// left.
 #[cfg(not(wz_round))]
-struct GroupReads {
+struct GroupReads<W, C: ClockSource> {
     took: Rc<Cell<bool>>,
     members: Rc<RefCell<MemberRows>>,
     keyexprs: Rc<RefCell<GroupKeyexprAnswers>>,
     join_ask: JoinAsk,
-    tx: GroupTxStage,
+    tx: GroupStage<W, C>,
     stop: Rc<Cell<bool>>,
     end: Rc<GroupEnd>,
     #[cfg(feature = "connectivity")]
@@ -1659,10 +1635,10 @@ struct GroupReads {
 /// What one join of a group gives the group's read slot: the seed of the join's session, what
 /// the read notes each event against, and what it hands each record out with.
 #[cfg(not(wz_round))]
-pub(super) struct GroupSeat {
+pub(super) struct GroupSeat<W, C: ClockSource> {
     seed: MulticastSessionSeed<SessionLink, GROUP_MEMBERS>,
-    reads: GroupReads,
-    records: FaceRecords<GroupReplies>,
+    reads: GroupReads<W, C>,
+    records: FaceRecords<GroupReplies<W, C>>,
     rx: Option<ReceiveHalf>,
 }
 
@@ -1676,21 +1652,21 @@ pub(super) struct GroupSeat {
 /// The place is made once for the group, at the session's open: a session that ended is let go of
 /// with the place kept (`Self::let_go`), and each join again builds its session there.
 #[cfg(not(wz_round))]
-pub(super) struct GroupPump<C: ClockSource + 'static> {
+pub(super) struct GroupPump<W, C: ClockSource + 'static> {
     place: MulticastSessionPlace<C, SessionLink, GROUP_MEMBERS>,
-    reads: GroupReads,
+    reads: GroupReads<W, C>,
     /// What each record is handed out with: the group's face, the sink of its replies, and the
     /// generation a member's query is answered under.
-    records: FaceRecords<GroupReplies>,
+    records: FaceRecords<GroupReplies<W, C>>,
     /// The receive half of the session's transport, which a read waits in before a step.
     rx: Option<ReceiveHalf>,
 }
 
 #[cfg(not(wz_round))]
-impl<C: ClockSource + 'static> GroupPump<C> {
+impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
     /// The read slot of the group's first join, `seat`, its session built on `runtime`'s clock
     /// in a place of its own, the one place the group's joins take.
-    pub(super) fn new(runtime: CoopRuntime<C>, seat: GroupSeat) -> Self {
+    pub(super) fn new(runtime: CoopRuntime<C>, seat: GroupSeat<W, C>) -> Self {
         let GroupSeat {
             seed,
             reads,
@@ -1707,7 +1683,7 @@ impl<C: ClockSource + 'static> GroupPump<C> {
 
     /// Take the group's next join, `seat`, into the slot: its session built in the place the
     /// last one lay in, that one let go of first if the slot still holds it.
-    pub(super) fn rejoin(&mut self, seat: GroupSeat) {
+    pub(super) fn rejoin(&mut self, seat: GroupSeat<W, C>) {
         let GroupSeat {
             seed,
             reads,
@@ -1771,7 +1747,7 @@ impl<C: ClockSource + 'static> GroupPump<C> {
     }
 
     /// What the group's records are handed out with, which the read ends a step's records with.
-    pub(super) fn records(&mut self) -> &mut FaceRecords<GroupReplies> {
+    pub(super) fn records(&mut self) -> &mut FaceRecords<GroupReplies<W, C>> {
         &mut self.records
     }
 
@@ -1790,7 +1766,7 @@ impl<C: ClockSource + 'static> GroupPump<C> {
     /// session to read.
     pub(super) fn step(
         &mut self,
-        hand: &mut dyn FnMut(&mut FaceRecords<GroupReplies>, IterationEvent<'_, '_>),
+        hand: &mut dyn FnMut(&mut FaceRecords<GroupReplies<W, C>>, IterationEvent<'_, '_>),
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
@@ -1807,8 +1783,8 @@ impl<C: ClockSource + 'static> GroupPump<C> {
             hand(&mut *records, event);
         };
         let mut should_stop = || reads.stop.get();
-        // Everything the group sends is pushed onto its stage, which the face and the session
-        // write from: the session's pull seam yields nothing.
+        // Everything the group sends is sent through its stage: the session's pull seam yields
+        // nothing.
         let outcome = self.place.step_reading(
             &mut on_event,
             &mut || None,
@@ -1844,7 +1820,7 @@ impl<C: ClockSource + 'static> GroupPump<C> {
 
 /// What the session's transport reads of the group (`wz_runtime_coop::transport`): each a reading
 /// of the group's own.
-impl<W: LinkWaits> GroupRecord for GroupFace<W> {
+impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupRecord for GroupFace<W, C> {
     fn id(&self) -> FaceId {
         self.face.id()
     }
@@ -1884,11 +1860,6 @@ impl<W: LinkWaits> GroupRecord for GroupFace<W> {
             .then_some(self.replies() as &dyn ResponseSink)
     }
 
-    #[cfg(feature = "queryable")]
-    fn write_staged(&self) {
-        GroupFace::write_staged(self);
-    }
-
     #[cfg(feature = "connectivity")]
     fn member_rows(&self) -> usize {
         GroupFace::member_rows(self)
@@ -1905,12 +1876,21 @@ impl<W: LinkWaits> GroupRecord for GroupFace<W> {
     }
 }
 
-/// A message of the session that waits for room on the group's stage writes what the group's
-/// socket takes, runs the session's tasks, waits on the group's socket, and spends the session's
-/// clock; a group whose session ended has nothing to wait for.
-impl<W: LinkWaits> GroupTxPace for GroupFace<W> {
+/// What a group's driver waits with, held apart from the face so the driver, which the face's
+/// stage holds, holds nothing of the face: the session's tasks and clock, the stack's wait for the
+/// socket's room, and the face's link, weakly, whose end is the group's.
+pub(super) struct DriverPace<W> {
+    pace: Rc<dyn Pace>,
+    waits: W,
+    room: Option<WaitOn>,
+    link: GroupSender<alloc::boxed::Box<dyn GroupTransport>>,
+}
+
+/// A frame that waits for room on the group's socket runs the session's tasks, waits on the
+/// socket and spends the session's clock; a group whose session let its link go has nothing to
+/// wait for.
+impl<W: LinkWaits> GroupTxPace for DriverPace<W> {
     fn pass(&self) {
-        self.write_staged();
         self.pace.pass();
     }
 
@@ -1926,7 +1906,7 @@ impl<W: LinkWaits> GroupTxPace for GroupFace<W> {
     }
 
     fn ended(&self) -> bool {
-        self.has_ended()
+        !self.link.is_open()
     }
 }
 
@@ -1935,18 +1915,18 @@ impl<W: LinkWaits> GroupTxPace for GroupFace<W> {
 /// (`asks_for_declarations`), and a member's ask for the session's keyexprs is answered ahead of
 /// the session's other declarations (`GroupKeyexprAnswers`), as the tokio engine's group answers
 /// both.
-fn answer_asks(
+fn answer_asks<Q: MulticastReplyEnqueue>(
     event: &IterationEvent<'_, '_>,
     keyexprs: &RefCell<GroupKeyexprAnswers>,
     join_ask: &JoinAsk,
-    tx: &GroupTxStage,
+    tx: &Q,
 ) {
     if asks_for_declarations(event) {
         // What is queued below, and what the dispatch queues, leaves after the JOIN the group's
         // next step sends: a step sends its beacon before what is queued.
         join_ask.ask();
-        // A reply is put on the stage without waiting, so the answers go as they are taken, each
-        // written from its parts where it waits.
+        // A reply is sent without waiting, so the answers go as they are taken, each written
+        // from its parts.
         let mut keyexprs = keyexprs.borrow_mut();
         keyexprs.asked(event);
         keyexprs.take_declarations(|reply| tx.enqueue_declaration_reply(reply));
@@ -2038,12 +2018,12 @@ pub(super) struct GroupPut<'a> {
 /// is, and what it staged queued on the group. A member's query is held under the group's own
 /// `generation`, so the answer it is owed is the group's and no link's.
 #[cfg(all(wz_round, feature = "queryable"))]
-pub(super) fn dispatch(
+pub(super) fn dispatch<W: LinkWaits + 'static, C: ClockSource + 'static>(
     registry: super::RegistryLend,
     face: HeldFace,
     plane: PlacedRef<super::query::QueryPlane>,
     generation: u64,
-) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies) + 'static {
+) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<W, C>) + 'static {
     use wz_session_core::response_sink::ResponseSink;
     move |event, replies| {
         let dispatched = registry.with(|registry| {
@@ -2063,10 +2043,10 @@ pub(super) fn dispatch(
 /// The dispatch of a group whose session has no queryable: the registry's, with everything it
 /// staged queued on the group at once.
 #[cfg(all(wz_round, not(feature = "queryable")))]
-pub(super) fn dispatch(
+pub(super) fn dispatch<W: LinkWaits + 'static, C: ClockSource + 'static>(
     registry: super::RegistryLend,
     face: HeldFace,
-) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies) + 'static {
+) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<W, C>) + 'static {
     move |event, replies| {
         let dispatched = registry.with(|registry| registry.dispatch(face, event, replies));
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
