@@ -342,9 +342,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
             }
         }
         #[cfg(feature = "multicast-send-hold")]
-        if let Some(lane) = self.driver.held_lane() {
+        self.driver.held_lanes(&mut |lane| {
             on.set_next(lane.priority, lane.reliable, sn::from_wire(lane.sn));
-        }
+        });
     }
 
     fn has_reply_slot(&self) -> bool {

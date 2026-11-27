@@ -11,8 +11,10 @@
 //! What a socket with no room makes of a frame is the build's (`multicast-send-hold`). Without
 //! it the send waits on the socket until it takes the frame, as zenoh-pico's blocking socket
 //! does, and holds nothing. With it the frame's slot is held, the send returns, and the next ask
-//! for room offers the held frame first and waits on the socket while it is refused, as a link
-//! whose queue is full answers its senders.
+//! for room offers the held frames first and waits on the socket while it refuses one, as a link
+//! whose queue is full answers its senders. A frame handed over with no ask while others are held
+//! (a cut chain's drop marker, a window's flush) is held behind them: the walk asks no room for a
+//! frame outside the bound a queue keeps, as upstream's stop batch is outside its pool.
 //!
 //! Either wait is the host's ([`GroupTxPace`]): its tasks run and the socket's writability is
 //! waited on, so a socket that stays full is offered a frame once a wait, and never twice in a
@@ -44,7 +46,7 @@ const SLOTS: usize = if cfg!(feature = "multicast-send-hold") {
     SESSION_TX_SLOTS
 };
 
-/// The frame a full socket refused, held in its slot until the socket takes it.
+/// A frame the socket has not taken, held in its slot until it does.
 #[cfg(feature = "multicast-send-hold")]
 #[derive(Clone, Copy)]
 struct Held {
@@ -53,32 +55,32 @@ struct Held {
     len: usize,
 }
 
-/// What a group's step and its JOIN read of the driver its sends leave by, past the walk: the frame
-/// a full socket refused, which the step offers again before anything else of the group and whose
-/// number the JOIN advertises in place of the next, and the frames a send the stack failed lost.
-/// Without `multicast-send-hold` nothing is held, and the answers say so.
+/// What a group's step and its JOIN read of the driver its sends leave by, past the walk: the
+/// frames a full socket has not taken, which the step offers again before anything else of the
+/// group and whose numbers the JOIN advertises in place of the next, and the frames a send the
+/// stack failed lost. Without `multicast-send-hold` nothing is held, and the answers say so.
 pub trait HeldFrame {
     /// Whether a frame the socket refused is held.
     fn holds(&self) -> bool;
 
-    /// Offer the held frame to the socket again, without waiting: whether it is still refused. A
-    /// frame the socket took, or lost, is let go.
+    /// Offer the held frames to the socket again, the first first, without waiting: whether one is
+    /// still refused. A frame the socket took, or lost, is let go.
     fn offer_held(&self) -> bool;
 
     /// How many frames a send the stack failed lost since the driver was made.
     fn lost(&self) -> u32;
 
     /// How many frames the walk handed over that the driver dropped for want of room on the
-    /// socket since it was made: one whose ask allowed no wait, and one handed over with no ask
-    /// while another is held. Congestion drops the walk's answer does not carry, since the frame
-    /// had its number when the socket refused it.
+    /// socket since it was made: without the hold, one whose ask allowed no wait. Congestion drops
+    /// the walk's answer does not carry, since the frame had its number when the socket refused it.
     fn congested(&self) -> u32;
 
-    /// The lane of the held frame, read off its head: its priority, channel and number. The
-    /// group's JOIN advertises that number on its lane, so a member told the group's numbers while
-    /// the frame waits still takes it when it leaves. `None` while nothing is held.
+    /// Hand `each` the lane of every held frame, read off its head (its priority, channel and
+    /// number), from the last held to the first. The group's JOIN advertises the number of the
+    /// first held frame of each lane, which is handed last, so a member told the group's numbers
+    /// while the frames wait still takes them when they leave.
     #[cfg(feature = "multicast-send-hold")]
-    fn held_lane(&self) -> Option<FrameLane>;
+    fn held_lanes(&self, each: &mut dyn FnMut(FrameLane));
 }
 
 /// A group's socket as a link driver: a weak handle on the transport the group's face and session
@@ -97,8 +99,10 @@ pub struct GroupDriver<T, P> {
     /// allowed, taken by the send. A frame handed over with no ask (a window's flush) may.
     #[cfg(not(feature = "multicast-send-hold"))]
     may_wait: core::cell::Cell<bool>,
+    /// The frames the socket has not taken, in the order they were handed over: no more than the
+    /// slots the driver lends, each holding one.
     #[cfg(feature = "multicast-send-hold")]
-    held: core::cell::Cell<Option<Held>>,
+    held: core::cell::RefCell<alloc::collections::VecDeque<Held>>,
 }
 
 impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
@@ -114,12 +118,13 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
             #[cfg(not(feature = "multicast-send-hold"))]
             may_wait: core::cell::Cell::new(true),
             #[cfg(feature = "multicast-send-hold")]
-            held: core::cell::Cell::new(None),
+            held: core::cell::RefCell::new(alloc::collections::VecDeque::with_capacity(SLOTS)),
         }
     }
 
     /// A frame handed over that the socket had no room for and that may not wait: dropped and
     /// counted ([`HeldFrame::congested`]).
+    #[cfg(not(feature = "multicast-send-hold"))]
     fn congestion_drop(&self) -> LinkSendOutcome {
         self.congested.set(self.congested.get().saturating_add(1));
         LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
@@ -146,25 +151,32 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
         }
     }
 
-    /// Offer the held frame again: whether the socket still refuses it. A frame the socket took,
-    /// or lost, gives its slot back.
+    /// The bytes of the held frame `held`, where they were written.
+    #[cfg(feature = "multicast-send-hold")]
+    fn held_bytes(&self, held: Held) -> &[u8] {
+        let (base, _) = self.tx.storage(held.slot);
+        // SAFETY: a held slot was handed over by the session and is the driver's until it is
+        // released when its frame leaves; `start .. start + len` was found inside it when it was
+        // held.
+        unsafe { core::slice::from_raw_parts(base.wrapping_add(held.start), held.len) }
+    }
+
+    /// Offer the held frames again, the first first, until the socket refuses one: whether one is
+    /// still held. A frame the socket took, or lost, gives its slot back.
     #[cfg(feature = "multicast-send-hold")]
     fn offer_again(&self) -> bool {
-        let Some(held) = self.held.get() else {
-            return false;
-        };
-        let (base, _) = self.tx.storage(held.slot);
-        // SAFETY: the held slot was handed over by the session and is the driver's until it is
-        // released below; `start .. start + len` was found inside it when it was held.
-        let frame = unsafe { core::slice::from_raw_parts(base.wrapping_add(held.start), held.len) };
-        let sent = self.offer(frame);
-        if sent == Some(GroupSend::Full) {
-            return true;
+        loop {
+            let Some(held) = self.held.borrow().front().copied() else {
+                return false;
+            };
+            let sent = self.offer(self.held_bytes(held));
+            if sent == Some(GroupSend::Full) {
+                return true;
+            }
+            let _ = self.outcome(sent);
+            self.held.borrow_mut().pop_front();
+            self.tx.release(held.slot);
         }
-        let _ = self.outcome(sent);
-        self.held.set(None);
-        self.tx.release(held.slot);
-        false
     }
 }
 
@@ -172,7 +184,7 @@ impl<T: GroupTransport, P: GroupTxPace> HeldFrame for GroupDriver<T, P> {
     fn holds(&self) -> bool {
         #[cfg(feature = "multicast-send-hold")]
         {
-            self.held.get().is_some()
+            !self.held.borrow().is_empty()
         }
         #[cfg(not(feature = "multicast-send-hold"))]
         {
@@ -200,13 +212,12 @@ impl<T: GroupTransport, P: GroupTxPace> HeldFrame for GroupDriver<T, P> {
     }
 
     #[cfg(feature = "multicast-send-hold")]
-    fn held_lane(&self) -> Option<FrameLane> {
-        let held = self.held.get()?;
-        let (base, _) = self.tx.storage(held.slot);
-        // SAFETY: as in `offer_again`: the held slot is the driver's until it is released, and
-        // `start .. start + len` was found inside it when it was held.
-        let frame = unsafe { core::slice::from_raw_parts(base.wrapping_add(held.start), held.len) };
-        frame_lane(frame)
+    fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
+        for held in self.held.borrow().iter().rev() {
+            if let Some(lane) = frame_lane(self.held_bytes(*held)) {
+                each(lane);
+            }
+        }
     }
 }
 
@@ -230,8 +241,8 @@ impl<X: HeldFrame + ?Sized, N: CountKind> HeldFrame for CellRc<X, N> {
     }
 
     #[cfg(feature = "multicast-send-hold")]
-    fn held_lane(&self) -> Option<FrameLane> {
-        (**self).held_lane()
+    fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
+        (**self).held_lanes(each)
     }
 }
 
@@ -292,23 +303,29 @@ impl<T: GroupTransport, P: GroupTxPace> BoxedLinkDriver for GroupDriver<T, P> {
         _reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
-        // A frame handed over while another is held, which only a send that asks no room makes
-        // (the flush of a window), finds the one hold taken: it is a drop.
-        if self.offer_again() {
-            self.tx.release(slot);
-            return self.congestion_drop();
-        }
+        let behind = self.offer_again();
         let Some((start, end)) = self.tx.seal(slot, start, len, |_, start| Some(start)) else {
             self.tx.release(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         };
-        let len = end.saturating_sub(start);
+        let held = Held {
+            slot,
+            start,
+            len: end.saturating_sub(start),
+        };
+        // A frame handed over while others are held is one the walk asked no room for (a cut
+        // chain's drop marker, a window's flush): it follows them in its slot, in the order it
+        // came, since dropping the marker would leave a member waiting on a chain that never ends.
+        if behind {
+            self.held.borrow_mut().push_back(held);
+            return LinkSendOutcome::Sent;
+        }
         // SAFETY: the session handed the slot over, so the driver alone holds it until it is
         // released, and `seal` found `start .. end` inside it.
         let frame = unsafe { self.tx.held(slot, start, end) };
         match self.offer(frame) {
             Some(GroupSend::Full) => {
-                self.held.set(Some(Held { slot, start, len }));
+                self.held.borrow_mut().push_back(held);
                 LinkSendOutcome::Sent
             }
             sent => {
@@ -668,33 +685,45 @@ mod tests {
         assert_eq!(wire.borrow().offers, 4, "each frame offered once a wait");
     }
 
-    /// With the hold the frame a full socket refused answers its lane off its head while it is
-    /// held, and none once it left. Turned red by a lane read off another slot's bytes, or one
-    /// still answered after the socket took the frame.
+    /// The numbers of the held frames' lanes, as the driver hands them.
+    #[cfg(feature = "multicast-send-hold")]
+    fn held_sns(driver: &impl HeldFrame) -> Vec<u64> {
+        let mut sns = Vec::new();
+        driver.held_lanes(&mut |lane| sns.push(lane.sn));
+        sns
+    }
+
+    /// With the hold the frames a full socket has not taken answer their lanes off their heads
+    /// while they are held, the last first, and none once they left. Turned red by a lane read off
+    /// another slot's bytes, one still answered after the socket took its frame, or the first held
+    /// handed before the frames behind it, which would have the JOIN advertise past it.
     #[cfg(feature = "multicast-send-hold")]
     #[test]
-    fn a_held_frame_answers_its_lane_until_it_leaves() {
-        use wz_session_core::inbound::FrameLane;
+    fn held_frames_answer_their_lanes_until_they_leave() {
         use wz_session_core::link::RoomWait;
         use wz_session_core::qos::Priority;
 
         let (driver, wire) = driver(0, true);
-        assert_eq!(driver.held_lane(), None, "nothing held");
-        assert_eq!(
-            driver.send_blocking(&[0x25, 0x07, 0xAA], Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(
-            driver.held_lane(),
-            Some(FrameLane {
-                priority: Priority::DEFAULT,
-                reliable: true,
-                sn: 7,
-            })
-        );
+        assert!(held_sns(&driver).is_empty(), "nothing held");
+        for frame in [[0x25, 0x07, 0xAA], [0x25, 0x08, 0xBB]] {
+            assert_eq!(
+                driver.send_blocking(&frame, Reliability::Reliable),
+                LinkSendOutcome::Sent
+            );
+        }
+        let mut lanes = Vec::new();
+        driver.held_lanes(&mut |lane| lanes.push(lane));
+        assert!(lanes
+            .iter()
+            .all(|lane| lane.priority == Priority::DEFAULT && lane.reliable));
+        assert_eq!(held_sns(&driver), [8, 7], "the first held is handed last");
+        wire.borrow_mut().room = 1;
         let _ = driver.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 });
-        assert_eq!(wire.borrow().seen, [vec![0x25, 0x07, 0xAA]]);
-        assert_eq!(driver.held_lane(), None, "the frame left");
+        assert_eq!(
+            wire.borrow().seen,
+            [vec![0x25, 0x07, 0xAA], vec![0x25, 0x08, 0xBB]]
+        );
+        assert!(held_sns(&driver).is_empty(), "both frames left");
     }
 
     /// With the hold a group's step offers the held frame again without waiting, through the
@@ -727,26 +756,28 @@ mod tests {
         );
     }
 
-    /// With the hold a frame handed over with no ask while another is held (a window's flush) is a
-    /// counted congestion drop, and the held frame stays first. Turned red by a drop not counted,
-    /// or one that lets the held frame go or overtakes it.
+    /// With the hold a frame handed over with no ask while another is held (a cut chain's drop
+    /// marker, a window's flush) is held behind it, not dropped, and leaves after it once the
+    /// socket takes datagrams again. Turned red by a frame so handed dropped, or one that leaves
+    /// ahead of the frame held before it.
     #[cfg(feature = "multicast-send-hold")]
     #[test]
-    fn a_frame_handed_over_while_one_is_held_is_a_counted_drop() {
+    fn a_frame_handed_over_while_one_is_held_follows_it() {
         let (driver, wire) = driver(0, true);
-        assert_eq!(
-            driver.send_blocking(&[7], Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(
-            driver.send_blocking(&[8], Reliability::Reliable),
-            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-        );
-        assert_eq!((driver.congested(), driver.lost()), (1, 0));
-        assert!(driver.holds(), "the first frame is still held");
+        for frame in [[7], [8]] {
+            assert_eq!(
+                driver.send_blocking(&frame, Reliability::Reliable),
+                LinkSendOutcome::Sent
+            );
+        }
+        assert_eq!((driver.congested(), driver.lost()), (0, 0));
+        assert!(driver.offer_held(), "the socket still refuses the first");
         wire.borrow_mut().room = 1;
-        assert!(!driver.offer_held(), "taken");
+        assert!(driver.offer_held(), "the second waits for room of its own");
         assert_eq!(wire.borrow().seen, [vec![7]]);
+        wire.borrow_mut().room = 1;
+        assert!(!driver.offer_held(), "both taken");
+        assert_eq!(wire.borrow().seen, [vec![7], vec![8]]);
     }
 
     /// With the hold an ask for room whose wait finds the socket still full is congested, and
