@@ -742,3 +742,14 @@ reading of the C arguments, the C layout's views, and the copies a program keeps
   cooperative host build and, until phase P5, on the tokio leg of Layer C1pc; clippy of each crate
   the step touches, alone, for the host, tokio and zephyr feature sets of its
   `package.metadata.wz-docs`.
+
+## 7. F4, landed on the T-DECL lane
+
+The record adopts the door's hold: `WireKey` names the entity's own declaration at its row
+(`KeyexprRef`) and says whether the door hands its hold (`WireKey::handing_own`); the session's
+tables find it at that row (`SessionTables::own_at`) and keep the handed hold as the row's own
+(`OwnDeclaration`), the tokio engine's admission likewise (`admit_entry`), and the door lets the
+hold go unreturned once the entity stands (`EntityKey::recorded`) and gives it back on a refusal.
+No search by id, no second hold, no release. The write filter is not in it (its record keeps its
+`WireKey`; S-FILTER's one row). What it does in each case, its tests and its expected reading are
+`docs/win-budget/size.md` section 11, the one record of the step.

@@ -1008,3 +1008,81 @@ holds in this case before one is asked for.
 - `cargo test -p wz-session-core --features session-unicast,reassembly machine_class_tests` (four
   tests) and the same with `session-unicast-accept` added (four tests, the accepting one in place
   of the opening one).
+
+## 11. S1's own key: the record takes over the door's hold (F4 of the L4 facade)
+
+S1 as `text.md` wrote it (one non-generic `declare` and `undeclare` over every kind) is not
+taken up again here: section 1 and section 3.1.1 hold why (each kind's body has one instance in this
+preset, and the one untyped body read +1,539 in sessions). What S1 keeps of its work in this preset
+is the per-call work of a declaration, and the first part of it the lane takes is the entity's own
+key, which `docs/c-abi-migration/arch-l4-facade.md` names O3 and its step F4.
+
+### 11.1 What a declaration did with its own key
+
+A declaring door took a hold of the declaration of the entity's own key (`EntityKey::up_to`,
+`acquire_keyexpr`), named that declaration to the engine by its id alone
+(`WireKey::with_own(ExprId)`, the subscriber's door) or not at all (the queryable's, the token's and
+the liveliness subscriber's, whose retraction named it by id); the engine searched the declarations
+for the id (`keyexpr_by_id`, or `keyexpr_row_by_id` for a named retraction), the record took a hold
+of its own (`Declaring::hold`), and the door gave its own back (`EntityKey`'s drop): three entries
+of one count and one search for a row the door already had.
+
+### 11.2 The step
+
+A counted reference is moved, not copied and released: the door hands the record the hold it took.
+
+- `wz-capi-port`: `WireKey` names the entity's own declaration as a `KeyexprRef` (its id and the
+  row the holder found it at), and says whether the caller hands its hold
+  (`WireKey::handing_own(&KeyHold)`, `WireKey::hands_own`); `with_own` names a declaration of
+  which the record takes a hold of its own. `KeyHold::handed_over(session)` lets a handed hold go
+  unreturned and tells a tallying session it left its holders (`KeyHolds::counted_at_row(-1)`).
+- `wz-session-core`: `KeyForm::own` is an `OwnDeclaration` (the handle, and whether its hold is
+  handed); `SessionTables::own_at` finds it at the holder's row. `Declaring::entity_key` neither
+  refuses a full count of the handed declaration (its count holds the row's hold already) nor
+  `Declaring::declare` takes a hold of it, whether it is the declaration of the own key alone or
+  also the one the key is named by (a queryable's, a token's).
+- The cooperative engine's four declarations with a key form (subscriber, queryable, token,
+  liveliness subscriber) read the own declaration by `own_at`; the tokio engine's one admission
+  (`admit_entry`) skips the full-count refusal and the retain for the handed declaration
+  (`declaration_handed`); the write filter hands nothing.
+- The pico doors (subscriber, queryable, token, liveliness subscriber) state their key's
+  declaration through `EntityKey::owning_in` and, once the engine answers `Ok`, let the hold go
+  unreturned (`EntityKey::recorded`). A refusal leaves the hold with the door, whose drop gives it
+  back as before. A caller's own declaration that already covers the key is named at its row and
+  not handed: the record takes its own hold, as before.
+
+Each case: a handed declaration that stands is held once, by the row, from the door's take to the
+row's removal; one retracted whatever held it meanwhile is found by neither engine and its hold was
+already spent by the retraction; no declaration (the id `0`) names nothing and hands nothing; a
+hold that holds nothing (`KeyHold::unheld`) names the declaration and hands nothing; a closed
+session refuses the entity and the door gives the hold back.
+
+Not in this step: the write filter (publisher, querier), whose record keeps its `WireKey` and
+whose one row is S-FILTER's; the router node's engine, which holds no declaration
+(`acquire_keyexpr` answers `NotBuilt`).
+
+### 11.3 Tests, and the line each turns red on
+
+| test | red when |
+|------|----------|
+| `wz-session-core` `session_tables::tests::a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration` | `Declaring::declare` holds the handed declaration again (the declaration outlives the row); `Declaring::holdable` refuses a handed full count; a refusal takes the handed hold |
+| `wz-capi-port` `tests::a_key_hands_its_record_the_hold_it_names_and_only_a_hold_that_holds` | `handing_own` leaves the mark unset; `with_own` keeps it; a hold of no row is marked handed |
+| `wz-capi-coop` `tests::held_keys::a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration` | the engine takes a hold of its own, or names the declaration nowhere (the declaration outlives the subscriber); `handed_over` tells the tally nothing |
+| `wz-capi-pico` `keyexpr::arena_key_tests::a_subscribers_record_takes_over_the_doors_hold_of_its_own_key` | `owning_in` names without handing, or the engine holds again (one hold more, and the declaration left after the undeclaration); `recorded` gives the hold back (one hold less) |
+
+The existing tests of the own key (`an_entity_holds_the_declaration_of_its_own_key_its_form_states`,
+`a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes`, the pico door's) hold
+the record's own hold where nothing is handed.
+
+### 11.4 Expected
+
+On the case's explain report: in sessions, `declare_subscriber_on_wire` loses its inlined search
+of the declarations by id (`keyexpr_row_by_id`, a walk of the rows) for a call of
+`keyexpr_row_at`, which the key form already links, and `Declaring::declare` gains two compares;
+in doors, `declare_subscriber_with` loses the give-back on its success path (the call of
+`EntityKey`'s drop and, inside it, the give-back at the row or to the session). About -60 to -200
+in all, sessions and doors. Instructions: per declaration a search by id, a retain and a release
+fewer; the put and the receive are not touched (the receive's 3,078 a message stays).
+
+What S1 has left in this preset is F6's one declaring request (section 3.2.1): the door's key step
+beside the engine's, and the composition of the declaring doors.
