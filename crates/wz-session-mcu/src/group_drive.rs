@@ -1657,18 +1657,34 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             feature = "codec-push"
         ))]
         if let Some(stage) = staged.as_ref() {
-            full = stage.offer_held(&mut *transport) || full;
+            full = stage.offer_held() || full;
         }
         // JoinEmit: multicast the self-advertising JOIN beacon when due.
         if now >= *next_join_ms && !full {
-            full = stage.offer_held() || full;
+            // With a stage, a batch window's open frames are handed to its driver at the beacon, as
+            // zenoh-pico sends its batch before a transport message and the tokio engine's group
+            // flushes its window before it queues a JOIN: a window the program leaves open holds
+            // what it holds until the next beacon at the latest. The beacon then advertises the
+            // numbers the stage handed its driver, on the lane of a frame the driver holds that
+            // frame's own, so a member that reads it still takes the frame when it leaves. A pump
+            // given a stage numbers nothing itself, so its own conduits carry the stage's.
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            if let Some(stage) = staged.as_ref() {
+                #[cfg(feature = "transport-batching")]
+                stage.batch_flush();
+                stage.advertised(tx_sn);
+            }
             // R311y227 — the DEFAULT conduit's live SNs (the single-conduit
             // beacon); a qos group additionally advertises per-priority ext_qos (C2).
             // Written into an array on the stack (`encode_join_into_slice` is the
             // JOIN `encode_join` is, byte for byte, over a heap vector), so the
             // beacon takes nothing from an allocator on either profile.
             let mut beacon = [0u8; JOIN_MAX_BYTES];
-            if let Some(join) = encode_join_into_slice(params, advertised, &mut beacon)
+            if let Some(join) = encode_join_into_slice(params, tx_sn, &mut beacon)
                 .ok()
                 .and_then(|len| beacon.get(..len))
             {

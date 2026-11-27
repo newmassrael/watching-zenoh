@@ -1296,16 +1296,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// while replies are held or a window is drained.
     #[cfg(feature = "transport-batching")]
     #[inline(never)]
-    pub(crate) fn flush_conduit(
-        &self,
-        idx: usize,
-        priority: crate::qos::Priority,
-        batch: &mut BatchTx,
-    ) {
+    pub(crate) fn flush_conduit(&self, priority: crate::qos::Priority, batch: &mut BatchTx) {
         // Lowered before the frame is taken, under the lock that keeps a control message from
         // being staged in between: whatever control message the mark stood for leaves here.
         #[cfg(feature = "transport-qos")]
-        if idx == TxConduits::<R>::conduit_index(crate::qos::Priority::Control) {
+        if TxConduits::<R>::conduit_index(priority)
+            == TxConduits::<R>::conduit_index(crate::qos::Priority::Control)
+        {
             self.tx.conduits.control_taken();
         }
         // ARCHITECTURE section 9.1 -- a frame open in a lent slot leaves
@@ -1316,11 +1313,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // to drain, and this is all the drain there is.
         #[cfg(feature = "tx-lend-only")]
         if batch.stage.lent.is_some() {
-            self.close_lent_batch(batch, idx, priority);
+            self.close_lent_batch(batch, TxConduits::<R>::conduit_index(priority), priority);
         }
         #[cfg(all(feature = "transport-tx-lend", not(feature = "tx-lend-only")))]
         if batch.stage.lent.is_some() {
-            self.close_lent_batch(batch, idx, priority);
+            self.close_lent_batch(batch, TxConduits::<R>::conduit_index(priority), priority);
             return;
         }
         #[cfg(not(feature = "tx-lend-only"))]
@@ -1353,7 +1350,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // seam agree by construction on which conduit is which.
             let priority = TxConduits::<R>::conduit_priority(idx);
             let conduit = self.tx.conduits.conduit(priority);
-            let drain = |batch: &mut BatchTx| self.flush_conduit(idx, priority, batch);
+            let drain = |batch: &mut BatchTx| self.flush_conduit(priority, batch);
             if wait {
                 R::with_mutex_mut(conduit, drain);
             } else {
@@ -1393,7 +1390,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             }
             let priority = TxConduits::<R>::conduit_priority(idx);
             taken |= R::try_with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
-                self.flush_conduit(idx, priority, batch)
+                self.flush_conduit(priority, batch)
             })
             .is_some();
         }
@@ -1639,7 +1636,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let in_window = window_joins(windows, held);
         #[cfg(feature = "transport-batching")]
         if !in_window && window_may_hold_open(windows) && batch.stage.is_open() {
-            self.flush_conduit(TxConduits::<R>::conduit_index(priority), priority, batch);
+            self.flush_conduit(priority, batch);
         }
         // A build without batching opens no window and holds no reply.
         #[cfg(not(feature = "transport-batching"))]
@@ -3596,11 +3593,13 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// every priority collapses onto the single conduit.
     // Its readers are the batching paths of a build that sends network messages (the dispatch and
     // `write_n_msg`, under the one list of message features both read, and the express flush
-    // within it) and `flush_conduit`'s Control mark under `transport-qos`.
+    // within it), and `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
+    // frame under `transport-tx-lend`.
     #[cfg(all(
         feature = "transport-batching",
         any(
             feature = "transport-qos",
+            feature = "transport-tx-lend",
             feature = "codec-push",
             feature = "codec-request",
             feature = "codec-response",
