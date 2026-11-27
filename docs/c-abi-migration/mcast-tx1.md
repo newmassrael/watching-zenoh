@@ -1030,6 +1030,34 @@ structures answer it, and the choice is the main session's:
   the lanes, `LaneRing` as lanes, `Record`, `next_out`, `StageQueue` and the stage's writer
   still go. It keeps one owned store the first structure removes, and leaves the stacks alone.
 
-Expected of either: the switch's bytes as 20.1 states them, less the reply queue's code in the
-second. Until the ruling the stage stays as it is, and the steps after it that read the switch
-(the D2 rows, F8b) wait with it.
+Main's ruling: the first. The cause is one cell shared by the read and the send, and a queue would
+work around it; zenoh-pico's transport and zenoh's unicast and multicast transports hold the
+receive and the transmit apart. As landed:
+
+- **The stacks' groups split.** `RawEthGroup` shares its device between a send half and a
+  receive half (`Rc<RefCell<D>>`, each borrowing it for one frame, the receive letting go before
+  it lends); `AppGroupTransport` holds its link in both halves (`Rc<Held>`, the link closed once
+  both let go); the host's `HostGroupTransport` split already. `GroupReceive::give_back_rx`
+  gives a lent buffer back with the half that holds it. The MCU loop's stacks (lwIP, Zephyr, the
+  POSIX `GroupSockets`) are not split: their loop owns its transport alone, and no send shares a
+  cell with its read.
+- **The engine joins a group as its halves.** `TransportState::open_group` answers
+  `GroupHalves` and refuses a stack's group that splits none (`LinkOpenError::Unsupported`);
+  every stack of the engine splits. The face's link is the send half alone
+  (`GroupLink<Box<dyn GroupTransport>>`); the session holds `GroupSide` in both forms, its
+  receive the half, and the round form's marks (the datagram taken, the round's lending, the
+  buffer given back) wrap the half (`RoundReceive`), where `Watched` wrapped the whole
+  transport. `ThroughCell` is gone.
+
+Held by `engine::group::split_tests::a_reply_sent_inside_the_sessions_read_leaves_on_the_socket`
+(both forms; red if the session reads through the face's cell, which the send then finds held,
+or a failed half does not end the carrier), `raweth_group::tests::a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`,
+`app_link`'s `a_datagram_sent_inside_the_split_receive_reaches_the_program` (red too if one
+half's leave closes the link under the other) and `wz-runtime-posix`'s
+`a_lent_buffer_goes_back_with_the_receive_half`.
+
+Expected: `pico-api-coop-nostd` and `pico-client-coop-nostd` 0 bytes (no group in either);
+host builds a few hundred bytes (the halves' forwards, the refusal); receive Ir none (the read
+borrows the same half it read through, one `RefCell` borrow where the cell was borrowed).
+
+Next: the switch of 20.1 over the split, then the D2 rows, F8b, T3c.
