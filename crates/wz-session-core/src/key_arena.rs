@@ -276,6 +276,19 @@ impl KeyStore {
         Some(top)
     }
 
+    /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts
+    /// and the block itself. One body for every key, out of line, as `Arc` keeps its `drop_slow`:
+    /// a key is dropped at many places, and each keeps only the count's exchange in line
+    /// ([`KeyRef`]'s drop), not this and the merge walk of [`Self::give_back`].
+    #[cold]
+    #[inline(never)]
+    fn release(&self, at: u32) {
+        let size = held_bytes(self.word(at, SIZE));
+        // The block is one `used` counts.
+        self.used.set(self.used.get().wrapping_sub(size));
+        self.give_back(at, size);
+    }
+
     /// Give the block of `size` bytes at `at` back: into the free list in address order, merged
     /// with a free block on either side, and to the bump area when it ends where that starts.
     fn give_back(&self, at: u32, mut size: u32) {
@@ -913,6 +926,9 @@ impl Clone for KeyRef {
 }
 
 impl Drop for KeyRef {
+    // The count's exchange is in line at every drop, as a clone's is; the last holder's release
+    // is the one body `KeyStore::release`.
+    #[inline]
     fn drop(&mut self) {
         if self.at == NIL {
             return;
@@ -926,10 +942,7 @@ impl Drop for KeyRef {
             store.set_word(self.at, LINK, holders);
             return;
         }
-        let size = held_bytes(store.word(self.at, SIZE));
-        // The block is one `used` counts.
-        store.used.set(store.used.get().wrapping_sub(size));
-        store.give_back(self.at, size);
+        store.release(self.at);
     }
 }
 
@@ -1190,6 +1203,42 @@ mod tests {
         assert_eq!(keys.counts().used, used);
         drop(second);
         assert_eq!(keys.counts().used, 0);
+    }
+
+    /// A holder that is not a block's last gives back its count alone: the block stays held, its
+    /// text readable and nothing counted free, whether the holder is dropped or let go of in
+    /// place. The last holder gives the whole block back, onto the free list where a held block
+    /// lies above it. Turned red by a drop that releases the block while a holder is left (the
+    /// `used` read after the first drop falls), or a release that leaves `used` or the free list
+    /// as they were (the reads after the last holder goes).
+    #[test]
+    fn only_the_last_holder_of_a_block_gives_it_back() {
+        let keys = keys_of(256);
+        let kept = keys.key("held/twice").expect("room");
+        let beside = keys.key("beside").expect("room");
+        let used = keys.counts().used;
+        let (at, block) = (kept.at, kept.block_bytes());
+        let mut holders = [kept.clone(), kept.clone()];
+        drop(kept);
+        assert_eq!(keys.counts().used, used, "two holders are left");
+        assert!(free_blocks(&keys).is_empty(), "no block is free");
+        holders[0].let_go();
+        assert_eq!(holders[0].as_str(), "", "let go of in place");
+        assert_eq!(holders[1].as_str(), "held/twice");
+        assert_eq!(keys.counts().used, used, "one holder is left");
+        drop(holders);
+        assert_eq!(keys.counts().used, used - block);
+        assert_eq!(
+            free_blocks(&keys),
+            [(at, block as u32)],
+            "the block is free below the one still held"
+        );
+        drop(beside);
+        assert_eq!(keys.counts().used, 0);
+        assert!(
+            free_blocks(&keys).is_empty(),
+            "every block went back to the bump area"
+        );
     }
 
     /// A table's key arena keeps a key as the arena does, refuses one past the `MAX_KEYEXPR_BYTES`
