@@ -6035,7 +6035,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         join: GroupJoin,
     ) -> Result<GroupJoining, OpenError> {
-        let transport = self.transport.open_group(&join.endpoint)?;
+        let halves = self.transport.open_group(&join.endpoint)?;
         let params = join.profile.params(
             self.config.whatami,
             self.transport.wire_zid,
@@ -6077,7 +6077,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(GroupJoining {
             face,
             join,
-            transport,
+            transport: halves.transport,
+            receive: halves.receive,
             #[cfg(wz_round)]
             input_gate,
             // SAFETY: as the input gate's.

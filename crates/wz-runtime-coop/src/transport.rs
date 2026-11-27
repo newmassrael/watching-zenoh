@@ -34,6 +34,8 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
+#[cfg(all(feature = "reassembly", feature = "group"))]
+pub use state::GroupHalves;
 #[cfg(feature = "reassembly")]
 pub use state::{
     FaceStep, LinkPump, OpenedAs, PlacedWire, PumpPlace, RouterOf, TransportFaces, TransportRouter,

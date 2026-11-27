@@ -31,9 +31,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
-#[cfg(not(wz_round))]
-use wz_runtime_coop::group_transport::GroupReceive;
-use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::GroupRecord;
 use wz_runtime_coop::ClockSource;
@@ -389,149 +387,32 @@ impl MemberEvents {
     }
 }
 
-/// The stack's group transport as the group's session holds it. Where the group's session is a
-/// task (`wz_round`) it is marked each time it hands the task a datagram: the task takes one
-/// datagram a step, as the group's loop always has, so a group that took one may hold more, and
-/// the session's read steps it again at once rather than after a tick; a transport that leaves
-/// what it lends where it lies until its next receive lends it to the session's round of
-/// deliveries, whose records read it there, and the buffer it gives back as the group is left
-/// goes back through the round ([`Round::keep_rx`]). Where the read steps the session itself,
-/// the step says whether the socket may hold more (`GroupPump::step`), and the receive is the
-/// stack's own.
-struct Watched {
-    inner: alloc::boxed::Box<dyn GroupTransport>,
-    #[cfg(wz_round)]
-    took: Rc<Cell<bool>>,
-    /// The session's round of deliveries.
-    #[cfg(wz_round)]
-    lane: PlacedRef<Round>,
-}
+/// The stack's group transport, its receive taken out at the join, as the group's face and its
+/// session send on it: one cell both write through (`GroupLink`), which no read holds.
+type FaceLink = GroupLink<alloc::boxed::Box<dyn GroupTransport>>;
 
-// A read that hands each record out as it is read leaves nothing in the buffer the transport
-// gives back, which goes with the transport.
-#[cfg(wz_round)]
-impl Drop for Watched {
-    fn drop(&mut self) {
-        if let Some(buf) = self.inner.give_back_rx() {
-            // SAFETY: the group's transport is let go of by the session's step, or by the engine's
-            // drop, which holds the session's state alone, and nothing borrows the round's table.
-            unsafe { self.lane.keep_rx(buf) };
-        }
-    }
-}
-
-impl GroupTransport for Watched {
-    fn open(&mut self) -> bool {
-        self.inner.open()
-    }
-
-    fn close(&mut self) {
-        self.inner.close();
-    }
-
-    fn service(&self) {
-        self.inner.service();
-    }
-
-    fn carrier_up(&self) -> bool {
-        self.inner.carrier_up()
-    }
-
-    fn send_to_group(&mut self, datagram: &[u8]) {
-        self.inner.send_to_group(datagram);
-    }
-
-    fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
-        self.inner.try_send_to_group(datagram)
-    }
-
-    fn wait_for_room(&self, timeout_us: u64) -> bool {
-        self.inner.wait_for_room(timeout_us)
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        self.inner.room_wait()
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.inner.input_wait()
-    }
-
-    #[cfg(not(wz_round))]
-    #[inline]
-    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        self.inner.recv_with(f)
-    }
-
-    #[cfg(wz_round)]
-    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        let took = if self.inner.lends_until_next_receive() {
-            let lane = &self.lane;
-            self.inner.recv_with(&mut |datagram, from| {
-                // SAFETY: a group's transport is read by the session's step alone, under its lock,
-                // and this one leaves the bytes where they lie until it is next asked to receive,
-                // which the group's input gate holds back while a record lies in them
-                // (`round::takes_a_group_read`).
-                unsafe { lane.set_lending(Some(datagram)) };
-                f(datagram, from);
-                // SAFETY: as above.
-                unsafe { lane.set_lending(None) };
-            })
-        } else {
-            self.inner.recv_with(f)
-        };
-        if took {
-            self.took.set(true);
-        }
-        took
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        self.inner.lends_until_next_receive()
-    }
-
-    fn keeps_input(&self) -> bool {
-        self.inner.keeps_input()
-    }
-
-    fn keep(&mut self) {
-        self.inner.keep();
-    }
-
-    fn frame_budget(&self) -> Option<u16> {
-        self.inner.frame_budget()
-    }
-}
-
-/// The group's transport as its session holds it.
-#[cfg(wz_round)]
-type SessionLink = GroupLink<Watched>;
-
-/// The group's transport as its session holds it.
-#[cfg(not(wz_round))]
-type SessionLink = GroupSide;
-
-/// The group's transport as its session holds it where the read steps the session itself: the
-/// half that sends in the cell the group's face shares (`GroupLink`), which a publish on any
-/// thread writes through, and the half that receives held by the session alone, which a receive
-/// reads without reaching that cell. A transport whose halves are one receives through the cell.
-#[cfg(not(wz_round))]
+/// The group's transport as its session holds it, in either form: the half that sends in the cell
+/// the group's face shares, which a publish on any thread writes through, and the half that
+/// receives held apart from it, so a reply the session answers inside a read reaches the socket
+/// as zenoh-pico's read task sends one without the receive's lock
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
 pub(super) struct GroupSide {
-    link: GroupLink<Watched>,
+    link: FaceLink,
     rx: ReceiveHalf,
 }
 
-/// The receive half of a group's transport, which its session reads and its read slot waits in
-/// (`GroupPump::await_input`): both are stepped by the one thread that holds the slot.
-#[cfg(not(wz_round))]
+/// The group's transport as its session holds it.
+type SessionLink = GroupSide;
+
+/// The receive half of a group's transport, which its session reads and, where the read steps the
+/// session itself, its read slot waits in (`GroupPump::await_input`): both are stepped by the
+/// one thread that holds the slot.
 type ReceiveHalf = Rc<RefCell<alloc::boxed::Box<dyn GroupReceive>>>;
 
-#[cfg(not(wz_round))]
 impl GroupSide {
-    /// The session's side of `link`, receiving through `rx`, the half split out of the
-    /// transport, or through the cell where the transport split none.
-    fn new(link: &GroupLink<Watched>, rx: Option<alloc::boxed::Box<dyn GroupReceive>>) -> Self {
-        let rx = rx.unwrap_or_else(|| alloc::boxed::Box::new(ThroughCell(link.clone())));
+    /// The session's side of `link`, receiving through `rx`, the half split out of the transport.
+    fn new(link: &FaceLink, rx: alloc::boxed::Box<dyn GroupReceive>) -> Self {
         Self {
             link: link.clone(),
             rx: Rc::new(RefCell::new(rx)),
@@ -549,37 +430,83 @@ fn awaits_on(rx: &dyn GroupReceive, wait: &LinkWait) -> bool {
             .is_some_and(|on| LinkWait::input(on) == *wait)
 }
 
-/// The receive of a transport whose halves are one: through the cell the face shares.
-#[cfg(not(wz_round))]
-struct ThroughCell(GroupLink<Watched>);
+/// The receive half where the group's session is a task: it is marked each time it hands the task
+/// a datagram, since the task takes one datagram a step, as the group's loop always has, so a
+/// group that took one may hold more, and the session's read steps it again at once rather than
+/// after a tick; a half that leaves what it lends where it lies until its next receive lends it to
+/// the session's round of deliveries, whose records read it there, and the buffer it gives back as
+/// the group is left goes back through the round ([`Round::keep_rx`]).
+#[cfg(wz_round)]
+struct RoundReceive {
+    inner: alloc::boxed::Box<dyn GroupReceive>,
+    took: Rc<Cell<bool>>,
+    /// The session's round of deliveries.
+    lane: PlacedRef<Round>,
+}
 
-#[cfg(not(wz_round))]
-impl GroupReceive for ThroughCell {
+// A read that hands each record out as it is read leaves nothing in the buffer the half gives
+// back, which goes with the half.
+#[cfg(wz_round)]
+impl Drop for RoundReceive {
+    fn drop(&mut self) {
+        if let Some(buf) = self.inner.give_back_rx() {
+            // SAFETY: the group's receive half is let go of by the session's step, or by the
+            // engine's drop, which holds the session's state alone, and nothing borrows the round's
+            // table.
+            unsafe { self.lane.keep_rx(buf) };
+        }
+    }
+}
+
+#[cfg(wz_round)]
+impl GroupReceive for RoundReceive {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        GroupTransport::recv_with(&mut self.0, f)
+        let took = if self.inner.lends_until_next_receive() {
+            let lane = &self.lane;
+            self.inner.recv_with(&mut |datagram, from| {
+                // SAFETY: a group's receive half is read by the session's step alone, under its
+                // lock, and this one leaves the bytes where they lie until it is next asked to
+                // receive, which the group's input gate holds back while a record lies in them
+                // (`round::takes_a_group_read`).
+                unsafe { lane.set_lending(Some(datagram)) };
+                f(datagram, from);
+                // SAFETY: as above.
+                unsafe { lane.set_lending(None) };
+            })
+        } else {
+            self.inner.recv_with(f)
+        };
+        if took {
+            self.took.set(true);
+        }
+        took
     }
 
     fn keeps_input(&self) -> bool {
-        GroupTransport::keeps_input(&self.0)
+        self.inner.keeps_input()
     }
 
     fn keep(&mut self) {
-        GroupTransport::keep(&mut self.0);
+        self.inner.keep();
     }
 
     fn lends_until_next_receive(&self) -> bool {
-        GroupTransport::lends_until_next_receive(&self.0)
+        self.inner.lends_until_next_receive()
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
-        GroupTransport::input_wait(&self.0)
+        self.inner.input_wait()
     }
 
-    // The cell's close closes the transport whole, and its carrier says whether it failed.
-    fn close(&mut self) {}
+    fn failed(&self) -> bool {
+        self.inner.failed()
+    }
+
+    fn close(&mut self) {
+        self.inner.close();
+    }
 }
 
-#[cfg(not(wz_round))]
 impl GroupTransport for GroupSide {
     fn open(&mut self) -> bool {
         self.link.open()
@@ -692,7 +619,10 @@ pub(super) struct GroupJoining {
     /// The group's face: its id and the place its tables, and its room, lie at.
     pub(super) face: HeldFace,
     pub(super) join: GroupJoin,
+    /// The stack's transport, which sends, its receive taken out (`receive`).
     pub(super) transport: alloc::boxed::Box<dyn GroupTransport>,
+    /// The half of the transport that receives, held apart from the half that sends.
+    pub(super) receive: alloc::boxed::Box<dyn GroupReceive>,
     /// Whether the session has room for what the group delivers: the round's room for one record
     /// of the group's batch.
     #[cfg(wz_round)]
@@ -735,7 +665,7 @@ pub(super) struct GroupFace<W> {
     /// writes the stage on ([`Self::write_staged`]); `None` once the session's end was read
     /// ([`Self::take_outcome`]), the transport then dropped with what it holds of the session's
     /// (its receive buffer, one of the groups' table), so a join of the group again finds it free.
-    link: Option<GroupLink<Watched>>,
+    link: Option<FaceLink>,
     /// The receive half of this join, until the join's read slot takes it (`GroupSeat`).
     #[cfg(not(wz_round))]
     rx: Option<ReceiveHalf>,
@@ -895,6 +825,7 @@ impl<W: LinkWaits> GroupFace<W> {
             face,
             join,
             transport,
+            receive,
             #[cfg(wz_round)]
             input_gate,
             #[cfg(wz_round)]
@@ -921,7 +852,7 @@ impl<W: LinkWaits> GroupFace<W> {
         let framed = params.framed_to(transport.frame_budget());
         let tx = GroupTxStage::with_limits(framed.as_ref().unwrap_or(&params), &limits);
         let room = transport.room_wait();
-        let input = transport.input_wait();
+        let input = receive.input_wait();
         let due = GroupDue::default();
         let members = Rc::new(RefCell::new(MemberRows::new()));
         let took = Rc::new(Cell::new(false));
@@ -936,29 +867,19 @@ impl<W: LinkWaits> GroupFace<W> {
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
         let config = MulticastConfig::of_group(&params, true);
-        // The receive half, where the transport has one apart, is the session's alone: a receive
-        // then reaches nothing a publish on another thread reaches.
-        #[cfg(not(wz_round))]
-        let (transport, rx) = {
-            let mut transport = transport;
-            let rx = transport.split_receive();
-            (transport, rx)
-        };
         // Shared by the session, which opens it as its link, and the face, which writes on it
-        // what the session pushes.
-        let link = GroupLink::new(Watched {
-            inner: transport,
-            #[cfg(wz_round)]
+        // what the session pushes. The receive half is the session's alone: a receive then holds
+        // nothing a send, the session's own reply among them, reaches.
+        let link: FaceLink = GroupLink::new(transport);
+        #[cfg(wz_round)]
+        let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
+            inner: receive,
             took: Rc::clone(&took),
-            #[cfg(wz_round)]
             lane,
         });
-        #[cfg(not(wz_round))]
-        let session_link = GroupSide::new(&link, rx);
+        let session_link = GroupSide::new(&link, receive);
         #[cfg(not(wz_round))]
         let half = Rc::clone(&session_link.rx);
-        #[cfg(wz_round)]
-        let session_link = link.clone();
         let seed = MulticastSessionSeed::<SessionLink, GROUP_MEMBERS>::new(
             config,
             session_link,
@@ -2328,40 +2249,21 @@ pub(super) fn read_awaited(
     }
 }
 
-#[cfg(all(test, not(wz_round)))]
-mod side_tests {
+#[cfg(test)]
+mod split_tests {
     use super::*;
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
 
     /// The address a member's datagrams come from.
     fn member() -> SocketAddr {
         SocketAddr::from(([192, 0, 2, 7], 7447))
     }
 
-    /// A receive half that lends `b"half"` at every receive, and says whether it failed.
-    struct Half {
-        failed: bool,
-    }
+    /// The half that sends: what it was handed, in order.
+    struct Socket(Rc<RefCell<Vec<Vec<u8>>>>);
 
-    impl GroupReceive for Half {
-        fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            f(b"half", member());
-            true
-        }
-
-        fn failed(&self) -> bool {
-            self.failed
-        }
-
-        fn close(&mut self) {}
-    }
-
-    /// A transport whose receive half is `half` until it is taken out, and whose own receive
-    /// lends `b"whole"`.
-    struct Joined {
-        half: Option<alloc::boxed::Box<dyn GroupReceive>>,
-    }
-
-    impl GroupTransport for Joined {
+    impl GroupTransport for Socket {
         fn open(&mut self) -> bool {
             true
         }
@@ -2374,53 +2276,75 @@ mod side_tests {
             true
         }
 
-        fn send_to_group(&mut self, _datagram: &[u8]) {}
+        fn send_to_group(&mut self, datagram: &[u8]) {
+            self.0.borrow_mut().push(datagram.to_vec());
+        }
 
+        fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+            self.0.borrow_mut().push(datagram.to_vec());
+            GroupSend::Sent
+        }
+
+        // Its receive was taken out.
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+    }
+
+    /// A receive half that lends a member's `b"ask"` at every receive, and says whether it failed.
+    struct Half {
+        failed: bool,
+    }
+
+    impl GroupReceive for Half {
         fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            f(b"whole", member());
+            f(b"ask", member());
             true
         }
 
-        fn split_receive(&mut self) -> Option<alloc::boxed::Box<dyn GroupReceive>> {
-            self.half.take()
+        fn failed(&self) -> bool {
+            self.failed
         }
+
+        fn close(&mut self) {}
     }
 
-    /// The session's side of a group over a transport that splits `half` out, as a join makes it.
-    fn side(half: Option<alloc::boxed::Box<dyn GroupReceive>>) -> GroupSide {
-        let mut transport: alloc::boxed::Box<dyn GroupTransport> =
-            alloc::boxed::Box::new(Joined { half });
-        let rx = transport.split_receive();
-        let link = GroupLink::new(Watched { inner: transport });
-        GroupSide::new(&link, rx)
+    /// The face's link, opened, the session's side of it over a half that failed or not, and what
+    /// the link sent.
+    fn joined(failed: bool) -> (FaceLink, GroupSide, Rc<RefCell<Vec<Vec<u8>>>>) {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let transport: Box<dyn GroupTransport> = Box::new(Socket(Rc::clone(&sent)));
+        let mut link: FaceLink = GroupLink::new(transport);
+        assert!(link.open());
+        let side = GroupSide::new(&link, Box::new(Half { failed }));
+        (link, side, sent)
     }
 
-    /// What one receive of `side` lent.
-    fn received(side: &mut GroupSide) -> alloc::vec::Vec<u8> {
-        let mut seen = alloc::vec::Vec::new();
-        assert!(side.recv_with(&mut |bytes, _| seen = bytes.to_vec()));
-        seen
-    }
-
-    /// The session's side of a group receives on the half split out of its transport, and through
-    /// the cell the group's face shares only where the transport split none; a receive half that
-    /// failed ends the link as a lost carrier does. Turned red by a side that receives through the
-    /// cell whatever the transport split (`GroupSide::new` passing `rx` over), or a carrier that
-    /// does not read the half (`GroupSide::carrier_up`).
+    /// The session's side of a group reads on the half split out of its transport, apart from the
+    /// cell the face sends through, in either form: a reply sent through the face's link inside
+    /// the read leaves on the socket, and a receive half that failed ends the link as a lost
+    /// carrier does. Turned red by a side that reads through the face's cell (the send would find
+    /// it held), or a carrier that does not read the half (`GroupSide::carrier_up`).
     #[test]
-    fn a_groups_session_receives_on_the_half_split_out_of_its_transport() {
-        let mut split = side(Some(alloc::boxed::Box::new(Half { failed: false })));
-        assert_eq!(received(&mut split), b"half");
-        assert!(split.carrier_up());
-        let mut whole = side(None);
-        assert_eq!(
-            received(&mut whole),
-            b"whole",
-            "CONTROL: a transport whose halves are one"
-        );
-        let failed = side(Some(alloc::boxed::Box::new(Half { failed: true })));
-        assert!(!failed.carrier_up(), "a failed receive half ends the link");
+    fn a_reply_sent_inside_the_sessions_read_leaves_on_the_socket() {
+        let (link, mut side, sent) = joined(false);
+        let mut face = link.clone();
+        let mut answered = None;
+        assert!(side.recv_with(&mut |bytes, from| {
+            assert_eq!((bytes, from), (&b"ask"[..], member()));
+            answered = Some(face.try_send_to_group(b"reply"));
+        }));
+        assert_eq!(answered, Some(GroupSend::Sent));
+        assert_eq!(sent.borrow().as_slice(), [b"reply".to_vec()]);
+        assert!(side.carrier_up());
+        let (_link, broken, _sent) = joined(true);
+        assert!(!broken.carrier_up(), "a failed receive half ends the link");
     }
+}
+
+#[cfg(all(test, not(wz_round)))]
+mod side_tests {
+    use super::*;
 
     /// A receive half on socket 7, whose receive waits or not.
     struct Waiting(bool);

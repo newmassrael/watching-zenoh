@@ -50,7 +50,7 @@ use crate::faces::{
     IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
 };
 #[cfg(feature = "group")]
-use crate::group_transport::GroupTransport;
+use crate::group_transport::{GroupReceive, GroupTransport};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -325,6 +325,16 @@ struct WireBuilt<T: TransportFaces, D, S> {
     room_wait: Option<WaitOn>,
 }
 
+/// A group's transport as a stack joined it, its two halves apart
+/// ([`TransportState::open_group`]).
+#[cfg(feature = "group")]
+pub struct GroupHalves {
+    /// The half that sends: the transport its receive was taken out of.
+    pub transport: Box<dyn GroupTransport>,
+    /// The half that receives.
+    pub receive: Box<dyn GroupReceive>,
+}
+
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
@@ -532,14 +542,22 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "group")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn open_group(&self, endpoint: &str) -> Result<Box<dyn GroupTransport>, TransportRefusal> {
+    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, TransportRefusal> {
         let refused = |why| TransportRefusal::Group(EndpointRefusal::new(endpoint, why));
         let group =
             parse_group_locator(endpoint).map_err(|why| refused(Refusal::GroupEndpoint(why)))?;
-        self.links
+        let mut transport = self
+            .links
             .links()
             .open_group(endpoint, &group)
-            .map_err(|why| refused(Refusal::Link(why)))
+            .map_err(|why| refused(Refusal::Link(why)))?;
+        // A group's session answers a member inside the read that delivered the ask, and a read
+        // that held the transport its answer is sent on would refuse the answer: a stack's group
+        // is joined with its two halves apart, as every stack of this engine gives them.
+        let receive = transport
+            .split_receive()
+            .ok_or_else(|| refused(Refusal::Link(LinkOpenError::Unsupported)))?;
+        Ok(GroupHalves { transport, receive })
     }
 
     /// Hold the group the session joined as the face whose id was the next (`group`).
