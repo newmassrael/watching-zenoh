@@ -759,7 +759,9 @@ No search by id, no second hold, no release. The write filter is not in it (its 
 The subscriber's, the liveliness subscriber's, the token's and the queryable's doors read their
 arguments into one `DeclareRequest` and make one call, `SessionEngine::declare_entity`, whose one
 body in the port does the key step, the kind's declaration and the hold's hand-over for both
-engines; the non-wild prefix is the port's rule. The publisher's and the querier's write filter is
-not in it: its Interest is asked on the wire the key step makes, its entity id is taken between the
-two, and its row takes no handed hold, so its request is S-FILTER's. What the step does in each
-case, its tests and its expected reading are `docs/win-budget/size.md` section 12.
+engines; the non-wild prefix is the port's rule. What the step does in each case, its tests and its
+expected reading are `docs/win-budget/size.md` section 12. The publisher's and the querier's doors
+make one request too, `SessionEngine::declare_filtered`, which carries pico's rule of the filter's
+Interest as data, takes the entity's id between the key step and the filter, and has the filter's
+row take over the key step's hold; the zenoh-c doors keep the kinds' methods, their semantics
+differing door by door (size.md section 13).

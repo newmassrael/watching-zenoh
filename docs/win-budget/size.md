@@ -1144,16 +1144,13 @@ refused entity at the door's own.
 
 ### 12.3 Not in this step, and why
 
-- **The write filter (publisher, querier)**, whose record keeps its `WireKey` and takes a hold of its
-  own (section 11.2). Three facts of the current code keep it out of one request: the filter's
-  Interest is asked on the wire the key step makes, by pico's rule of the session's role and its
-  router peer (`write_filter::interest_ask`), so the engine would build pico's ask; the entity's id
-  is taken between the key step and the filter, as pico's `_z_declare_publisher` takes it; and
-  `declare_write_filter` answers a `FilterId`, not an entity's id, and its row takes no handed
-  hold. Its one row is S-FILTER's, which is where its request belongs.
+- **The write filter (publisher, querier)**, whose record kept its `WireKey` and took a hold of its
+  own (section 11.2): the filter's Interest was asked on the wire the key step makes, by pico's rule
+  of the session's role and its router peer; the entity's id was taken between the key step and the
+  filter; and its row took no handed hold. Section 13 designs and lands its request.
 - **The matching listener**, which declares on its entity's filter and takes no key step.
-- **The zenoh-c ABI's doors** (`wz-capi-c`), which name their keys whole on the wire and declare no
-  own key; they keep the kinds' methods, as the Rust API and the tests do.
+- **The zenoh-c ABI's doors** (`wz-capi-c`), whose semantics differ from the request's; section 13.3
+  says door by door how.
 
 ### 12.4 Tests, and the line each turns red on
 
@@ -1187,3 +1184,116 @@ declarations behind one match, about +300 to +500. Net -100 to -300; the share s
 for `declare_at` (695) and `EntityKey::up_to` (355) stays with the write filter until S-FILTER.
 Instructions: a declaration does the same work (one key step, one hold, no search), one call fewer
 at the door; the put and the receive are not touched (the receive's 3,078 a message stays).
+
+## 13. F6 for the write filter: a publisher's and a querier's one request (landed on the T-DECL lane)
+
+Section 12.3 left the publisher and the querier out of the declaring request for three facts of the
+code. Each has a place in the textbook form, which this section designs and the lane lands.
+
+### 13.1 The design
+
+- **The Interest's ask.** Whether the filter asks, and for an aggregated answer or answers one by
+  one, is pico's rule by the session's role (`_z_add_interest` and the flags `_z_write_filter_create`
+  gives it): a client always, aggregated; a peer only while a router is among its peers. The role is
+  a fact the door knows and the engine does not (`PicoSessionExt::mode`), and whether a router is a
+  peer is a fact the engine knows (`has_router_peer`). So the request carries the rule as data
+  (`InterestRule::Aggregated`, `InterestRule::WhileRouterPeer`), and the engine applies it to the wire
+  its key step made: the ask names the key as the entity's wire does (`WireKey::names_in`). The door
+  states its role once; the engine reads its peers once, and for a peer alone.
+- **The entity's id between the key step and the filter.** pico's `_z_declare_publisher` and
+  `_z_declare_querier` declare the key, take the id, then make the filter, whose Interest takes the
+  next id. One body keeps that order by being one body: key step, `next_entity_id`, filter. No id
+  left refuses at its own step (`DeclareRefusal::Id`), the key's declaration given back, and the
+  door answers the code it answered (`Z_ERR_GENERIC`; pico's `_z_get_entity_id` never runs out).
+- **A filter row that takes a handed hold.** The row's declaration is an `OwnDeclaration`, as an
+  entity row's own key is (section 11): handed, the row takes none and a full count does not refuse
+  it; held, the row takes one. A refused filter leaves a handed hold with the caller, including the
+  cooperative engine's one refusal after the row is made (no id for a filter that asks nothing),
+  which gives back only a hold the row took of its own.
+- **The answer: the filter's handle and the entity's id, not one of them.** The request answers
+  `DeclaredFiltered { filter, entity, key, wire }`. Folding the filter into the entity's id, as a
+  subscriber is answered by its id, is not the textbook form here: pico's publisher keeps `_id`
+  (a number the wire and `z_publisher_id` carry) and `_filter` (a direct reference its every put
+  reads) apart. wz's `FilterId` is the row's handle, which a put reaches in one step; an entity id
+  names no row, so a put by it would search the filters, which pico does not. The wire comes back
+  too, built by the same key step without the hand-over mark, so the door keeps no key step of its
+  own to name its key by.
+
+### 13.2 The steps landed
+
+- `wz-session-core`: `declare_write_filter_as` takes the row's declaration as an `OwnDeclaration`;
+  a handed one is neither held again nor refused for a full count. The cooperative engine reads it
+  by `own_at` where the wire hands the declaration it names, and its no-id refusal gives back only a
+  hold the row took; the tokio engine's `admit_entry` keeps the handed hold (`declaration_handed`).
+- `wz-capi-port`: `FilteredRequest { keyexpr, held, plane, interest, count_local }`,
+  `InterestRule`, `DeclaredFiltered` and `DeclareRefusal::Id`; `SessionEngine::declare_filtered` is
+  a provided method, out of line, whose body (`declare_request::declare_filtered`) shares the key
+  step of `declare_entity` (`OwnDeclaration::take`, `owning_in`, `wire`, `settle`) for the whole key.
+- `wz-capi-pico`: `FilteredKey::declare_at` (the publisher's door, the advanced plane's publisher,
+  the querier's door) reads its arguments into one request; `WriteFilter::declare` and
+  `interest_ask` go, the role's rule is `write_filter::interest_rule`, and the refusal reads the step
+  that refused (`declare_refusal_code`, `DeclareRefusal::Id` to `Z_ERR_GENERIC`). `EntityKey` goes:
+  its last caller, the program's own declaration (`DeclaredKeyexpr::declare_up_to`), takes its hold
+  by `acquire_keyexpr` directly, so the key step of an entity has one copy, the port's.
+
+Each case: a key past a row is refused at the key with nothing declared; a caller's declaration of
+the whole key is named, nothing is declared and the row takes a hold of its own; otherwise the whole
+key is declared and the row takes over its hold; no id left refuses at the id with the declaration
+given back; a filter the session refuses (table at its bound, no id for its Interest, closed)
+refuses at the filter, the declaration given back; an engine that answers no key refuses the entity
+at the door, its filter undeclared with it; the key and the wire name the whole key's declaration.
+
+### 13.3 The zenoh-c ABI's doors: semantics that differ, door by door
+
+No `wz-capi-c` door moves onto `declare_entity` or `declare_filtered`; each differs from the
+request in what it declares, not only in how it is written:
+
+- **Subscriber, queryable, liveliness token, liveliness subscriber** (`sub.rs`, `query.rs`,
+  `liveliness.rs`): zenoh's Rust declarations declare no key of their own; the entity is announced
+  on the caller's key as it is (`WireKey::literal()`, or the caller's mapping). The request exists
+  for the own declaration (`OwnPrefix`); one with none would be a third arm whose body is the kind's
+  method alone. They also state a link set (`LinkRestriction`), which the request's kinds do not
+  carry, hand the tokio engine's own callbacks (sample targets with an offload lane, query holders),
+  not the port's sinks, and a node session (`SessionHandle::Node`) declares on its data plane with
+  no engine call at all.
+- **Publisher** (`publisher.rs`): it declares its whole key, a measured gain of wz's tokio engine
+  and not upstream's, but its write filter is optional (none for a session-local destination), its
+  Interest names the key literally (upstream asks on the caller's key, never on a declaration of the
+  publisher's), it takes no entity id of its own, and its declaration is held by the publisher's
+  state and let go at its drop, not by the filter's record. `declare_filtered` would change its wire
+  (the Interest named by a declaration) and its numbering (one id more per publisher).
+- **Querier** (`querier.rs`): it has no write filter; its matching is a listener of its own.
+
+The zenoh-c doors keep the kinds' methods (`*_on_links`), as the Rust API and the tests do. One
+request path for every door holds within the pico preset, whose doors all state an own key.
+
+### 13.4 Tests, and the line each turns red on
+
+| test | red when |
+|------|----------|
+| `wz-session-core` `session_tables::tests::a_write_filters_row_takes_over_the_hold_its_caller_hands` | `declare_filter` holds a handed declaration again (a count of two, the declaration left); `holdable` refuses a handed full count; a refused filter takes the handed hold |
+| `wz-capi-port` `declare_request::tests::a_filters_interest_is_asked_by_the_rule_of_the_sessions_role` | the aggregate read the other way; a peer that asks with no router peer; a client that reads its peers |
+| `wz-capi-coop` `tests::held_keys::a_filtered_request_declares_the_whole_key_and_its_filter_takes_over_the_hold` | the row takes a hold of its own or the key step keeps its own (tally, declaration left); the entity's id taken after the filter's Interest; a prefix declared |
+| `wz-capi-coop` `tests::held_keys::a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own` | a declaration beside the caller's; the row holding the caller's nowhere |
+| `wz-capi-coop` `tests::held_keys::a_refused_filtered_request_holds_nothing_and_names_the_step_that_refused_it` | the id or the filter step keeps the key's hold; a refusal read at the wrong step |
+| `wz-capi-coop` `tests::held_keys::a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller` | the engine gives back the handed hold with the refused row (the program's declaration retracted) |
+| `wz-capi-pico` `refusal::tests::a_refused_request_answers_the_code_of_the_step_that_refused_it` | the id step read as the filter's (out of memory) |
+| `wz-capi-pico` `write_filter::tests::a_clients_filter_asks_aggregated_and_a_peers_while_a_router_is_a_peer` | the roles read the other way round |
+| `wz-capi-pico` `keyexpr::arena_key_tests::a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key` | a count of two while the filter stands; the declaration left after it; a caller's declaration declared again |
+
+`write_filter::tests::a_filtered_key_names_its_declaration_and_starts_held_back` holds the door's path
+as before (the wire names the whole key's declaration, the filter starts held back, the entity's id
+before the next). The door tests of `EntityKey` went with it; what they held is held by the port's
+and the cooperative engine's request tests, and `keyexpr::tests::a_wire_key_names_the_rest_of_its_key_and_takes_no_memory`
+now holds the wire form the request makes (`WireKey::aliased_tail`).
+
+### 13.5 Expected
+
+On the case's explain report, doors: `FilteredKey::declare_at` loses the key step's call and its
+drop, `WriteFilter::declare` with `interest_ask` (the router-peer read and the ask built at the
+door) and the call of `next_entity_id`; `EntityKey::up_to` (355 in section 3.2.1) goes, the
+program's declaration calling `acquire_keyexpr` itself: about -500 to -900. Sessions: `declare_filtered`
+once, the key step shared with `declare_entity` where the compiler keeps `OwnDeclaration::take` out
+of line, else a second copy of it: about +250 to +450. Net -250 to -450. Instructions: a publisher's
+or a querier's declaration does the same work with a retain and a release fewer (the handed hold),
+one call fewer at the door; the put, the get and the receive are not touched.
