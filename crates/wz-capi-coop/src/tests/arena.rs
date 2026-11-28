@@ -753,8 +753,11 @@ fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
 
 /// A session that listens lays out the place of its link admission where the build has one
 /// (`link-admission`), and none where it does not, as the zenoh-pico preset's peer, whose links
-/// are each a face of their own and ask no admission. Turned red by an admission laid out in a
-/// build without the capability (`lay_out_open`), or one left out of a build that has it.
+/// are each a face of their own and ask no admission. Where the tables take their memory on use
+/// the plan lays no admission out either: the session holds it in an allocation of its own, which
+/// `admission_heap` reads from the open session. Turned red by an admission laid out in a build
+/// without the capability or in one whose tables take their memory on use (`lay_out_open`), or
+/// one left out of a build that lays its tables out at the open and has the capability.
 #[cfg(feature = "listen")]
 #[test]
 fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one() {
@@ -766,8 +769,9 @@ fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one(
     .expect("the build's limits lay an arena out");
     assert_eq!(
         listening.rows().any(|laid| laid.part() == "link admission"),
-        cfg!(feature = "link-admission"),
-        "the admission's place is laid out exactly where the build has the admission"
+        cfg!(all(feature = "link-admission", not(wz_on_use))),
+        "the admission's place is laid out exactly where the build has the admission and lays \
+         its tables out at the open"
     );
 }
 
