@@ -75,7 +75,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
     spawn_on_ephemeral_port, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary,
 };
-use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Side};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 
 /// The synthesised endpoint ports, chosen for the reason the sibling witness
 /// states: `FlowKey` orders endpoints by `(addr, port)` and both addresses are
@@ -111,7 +111,8 @@ fn record_a_declaring_put() -> Vec<(Side, Vec<u8>)> {
         demo_stderr,
     );
 
-    let (proxy_port, recording) = tap_proxy(wz_port);
+    let relay = tap_relay(wz_port);
+    let proxy_port = relay.port;
 
     let mut capture = tempfile::tempfile().expect("zenoh-pico z_put capture");
     let put = Command::new(&z_put)
@@ -145,9 +146,8 @@ fn record_a_declaring_put() -> Vec<(Side, Vec<u8>)> {
     );
     graceful_terminate(demo_guard.child_mut(), Duration::from_secs(5));
 
-    // Let the relay threads see EOF before the log is read.
-    std::thread::sleep(Duration::from_millis(200));
-    let segments = recording.lock().expect("recording lock").clone();
+    // The recording is read once the relay has seen both streams end.
+    let segments = relay.ended();
     assert!(
         !segments.is_empty(),
         "the tap recorded NOTHING -- the proxy was bypassed or never accepted, \

@@ -30,14 +30,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use wz_capture::Dissection;
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
     artifact, baked_library_dir, project_root, read_captured, PortReservation,
 };
-use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Side};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::passive::{Carried, Direction, PassiveFrame};
 
@@ -112,7 +111,8 @@ fn record(program: &Path, form: &str) -> Vec<(Side, Vec<u8>)> {
     // Held until the scenario has run: its listening session binds the port at its start.
     let reservation = PortReservation::pick();
     let listen = reservation.port();
-    let (proxy, recording) = tap_proxy(listen);
+    let relay = tap_relay(listen);
+    let proxy = relay.port;
     let mut capture = tempfile::tempfile().expect("the scenario's output");
     let status = Command::new(program)
         .arg(format!("tcp/127.0.0.1:{listen}"))
@@ -127,9 +127,8 @@ fn record(program: &Path, form: &str) -> Vec<(Side, Vec<u8>)> {
         "{form}: the scenario exited {status:?}\n--- its output ---\n{}",
         read_captured(&mut capture)
     );
-    // Let the relay's threads see the end of both streams before the recording is read.
-    std::thread::sleep(Duration::from_millis(200));
-    let segments = recording.lock().expect("recording lock").clone();
+    // The recording is read once the relay has seen both streams end.
+    let segments = relay.ended();
     assert!(
         !segments.is_empty(),
         "{form}: the relay recorded nothing, and two empty recordings are equal"

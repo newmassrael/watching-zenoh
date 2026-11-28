@@ -9618,6 +9618,7 @@ pub mod wire_tap {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     /// Which endpoint wrote a recorded segment.
     ///
@@ -9658,6 +9659,39 @@ pub mod wire_tap {
         let _ = to.shutdown(Shutdown::Write);
     }
 
+    /// How long [`TapRelay::ended`] waits for the relay to carry both streams to their end before
+    /// it names the wait stalled: a guard against a hang, never a verdict.
+    pub const RELAY_STALL: Duration = Duration::from_secs(30);
+
+    /// A relay [`tap_relay`] started: the port to dial, the recording both directions land in,
+    /// and the thread that carries the one connection, which ends once both streams have.
+    pub struct TapRelay {
+        pub port: u16,
+        pub recording: Recording,
+        carrier: std::thread::JoinHandle<()>,
+    }
+
+    impl TapRelay {
+        /// Wait until the relay has seen both streams end, and hand back every segment it
+        /// recorded: once its thread has ended, no segment is still on its way into the
+        /// recording. The wait is bounded by [`RELAY_STALL`] only to name a hang.
+        pub fn ended(self) -> Vec<(Side, Vec<u8>)> {
+            let stall = Instant::now() + RELAY_STALL;
+            while !self.carrier.is_finished() {
+                assert!(
+                    Instant::now() < stall,
+                    "stalled waiting for the tap relay to see both streams end"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Err(panic) = self.carrier.join() {
+                std::panic::resume_unwind(panic);
+            }
+            let segments = self.recording.lock().expect("recording lock").clone();
+            segments
+        }
+    }
+
     /// Start a relay in front of `upstream_port`. Returns the port to dial and
     /// the recording both directions land in.
     ///
@@ -9665,11 +9699,20 @@ pub mod wire_tap {
     /// and accepting a second would interleave two streams into one recording
     /// with no way to tell them apart.
     pub fn tap_proxy(upstream_port: u16) -> (u16, Recording) {
+        let TapRelay {
+            port, recording, ..
+        } = tap_relay(upstream_port);
+        (port, recording)
+    }
+
+    /// [`tap_proxy`] with the thread that carries the connection kept, for a witness that
+    /// reads the recording once the relay has seen both streams end ([`TapRelay::ended`]).
+    pub fn tap_relay(upstream_port: u16) -> TapRelay {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind tap proxy");
         let port = listener.local_addr().expect("proxy addr").port();
         let log: Recording = Arc::new(Mutex::new(Vec::new()));
         let log_thread = Arc::clone(&log);
-        std::thread::spawn(move || {
+        let carrier = std::thread::spawn(move || {
             let Ok((client, _)) = listener.accept() else {
                 return;
             };
@@ -9688,7 +9731,11 @@ pub mod wire_tap {
             let _ = up.join();
             let _ = down.join();
         });
-        (port, log)
+        TapRelay {
+            port,
+            recording: log,
+            carrier,
+        }
     }
 
     const ETHERTYPE_IPV4: u16 = 0x0800;

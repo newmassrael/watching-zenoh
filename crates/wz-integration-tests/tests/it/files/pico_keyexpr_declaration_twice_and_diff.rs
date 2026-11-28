@@ -51,7 +51,7 @@ use wz_integration_tests::common::{
     spawn_on_ephemeral_port, wz_ap_demo_binary, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
     zenoh_pico_library_dir,
 };
-use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay};
 use wz_session_core::held_list::HeldList;
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::network_message::NetworkMessage;
@@ -1102,7 +1102,8 @@ fn record_arm(
             &mut router_log,
         )
     });
-    let (proxy_port, recording) = tap_proxy(router_port);
+    let relay = tap_relay(router_port);
+    let proxy_port = relay.port;
 
     let mut capture = tempfile::tempfile().expect("the driver capture");
     let status = Command::new(driver)
@@ -1120,9 +1121,8 @@ fn record_arm(
         graceful_terminate(provider.child_mut(), Duration::from_secs(5));
     }
     graceful_terminate(router.child_mut(), Duration::from_secs(5));
-    // Let the relay threads see EOF before the recording is read.
-    std::thread::sleep(Duration::from_millis(200));
-    let segments = recording.lock().expect("recording lock").clone();
+    // The recording is read once the relay has seen both streams end.
+    let segments = relay.ended();
     assert!(
         !segments.is_empty(),
         "{arm}: the tap recorded nothing, so every assertion below would hold of \
