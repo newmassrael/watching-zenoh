@@ -3299,12 +3299,12 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// them where they lie.
     #[cfg(wz_on_use)]
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
-    /// The session's wake, made by the links' stack, which a read waits on beside its links: the
-    /// program's word that the clock moved on wakes it (`CoopConfig::clock_moves`, made at the
-    /// open), and so does a get asked from another thread that lowered the bookkeeping's due
-    /// (`Ledger::owe_leg_due`, made at the read task's start where the open made none). None
-    /// while neither asked for it, or on a stack that makes no wake. Held for the session: a wait
-    /// names it by value.
+    /// The session's wake, made by the links' stack at the open, which every read waits on beside
+    /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
+    /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
+    /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
+    /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
+    /// wait names it by value.
     #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
     wake: Option<StackWake>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
@@ -7595,14 +7595,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )
         .map_err(OpenError::Arena)?;
         let wait_room = read_wait_room(&config);
+        // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
+        // the session, a get asked from another thread wakes its wait through the ledger, and a
+        // clock the program moves wakes it by its word.
+        #[cfg(all(feature = "threads", feature = "query"))]
+        let wake = links.waits().wake();
+        #[cfg(all(
+            feature = "time-base",
+            not(all(feature = "threads", feature = "query"))
+        ))]
+        let wake = config
+            .clock_moves
+            .as_ref()
+            .and_then(|_| links.waits().wake());
         #[cfg(feature = "time-base")]
-        let wake = config.clock_moves.as_ref().and_then(|moves| {
-            let wake = links.waits().wake()?;
+        if let (Some(moves), Some(wake)) = (config.clock_moves.as_ref(), wake.as_ref()) {
             moves.watch(wake.waker.clone());
-            Some(wake)
-        });
-        #[cfg(all(not(feature = "time-base"), feature = "threads", feature = "query"))]
-        let wake = None;
+        }
+        #[cfg(all(feature = "threads", feature = "query"))]
+        let ledger = Ledger::watching(wake.as_ref().map(|wake| wake.waker.clone()));
+        #[cfg(not(all(feature = "threads", feature = "query")))]
+        let ledger = Ledger::new();
         // No watcher yet: the plane holds its watchers itself and each face's place its changes,
         // so a program that watches after the open is told its faces with nothing allocated. The
         // plane is built in the row the plan laid out for it (`ArenaPlan::lay_planes`), never in
@@ -7806,7 +7819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             links_settled: None,
             #[cfg(not(wz_round))]
             link_due_us: u64::MAX,
-            ledger: Ledger::new(),
+            ledger,
             #[cfg(test)]
             services: core::cell::Cell::new(0),
             #[cfg(test)]
@@ -12111,9 +12124,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         spawn: impl FnOnce(ReaderBody<L, C>) -> Option<(JoinHandle, ThreadId)>,
     ) -> Result<(), ReadTaskStartRefused> {
-        // Before the task's first wait gathers what it waits on.
-        #[cfg(feature = "query")]
-        self.wake_reads();
         let mut reader = lock(&self.reader);
         if let Some(task) = reader.as_ref() {
             if task.id == os::current() {
@@ -12130,25 +12140,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
         *reader = Some(ReadTask { thread, id });
         Ok(())
-    }
-
-    /// Give the session the wake its reads wait on beside their links (`Core::wake`), where the
-    /// open made none, and have the ledger wake it whenever a get lowers the bookkeeping's due: a
-    /// get asked from another thread while the read task waits then ends that wait, and the
-    /// session's wait bound stops being how late such a get's deadline is read. Made at the read
-    /// task's start and not at the open, so a session whose program reads it makes none.
-    #[cfg(all(feature = "threads", feature = "query"))]
-    fn wake_reads(&self) {
-        let Some(mut held) = self.live() else {
-            return;
-        };
-        let core = &mut held.0;
-        if core.wake.is_none() {
-            core.wake = self.rooms.waits().wake();
-        }
-        if let Some(wake) = core.wake.as_ref() {
-            core.ledger.watch(wake.waker.clone());
-        }
     }
 
     /// Stop the read task, from a thread that is not it.

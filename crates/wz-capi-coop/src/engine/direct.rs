@@ -4491,8 +4491,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads"
     ))]
     pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
-        // The session's wake, as the task's start gives it.
-        self.wake_reads();
         self.read_on_task()
     }
 
