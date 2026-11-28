@@ -157,14 +157,13 @@ where
     /// Hold untold in `place`, a place of the session's faces, that its face came, to be told to
     /// the watchers of the faces with the session's other deliveries ([`Self::faces_watched`]
     /// says whether there is anyone to tell).
-    pub fn note_came<T>(&self, place: &mut Untold<T>) {
+    pub fn note_came(&self, place: &mut Untold) {
         self.watchers.came(place);
     }
 
-    /// Hold untold in `place` that its face went, as `of`, as [`Self::note_came`] holds an
-    /// arrival.
-    pub fn note_went<T>(&self, place: &mut Untold<T>, of: T) {
-        self.watchers.went(place, of);
+    /// Hold untold in `place` that its face went, as [`Self::note_came`] holds an arrival.
+    pub fn note_went(&self, place: &mut Untold) {
+        self.watchers.went(place);
     }
 
     /// Count a face refused for want of a place that a departure untold held
@@ -405,12 +404,12 @@ mod tests {
             self.0.watched()
         }
 
-        fn came<T>(&self, place: &mut crate::face_plane::Untold<T>) {
+        fn came(&self, place: &mut crate::face_plane::Untold) {
             self.0.came(place);
         }
 
-        fn went<T>(&self, place: &mut crate::face_plane::Untold<T>, of: T) {
-            self.0.went(place, of);
+        fn went(&self, place: &mut crate::face_plane::Untold) {
+            self.0.went(place);
         }
 
         fn refused_for_untold(&self) {
@@ -636,7 +635,7 @@ mod tests {
     fn a_state_that_watches_no_face_is_never_watched() {
         let state = new_state::<Unwatched>();
         assert!(!state.faces_watched(), "no row is read for nobody");
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         state.note_came(&mut place);
         assert!(place.is_empty());
     }
@@ -657,13 +656,10 @@ mod tests {
                 )));
         assert!(watched.is_ok(), "a plane with room takes the watch");
         assert!(state.faces_watched());
-        let mut place = Untold::<u8>::new();
-        state.note_went(&mut place, 7);
+        let mut place = Untold::new();
+        state.note_went(&mut place);
         assert!(state.watchers.owed());
-        assert_eq!(
-            place.take_first(),
-            Some(crate::face_plane::UntoldChange::Went(7))
-        );
+        assert_eq!(place.take_first(), Some(crate::face::FaceEventKind::Down));
         assert!(place.is_empty(), "one change, held once");
     }
 }

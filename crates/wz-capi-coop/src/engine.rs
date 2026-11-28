@@ -426,13 +426,11 @@ type FacePlane = wz_session_core::face_plane::FacePlane<CoopLocks>;
 
 #[cfg(feature = "connectivity")]
 mod told;
+#[cfg(feature = "connectivity")]
+use told::FaceTold;
 use wz_session_core::face::FaceRowSink;
 #[cfg(feature = "connectivity")]
-use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkFacts, LinkSnapshot,
-};
-#[cfg(feature = "connectivity")]
-use wz_session_core::face_plane::Untold;
+use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot};
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query::QueryEnvelope;
 
@@ -3502,13 +3500,11 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
-    /// The face went and its place is kept for its departure untold alone (`told`).
+    /// What the face's watchers are told it by: the row it came up with, kept past its facts
+    /// while its departure is untold, and its arrival and departure untold, which the hand-out
+    /// tells in the session's order of its faces' changes (`told`).
     #[cfg(feature = "connectivity")]
-    departed: bool,
-    /// The face's arrival and departure its watchers are not told yet, which the hand-out tells in
-    /// the session's order of its faces' changes (`told`).
-    #[cfg(feature = "connectivity")]
-    untold: Untold<FaceLinkRow>,
+    told: FaceTold,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -3538,7 +3534,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
 /// What a face's link said of its peer when it came up, copied into the face's record by the one
 /// holder of the link then (`bring_up`): none of it changes while the link lives, and a read of
 /// it under the session's lock must not lend the link, which the face's own read may hold. Kept
-/// until the link is lost, so the loss is told by it, and read as standing while the link's
+/// until the link is lost, so the loss is taken by it, and read as standing while the link's
 /// session is (`Face::facts`).
 struct UpFacts {
     /// The zid the link's peer announced.
@@ -3557,25 +3553,32 @@ struct UpFacts {
     generation: u64,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
+}
+
+/// What a face's link says as the face comes up, read off the link once by its one holder then
+/// (`bring_up`): the facts the face keeps while the link is up, and the row its watchers are told
+/// it by, which the face keeps apart (`FaceTold`), past the facts while its departure is untold.
+struct CameUp {
+    facts: UpFacts,
     /// The face's first row as its watchers are told it (`FaceLinkRow::each_of_actions`): a
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
 }
 
-impl UpFacts {
+impl CameUp {
     /// What `session`, whose handshake completed, says of its peer, read in place: the record
     /// holds the session itself where each link runs as a task.
     #[cfg(wz_round)]
     fn of<C: ClockSource + 'static, D: ?Sized + DynSink>(session: &LinkSession<C, D>) -> Self {
-        let facts = Self::of_actions(&*session.actions);
+        let came = Self::of_actions(&*session.actions);
         #[cfg(feature = "queryable")]
         {
-            facts.under(session.generation)
+            came.under(session.generation)
         }
         #[cfg(not(feature = "queryable"))]
         {
-            facts
+            came
         }
     }
 
@@ -3596,24 +3599,29 @@ impl UpFacts {
             first
         };
         Self {
-            peer: actions.peer_session_zid(),
-            whatami: actions.peer_whatami_wire(),
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
-            peer_hat: actions.meets_remote_as_peer_hat(),
-            #[cfg(feature = "queryable")]
-            generation: 0,
-            ended: false,
+            facts: UpFacts {
+                peer: actions.peer_session_zid(),
+                whatami: actions.peer_whatami_wire(),
+                #[cfg(any(wz_interest_answer, feature = "listen"))]
+                peer_hat: actions.meets_remote_as_peer_hat(),
+                #[cfg(feature = "queryable")]
+                generation: 0,
+                ended: false,
+            },
             #[cfg(feature = "connectivity")]
             row,
         }
     }
 
-    /// These facts, of a link whose queries are answered under `generation`.
+    /// What a link whose queries are answered under `generation` says as it comes up.
     #[cfg(feature = "queryable")]
-    fn under(self, generation: u64) -> Self {
-        Self { generation, ..self }
+    fn under(mut self, generation: u64) -> Self {
+        self.facts.generation = generation;
+        self
     }
+}
 
+impl UpFacts {
     /// These facts, while the session they were read off stands.
     fn standing(&self) -> Option<&Self> {
         (!self.ended).then_some(self)
@@ -3623,22 +3631,6 @@ impl UpFacts {
     #[cfg(wz_round)]
     fn standing_while(&self, established: bool) -> Option<&Self> {
         self.standing().filter(|_| established)
-    }
-
-    /// The face's row among the faces that stand: one whose link names its ends.
-    #[cfg(feature = "connectivity")]
-    fn standing_row(&self) -> Option<&FaceLinkRow> {
-        self.row.as_ref().filter(|row| row.links != 0)
-    }
-
-    /// The face's snapshot, as `FaceSnapshot::of_actions` reads it off the link: its row, and
-    /// what `link`, read off the link as the snapshot is made, says beyond it.
-    #[cfg(feature = "connectivity")]
-    fn snapshot(&self, link: &LinkFacts) -> Option<FaceSnapshot> {
-        let row = self.row.as_ref()?;
-        let mut face = FaceSnapshot::of_face_row(row);
-        face.links.extend(LinkSnapshot::of_row_with(row, link));
-        Some(face)
     }
 }
 
@@ -3670,7 +3662,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     /// A departure is held only where the session's watchers of its faces are told them.
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self) -> bool {
-        self.untold.owes_departure()
+        self.told.owes_departure()
     }
 }
 
@@ -3704,9 +3696,7 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
                 replay: _,
                 facts: _,
                 #[cfg(feature = "connectivity")]
-                    departed: _,
-                #[cfg(feature = "connectivity")]
-                    untold: _,
+                    told: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
@@ -3726,9 +3716,7 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
             core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
             core::ptr::addr_of_mut!((*at).facts).write(None);
             #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).departed).write(false);
-            #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
+            core::ptr::addr_of_mut!((*at).told).write(FaceTold::new());
             &mut *at
         }
     }
@@ -3756,7 +3744,7 @@ struct LinkSession<C: ClockSource + 'static, D: ?Sized + DynSink> {
     #[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
     gate: CellRc<LinkGate<C, D>, LinkCount>,
     /// The link's generation, which the queries it carries are answered under (`query`). Read
-    /// where the link's session is read in place (`UpFacts::of`); the read that steps it itself
+    /// where the link's session is read in place (`CameUp::of`); the read that steps it itself
     /// reads its records' (`direct`).
     #[cfg(all(feature = "queryable", wz_round))]
     generation: u64,
@@ -6238,15 +6226,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
     /// its room, what its peer declared, and the face's watchers are told it went.
     fn lose_face_link(&mut self, at: usize, id: FaceId) {
-        // The face is read before its facts go: what it was is what a watcher is told, its row
-        // held untold in the face's place now and handed out once the session is let go of.
-        // Read whether or not the link's session was seen to end before the loss.
+        // The departure is held untold in the face's place now and handed out once the session is
+        // let go of, told by the row the face came up with, which the place keeps until then;
+        // whether or not the link's session was seen to end before the loss.
         #[cfg(feature = "connectivity")]
-        if self.session.faces_watched() {
-            if let Some(face) = self.transport.links.face_mut(at) {
-                if let Some(row) = face.facts.as_ref().and_then(|facts| facts.row.clone()) {
-                    self.session.note_went(&mut face.untold, row);
-                }
+        if let Some(face) = self.transport.links.face_mut(at) {
+            if face.told.lost(self.session.faces_watched()) {
+                self.session.note_went(face.told.untold());
             }
         }
         let facts = self
@@ -6405,23 +6391,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .links
             .face(at)
             .and_then(|face| face.link.wire())
-            .map(|wire| wire.try_session(|session| UpFacts::of(session)))
+            .map(|wire| wire.try_session(|session| CameUp::of(session)))
         {
-            Some(Lend::Lent(facts)) => facts,
+            Some(Lend::Lent(came)) => came,
             _ => return,
         };
-        self.bring_up_with(at, now_us, facts);
+        self.bring_up_with(at, now_us, came);
     }
 
-    /// The face at `at`, whose handshake completed, holds its link up, its peer as `facts` says:
+    /// The face at `at`, whose handshake completed, holds its link up, its peer as `came` says:
     /// what the session holds is
     /// declared over it from here on, and the watchers of the faces are told it came up. The link
     /// was admitted in its handshake (`install_link_admission`), so a link that got this far is
     /// the session's link to its node, and no other link to the node is kept beside it. A first
     /// turn the replay is given up on ends the link at once, and the next pass over the faces
-    /// takes it as lost (`poll_face`). Where the read steps the link itself, it reads `facts`
+    /// takes it as lost (`poll_face`). Where the read steps the link itself, it reads `came`
     /// off its own handle on the link's actions, so nothing of the face's send place is lent.
-    fn bring_up_with(&mut self, at: usize, now_us: u64, facts: UpFacts) {
+    fn bring_up_with(&mut self, at: usize, now_us: u64, came: CameUp) {
         let Some(face) = self.transport.links.face(at) else {
             return;
         };
@@ -6437,13 +6423,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.rooms.hold(at, on);
         }
         // A face whose row its watchers are told by: its arrival is held untold below, and told
-        // with the row its facts keep.
+        // with the row the face keeps.
         #[cfg(feature = "connectivity")]
-        let told = facts.row.is_some() && self.session.faces_watched();
+        let told = came.row.is_some() && self.session.faces_watched();
         #[cfg(any(wz_interest_answer, feature = "listen"))]
-        let peer_hat = facts.peer_hat;
+        let peer_hat = came.facts.peer_hat;
         if let Some(face) = self.transport.links.face_mut(at) {
-            face.facts = Some(facts);
+            face.facts = Some(came.facts);
+            #[cfg(feature = "connectivity")]
+            face.told.came_up(came.row);
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
@@ -6462,7 +6450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(feature = "connectivity")]
         if told {
             if let Some(face) = self.transport.links.face_mut(at) {
-                self.session.note_came(&mut face.untold);
+                self.session.note_came(face.told.untold());
             }
         }
     }
@@ -7864,9 +7852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 replay: Replay::idle(),
                 facts: None,
                 #[cfg(feature = "connectivity")]
-                departed: false,
-                #[cfg(feature = "connectivity")]
-                untold: Untold::new(),
+                told: FaceTold::new(),
             },
             places,
             room,
@@ -14505,25 +14491,13 @@ mod sending_on_tests {
     }
 }
 
-#[cfg(all(test, feature = "connectivity"))]
+#[cfg(test)]
 mod up_facts_tests {
     //! What a face's record keeps of its link as it came up, read without a lend of the link.
     use super::UpFacts;
-    use alloc::string::String;
-    use wz_session_core::face::{FaceLinkRow, FaceSnapshot, LinkFacts, LinkSnapshot};
 
-    /// The facts of a face whose peer is `zid`, its row naming `links` links.
-    fn facts(zid: u8, links: usize) -> UpFacts {
-        let face = FaceSnapshot {
-            zid: [zid; 16],
-            whatami: 1,
-            is_qos: true,
-            is_multicast: false,
-            is_shm: false,
-            links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
-        };
-        let mut row = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
-        row.links = links;
+    /// The facts of a face whose link's session stands.
+    fn facts() -> UpFacts {
         UpFacts {
             peer: None,
             whatami: None,
@@ -14532,72 +14506,18 @@ mod up_facts_tests {
             #[cfg(feature = "queryable")]
             generation: 0,
             ended: false,
-            row: Some(row),
         }
     }
 
-    /// A face whose row names its link stands with that row; the row of a face alone, which
-    /// names no link, and no row at all stand for nothing. Turned red by a standing row that
-    /// keeps the row of a face alone, which `face_link_at` would hand out as a link with no ends.
-    #[test]
-    fn only_a_row_that_names_its_link_stands() {
-        let up = facts(7, 1);
-        assert_eq!(up.standing_row().map(|row| row.zid), Some([7; 16]));
-        let alone = facts(7, 0);
-        assert!(alone.standing_row().is_none(), "a face alone");
-        assert_eq!(
-            alone
-                .snapshot(&LinkFacts::default())
-                .map(|face| face.links.len()),
-            Some(0),
-            "a face alone stands with no link, as its snapshot read off the link did"
-        );
-        let none = UpFacts {
-            row: None,
-            ..facts(7, 1)
-        };
-        assert!(none.standing_row().is_none(), "a half-open face");
-        assert!(
-            none.snapshot(&LinkFacts::default()).is_none(),
-            "a half-open face"
-        );
-    }
-
-    /// The snapshot of a face read from its facts carries what its link says beyond its row: the
-    /// band and the class its QoS extension negotiated, the name on the peer's certificate and
-    /// the NICs. Turned red by a snapshot built from the row alone (`LinkSnapshot::of_row`),
-    /// which reads each of them as not known.
-    #[test]
-    fn a_snapshot_from_the_facts_keeps_what_the_link_said_beyond_its_row() {
-        let said = LinkFacts {
-            interfaces: Some(alloc::vec![String::from("eth0")]),
-            cert_common_name: Some(String::from("router.example")),
-            priorities: Some((2, 5)),
-            reliable: Some(false),
-        };
-        let face = facts(3, 1).snapshot(&said).expect("a face that stands");
-        assert_eq!(face.zid, [3; 16]);
-        assert!(face.is_qos);
-        let links = face.links.as_slice();
-        assert_eq!(links.len(), 1);
-        assert_eq!(links[0].priorities, said.priorities);
-        assert_eq!(links[0].reliable, said.reliable);
-        assert_eq!(links[0].cert_common_name, said.cert_common_name);
-        assert_eq!(links[0].interfaces, said.interfaces);
-        assert_eq!(links[0].dst, "tls/b:2");
-        assert_eq!(links[0].mtu, 512);
-    }
-
     /// Facts whose link's session a step was seen to end stand for nothing, and are kept for the
-    /// loss to be told by. Turned red by a `standing` that reads past `ended`, under which a
+    /// loss to be taken by. Turned red by a `standing` that reads past `ended`, under which a
     /// face would stand after its session ended.
     #[test]
     fn facts_of_an_ended_session_no_longer_stand() {
-        let mut up = facts(4, 1);
+        let mut up = facts();
         assert!(up.standing().is_some());
         up.ended = true;
         assert!(up.standing().is_none(), "its session ended");
-        assert!(up.row.is_some(), "kept for the loss");
     }
 
     /// Where the record holds the link's session, facts stand while that session is established
@@ -14607,7 +14527,7 @@ mod up_facts_tests {
     #[cfg(wz_round)]
     #[test]
     fn facts_stand_while_their_session_is_established() {
-        let mut up = facts(4, 1);
+        let mut up = facts();
         assert!(
             up.standing_while(true).is_some(),
             "CONTROL: an established session"

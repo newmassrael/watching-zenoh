@@ -14,6 +14,10 @@
 //! change is never held: every change of every face is told, once and in order, and nothing is
 //! lost past a bound or reconciled after.
 //!
+//! So both changes a place holds are of the one face its owner keeps for it, and the place holds
+//! their stamps alone: the owner keeps what its face went as until the departure is told, and
+//! tells each change by it, so a face's row is held once.
+//!
 //! A change is held only while something watches: the face the open brought up is not announced
 //! to a watcher that came after it, which reads the faces that stand for its history, as
 //! zenoh-pico's listener does.
@@ -50,40 +54,30 @@ struct Watchers {
 }
 
 /// What one place of the faces (a face's place in the face table, a member's row of a group)
-/// holds untold: at most its arrival and its departure, each stamped with the session's order of
-/// its faces' changes. The departure holds what the place's face went as (`T`), which the place
-/// no longer holds once another face takes it; an arrival is of the face the place holds, or, when
-/// its departure is untold too, of the face that departure is of.
-#[derive(Clone, Copy)]
-pub struct Untold<T> {
+/// holds untold: at most its arrival and its departure, each the stamp the session's order of its
+/// faces' changes gave it. Both are of the face the place's owner keeps for it, which it keeps
+/// past the face's going while the departure is untold and tells each change by.
+#[derive(Clone, Copy, Default)]
+pub struct Untold {
     came: Option<u64>,
-    went: Option<(u64, T)>,
+    went: Option<u64>,
 }
 
 /// What a place was last announced as to the watchers ([`Untold::announced`]): the state a
 /// history of the faces reads, which every change told after it is a change of.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Announced<'a, T> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announced {
     /// No face of the place stands as announced.
     Absent,
-    /// The place's face stands as announced as the one its untold departure is of.
-    As(&'a T),
+    /// The place's face stands as announced as it went: its departure is untold, and the owner
+    /// keeps what it went as until it is told.
+    AsItWent,
     /// The place holds nothing untold: as announced, its face stands when it stands now, as it
     /// stands.
     AsItStands,
 }
 
-/// A change a place held untold, as its owner takes it out to hand it out.
-#[derive(Debug, PartialEq, Eq)]
-pub enum UntoldChange<T> {
-    /// The place's face came: the face its departure, untold too and after it, is of, or `None`
-    /// for the face the place holds now.
-    Came(Option<T>),
-    /// The place's face went, as it went.
-    Went(T),
-}
-
-impl<T> Untold<T> {
+impl Untold {
     /// A place that holds nothing untold.
     pub const fn new() -> Self {
         Self {
@@ -105,7 +99,7 @@ impl<T> Untold<T> {
     /// The stamp of the first change the place holds untold: its arrival, held only in an empty
     /// place and so before the departure beside it, or its departure.
     pub fn first(&self) -> Option<u64> {
-        self.came.or_else(|| self.went.as_ref().map(|(at, _)| *at))
+        self.came.or(self.went)
     }
 
     /// Hold the arrival stamped `at`, in a place that holds nothing untold: the owner of the
@@ -118,42 +112,32 @@ impl<T> Untold<T> {
         self.came = Some(at);
     }
 
-    /// Hold the departure stamped `at` of the face that went as `of`, in a place that holds no
-    /// departure untold: a face goes once before its place takes another.
-    fn went(&mut self, at: u64, of: T) {
+    /// Hold the departure stamped `at`, in a place that holds no departure untold: a face goes
+    /// once before its place takes another.
+    fn went(&mut self, at: u64) {
         debug_assert!(self.went.is_none(), "a place holds one departure untold");
-        self.went = Some((at, of));
+        self.went = Some(at);
     }
 
     /// What the place was last announced as, read from what it holds untold and nothing else: a
-    /// place whose departure is untold was announced standing as the face that departure is of
-    /// (its arrival was taken, or it would be untold too); one whose arrival is untold was not
-    /// announced standing; one that holds nothing was announced as it stands.
-    pub fn announced(&self) -> Announced<'_, T> {
-        match (&self.came, &self.went) {
+    /// place whose departure is untold was announced standing as its face went (its arrival was
+    /// taken, or it would be untold too); one whose arrival is untold was not announced standing;
+    /// one that holds nothing was announced as it stands.
+    pub fn announced(&self) -> Announced {
+        match (self.came, self.went) {
             (Some(_), _) => Announced::Absent,
-            (None, Some((_, of))) => Announced::As(of),
+            (None, Some(_)) => Announced::AsItWent,
             (None, None) => Announced::AsItStands,
         }
     }
 
-    /// The first change the place holds untold, taken out.
-    pub fn take_first(&mut self) -> Option<UntoldChange<T>>
-    where
-        T: Clone,
-    {
+    /// The first change the place holds untold, taken out: its arrival (`Up`) or its departure
+    /// (`Down`), each of the face the owner keeps for the place, which it is told by.
+    pub fn take_first(&mut self) -> Option<FaceEventKind> {
         if self.came.take().is_some() {
-            return Some(UntoldChange::Came(
-                self.went.as_ref().map(|(_, of)| of.clone()),
-            ));
+            return Some(FaceEventKind::Up);
         }
-        self.went.take().map(|(_, of)| UntoldChange::Went(of))
-    }
-}
-
-impl<T> Default for Untold<T> {
-    fn default() -> Self {
-        Self::new()
+        self.went.take().map(|_| FaceEventKind::Down)
     }
 }
 
@@ -278,14 +262,14 @@ impl<K: LockFamily> FacePlane<K> {
     /// Hold untold in `place` that its face came, stamped next in the session's order. Called
     /// under the lock the owner of the places changes them under, so the stamps are the order
     /// the face table made the changes in.
-    pub fn came<T>(&self, place: &mut Untold<T>) {
+    pub fn came(&self, place: &mut Untold) {
         self.order.with(|order| place.came(order.stamp()));
     }
 
-    /// Hold untold in `place` that its face went, as `of`, stamped next in the session's order;
-    /// called as [`Self::came`] is.
-    pub fn went<T>(&self, place: &mut Untold<T>, of: T) {
-        self.order.with(|order| place.went(order.stamp(), of));
+    /// Hold untold in `place` that its face went, stamped next in the session's order; called as
+    /// [`Self::came`] is.
+    pub fn went(&self, place: &mut Untold) {
+        self.order.with(|order| place.went(order.stamp()));
     }
 
     /// Whether a change may be held untold since the owner of the places last found none, read
@@ -438,10 +422,10 @@ pub trait FaceReports {
     fn watched(&self) -> bool;
 
     /// Hold untold in `place` that its face came.
-    fn came<T>(&self, place: &mut Untold<T>);
+    fn came(&self, place: &mut Untold);
 
-    /// Hold untold in `place` that its face went, as `of`.
-    fn went<T>(&self, place: &mut Untold<T>, of: T);
+    /// Hold untold in `place` that its face went.
+    fn went(&self, place: &mut Untold);
 
     /// Count a face refused for the places departures untold held
     /// ([`FacePlane::refused_for_untold`]).
@@ -457,10 +441,10 @@ impl FaceReports for () {
     }
 
     #[inline]
-    fn came<T>(&self, _place: &mut Untold<T>) {}
+    fn came(&self, _place: &mut Untold) {}
 
     #[inline]
-    fn went<T>(&self, _place: &mut Untold<T>, _of: T) {}
+    fn went(&self, _place: &mut Untold) {}
 
     #[inline]
     fn refused_for_untold(&self) {}
@@ -473,12 +457,12 @@ impl<K: LockFamily> FaceReports for FacePlane<K> {
         FacePlane::watched(self)
     }
 
-    fn came<T>(&self, place: &mut Untold<T>) {
+    fn came(&self, place: &mut Untold) {
         FacePlane::came(self, place);
     }
 
-    fn went<T>(&self, place: &mut Untold<T>, of: T) {
-        FacePlane::went(self, place, of);
+    fn went(&self, place: &mut Untold) {
+        FacePlane::went(self, place);
     }
 
     fn refused_for_untold(&self) {
@@ -493,12 +477,12 @@ impl<T: FaceReports> FaceReports for Arc<T> {
         T::watched(self)
     }
 
-    fn came<U>(&self, place: &mut Untold<U>) {
+    fn came(&self, place: &mut Untold) {
         T::came(self, place);
     }
 
-    fn went<U>(&self, place: &mut Untold<U>, of: U) {
-        T::went(self, place, of);
+    fn went(&self, place: &mut Untold) {
+        T::went(self, place);
     }
 
     fn refused_for_untold(&self) {
@@ -514,12 +498,12 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
         T::watched(self)
     }
 
-    fn came<U>(&self, place: &mut Untold<U>) {
+    fn came(&self, place: &mut Untold) {
         T::came(self, place);
     }
 
-    fn went<U>(&self, place: &mut Untold<U>, of: U) {
-        T::went(self, place, of);
+    fn went(&self, place: &mut Untold) {
+        T::went(self, place);
     }
 
     fn refused_for_untold(&self) {
@@ -586,48 +570,44 @@ mod tests {
         })
     }
 
-    /// The places a test holds, each a face's of the zid it is named by: the owner's walk, which
-    /// takes out the change of the lowest stamp, as an engine's hand-out does.
-    fn take_next(places: &mut [(u8, Untold<u8>)]) -> Option<(FaceEventKind, u8)> {
+    /// The places a test holds, each a face's of the zid it is named by, which the test keeps for
+    /// it as an engine keeps its face's row: the owner's walk, which takes out the change of the
+    /// lowest stamp, as an engine's hand-out does.
+    fn take_next(places: &mut [(u8, Untold)]) -> Option<(FaceEventKind, u8)> {
         take_stamped(places).map(|(_, kind, zid)| (kind, zid))
     }
 
     /// [`take_next`]'s change with its stamp, as an engine hands it to the plane.
-    fn take_stamped(places: &mut [(u8, Untold<u8>)]) -> Option<(u64, FaceEventKind, u8)> {
+    fn take_stamped(places: &mut [(u8, Untold)]) -> Option<(u64, FaceEventKind, u8)> {
         let (zid, place) = places
             .iter_mut()
             .filter(|(_, place)| place.first().is_some())
             .min_by_key(|(_, place)| place.first())?;
         let at = place.first()?;
-        Some(match place.take_first()? {
-            UntoldChange::Came(of) => (at, FaceEventKind::Up, of.unwrap_or(*zid)),
-            UntoldChange::Went(of) => (at, FaceEventKind::Down, of),
-        })
+        Some((at, place.take_first()?, *zid))
     }
 
-    /// A place holds its arrival and its departure untold, and tells them in the order they were
-    /// held, the arrival of the face its departure is of; once told, the place holds nothing and
-    /// takes the next face's arrival. Turned red by a place that tells its changes out of their
-    /// order, or an arrival of another face than the one that went.
+    /// A place holds its arrival and its departure untold, each by its stamp alone, and gives
+    /// them up in the order they were held; once told, the place holds nothing and takes the
+    /// next face's arrival, stamped after the first face's two. Turned red by a place that gives
+    /// up its departure before its arrival, or a stamp that is not the order's.
     #[test]
-    fn a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were() {
+    fn a_place_tells_its_arrival_before_its_departure() {
         let plane = plane::<StdLocks>();
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         assert!(place.is_empty() && place.first().is_none());
         plane.came(&mut place);
-        plane.went(&mut place, 1_u8);
+        plane.went(&mut place);
         assert!(place.owes_departure());
-        assert_eq!(place.take_first(), Some(UntoldChange::Came(Some(1))));
-        assert_eq!(place.take_first(), Some(UntoldChange::Went(1)));
+        assert_eq!(place.first(), Some(0), "the arrival first");
+        assert_eq!(place.take_first(), Some(FaceEventKind::Up));
+        assert_eq!(place.first(), Some(1), "then the departure");
+        assert_eq!(place.take_first(), Some(FaceEventKind::Down));
         assert!(place.take_first().is_none() && place.is_empty());
 
         plane.came(&mut place);
         assert_eq!(place.first(), Some(2), "stamped after the first face's two");
-        assert_eq!(
-            place.take_first(),
-            Some(UntoldChange::Came(None)),
-            "the face that holds the place now came"
-        );
+        assert_eq!(place.take_first(), Some(FaceEventKind::Up));
     }
 
     /// A place never holds a third change: an arrival beside a departure untold is a fault of the
@@ -639,9 +619,9 @@ mod tests {
     #[should_panic(expected = "not beside its departure")]
     fn an_arrival_beside_a_departure_untold_is_a_fault() {
         let plane = plane::<StdLocks>();
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         plane.came(&mut place);
-        plane.went(&mut place, 1_u8);
+        plane.went(&mut place);
         plane.came(&mut place);
     }
 
@@ -652,9 +632,9 @@ mod tests {
     #[should_panic(expected = "one departure untold")]
     fn a_second_departure_untold_is_a_fault() {
         let plane = plane::<StdLocks>();
-        let mut place = Untold::<u8>::new();
-        plane.went(&mut place, 1_u8);
-        plane.went(&mut place, 2_u8);
+        let mut place = Untold::new();
+        plane.went(&mut place);
+        plane.went(&mut place);
     }
 
     /// Changes of several places are taken out in the order they were held, whichever place holds
@@ -666,8 +646,8 @@ mod tests {
         let mut places = [(1_u8, Untold::new()), (2_u8, Untold::new())];
         plane.came(&mut places[1].1);
         plane.came(&mut places[0].1);
-        plane.went(&mut places[1].1, 2);
-        plane.went(&mut places[0].1, 1);
+        plane.went(&mut places[1].1);
+        plane.went(&mut places[0].1);
         let mut told = Vec::new();
         while let Some(change) = take_next(&mut places) {
             told.push(change);
@@ -685,7 +665,7 @@ mod tests {
 
     /// The changes a test's places hold, taken out as an engine's hand-out takes them: the plane
     /// settled when none is left.
-    type HeldPlaces = Arc<Mutex<[(u8, Untold<u8>); 2]>>;
+    type HeldPlaces = Arc<Mutex<[(u8, Untold); 2]>>;
 
     fn take_from<'a>(
         plane: &'a FacePlane<StdLocks>,
@@ -706,7 +686,7 @@ mod tests {
     #[test]
     fn a_place_reads_as_the_changes_taken_out_of_it_announced_it() {
         let plane = plane::<StdLocks>();
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         assert_eq!(place.announced(), Announced::AsItStands);
         plane.came(&mut place);
         assert_eq!(
@@ -714,7 +694,7 @@ mod tests {
             Announced::Absent,
             "an arrival untold was not announced"
         );
-        plane.went(&mut place, 1);
+        plane.went(&mut place);
         assert_eq!(
             place.announced(),
             Announced::Absent,
@@ -723,7 +703,7 @@ mod tests {
         assert!(place.take_first().is_some());
         assert_eq!(
             place.announced(),
-            Announced::As(&1),
+            Announced::AsItWent,
             "its arrival taken out, its departure untold"
         );
         assert!(place.take_first().is_some());
@@ -883,7 +863,7 @@ mod tests {
             before,
             "no lock for no change"
         );
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         plane.came(&mut place);
         assert!(plane.owed(), "a change held is owed");
         assert!(place.take_first().is_some());
@@ -1001,16 +981,16 @@ mod tests {
         ];
         assert_eq!(watches, [false, true]);
         assert!(!FaceReports::watched(&()));
-        let mut place = Untold::<u8>::new();
+        let mut place = Untold::new();
         FaceReports::came(&(), &mut place);
         assert!(place.is_empty(), "nothing is held for nobody");
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
         let told = Arc::new(AtomicUsize::new(0));
         plane.watch(counting(&told)).unwrap();
         assert!(FaceReports::watched(&plane));
-        FaceReports::went(&plane, &mut place, 3);
+        FaceReports::went(&plane, &mut place);
         assert!(plane.owed());
-        assert_eq!(place.take_first(), Some(UntoldChange::Went(3)));
+        assert_eq!(place.take_first(), Some(FaceEventKind::Down));
     }
 
     /// A watcher counted by its maker's functions is told through the copy the plane takes out of
