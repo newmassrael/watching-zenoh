@@ -15,7 +15,9 @@
 //!
 //! [`open_sealed`] is what a node calls, or [`verify_sealed`] and then [`Verified::take`] when it
 //! judges the commander before it takes the counter; [`seal`] is what a commander or a test
-//! calls. All run without an allocator. The signature primitives are ports ([`Es256`], [`Es256Signer`]), so a
+//! calls. The node answers a command whose signature verified with a reply sealed by its own key
+//! and bound to the request ([`seal_reply`], ruling D21), which the commander opens with
+//! [`open_reply`] before it acts on it. All run without an allocator. The signature primitives are ports ([`Es256`], [`Es256Signer`]), so a
 //! node verifies with what its own TLS library links; the host's are `ring`'s (feature `ring`).
 
 #![no_std]
@@ -41,6 +43,7 @@ mod cbor;
 mod fresh;
 mod key;
 mod replay;
+mod reply;
 #[cfg(feature = "ring")]
 mod ring_es256;
 
@@ -51,6 +54,9 @@ pub use key::{
     P256_SPKI_PREFIX, POINT_LEN, UNCOMPRESSED, ZID_LEN,
 };
 pub use replay::{ReplayWindow, Slot};
+pub use reply::{
+    open_reply, seal_reply, sealed_reply_len, OpenedReply, Request, Sequence, REPLY_OVERHEAD,
+};
 #[cfg(feature = "ring")]
 pub use ring_es256::{RingEs256, RingSigner};
 
@@ -122,7 +128,8 @@ pub enum SealError {
     Algorithm,
     /// The key is not an uncompressed P-256 key in an EC2 COSE_Key, or a signer has no such key.
     Key,
-    /// The command is for another node.
+    /// The command is for another node; or a reply is sealed by, or for, a key that is not the
+    /// key of the node the command was sealed for.
     WrongNode,
     /// The signature does not verify under the key the object carries.
     BadSignature,
@@ -272,7 +279,8 @@ pub trait Es256 {
     ) -> bool;
 }
 
-/// Signs ES256 with one key.
+/// Signs ES256 with one key: a commander's, which seals its commands, or a node's, the key of its
+/// zid, which seals its replies to them ([`seal_reply`]).
 pub trait Es256Signer {
     /// The key's uncompressed point.
     fn point(&self) -> [u8; POINT_LEN];
@@ -551,10 +559,21 @@ fn write_payload(command: &Command, out: &mut [u8]) -> Result<usize, SealError> 
     Ok(writer.len())
 }
 
-/// The Sig_structure of a COSE_Sign1 (RFC 9052, section 4.4): `["Signature1", protected,
-/// external_aad, payload]`, with no external data.
+/// The Sig_structure of a sealed command, with no external data.
 fn write_to_be_signed(
     protected: &[u8],
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, SealError> {
+    write_to_be_signed_with(protected, &[], payload, out)
+}
+
+/// The Sig_structure of a COSE_Sign1 (RFC 9052, section 4.4): `["Signature1", protected,
+/// external_aad, payload]`. A sealed command has no external data; a sealed reply's is the request
+/// it answers ([`Request`]).
+fn write_to_be_signed_with(
+    protected: &[u8],
+    external: &[u8],
     payload: &[u8],
     out: &mut [u8],
 ) -> Result<usize, SealError> {
@@ -562,7 +581,7 @@ fn write_to_be_signed(
     writer.head((MAJOR_ARRAY, 4))?;
     writer.tstr(SIGNATURE1_CONTEXT)?;
     writer.bstr(protected)?;
-    writer.bstr(&[])?;
+    writer.bstr(external)?;
     writer.bstr(payload)?;
     Ok(writer.len())
 }

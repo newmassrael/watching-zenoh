@@ -32,6 +32,7 @@ const INFO_EIGHT_BYTES: u8 = 27;
 const INFO_INDEFINITE: u8 = 31;
 
 /// The least value each argument length is needed for: below it, a shorter one holds the value.
+const LEAST_ONE_BYTE: u64 = 24;
 const LEAST_TWO_BYTES: u64 = 0x100;
 const LEAST_FOUR_BYTES: u64 = 0x1_0000;
 const LEAST_EIGHT_BYTES: u64 = 0x1_0000_0000;
@@ -155,6 +156,22 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The bytes a head whose argument is `value` takes in the deterministic encoding: what
+/// [`Writer::head`] writes for it.
+pub(crate) const fn head_len(value: u64) -> usize {
+    if value < LEAST_ONE_BYTE {
+        1
+    } else if value < LEAST_TWO_BYTES {
+        2
+    } else if value < LEAST_FOUR_BYTES {
+        3
+    } else if value < LEAST_EIGHT_BYTES {
+        5
+    } else {
+        9
+    }
+}
+
 /// `value`, if it needed the argument length it was written with: at least `least`.
 fn shortest(value: u64, least: u64) -> Result<u64, SealError> {
     if value < least {
@@ -269,6 +286,9 @@ mod tests {
             let mut reader = Reader::new(encoding);
             assert_eq!(reader.uint(), Ok(value), "{value}");
             assert_eq!(reader.end(), Ok(()));
+        }
+        for (value, encoding) in cases {
+            assert_eq!(head_len(value), encoding.len(), "{value}");
         }
         assert_eq!(written((MAJOR_NINT, 6)), [0x26], "-7, the ES256 label");
         assert_eq!(written((MAJOR_TAG, 18)), [0xd2], "the COSE_Sign1 tag");
