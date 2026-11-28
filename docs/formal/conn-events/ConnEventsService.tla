@@ -62,13 +62,20 @@ vars == <<made, announced, from, received>>
 
 Kinds == {"attach", "detach"}
 
+\* Every set of numbers below is drawn from 1..MaxChanges and cut at a length, not from a range
+\* that ends at one: Apalache bounds a range by its constant ends alone.
+
 \* Whether a face is attached at place p: its changes alternate from an attach.
 \* @type: (Str) => Bool;
-Up(p) == Cardinality({i \in 1..Len(made) : made[i].place = p}) % 2 = 1
+Up(p) == Cardinality({i \in 1..MaxChanges : i <= Len(made) /\ made[i].place = p}) % 2 = 1
+
+\* A number itself: the function `Upto` is made of, named so that its type is one.
+\* @type: (Int) => Int;
+Same(i) == i
 
 \* The numbers 1..MaxChanges in order, to select from.
 \* @type: Seq(Int);
-Upto == MkSeq(MaxChanges, LAMBDA i : i)
+Upto == MkSeq(MaxChanges, Same)
 
 \* The changes numbered in S, in the order of their numbers.
 \* @type: (Set(Int)) => Seq(Int);
@@ -82,11 +89,14 @@ OfPlace(s, p) == SelectSeq(s, LAMBDA i : made[i].place = p)
 \* them: the faces attached as those changes stand, each by the attach that put it there.
 \* @type: (Int) => Set(Int);
 ReplayOf(n) ==
-    {i \in 1..n : made[i].kind = "attach" /\ \A j \in (i + 1)..n : made[j].place # made[i].place}
+    {i \in 1..MaxChanges :
+        /\ i <= n
+        /\ made[i].kind = "attach"
+        /\ \A j \in 1..MaxChanges : (i < j /\ j <= n) => made[j].place # made[i].place}
 
 \* What listener l is owed: its history, then every change announced after it registered.
 \* @type: (Str) => Set(Int);
-OwedSet(l) == ReplayOf(from[l]) \cup {i \in 1..Len(made) : i > from[l]}
+OwedSet(l) == ReplayOf(from[l]) \cup {i \in 1..MaxChanges : from[l] < i /\ i <= Len(made)}
 
 \* @type: (Str) => Seq(Int);
 Owed(l) == BySeq(OwedSet(l))

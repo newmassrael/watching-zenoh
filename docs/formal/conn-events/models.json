@@ -127,6 +127,74 @@
           "promise": "kept",
           "why": "a change reported while another is delivered waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
         }
+      ],
+      "inductive": [
+        {
+          "invariant": "IndInv",
+          "types": "TypeOK",
+          "implies": [
+            "SlotBound",
+            "InOrder",
+            "AtMostOnce",
+            "AnnouncedByNumber"
+          ],
+          "runs": [
+            {
+              "config": "ConnEvents.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_four_changes.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_wider.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_without_two_slots.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "TwoSlots"
+            },
+            {
+              "config": "ConnEvents_without_hold_until_delivered.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "HoldUntilDelivered"
+            },
+            {
+              "config": "ConnEvents_without_seq_order.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SeqOrder"
+            },
+            {
+              "config": "ConnEvents_without_one_deliverer.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneDeliverer"
+            },
+            {
+              "config": "ConnEvents_without_replay_in_lock.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "ReplayInLock"
+            },
+            {
+              "config": "ConnEvents_without_insert_in_lock.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "InsertInLock"
+            },
+            {
+              "config": "ConnEvents_without_snapshot_at_take.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SnapshotAtTake"
+            }
+          ]
+        }
       ]
     }
   ]

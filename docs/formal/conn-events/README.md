@@ -6,11 +6,18 @@ The model follows the owner's decision of 2026-11-28 on how a pico session tells
 connection listeners of the attach and the detach of its faces
 (`docs/c-abi-migration/feat-conn-scout.md`, section 8, CN4 and K3).
 
-Status, 2026-11-28: each configuration was run by hand with TLC by the formal track, outside the
-judge, and answered as `models.json` declares; the holding runs' distinct states are recorded
-there (5,548 for `ConnEvents.cfg` and `ConnEvents_live.cfg`, 19,388 for
-`ConnEvents_four_changes.cfg`). Bounds: 2 places, 2 listeners, 2 threads, 3 or 4 changes. The
-judge itself waits for the SCE pin that carries `sce-codegen formal` (`docs/formal/README.md`,
+Status, 2026-11-28: each run of `models.json` was run by hand by the formal track, outside the
+judge, and answered as it declares.
+- TLC: the 14 runs, unchanged by the inductive invariant and the range rewrite below; the
+  holding runs' distinct states are recorded there (5,548 for `ConnEvents.cfg` and
+  `ConnEvents_live.cfg`, 19,388 for `ConnEvents_four_changes.cfg`). Bounds: 2 places,
+  2 listeners, 2 threads, 3 or 4 changes.
+- Apalache 0.63.0: `IndInv` holds for base, step and implies at the three sizes of the
+  inductive runs (places/listeners/threads/changes 2/2/2/3, 2/2/2/4 and 3/3/3/6), for every
+  length of execution; taking out any one of the seven parts the inductive runs name breaks
+  the step.
+
+The judge itself waits for the SCE pin that carries `sce-codegen formal` (`docs/formal/README.md`,
 section 4). This directory has its own manifest: the judge reads the modules beside the manifest
 it is given, and only those.
 
@@ -19,9 +26,11 @@ it is given, and only those.
 | File | What it is |
 |------|------------|
 | `ConnEventsService.tla` | The promise (SCE ADR 0115, D1): what a listener may rely on, with no mechanism. Each change of a place is numbered; a listener registers at one instant, is handed an attach for every face attached as the announced changes stand, then every change announced after, each place's changes in order, none twice. `InOrder` and `AtMostOnce` are its sentences. |
-| `ConnEvents.tla` | The protocol (D2): slots, sequence numbers, one deliverer, the "already announced" state, registration with history. Refines the promise (`Refines`), and states `SlotBound`, `Delivered` (progress) and `Quiet` (must stay possible, D9). |
-| `ConnEvents.cfg` | Holds: `InOrder`, `AtMostOnce`, `SlotBound`, `Refines`; 2 places, 2 listeners, 2 threads, 3 changes. |
-| `ConnEvents_four_changes.cfg` | Holds: the same at 4 changes, the size the `HoldUntilDelivered` run needs. |
+| `ConnEvents.tla` | The protocol (D2): slots, sequence numbers, one deliverer, the "already announced" state, registration with history. Refines the promise (`Refines`), and states `SlotBound`, `AnnouncedByNumber`, `Delivered` (progress) and `Quiet` (must stay possible, D9). Its last section is the inductive invariant `IndInv` and its types `TypeOK`. |
+| `ConnEvents.cfg` | Holds: `InOrder`, `AtMostOnce`, `SlotBound`, `AnnouncedByNumber`, `Refines`; 2 places, 2 listeners, 2 threads, 3 changes. Apalache checks `IndInv` at its constants too. |
+| `ConnEvents_four_changes.cfg` | Holds: the same at 4 changes, the size the `HoldUntilDelivered` run needs. Apalache checks `IndInv` at its constants too. |
+| `ConnEvents_wider.cfg` | Constants alone, for Apalache: 3 places, 3 listeners, 3 threads, 6 changes. No TLC run names it. |
+| `apalache/` | For manual runs only, outside the judge: the three obligations of `IndInv` as Apalache configurations at each of the three sizes, and the start module the judge writes, to run Apalache without the judge ("Apalache without the judge" below). The judge reads `models.json` and the files beside it, not this directory. |
 | `ConnEvents_live.cfg` | Holds under `LiveSpec`: `Delivered` and `Refines`; `Quiet` always possible. |
 | `ConnEvents_live_without_fairness.cfg` | `Delivered` fails without the deliverers' fairness. |
 | `ConnEvents_without_*.cfg` | One part taken out each; see below. |
@@ -85,6 +94,80 @@ The decision does not name the last two. The model shows that both are needed.
 - Undeclaring a listener while a deliverer holds a snapshot that includes it is not
   decided or modelled.
 
+## Proved for every length of execution (Apalache)
+
+TLC explores every state up to its bounds. `IndInv` (in `ConnEvents.tla`) is an
+inductive invariant: every initial state satisfies it, and every step from a state that
+satisfies it ends in one that does. Apalache checks both symbolically over every state
+`IndInv` allows, reachable or not, so every reachable state satisfies it however long
+the execution, and then checks that every such state satisfies the theorems.
+
+| Obligation | What Apalache checks | Length |
+|------------|----------------------|--------|
+| base | `Init` implies `IndInv` | 0 |
+| step | `TypeOK /\ IndInv /\ Next` implies `IndInv'` | 1 |
+| implies | `TypeOK /\ IndInv` implies `SlotBound`, `InOrder`, `AtMostOnce`, `AnnouncedByNumber` | 0 |
+
+`TypeOK` gives each variable a value of its type for Apalache to start from (a sequence
+gets one only from `Gen(MaxChanges)`). `IndInv` implies every bound it states, so it
+narrows nothing the invariant does not.
+
+What `IndInv` says, in short: changes are announced in the order of their numbers; at
+most one thread delivers, and its change is the last one announced; every announced
+change has ended its delivery but that one; the slots hold exactly the changes not yet
+delivered, each in its place's slot of its kind; a face is attached where the last change
+of its place is an attach, and a detach not delivered is the last change of its place;
+each place's already announced change is its last announced one; a listener is in the
+table once it has registered, among the announced changes, and a deliverer calls exactly
+the listeners registered before its change was announced; and what a listener was handed
+is its history, then the changes delivered to it after, in number order. The comment
+above it in `ConnEvents.tla` says why each part of the mechanism is needed for that.
+
+`IndInv` names no part. Seven runs each take out one part whose absence breaks the
+promise, and must find the step violated with the base holding: `TwoSlots`,
+`HoldUntilDelivered`, `SeqOrder`, `OneDeliverer`, `ReplayInLock`, `InsertInLock`,
+`SnapshotAtTake` (the `ConnEvents_without_*.cfg` configurations, whose constants are
+all the judge reads). No run takes out `CallOutsideLock` or `DrainBeforeLeave`: the
+promise holds without them, and `IndInv` does not depend on them.
+
+### At which sizes
+
+Apalache fixes every constant, so each run is a proof at its constants, for every length
+of execution:
+
+| Configuration | Places | Listeners | Threads | Changes |
+|---------------|--------|-----------|---------|---------|
+| `ConnEvents.cfg` | 2 | 2 | 2 | 3 |
+| `ConnEvents_four_changes.cfg` | 2 | 2 | 2 | 4 |
+| `ConnEvents_wider.cfg` | 3 | 3 | 3 | 6 |
+
+At the first two, TLC's exploration already covers every reachable state, because
+`MaxChanges` bounds every execution there. The proof adds the wider size, which TLC does
+not explore. It is not a proof for every number of places, listeners, threads or changes:
+that needs a proof of `IndInv` with the constants left open (TLAPS). `IndInv` has no
+clause that depends on a size, so it is the invariant such a proof would start from.
+
+### What stays bounded
+
+- Progress: `Delivered` under `LiveSpec`, and `Quiet` staying possible, are TLC's, at
+  the sizes of their configurations.
+- Refinement: `Refines` (every step is a step of the promise, or leaves it unchanged) is a
+  property of steps, and TLC checks it at its sizes. The judge checks state invariants
+  only. What a state can say of the mapping is proved: the promise's sentences
+  (`InOrder` and `AtMostOnce` are the promise's, read through the mapping) and
+  `AnnouncedByNumber` (the count the mapping reads as announced is the changes numbered 1
+  to that count, in order, and listeners hold only those).
+- `MaxChanges` bounds the changes. Apalache gives each sequence a capacity, so the
+  history variables are bounded by it in every run.
+
+### The range rewrite
+
+Apalache bounds a range `a..b` by its constant ends only. `ReplayOf`, `OwedSet` and
+`Up` (in `ConnEventsService.tla`) and `SlotBound` drew numbers from `1..Len(made)` or
+`1..n`. They now draw from `1..MaxChanges` and cut at the length. Every state TLC
+reaches has `Len(made) <= MaxChanges`, so the definitions are the same there, and the
+14 TLC runs answered as before, with the same state counts.
+
 ## Commands
 
 At the pinned SCE revision, with `sce-codegen` built from it (`--features cli`):
@@ -97,5 +180,34 @@ sce-codegen formal models --manifest <dir>/models.json --record
 sce-codegen formal models --manifest <dir>/models.json
 ```
 
-`<dir>` is `docs/formal/conn-events`. The `decision` field of `models.json` names the wz
-document. Edit it if the section moves.
+`<dir>` is `docs/formal/conn-events`. The
+`decision` field of `models.json` names the wz document. Edit it if the section moves.
+
+`formal models` runs the inductive runs too: for each, the obligations in order, each
+with the CONSTANTS of the configuration it names and nothing else of it.
+
+### Apalache without the judge
+
+The holding obligations only (the seven violating runs are the judge's). Apalache is the
+pinned one (`~/.local/apalache/0.63.0/bin/apalache`, after `sce-codegen formal install`),
+on the pinned Java runtime (`~/.local/jre/<version>`):
+
+```sh
+APALACHE=~/.local/apalache/0.63.0/bin/apalache
+export JAVA_HOME=~/.local/jre/<version> PATH=~/.local/jre/<version>/bin:$PATH
+S=$(mktemp -d)
+cp <dir>/*.tla <dir>/apalache/* "$S"/
+echo '{}' > "$S"/apalache.json
+cd "$S"
+for size in ConnEvents ConnEvents_four_changes ConnEvents_wider; do
+  for ob in base:0 step:1 implies:0; do
+    "$APALACHE" check --config-file=apalache.json --config="${size}_${ob%:*}.cfg" \
+      --length="${ob#*:}" --discard-disabled=false --no-deadlock --out-dir=out \
+      ConnEventsInductive.tla > "${size}_${ob%:*}.log" 2>&1
+    echo "${size} ${ob%:*}: $?"
+  done
+done
+```
+
+Each line must print `0` (Apalache's status for no violation; 12 is a violation, any
+other judged nothing). The configurations name their invariants, so no `--inv` is given.

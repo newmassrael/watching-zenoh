@@ -32,7 +32,7 @@ promises those levels will be held to.
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
 | `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
-| `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`; its README says what each part keeps |
+| `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -213,8 +213,12 @@ whose delivery is within the session and is one the promise allows.
 section 8), written and run by hand by the formal track: the promise holds at the bounds its
 configurations name, and taking out each of `TwoSlots`, `SeqOrder`, `OneDeliverer`,
 `InsertInLock` breaks `InOrder`, `HoldUntilDelivered` breaks `SlotBound`, `ReplayInLock` and
-`SnapshotAtTake` break `AtMostOnce`. It is a directory of its own because the judge reads the
-modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are read
+`SnapshotAtTake` break `AtMostOnce`. The model also states an inductive invariant, `IndInv`, which
+Apalache 0.63.0 checked by hand for base, step and implies (`SlotBound`, `InOrder`, `AtMostOnce`,
+`AnnouncedByNumber`) at three sizes, so those four hold there for every length of execution, and
+taking out any one of those seven parts breaks the step; the manifest declares those runs
+(`inductive`), which the judge hands to Apalache. It is a directory of its own because the judge
+reads the modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are read
 relative to its directory) and refuses a module there that its manifest does not declare, so the
 gate runs the judge once on each manifest under `docs/formal`.
 
@@ -274,7 +278,8 @@ in the same integration.
 
 1. **Tools.** `sce-codegen formal install --tool tlc` and `--tool apalache` (each installs the Java
    runtime it runs on): TLC for every run, Apalache for its standard module `Apalache`, which
-   `conn-events/ConnEventsService.tla` extends and the judge hands TLC from the pinned Apalache.
+   both modules of `conn-events/` extend and the judge hands TLC from the pinned Apalache, and for
+   the inductive runs of `conn-events/models.json`, which it checks itself.
    They are kept under `~/.cache/sce-formal` (TLC also where `TLA2TOOLS` names), admitted by the
    digests of `vendor/sce/sce-build/src/formal/toolchain.json`. A build host carries them through a
    `[tools]` row of `bx.toml` whose `version_file` is that file, as `arm-gnu-toolchain`'s row
@@ -329,14 +334,17 @@ in the same integration.
    hash of `toolchain.json` and runs `formal install` on a miss, then
    `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
    is measured on the first hosted run (the largest run here is `PicoApiService.cfg`, 974,934
-   states); past it the runs are spread with `--shard k/N` over a matrix.
+   states), and `conn-events/` adds 23 Apalache checks (three obligations for each of three holding
+   inductive runs, base and step for each of seven violating ones); past it the runs are spread with
+   `--shard k/N` over a matrix.
 5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
    no proofs manifest.
 
 ## 7. What the judge at 3fbffb5110d refuses of these manifests today
 
 Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revision, not run.
-`conn-events/models.json`: nothing. `models.json`:
+`conn-events/models.json`: nothing, its inductive runs read against `declared` in
+`sce-build/src/formal/inductive.rs` at the same revision. `models.json`:
 
 | Model | Refused | Fix |
 |---|---|---|
