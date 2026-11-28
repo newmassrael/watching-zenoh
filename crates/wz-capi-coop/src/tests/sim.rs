@@ -35,8 +35,10 @@
 //! lends them) runs the links' own code here, where the world's ends would stand in for it.
 
 use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_int;
+use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
@@ -272,6 +274,9 @@ struct NetState {
     ends: BTreeMap<usize, SocketAddr>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
+    /// How often the network has moved: a datagram sent or taken, a connection made, taken or
+    /// ended, bytes written or read. What a turn reads to tell whether an engine it stepped moved.
+    moves: u64,
     /// The stream address each listener and each dialled stream end holds, by its handle. An
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
@@ -406,6 +411,7 @@ impl NetState {
         if let Some(listening) = self.listeners.get_mut(&listener) {
             listening.backlog.push_back(accepted);
         }
+        self.moves += 1;
         Ok((dialled, local))
     }
 
@@ -414,6 +420,7 @@ impl NetState {
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
         let id = self.listeners.get_mut(&listener)?.backlog.pop_front()?;
         let end = self.streams.get(&id)?;
+        self.moves += 1;
         Some((id, end.local, end.peer))
     }
 
@@ -434,6 +441,7 @@ impl NetState {
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
+        self.moves += 1;
         Ok(bytes.len())
     }
 
@@ -449,6 +457,7 @@ impl NetState {
         for (into, byte) in buf.iter_mut().zip(end.inbox.drain(..len)) {
             *into = byte;
         }
+        self.moves += 1;
         Some(len)
     }
 
@@ -458,10 +467,13 @@ impl NetState {
         let Some(end) = self.streams.get_mut(&id) else {
             return;
         };
-        end.ended = true;
+        let was_ended = std::mem::replace(&mut end.ended, true);
         let other = end.other;
         if let Some(other) = self.streams.get_mut(&other) {
             other.ended = true;
+        }
+        if !was_ended {
+            self.moves += 1;
         }
     }
 
@@ -550,6 +562,7 @@ impl Net {
     /// [`Self::deliver`], whose allocations are the world's.
     fn deliver_counted_by_none(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         let mut state = self.state();
+        state.moves += 1;
         *state.sent.entry(from).or_default() += 1;
         *state.addressed.entry(to).or_default() += 1;
         let (lost, ahead) = match state.disorder.as_mut() {
@@ -580,10 +593,20 @@ impl Net {
     /// datagram socket cuts one longer than the buffer it reads into): its length there and who
     /// sent it. `None` when none waits.
     fn take(&self, at: SocketAddr, buf: &mut [u8]) -> Option<Received> {
-        let datagram = self.state().queues.get_mut(&at)?.pop_front()?;
+        let datagram = {
+            let mut state = self.state();
+            let datagram = state.queues.get_mut(&at)?.pop_front()?;
+            state.moves += 1;
+            datagram
+        };
         let len = datagram.bytes.len().min(buf.len());
         buf[..len].copy_from_slice(&datagram.bytes[..len]);
         Some((len, datagram.from))
+    }
+
+    /// How often the network has moved so far.
+    fn moves(&self) -> u64 {
+        self.state().moves
     }
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
@@ -929,7 +952,7 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         WORLD.with(|world| world.asked(timeout_ms));
-        let moved = WORLD.with(World::turns_now) && turn_world();
+        let moved = WORLD.with(|world| !world.turning.get() && world.turns_now()) && turn_world();
         let ready = {
             let state = self.net.state();
             on.sort_by_key(|wait| !state.finds_ready(wait));
@@ -1387,6 +1410,13 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait for room withheld of a sender that may not drop.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// The engines handed to the world (`Sim::beside`), each by its hold's number and its step.
+    engines: RefCell<Vec<(usize, Rc<dyn Fn()>)>>,
+    /// The number the next engine handed to the world is held by.
+    next_engine: Cell<usize>,
+    /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
+    /// goes on to the next once the step returns, so it turns nothing and is not counted.
+    turning: Cell<bool>,
 }
 
 impl World {
@@ -1400,12 +1430,15 @@ impl World {
     }
 
     fn asked(&self, timeout_ms: u32) {
-        if self.live.get() {
+        if self.live.get() && !self.turning.get() {
             self.waits.borrow_mut().push(timeout_ms);
         }
     }
 
     fn waited(&self, progress: bool) {
+        if self.turning.get() {
+            return;
+        }
         if !self.live.get() || progress {
             self.quiet.set(0);
             return;
@@ -1451,23 +1484,48 @@ std::thread_local! {
     static WORLD: World = World::default();
 }
 
-/// Turn every stand-in of this thread's world: whether any of them moved.
+/// What a turn of the world turns: a stand-in, or an engine handed to the world.
+enum Turned {
+    StandIn(Rc<StandInInner>),
+    Engine(Rc<dyn Fn()>),
+}
+
+/// Turn every stand-in of this thread's world and step every engine handed to it once, bounded at
+/// nothing: whether any of them moved. An engine moved when the network did while it stepped.
 fn turn_world() -> bool {
-    let mut stand_ins: Vec<Rc<StandInInner>> = WORLD.with(|world| {
-        world
+    let (mut turned, net) = WORLD.with(|world| {
+        let mut turned: Vec<Turned> = world
             .stand_ins
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
-            .collect()
+            .map(Turned::StandIn)
+            .collect();
+        turned.extend(
+            world
+                .engines
+                .borrow()
+                .iter()
+                .map(|(_, step)| Turned::Engine(Rc::clone(step))),
+        );
+        (turned, world.net.borrow().clone())
     });
-    // The schedule draws which stand-in turns first.
-    let first = WORLD.with(|world| world.draw(stand_ins.len() as u64));
-    stand_ins.rotate_left(usize::try_from(first).unwrap_or(0));
+    // The schedule draws which of them turns first.
+    let first = WORLD.with(|world| world.draw(turned.len() as u64));
+    turned.rotate_left(usize::try_from(first).unwrap_or(0));
+    let was_turning = WORLD.with(|world| world.turning.replace(true));
     let mut moved = false;
-    for stand_in in &stand_ins {
-        moved |= stand_in.turn();
+    for one in &turned {
+        moved |= match one {
+            Turned::StandIn(stand_in) => stand_in.turn(),
+            Turned::Engine(step) => {
+                let before = net.as_ref().map(Net::moves);
+                step();
+                net.as_ref().map(Net::moves) != before
+            }
+        };
     }
+    WORLD.with(|world| world.turning.set(was_turning));
     moved
 }
 
@@ -1482,7 +1540,7 @@ pub(super) struct Sim {
 impl Sim {
     /// A simulation of `seed`, its clock at zero and nothing bound.
     pub(super) fn new(seed: u64) -> Self {
-        WORLD.with(|world| {
+        let handed = WORLD.with(|world| {
             world.live.set(true);
             world.stand_ins.borrow_mut().clear();
             world.waits.borrow_mut().clear();
@@ -1490,7 +1548,11 @@ impl Sim {
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
+            world.turning.set(false);
+            world.engines.take()
         });
+        // Let go of outside the world: an engine a test before left handed to it closes its links.
+        drop(handed);
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
@@ -1527,12 +1589,20 @@ impl Sim {
     /// the session's host, on the simulation's clock, its entropy the seed's: the session whose
     /// links lend the buffers and slots its arena gives them, as a session on a host does.
     pub(super) fn open_ip(&self, config: CoopConfig) -> EngineHold<IpEngine> {
+        self.open_ip_on(SESSION_HOST, config)
+    }
+
+    /// [`Self::open_ip`] on `host`: a further session of the world, on links bound there, its
+    /// entropy the seed's for that host (`Self::entropy_on`). Its open's waits turn the world, so
+    /// a session it dials answers its handshake once the test hands that one to the world
+    /// (`Self::beside`).
+    pub(super) fn open_ip_on(&self, host: IpAddr, config: CoopConfig) -> EngineHold<IpEngine> {
         CoopEngine::open(
-            IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
+            IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner(),
             self.clock(),
-            self.entropy(),
+            self.entropy_on(host),
             config,
         )
         .expect("the session opens")
@@ -1596,7 +1666,39 @@ impl Sim {
 
     /// The entropy the seed gives a session of the simulation, as [`Self::open`] draws it.
     pub(super) fn entropy(&self) -> SeededEntropy {
-        SeededEntropy(self.seed)
+        self.entropy_on(SESSION_HOST)
+    }
+
+    /// The entropy the seed gives a session on `host`: the seed itself on the session's host, a
+    /// stream of its own on every other, so two sessions of one world draw apart.
+    fn entropy_on(&self, host: IpAddr) -> SeededEntropy {
+        SeededEntropy(self.seed ^ host_stream(host) ^ host_stream(SESSION_HOST))
+    }
+
+    /// Hand `engine` to the world: until the hold is let go of, each turn of the world steps it
+    /// once, bounded at nothing, as it turns a stand-in, so a session the test does not step
+    /// answers one the test does. The test does not step an engine it handed over: a turn inside
+    /// that step would step it again from inside itself.
+    pub(super) fn beside<L: CoopLinks + 'static>(
+        &self,
+        engine: &EngineHold<CoopEngine<L, SetClock>>,
+    ) -> Beside {
+        let held = engine.clone();
+        let step: Rc<dyn Fn()> = Rc::new(move || {
+            if let Err(refused) = SessionDrive::step_once(&*held, 0) {
+                assert_eq!(
+                    refused,
+                    StepRefused::Closed,
+                    "an engine the world steps runs no read task"
+                );
+            }
+        });
+        WORLD.with(|world| {
+            let id = world.next_engine.get();
+            world.next_engine.set(id.wrapping_add(1));
+            world.engines.borrow_mut().push((id, step));
+            Beside { id }
+        })
     }
 
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or
@@ -1823,11 +1925,37 @@ impl Sim {
 
 impl Drop for Sim {
     fn drop(&mut self) {
-        WORLD.with(|world| {
+        let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
+            world.engines.take()
         });
+        drop(handed);
     }
+}
+
+/// An engine handed to the world (`Sim::beside`): while this lasts, each turn of the world steps
+/// it; let go of, the engine is the test's again.
+pub(super) struct Beside {
+    id: usize,
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let handed = WORLD.with(|world| {
+            let mut engines = world.engines.borrow_mut();
+            let at = engines.iter().position(|(id, _)| *id == self.id)?;
+            Some(engines.remove(at))
+        });
+        drop(handed);
+    }
+}
+
+/// A stream of a seed's draws for the sessions on `host`, read off its address.
+fn host_stream(host: IpAddr) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    host.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A router stand-in on the test's thread: a plain acceptor session, run when the world turns.
@@ -2478,6 +2606,113 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
     sim.give_room(at);
     assert_eq!(dialled.wait_writable(2_000), (true, 0));
     assert_eq!(dialled.write(b"b"), Ok(1));
+}
+
+/// An engine handed to the world is stepped by its turns while the hold lasts: the subscriber it
+/// declares reaches the stand-in and the stand-in's push reaches the subscriber by turns alone,
+/// with no step of the test's. Once the hold is let go of the turns step it no more: a second push
+/// waits at its end through as many turns until the test steps it. Turned red by a turn that
+/// leaves the engines handed to it, or one that steps an engine handed back.
+#[test]
+fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = counting_subscriber(&engine);
+        let turns_until = |what: &str, done: &dyn Fn() -> bool| {
+            for _ in 0..STEPS {
+                if done() {
+                    return;
+                }
+                sim.turn();
+            }
+            assert!(done(), "{what} did not come within {STEPS} turns");
+        };
+        let held = sim.beside(&engine);
+        turns_until("the stand-in to see the subscriber", &|| {
+            router.seen(|s| s.declares >= 1)
+        });
+        router.push("demo/turned", b"v");
+        turns_until("the push", &|| received.load(Ordering::SeqCst) == 1);
+        drop(held);
+        router.push("demo/turned", b"w");
+        for _ in 0..QUIET_STEPS {
+            sim.turn();
+        }
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            1,
+            "an engine handed back is not stepped by the turns"
+        );
+        assert!(
+            sim.waiting_for_the_session() > 0,
+            "the second push waits at the session's end"
+        );
+        sim.steps_until(&engine, 0, "the second push", || {
+            received.load(Ordering::SeqCst) == 2
+        });
+    });
+}
+
+/// A session listening on a `tcp/` port of the world takes a session of another host as a face
+/// over a stream: the second's open is made while the world steps the listener, and from then on
+/// the world steps the second while the test steps the listener, whose subscriber hears the
+/// second's put. The CONTROL is the listener before the second comes: it holds no face. Turned red
+/// by a stream that does not carry a session's batches whole, a listener or stream the waits of the
+/// engine's links never find ready, or an open whose dial the world's turns do not answer.
+#[cfg(feature = "listen")]
+#[test]
+fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let endpoint = format!("tcp/{SESSION_HOST}:7447");
+        let listener = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: super::config_zid(0xa1),
+            listen: vec![endpoint.clone()],
+            ..client_config()
+        });
+        assert_eq!(
+            listener.faces_up(),
+            0,
+            "CONTROL: a listener holds no face until a peer comes"
+        );
+        let received = counting_subscriber(&listener);
+        let client = {
+            let _listener_turned = sim.beside(&listener);
+            sim.open_ip_on(
+                CLIENT_HOST,
+                CoopConfig {
+                    endpoints: vec![endpoint],
+                    zid: super::config_zid(0xc1),
+                    ..client_config()
+                },
+            )
+        };
+        let _client_turned = sim.beside(&client);
+        sim.steps_until(
+            &listener,
+            0,
+            "the listener to hold the client's face",
+            || listener.faces_up() == 1,
+        );
+        client
+            .publish_on_wire_all(
+                "demo/stream",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the stream carries");
+        sim.steps_until(&listener, 0, "the client's put", || {
+            received.load(Ordering::SeqCst) == 1
+        });
+    });
 }
 
 /// A session over the engine's own IP links on the world's sockets meets the stand-in as a
