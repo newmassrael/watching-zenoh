@@ -998,7 +998,8 @@ impl SessionRows {
 }
 
 /// Lay out the plan of the session opened with `config` under `policy` from `from`: a region's
-/// rows taken whole, or the config's rows and after them those its holds name (`lay_out_open`);
+/// plan read where the region keeps it, or the config's rows and after them those its holds name
+/// (`lay_out_open`);
 /// then reserve its arena in `memory` and lend from it every table of the session. One lender
 /// lends each layer its plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
 /// endpoints, the state's lane, declarations, keys and legs, and the ABI's places; it gives the
@@ -1013,18 +1014,24 @@ fn lend_session(
     config: &CoopConfig<Counted>,
     #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))] policy: &SessionPolicy,
 ) -> Result<SessionLent, ArenaRefused> {
-    #[cfg(feature = "runtime-plan")]
-    let mut plan = OpenPlan::blank();
-    #[cfg(not(feature = "runtime-plan"))]
-    let mut plan = ArenaPlan::vacant();
-    match from {
-        OpenFrom::Region(region) => region.lay_admitted_on(&mut plan),
+    // A region's plan is read where the region keeps it; only an open laid out from its config
+    // makes a plan, here.
+    #[cfg(any(feature = "runtime-plan", test))]
+    let laid_out;
+    let plan = match from {
+        OpenFrom::Region(region) => region.plan(),
         #[cfg(any(feature = "runtime-plan", test))]
         OpenFrom::Config(holds) => {
-            plan.count(config, resolve_limits(config))?;
-            lay_out_open(&mut plan, holds)?;
+            #[cfg(feature = "runtime-plan")]
+            let mut open = OpenPlan::blank();
+            #[cfg(not(feature = "runtime-plan"))]
+            let mut open = ArenaPlan::vacant();
+            open.count(config, resolve_limits(config))?;
+            lay_out_open(&mut open, holds)?;
+            laid_out = open;
+            &laid_out
         }
-    }
+    };
     let OpenPlaces {
         #[cfg(not(wz_on_use))]
             runtime: runtime_bytes,
@@ -1038,12 +1045,12 @@ fn lend_session(
     // table, which takes its memory at its first row, and the one block the open reserves of
     // `memory` is the session's state, below.
     #[cfg(wz_lent)]
-    let mut arena = SessionArena::reserve(&plan, memory)?;
+    let mut arena = SessionArena::reserve(plan, memory)?;
     // The registry and the key arena lie in the region the build lays out, the head of the one
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
     #[cfg(not(any(wz_lent, wz_on_use)))]
-    let (mut arena, state) = SessionArena::reserve_after::<StateRegion>(&plan, memory)?;
+    let (mut arena, state) = SessionArena::reserve_after::<StateRegion>(plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
     // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose

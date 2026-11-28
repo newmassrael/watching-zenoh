@@ -3540,6 +3540,22 @@ fn as_a_region_keeps(plan: ArenaPlan) -> ArenaPlan {
     }
 }
 
+/// `plan` in the form a region keeps it and an open by the region reads it where it lies
+/// (`arena::RegionPlan`): where the open lays its plans out, a plan that lists no row.
+#[cfg(not(wz_on_use))]
+fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
+    #[cfg(feature = "runtime-plan")]
+    {
+        let mut open = crate::arena::OpenPlan::blank();
+        open.take_on(&plan);
+        open
+    }
+    #[cfg(not(feature = "runtime-plan"))]
+    {
+        plan
+    }
+}
+
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
@@ -3630,8 +3646,6 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let at_open =
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
     region.admit(&config).expect("the region admits its own");
-    let mut taken = ArenaPlan::vacant();
-    region.region().lay_admitted_on(&mut taken);
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
@@ -3645,7 +3659,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the places take bytes past the tables"
     );
-    assert_eq!(taken, as_a_region_keeps(at_open.clone()));
+    assert_eq!(*region.region().plan(), as_an_open_reads(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
