@@ -693,7 +693,9 @@ fn sequenced_owner(slot: usize) -> u32 {
 }
 
 /// The owner the records of the timestamped source in `slot` carry: past every sequenced one.
-#[cfg(feature = "advanced-recovery")]
+/// Read where a timestamped source holds samples back (`advanced-history`) or lets go of them
+/// (`advanced-retention`).
+#[cfg(any(feature = "advanced-history", feature = "advanced-retention"))]
 fn timestamped_owner(slot: usize) -> u32 {
     sequenced_owner(caps::MAX_ADVANCED_SOURCES.saturating_add(slot))
 }
