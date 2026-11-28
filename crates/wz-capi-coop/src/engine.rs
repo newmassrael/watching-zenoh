@@ -186,11 +186,13 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
-use wz_session_core::face_send::{self, Behind, FaceSend, Pass, PublishRun, Then, FIRST_FACE};
+use wz_session_core::face_send::{
+    self, mark_of_place, Behind, FaceSend, Holder, Pass, PublishRun, Then, FIRST_FACE,
+};
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 use wz_session_core::face_send::{after_probe, AfterProbe, ProbeAnswer};
 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-use wz_session_core::face_send::{DropSet, HandedLimits};
+use wz_session_core::face_send::{place_of_mark, DropSet, HandedLimits};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_push;
 use wz_session_core::limits::SessionLimits;
@@ -1451,8 +1453,8 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
-    /// The place of the face a publish holding the session sends on now, [`NOT_SENDING`] while
-    /// none does ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
+    /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
+    /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
     /// step, a timer or the drive, which it waits for.
     sending_on: AtomicU64,
@@ -2036,50 +2038,12 @@ pub(crate) struct RoomPlace {
 /// send value reads into what the publish does ([`face_send::Room::behind`]).
 pub(crate) type Room = face_send::Room<DroppedOn>;
 
-/// What [`CoopEngine`]'s `sending_on` holds while no publish sends. A send marks the place of
-/// the face it sends on, and no session has a place this far up.
-const NOT_SENDING: u64 = u64::MAX - 2;
-
-/// The place `at` as a send marks it ([`SendingOn`]) and as a fan-out orders its faces
-/// ([`Pass::face_send`]).
-fn mark_of_place(at: usize) -> u64 {
-    u64::try_from(at).unwrap_or(NOT_SENDING)
-}
-
-/// The place a send's mark names ([`mark_of_place`]): one past every place for a mark that names
-/// none.
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-fn place_of_mark(mark: u64) -> usize {
-    usize::try_from(mark).unwrap_or(usize::MAX)
-}
-
-/// What [`CoopEngine`]'s `sending_on` holds while a publish holds the session and sends on no
-/// face: before its first send and between two. No face has the place.
-const PUBLISHING: u64 = u64::MAX;
-
-/// What [`CoopEngine`]'s `sending_on` holds while a read holds the session to work out its wait
-/// (and lend its one link's buffer to it): no face has the place either.
-const WAITING: u64 = u64::MAX - 1;
-
-/// Who holds the session, as a droppable publish that finds it held reads it ([`SendingOn`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Holder {
-    /// What is not a publish: a read step, a timer, the drive. It lets go once its step is done.
-    Step,
-    /// A publish, between its sends.
-    Publish,
-    /// A read working out its wait: it holds no send, and lets go within its take.
-    Waiting,
-    /// A send on the face at this place, a publish's or what a read step sends of the legs
-    /// handed to it.
-    Sending(u64),
-}
-
-/// A send on a face, or a publish holding the session ([`PUBLISHING`]), marked for as long as this
-/// lives ([`CoopEngine`]'s `sending_on`): what tells a droppable publish that finds the session
+/// A send on a face, or a publish holding the session ([`Holder::Publish`]), marked for as long as
+/// this lives ([`CoopEngine`]'s `sending_on`): what tells a droppable publish that finds the session
 /// held which face a send holds, as pico's transmit lock is held by a send, or that a publish holds
 /// it between its sends, or that something that is not a publish holds the session (a read step, a
-/// timer, the drive), which lets go once its step is done. Only the holder of the session sends,
+/// timer, the drive), which lets go once its step is done: the transport's [`Holder`], written
+/// as its mark ([`Holder::mark`]). Only the holder of the session sends,
 /// so one mark is in force at a time; a send ends with the mark it found, so a publish is marked
 /// as one between its sends.
 ///
@@ -2100,9 +2064,9 @@ struct SendingOn<'a> {
 }
 
 impl<'a> SendingOn<'a> {
-    fn enter(mark: &'a AtomicU64, place: u64) -> Self {
+    fn enter(mark: &'a AtomicU64, holder: Holder) -> Self {
         let was = mark.load(Ordering::Relaxed);
-        mark.store(place, Ordering::Release);
+        mark.store(holder.mark(), Ordering::Release);
         Self { mark, was }
     }
 }
@@ -2244,7 +2208,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         // Under either profile a read working out its wait waits on no face and lets go in a
         // moment, so no link is asked for room and nothing blocks on the session's lock.
         #[cfg(feature = "tx-held-wait")]
-        if held_drop == HeldDrop::WaitForRoom && holder != Holder::Waiting {
+        if holder.asks_room(held_drop) {
             return match leg {
                 Some(at) => self.within_face(at, wait_us),
                 None => self.within(wait_us),
@@ -2252,15 +2216,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         }
         #[cfg(not(feature = "tx-held-wait"))]
         let _ = (held_drop, wait_us);
-        match holder {
-            Holder::Waiting => Room::Free,
-            Holder::Sending(face) => match leg {
-                Some(at) if mark_of_place(at) != face => Room::Free,
-                _ => Room::Held(face),
-            },
-            Holder::Publish => Room::Free,
-            Holder::Step => Room::Stepping,
-        }
+        holder.room(leg)
     }
 
     /// What a droppable publish is told on the face at place `at`, whose send place another
@@ -7775,7 +7731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 addr_of_mut!((*at).rooms).write(rooms);
                 addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
                 addr_of_mut!((*at).held_drop).write(held_drop);
-                addr_of_mut!((*at).sending_on).write(AtomicU64::new(NOT_SENDING));
+                addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                 os::mutex_in(
                     NonNull::new_unchecked(addr_of_mut!((*at).handed)),
@@ -8663,12 +8619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Who holds the session now, as its holder marked itself ([`SendingOn`]).
     fn holder(&self) -> Holder {
         // Acquire, as the marks are released ([`SendingOn`] says why that is enough).
-        match self.sending_on.load(Ordering::Acquire) {
-            NOT_SENDING => Holder::Step,
-            PUBLISHING => Holder::Publish,
-            WAITING => Holder::Waiting,
-            place => Holder::Sending(place),
-        }
+        Holder::of_mark(self.sending_on.load(Ordering::Acquire))
     }
 
     /// Run `held` while holding the session as a read step holds it: what a test of a publish that
@@ -8683,7 +8634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", feature = "threads"))]
     pub(crate) fn holding_as_a_read_wait(&self, held: impl FnOnce()) {
         let _core = self.live();
-        let _waiting = SendingOn::enter(&self.sending_on, WAITING);
+        let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         held();
     }
 
@@ -9349,7 +9300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             send,
             head: None,
         };
-        let _publishing = SendingOn::enter(&self.sending_on, PUBLISHING);
+        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         self.publish_to_groups(&mut core.0, &publication, send, None, tx)
     }
 
@@ -9401,7 +9352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             reliable: params.reliable,
             priority: params.priority,
         };
-        let _publishing = SendingOn::enter(&self.sending_on, PUBLISHING);
+        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         self.put_on_groups(&core.0, group_put)
     }
 
@@ -9546,7 +9497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                             planned: true,
                         };
                         // Marked as a publish for as long as it holds the session, as every put is.
-                        let _publishing = SendingOn::enter(&self.sending_on, PUBLISHING);
+                        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
                         return self
                             .send_on_links(&core.0, &leg, None, Pass::EVERY_FACE, tx)
                             .0;
@@ -9599,7 +9550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Marked as the holder for as long as it holds the session: a droppable publish that
         // finds it held between this one's sends tries the session again, where one behind what
         // is not a publish waits for it.
-        let publishing = SendingOn::enter(&self.sending_on, PUBLISHING);
+        let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         // A put that may not be dropped, on a session whose links share fewer outbound slots than
         // they are, may find every slot held by another link's frame its stream has not finished.
         // It then waits for one with nothing of the session held, as zenoh-pico's blocking put
@@ -9741,7 +9692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.live() else {
                 return outcome;
             };
-            let publishing = SendingOn::enter(&self.sending_on, PUBLISHING);
+            let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             let now_us = core.0.now_us();
             core.0.transport.links.write_owed_now();
             let pass = run.waited(waited, now_us);
@@ -9908,7 +9859,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if skip.is_some_and(|dropped| self.rooms.skips(dropped, group.at())) {
                     continue;
                 }
-                let _sending = SendingOn::enter(&self.sending_on, mark_of_place(group.at()));
+                let _sending =
+                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(group.at())));
                 // A group whose queue is full runs the session's tasks while it waits for room
                 // (`group::SessionPace`): what they dispatch reaches the registry lent for that
                 // wait.
@@ -9932,7 +9884,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn put_on_groups(&self, core: &Core<L, C>, put: GroupPut<'_>) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for group in &core.transport.groups {
-            let _sending = SendingOn::enter(&self.sending_on, mark_of_place(direct::GROUPS_LEG));
+            let _sending = SendingOn::enter(
+                &self.sending_on,
+                Holder::Sending(mark_of_place(direct::GROUPS_LEG)),
+            );
             let sent = group.publish(put);
             if sent.is_err() {
                 outcome = sent;
@@ -10135,7 +10090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if how == FaceSend::Skip {
                 continue;
             }
-            let _sending = SendingOn::enter(&self.sending_on, place);
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(test)]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
             // A link not lent to the put skips it, as a link that is down does.
@@ -13558,7 +13513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // held for the wait tries it again at once (`LinkRooms::for_held`): the mark is let go
             // before the session is.
             self.live().map_or(IdleWait::None, |mut core| {
-                let _waiting = SendingOn::enter(&self.sending_on, WAITING);
+                let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
                 let wait = core.0.idle_wait(most_ms);
                 #[cfg(feature = "threads")]
                 if matches!(wait, IdleWait::Behind(_)) {
@@ -14069,7 +14024,7 @@ mod leg_outcome_tests {
 #[cfg(test)]
 mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
-    use super::{SendingOn, NOT_SENDING, PUBLISHING};
+    use super::{Holder, SendingOn};
     use core::sync::atomic::Ordering;
     use portable_atomic::AtomicU64;
 
@@ -14082,33 +14037,37 @@ mod sending_on_tests {
     /// made once the send has ended.
     #[test]
     fn a_send_puts_back_the_mark_it_found() {
-        let mark = AtomicU64::new(NOT_SENDING);
+        let mark = AtomicU64::new(Holder::Step.mark());
         {
-            let _publishing = SendingOn::enter(&mark, PUBLISHING);
-            assert_eq!(mark.load(Ordering::Relaxed), PUBLISHING);
+            let _publishing = SendingOn::enter(&mark, Holder::Publish);
+            assert_eq!(
+                Holder::of_mark(mark.load(Ordering::Relaxed)),
+                Holder::Publish
+            );
             {
-                let _sending = SendingOn::enter(&mark, 3);
+                let _sending = SendingOn::enter(&mark, Holder::Sending(3));
                 assert_eq!(mark.load(Ordering::Relaxed), 3);
             }
             assert_eq!(
-                mark.load(Ordering::Relaxed),
-                PUBLISHING,
+                Holder::of_mark(mark.load(Ordering::Relaxed)),
+                Holder::Publish,
                 "the send has ended"
             );
         }
-        assert_eq!(mark.load(Ordering::Relaxed), NOT_SENDING);
+        assert_eq!(Holder::of_mark(mark.load(Ordering::Relaxed)), Holder::Step);
     }
 
     /// A send on a group, marked at the groups' leg's place where each face's leg is sent apart,
     /// reads as a send to a droppable leg that finds the session held, and not as a holder that
     /// sends on no face. Turned red by a place whose mark is one of those, as `usize::MAX`'s is
-    /// `PUBLISHING` on a 64-bit target.
+    /// `Holder::Publish`'s on a 64-bit target.
     #[cfg(all(feature = "group", not(wz_round)))]
     #[test]
     fn a_send_on_a_group_is_marked_as_a_send() {
         let mark = super::mark_of_place(super::direct::GROUPS_LEG);
-        assert!(
-            ![NOT_SENDING, super::WAITING, PUBLISHING].contains(&mark),
+        assert_eq!(
+            Holder::of_mark(mark),
+            Holder::Sending(mark),
             "the groups' leg is marked {mark}, a holder's that sends on no face"
         );
     }
