@@ -615,6 +615,66 @@ impl Codegen {
         self.emit_unit(stem, resource_dir, out_dir);
     }
 
+    /// Codegen the `sce:kind="algorithm"` documents `stems` of `resource_dir` as ONE set, with
+    /// every document they import (`sce-codegen generate --with-imports`), each into
+    /// `$OUT_DIR/{stem}.rs` with its inner attributes stripped, as [`Self::emit_algorithm`]
+    /// writes one.
+    ///
+    /// A set is what the generator reads the calls between documents from: an algorithm another
+    /// document of the set calls is emitted without `#[inline]`, since its caller is in the same
+    /// crate and the compiler inlines it or not by its own measure, and only the set's entry
+    /// leaves keep the hint a caller in another crate needs. Emitted one by one, every leaf
+    /// would carry it, and the hint on a leaf already inlined changes its caller's code (the
+    /// keyexpr walk, +161 B in the pico library at SCE 7e81eea4a3c). The C11 lane emits the
+    /// same documents as one set too (`scripts/c11-lane.sh`).
+    ///
+    /// The generator writes into a directory of its own first, so every file it wrote, an
+    /// imported document's included, is the listing of that directory and none is missed by
+    /// the strip.
+    pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
+        let staging = std::env::temp_dir().join(format!(
+            "wz-codegen-set-{}-{}",
+            std::process::id(),
+            stems.first().copied().unwrap_or("empty")
+        ));
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging)
+            .unwrap_or_else(|e| panic!("create {}: {e}", staging.display()));
+        let documents: Vec<PathBuf> = stems
+            .iter()
+            .map(|stem| resource_dir.join(format!("{stem}.scxml")))
+            .collect();
+        let mut args: Vec<&OsStr> = vec![
+            OsStr::new("generate"),
+            OsStr::new("--language"),
+            OsStr::new("rust"),
+            OsStr::new("--no-std"),
+            OsStr::new("--with-imports"),
+            OsStr::new("--output-dir"),
+            staging.as_os_str(),
+        ];
+        args.extend(documents.iter().map(|d| d.as_os_str()));
+        if let Err(refusal) = self.codegen.run(args) {
+            panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
+        }
+        let written = std::fs::read_dir(&staging)
+            .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
+        for entry in written {
+            let from = entry
+                .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
+                .path();
+            // The generator's side artifact, never included (see the sourcemap note in xtask).
+            if from.extension().and_then(OsStr::to_str) != Some("rs") {
+                continue;
+            }
+            strip_inner_attrs_file(&from);
+            let to = out_dir.join(from.file_name().expect("a generated file has a name"));
+            std::fs::copy(&from, &to)
+                .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+
     /// Codegen one `sce:kind="event-schema"` document into `$OUT_DIR/{stem}.rs`, stripping
     /// inner attributes. An algorithm that takes or returns a `record:<alias>` names the
     /// schema's module as `super::{stem}`, so the consumer `include!`s the two as sibling
