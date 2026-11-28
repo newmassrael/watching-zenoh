@@ -255,8 +255,9 @@ enum Command {
     #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
     PushSequenced(&'static str, &'static [u8], u32),
     /// Ask the session, as Interest `.0`, for its subscribers on the key, those it holds now and
-    /// those it declares later.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    /// those it declares later. Sent by the tests of a link's answer, with and without this
+    /// crate's `interest-answer`, which a build that listens or answers has.
+    #[cfg(any(feature = "interest-answer", feature = "listen"))]
     AskSubscribers(u64, &'static str),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
@@ -1007,7 +1008,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::UndeclareQueryable(id) => {
                 self.actions.send_undeclare_queryable(id);
             }
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(any(feature = "interest-answer", feature = "listen"))]
             Command::AskSubscribers(id, key) => {
                 let _ = self
                     .actions
