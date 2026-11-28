@@ -5109,8 +5109,10 @@ pub(crate) struct RuntimeTables {
     /// taken off a port past them is closed before it has a task), in the bytes a link's session task takes
     /// (`link_task_bytes`), and `RUNTIME_TIMERS` deadlines.
     pub(crate) rows: RuntimeRows,
-    /// The cells the open may add, one for each group it joins: a group's task is a future no
-    /// type names, so its cell takes the bytes the task has when the open spawns it.
+    /// The cells the open may add, one for each group it joins where each group's session is a
+    /// task (`wz_round`): a group's task is a future no type names, so its cell takes the bytes
+    /// the task has when the open spawns it. Where the read steps each group's session itself it
+    /// adds none ([`Self::form`]).
     pub(crate) groups: usize,
 }
 
@@ -5202,17 +5204,17 @@ impl RuntimeTables {
         }
     }
 
-    /// The runtime these tables are reserved for. A build that joins groups reserves the links'
-    /// cells and holds a bare cell for each group, given the bytes the group's task needs when the
-    /// open spawns it, and sealed once the open is over (`open_links`). A build that joins none
-    /// and runs each link as a task (`wz_round`) reserves every cell for a link, and its runtime
-    /// takes no memory after it is made: a config that names a group is refused by name there, so
-    /// the groups' cells are none; where it takes no face beside its dial role's, its runtime hosts
-    /// that one link's task and is made for one (`CoopRuntime::try_reserved_for_one`), which links
-    /// no walk of a table of many cells. A build that joins none and whose read steps every face
-    /// itself (`direct`) spawns no task, whether it dials, listens or reads on a thread beside the
-    /// program's calls, and its runtime holds no cell (`RuntimeForm::Taskless`), which links no
-    /// pass over a cell at all.
+    /// The runtime these tables are reserved for. A build whose read steps every face and every
+    /// group itself (`direct`) spawns no task, whether it dials, listens, joins groups or reads on
+    /// a thread beside the program's calls, and its runtime holds no cell
+    /// (`RuntimeForm::Taskless`), which links no pass over a cell at all. Where each link runs as
+    /// a task (`wz_round`), a build that joins groups reserves the links' cells and holds a bare
+    /// cell for each group, given the bytes the group's task needs when the open spawns it, and
+    /// sealed once the open is over (`open_links`); a build that joins none reserves every cell
+    /// for a link, and its runtime takes no memory after it is made: a config that names a group
+    /// is refused by name there, so the groups' cells are none; where it takes no face beside its
+    /// dial role's, its runtime hosts that one link's task and is made for one
+    /// (`CoopRuntime::try_reserved_for_one`), which links no walk of a table of many cells.
     ///
     /// The runtime is placed in `place`, the span of the session's arena the open lent it
     /// ([`Self::placed_bytes`]), with the session's local set: nothing of them is of the heap.
@@ -5264,17 +5266,19 @@ impl RuntimeTables {
         }
     }
 
-    /// The table of the build's runtime, a constant of the build: cells added while the open lasts
-    /// for the `groups` it joins (`group`), whose sessions are tasks; else, where each link runs
-    /// as a task (`wz_round`), every cell reserved (`listen`) or the one cell of the dial role's
-    /// link; else no cell (`direct`). That read steps every face where it lies and takes each
-    /// connection off its ports itself (`accept_links`), so a session that listens spawns no task
-    /// either, and a table of many cells would link its walks for a table no task is placed in.
+    /// The table of the build's runtime, a constant of the build: no cell where the read steps
+    /// every face and every group where it lies (`direct`); else, where each link runs as a task
+    /// (`wz_round`), cells added while the open lasts for the `groups` it joins (`group`), whose
+    /// sessions are tasks there, every cell reserved (`listen`) or the one cell of the dial
+    /// role's link. The direct read takes each connection off its ports itself (`accept_links`)
+    /// and builds and steps each group's session in its row of the read slots' table
+    /// (`group::GroupPump`), so a session that listens or joins groups spawns no task either,
+    /// and a table of many cells would link its walks for a table no task is placed in.
     pub(crate) const fn form(groups: usize) -> RuntimeForm {
-        if cfg!(feature = "group") {
-            RuntimeForm::Opening { added: groups }
-        } else if cfg!(not(wz_round)) {
+        if cfg!(not(wz_round)) {
             RuntimeForm::Taskless
+        } else if cfg!(feature = "group") {
+            RuntimeForm::Opening { added: groups }
         } else if cfg!(feature = "listen") {
             RuntimeForm::Reserved
         } else {
@@ -6255,10 +6259,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn join_groups(&mut self) -> Result<(), OpenError> {
         #[cfg(feature = "group")]
         for (at, join) in self.config.groups.clone().into_iter().enumerate() {
-            // The open counts a task cell, a set of tables and a receive buffer for each group the
-            // task cells hold (`RuntimeTables::of`), so a group past them is refused as its spawn
-            // would be, before it takes a set: a set left beside them is a face's that
-            // `max_faces` admits, and no buffer is left for the group's datagrams.
+            // The open counts a set of tables and a receive buffer for each group up to the
+            // build's task cells (`MAX_TASKS`), and a task cell too where each group's session is
+            // a task (`wz_round`), so a group past them is refused as its spawn would be there,
+            // before it takes a set: a set left beside them is a face's that `max_faces` admits,
+            // and no buffer is left for the group's datagrams.
             if at >= caps::MAX_TASKS {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
@@ -7952,7 +7957,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         // What the open spawned has its cells: from here a spawn finds a free cell or is refused.
-        #[cfg(feature = "group")]
+        // The direct read's runtime holds no cell, and has nothing to seal.
+        #[cfg(all(feature = "group", wz_round))]
         core.local.runtime().seal();
         Ok(())
     }
