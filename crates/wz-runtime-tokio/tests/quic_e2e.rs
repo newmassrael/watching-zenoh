@@ -991,21 +991,30 @@ async fn an_expiring_client_chain_closes_the_listener_that_asked_for_it() {
                     _ => panic!("expected a quic link"),
                 };
 
+                // The listener arms its watcher while it accepts, so the count is
+                // its decision whether this link closes when the chain expires.
+                assert_eq!(
+                    acc_link.expiry.armed(),
+                    usize::from(armed),
+                    "a listener arms one expiry watcher exactly when its locator asks"
+                );
                 if armed {
-                    let closed = tokio::time::timeout(
+                    // The one wall-clock wait is the leaf's own lifetime, which is the
+                    // subject; the bound past it only names a stall.
+                    tokio::time::timeout(
                         StdDuration::from_secs((lifetime as u64) + 12),
-                        acc_link.connection.closed(),
+                        acc_link.expiry.ended(),
                     )
-                    .await;
+                    .await
+                    .expect("stalled waiting for the armed watcher to end");
                     assert!(
-                        closed.is_ok(),
+                        acc_link.connection.close_reason().is_some(),
                         "an armed LISTENER must close the link once the client's chain expires"
                     );
                 } else {
-                    tokio::time::sleep(StdDuration::from_secs((lifetime as u64) + 2)).await;
                     assert!(
                         acc_link.connection.close_reason().is_none(),
-                        "an unarmed listener must survive the client's chain expiring (got {:?})",
+                        "an unarmed listener keeps its link (got {:?})",
                         acc_link.connection.close_reason()
                     );
                 }

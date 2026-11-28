@@ -2229,7 +2229,7 @@ impl AcceptedLink {
                 endpoint,
                 closes_on_expiration,
             } => {
-                let link = complete_quic_accept(*incoming, endpoint).await?;
+                let mut link = complete_quic_accept(*incoming, endpoint).await?;
                 // R2600 — the ACCEPT half of `close_link_on_expiration`. This is
                 // the first moment the peer's chain exists: the crypto has just
                 // run, so `peer_identity` can answer. Arming only the dial half
@@ -2237,7 +2237,7 @@ impl AcceptedLink {
                 // while the config-key gate — which credits a `const`, not a
                 // reader (open-debt 726) — reported the key as honoured.
                 if closes_on_expiration {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 DialedLink::Quic(Box::new(link))
             }
@@ -2252,10 +2252,10 @@ impl AcceptedLink {
                 endpoint,
                 closes_on_expiration,
             } => {
-                let link = complete_quic_datagram_accept(*incoming, endpoint).await?;
+                let mut link = complete_quic_datagram_accept(*incoming, endpoint).await?;
                 // R2600 — the datagram twin arms at the same moment.
                 if closes_on_expiration {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 DialedLink::QuicDatagram(Box::new(link))
             }
@@ -2541,7 +2541,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
             Proto::Quic => {
                 let client_config = quic_dial_client_config(ip.tls(), cfg.quic.as_ref()).await?;
                 let server_name = quic_dial_server_name(cfg.quic.as_ref(), ip.addr);
-                let link = dial_quic_with_streams(
+                let mut link = dial_quic_with_streams(
                     ip.addr,
                     client_config,
                     &server_name,
@@ -2555,7 +2555,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                 // handshake has completed, which is why this follows the dial
                 // rather than riding the config.
                 if cfg.link_defaults.closes_on_expiration(ip.proto, ip.tls()) {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 Ok(DialedLink::Quic(Box::new(link)))
             }
@@ -2579,7 +2579,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
             Proto::QuicDatagram => {
                 let client_config = quic_dial_client_config(ip.tls(), cfg.quic.as_ref()).await?;
                 let server_name = quic_dial_server_name(cfg.quic.as_ref(), ip.addr);
-                let link = dial_quic_datagram(
+                let mut link = dial_quic_datagram(
                     ip.addr,
                     client_config,
                     &server_name,
@@ -2590,7 +2590,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                 // hold a `quinn::Connection`, and an expired peer identity is
                 // no more acceptable under datagrams than under streams.
                 if cfg.link_defaults.closes_on_expiration(ip.proto, ip.tls()) {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 Ok(DialedLink::QuicDatagram(Box::new(link)))
             }
@@ -2796,7 +2796,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                     quic_dial_client_config(named_tls(&tls), cfg.quic.as_ref()).await?;
                 let addrs = resolve_locator_addrs(&host, port).await?;
                 let link_socket = &cfg.link_socket(named_options(&socket), proto).await?;
-                let link = first_reachable(addrs, &format!("quic/{host}:{port}"), |addr| {
+                let mut link = first_reachable(addrs, &format!("quic/{host}:{port}"), |addr| {
                     dial_quic_with_streams(
                         addr,
                         client_config.clone(),
@@ -2813,7 +2813,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                     .link_defaults
                     .closes_on_expiration(proto, named_tls(&tls))
                 {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 Ok(DialedLink::Quic(Box::new(link)))
             }
@@ -2831,7 +2831,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                     quic_dial_client_config(named_tls(&tls), cfg.quic.as_ref()).await?;
                 let addrs = resolve_locator_addrs(&host, port).await?;
                 let link_socket = &cfg.link_socket(named_options(&socket), proto).await?;
-                let link =
+                let mut link =
                     first_reachable(addrs, &format!("quic-datagram/{host}:{port}"), |addr| {
                         dial_quic_datagram(addr, client_config.clone(), &host, link_socket)
                     })
@@ -2841,7 +2841,7 @@ async fn dial_locator_on(locator: AnyLocator, cfg: &DialConfig) -> io::Result<Di
                     .link_defaults
                     .closes_on_expiration(proto, named_tls(&tls))
                 {
-                    arm_expiry_close(&link.connection);
+                    arm_expiry_close(&link.connection, &mut link.expiry);
                 }
                 Ok(DialedLink::QuicDatagram(Box::new(link)))
             }
