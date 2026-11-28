@@ -32,6 +32,10 @@
 #                                             0 when every leg of both arms was measured, 2 when one was not. The wz
 #                                             arm is the library a release ships (see THE WZ ARM OF THE INSTRUCTION
 #                                             COUNTS below), PICO_CMP_STDLIB=std naming the other form
+#   scripts/pico-compare.sh subprofile-c [size] [count] [rate]
+#                                             subprofile's legs for the zenoh-c family: count_sub and paced_pub built
+#                                             against zenoh-c's default build and against wz-capi-c for its preset,
+#                                             the two libraries `parity c` builds (subprofile-c below)
 #   scripts/pico-compare.sh opprofile [ops] [size]
 #                                             what ONE OPERATION costs in instructions, for each library, under
 #                                             callgrind at two counts so that start and end cancel: put, get with the
@@ -167,7 +171,7 @@ case "${1:-}" in
         ping_cpus="$client_cpus"
         pong_cpus="$server_cpus"
         ;;
-    thr | nodrop | nodrop-c | profile | tids | subprofile | opprofile)
+    thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | opprofile)
         pin_sides PICO_CMP_PUB_CPUS PICO_CMP_SUB_CPUS
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
@@ -243,7 +247,7 @@ stamped_engine() {
 
 if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "${1:-}" != nodrop-c ] && [ "${1:-}" != parity ] && [ "${1:-}" != perf ] \
     && [ "${1:-}" != batch ] && [ "${1:-}" != fanin ] && [ "${1:-}" != subprofile ] && [ "${1:-}" != opprofile ] \
-    && [ "${1:-}" != selftest ]; then
+    && [ "${1:-}" != subprofile-c ] && [ "${1:-}" != selftest ]; then
     resolve_wz_engine
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
@@ -384,8 +388,8 @@ build_zenoh_c_family() {
 }
 
 case "${1:-}" in
-    parity | perf | batch | fanin)
-        # each builds its own arms (parity, perf, batch and fanin below)
+    parity | perf | batch | fanin | subprofile-c)
+        # each builds its own arms (parity, perf, batch, fanin and subprofile-c below)
         ;;
     nodrop-c)
         build_zenoh_c_family
@@ -719,6 +723,11 @@ PY
 # publisher, started <lead> seconds after it and putting <count> messages over <seconds>; under callgrind the
 # subscriber counts the window of bench_window.h around them, <guard> ms before the first put to <slack> s and
 # <guard> ms past the end of <seconds>. Leaves <stem>.sub, <stem>.pub and the tool's files.
+# The benches subprofile runs and the family they are of: the pico family's from the top of this script, the zenoh-c
+# family's from subprofile-c's build.
+subprofile_bin="$out/bin"
+subprofile_family="pico: P zenoh-pico, W the wz library a release ships"
+
 subprofile_trial() {
     local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" listen="$6" lead="$7" slack="$8" guard="$9"
     local stem="${10}"
@@ -745,12 +754,12 @@ subprofile_trial() {
     fi
     port="$(bench_port)"
     bench_ends "$port"
-    compose "$variant" "$sub_cpus" timeout $((listen + lead + 120)) "${tool_words[@]}" "$out/bin/count_sub_$variant" \
+    compose "$variant" "$sub_cpus" timeout $((listen + lead + 120)) "${tool_words[@]}" "$subprofile_bin/count_sub_$variant" \
         -m peer "${LISTEN_END[@]}" -d "$listen" "${window[@]}"
     "${CMD[@]}" >"$stem.sub" 2>&1 &
     local sub=$!
     sleep "$lead"
-    compose "$variant" "$pub_cpus" timeout $((seconds + slack + 60)) "$out/bin/paced_pub_$variant" -m peer \
+    compose "$variant" "$pub_cpus" timeout $((seconds + slack + 60)) "$subprofile_bin/paced_pub_$variant" -m peer \
         "${SEND_END[@]}" -s "$size" -r "$pace" -t "$seconds" "${hold[@]}"
     "${CMD[@]}" >"$stem.pub" 2>&1
     wait "$sub" 2>/dev/null
@@ -997,6 +1006,7 @@ subprofile() {
         echo "perf=$(perf --version 2>/dev/null)"
         echo "valgrind=$(valgrind --version 2>/dev/null)"
         echo "strace=$(strace -V 2>/dev/null | head -1)"
+        echo "family=$subprofile_family"
         echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate wait_s=$wait_s slack_s=$slack guard_ms=$guard"
         echo "transport=$bench_transport"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
@@ -1036,6 +1046,28 @@ subprofile() {
     [ -s "$run/per-message.tsv" ] && subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
     return "$status"
+}
+
+# ── subprofile-c: the instructions a received message costs, for the zenoh-c family ─────────────────────────
+#
+# subprofile-c [size] [count] [rate]: subprofile's legs and reading, run on the zenoh-c family: count_sub and
+# paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
+# and against wz-capi-c for configs/zenoh-c_defconfig, both built by parity_build_c as `parity c` builds its arms.
+# So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
+# libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
+# apply: the preset states its library. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
+# record naming the family.
+subprofile_c() {
+    local dir="$out/subprofile-c"
+    rm -rf "$dir"
+    mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    parity_build_c "$dir"
+    subprofile_bin="$dir/bin"
+    subprofile_family="c: P $PARITY_REFERENCE, W $PARITY_IMAGE"
+    wz_engine="wz-capi-c for its preset"
+    subprofile "$@"
 }
 
 # ── opprofile: what one operation costs, in instructions ───────────────────────────────────────────────────
@@ -2049,6 +2081,7 @@ case "$mode" in
     nodrop-c) nodrop_c "$@" ;;
     profile) profile "$@" ;;
     subprofile) subprofile "$@" ;;
+    subprofile-c) subprofile_c "$@" ;;
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
     perf) perf_matrix "$@" ;;
@@ -2057,7 +2090,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac
