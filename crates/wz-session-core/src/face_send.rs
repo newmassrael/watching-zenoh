@@ -26,7 +26,7 @@
 //! slot waited for, within the publish's `wait_before_close`, and the fan-out goes on from that
 //! face, each time with what was handed meanwhile sent after it.
 
-use crate::qos::{CongestionControl, Priority};
+use crate::qos::CongestionControl;
 use crate::session_tables::FaceId;
 
 /// Whether a publish may be dropped: a best-effort one, or one whose congestion control is
