@@ -184,9 +184,9 @@ use crate::parse_error::InboundParseError;
 #[cfg(feature = "alloc")]
 use crate::metadata::{PushMetadata, QueryMetadata};
 
-// outbound zenoh-pico-safety gate for a keyexpr declaration; an entity's key is judged by its
-// `NamedKey` (`NamedKey::check_outbound`)
-#[cfg(feature = "declare-keyexpr")]
+// outbound zenoh-pico-safety gate for a keyexpr declaration, in a build with the gate; an entity's
+// key is judged by its `NamedKey` (`NamedKey::check_outbound`)
+#[cfg(all(feature = "declare-keyexpr", feature = "outbound-key-canon"))]
 use crate::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
 // handshake encoders consumed by the wire-emit action bodies
@@ -12742,6 +12742,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The upper end of the id space is the type: a mapping id is an
         // `ExprId`, as zenoh's `DeclareKeyExpr.id` is and zenoh-pico's
         // `uint16_t _id` is, so no id a caller can name is too wide for the wire.
+        // The key's own judgement is the outbound key gate's, in a build that has it; without
+        // it the suffix is sent as it is held, as zenoh-pico sends it.
+        #[cfg(feature = "outbound-key-canon")]
         check_outbound_keyexpr_pico_safe(suffix)?;
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.

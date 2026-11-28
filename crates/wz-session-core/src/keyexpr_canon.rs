@@ -1304,6 +1304,14 @@ fn diagnostic_text(text: &str) -> DiagnosticText {
     out
 }
 
+/// Whether this build has the outbound key gate (`outbound-key-canon`, contract switch C32): a
+/// key a session declares is refused when it is not in canon form or when a zenoh-pico peer's
+/// canonizer aborts on it (`check_outbound_keyexpr_pico_safe`). Without it every key is sent as
+/// the program holds it, as zenoh-pico sends it. A C ABI's doors read it, so their up-front refusal
+/// and the session's per face are one switch: a door that refused what the session sends, or
+/// admitted what it refuses, would answer for a declaration the session does not make.
+pub const OUTBOUND_KEY_GATE: bool = cfg!(feature = "outbound-key-canon");
+
 /// Errors returned by [`check_outbound_keyexpr_pico_safe`] when an
 /// outbound DECLARE-side keyexpr (after mapping-table reconstruction)
 /// would either fail the structural canon or trip a known buggy

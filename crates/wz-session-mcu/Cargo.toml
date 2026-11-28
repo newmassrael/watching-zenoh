@@ -195,6 +195,7 @@ dial = [
 # (`client-subscriber`): zenoh-pico's `Z_FEATURE_SUBSCRIPTION` is its own switch.
 client-core = [
     "dial",
+    "outbound-key-canon",
     "pubsub-put",
     "query-queryable",
     "codec-response",
@@ -212,6 +213,13 @@ client-subscriber = ["wz-session-core/declare-subscriber"]
 # The client on the heap profile: an observer to register queryables and subscribers on, and their
 # declarations sent on every session as it establishes (`client_node`).
 client-node = ["alloc", "client-core", "client-subscriber"]
+# The outbound key gate of the session core (`outbound-key-canon`, a default there that this crate
+# takes without): a key a node declares is refused when it is not in canon form or when a
+# zenoh-pico peer's canonizer aborts on it. Named by every node of this crate that sends
+# declarations (`client-core`, `adminspace-write`, `adminspace-fixed`), so a node keeps the
+# gate it had; the engine of the C ABI, which takes this crate for its group's driver alone, does
+# not name it, and its own capability decides.
+outbound-key-canon = ["wz-session-core/outbound-key-canon"]
 # The client on the slot profile that answers queries and subscribes to nothing: the pico-shaped
 # client, over the tables its image declared, with no allocator (`slot_client`). Beside
 # `session-slot`, which the image names itself.
@@ -249,6 +257,7 @@ group = [
 ]
 adminspace-write = [
     "dial",
+    "outbound-key-canon",
     # The write is decided by wz-admin's `admin_connect` (server-layer split, steps 6 and 7),
     # whose feature of the same name brings the config space and the core's endpoint list.
     "dep:wz-admin",
@@ -274,6 +283,7 @@ adminspace-core = [
 # the growable node and the owned rows, so it implies this and the heap.
 adminspace-fixed = [
     "dep:wz-admin",
+    "outbound-key-canon",
     "wz-admin/adminspace-fixed",
     "query-queryable",
     "codec-response",

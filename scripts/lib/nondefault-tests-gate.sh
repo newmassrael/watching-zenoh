@@ -876,6 +876,10 @@ files::decl_watch_doors::"
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.
     "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built"
+    # The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
+    # crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
+    # (`a_key_expression_the_link_refuses_is_not_declared` reads the switch). NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared"
     # A `tls/` listener that tells the node's event log of a connection it dropped (`event-ring`): bytes
     # that are no handshake are dropped and the event follows (`tests/tls_provider.rs`, whose other
     # tests run as the row above runs them).
@@ -2058,6 +2062,39 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |ext_admit::"
+    # The outbound key gate left out (`outbound-key-canon`, contract switch C32, a default of the
+    # crate), in the same build as the row above, which the zenoh-pico preset's session core is: a
+    # row keeps no judgement of its key and every key a send names passes as it is held
+    # (`named_key::tests::without_the_outbound_gate_every_key_passes`,
+    # `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held`). Two tests.
+    # NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |without_the_outbound_gate"
     # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
     # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
     # what the two rows differ by from the lend-only rows above. The first is the accepting
