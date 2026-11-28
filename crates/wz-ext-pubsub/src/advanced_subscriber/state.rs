@@ -26,7 +26,7 @@ use wz_session_core::sink::SampleView;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::ring::{Order, RecordRing};
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex, MutexGuard};
+use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
 mod sources;
 
@@ -313,7 +313,7 @@ pub type StateLock = Mutex<State>;
 
 /// The state under `lock`, locked. A lock a panic of its holder poisoned panics with the state's
 /// own message: what it guards may be half changed.
-pub fn lock_state(lock: &StateLock) -> MutexGuard<'_, State> {
+pub fn lock_state(lock: &StateLock) -> CalledGuard<'_, State> {
     lock_or_panic(lock, STATE_POISONED)
 }
 
@@ -693,7 +693,9 @@ fn sequenced_owner(slot: usize) -> u32 {
 }
 
 /// The owner the records of the timestamped source in `slot` carry: past every sequenced one.
-#[cfg(feature = "advanced-recovery")]
+/// Read where a timestamped source holds samples back (`advanced-history`) or lets go of them
+/// (`advanced-retention`).
+#[cfg(any(feature = "advanced-history", feature = "advanced-retention"))]
 fn timestamped_owner(slot: usize) -> u32 {
     sequenced_owner(caps::MAX_ADVANCED_SOURCES.saturating_add(slot))
 }

@@ -494,7 +494,9 @@ pub mod in_place;
 mod once;
 pub mod pages;
 
-pub use chosen::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+pub use chosen::{
+    CalledGuard, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 pub use once::OnceLock;
 
 /// A reading of the monotonic clock ([`monotonic_ns`]): the shape of `std::time::Instant`.

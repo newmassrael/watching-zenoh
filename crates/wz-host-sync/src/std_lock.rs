@@ -22,6 +22,10 @@ pub struct Mutex<T>(std::sync::Mutex<MaybeUninit<T>>);
 /// What [`Mutex::lock`] hands back; the lock is let go when it is dropped.
 pub struct MutexGuard<'a, T>(std::sync::MutexGuard<'a, MaybeUninit<T>>);
 
+/// What [`Mutex::lock_called`] hands back: `std`'s guard, whose take and release are `std`'s own
+/// bodies, as the in-place lock's called guard is a call of its lock's one body.
+pub type CalledGuard<'a, T> = MutexGuard<'a, T>;
+
 impl<T> Mutex<T> {
     /// `value`, behind a lock no thread holds.
     pub const fn new(value: T) -> Self {
@@ -57,6 +61,11 @@ impl<T> Mutex<T> {
     /// Wait until the lock is the calling thread's.
     pub fn lock(&self) -> MutexGuard<'_, T> {
         MutexGuard(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The lock, as the in-place lock's `lock_called` answers it: here `std`'s take.
+    pub fn lock_called(&self) -> CalledGuard<'_, T> {
+        self.lock()
     }
 
     /// `f` on the value with the lock held, as the in-place lock's `with_called` answers it: here
