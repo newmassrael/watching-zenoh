@@ -462,8 +462,9 @@ on any host; none joins a group), `cargo test -p wz-capi-coop host_group` with `
 both crates (`wz-runtime-posix` with `host-multicast`); the explain report's `bind_joined`, `bind_sender` and `Plan::resolve` bodies (gone
 from the twin) and `bind_link`'s, against -1,500 at least in the driver area.
 
-For TL2: `cargo test -p wz-runtime-coop link_cells`, `.. link_storage`, `.. sync` (with the
-crate's test features), `cargo test -p wz-capi-coop` in the default build and with `threads`
+For TL2: `cargo test -p wz-runtime-coop --features alloc,session-unicast link_cells`, the same for
+`link_storage` and `sync`, and once more with `session-unicast-accept` added (the pooled
+`LinkRx`): the crate's defaults compile none of the three modules, `cargo test -p wz-capi-coop` in the default build and with `threads`
 (every open now lends to an `OnLent` kind; `redial_heap`, `redial_wait` and `dial_in_flight`
 are the wrapped stacks), clippy of both crates, and the explain report's driver area of
 `pico-api-coop-nostd` (the bodies section 9.3 names for TL2).
