@@ -198,12 +198,12 @@ crates/wz-integration-tests/tests/it/files/bsd_af_tcpdump_adjudicator.rs	system	
 crates/wz-integration-tests/tests/it/files/close_scope_zenohd_witness.rs	system	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/ip_protocol_opinion_split.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_accept_replies_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_bytes_alias_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_c_examples_on_wz_capi_dropin.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_cancellation_token_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_connectivity_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/pico_declared_keyexpr_census_witness.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_declared_keyexpr_census_witness.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_dials_a_wz_listener.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_header_arm_layout.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_initial_interest_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
@@ -385,7 +385,7 @@ crates/wz-integration-tests/tests/it/files/wz_router_unixpipe_forward.rs	system	
 crates/wz-integration-tests/tests/it/files/wz_scout_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_sealed_commander_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_shm_establishment_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_shm_payload_zenohd_interop.rs	system	socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_shm_payload_zenohd_interop.rs	system	clock,socket,process	shared-memory payloads between wz and zenohd over the host: the other implementation is its subject; waits on or reads the wall clock as the stall guard of each event and as the validator window it holds; binds or dials host sockets itself; runs a process of its own
 crates/wz-integration-tests/tests/it/files/wz_shm_query_reply_zenohd_interop.rs	system	socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_shm_router_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_source_info_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
@@ -496,19 +496,19 @@ crates/wz-runtime-tokio/tests/datagram_tx_pool_allocations.rs	pending	clock,sock
 crates/wz-runtime-tokio/tests/fragment_tx_lend_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/accept_intake_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/close_link_scope.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/compression_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/compression_e2e.rs	pending	clock,socket	two sessions with batch compression over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/deferred_fire_infra.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/echo_demo.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/echo_demo_del_and_udp.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/fragment_markers_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/layer3_reassembly_tx.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/layer3_reassembly_tx.rs	pending	clock,socket	two sessions fragmenting an oversize sample over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/link_admission_mutual_dial_e2e.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/link_pipeline.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/metadata_wire_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/namespace_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/namespace_e2e.rs	pending	clock,socket	two sessions with a keyexpr namespace over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/namespace_matching_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/namespace_query_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/namespace_reassembly_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/namespace_reassembly_e2e.rs	pending	clock,socket	a namespace stripped from a reassembled sample over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/outbound_dial.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/packed_writer_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/passive_dissect_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
@@ -532,7 +532,7 @@ crates/wz-runtime-tokio/tests/it/files/session_multilink_e2e.rs	pending	socket	c
 crates/wz-runtime-tokio/tests/it/files/session_multilink_readd_e2e.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/session_program_time.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/session_reconnect_e2e.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/shm_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/shm_e2e.rs	pending	clock,socket	two sessions with shared-memory payloads over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/static_scout_open.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/storage_aligner_convergence_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/storage_manager_hosts_a_storage_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
@@ -540,22 +540,28 @@ crates/wz-runtime-tokio/tests/it/files/tcp_driver_cancel_safety.rs	pending	socke
 crates/wz-runtime-tokio/tests/it/files/tls_pem_mtls_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/transport_stats_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/udp_chaos_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/it/files/udp_frag_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/it/files/udp_frag_e2e.rs	pending	clock,socket	two sessions fragmenting at the link MTU over a loopback UDP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/udp_group_write_fault.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/usrpwd_handshake_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/lowlatency_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/lowlatency_e2e.rs	pending	clock,socket	two sessions on the lowlatency transport over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/multicast_pubsub_loopback.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/quic_datagram_e2e.rs	system	clock	two sessions over a loopback QUIC datagram link: the host QUIC link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
+crates/wz-runtime-tokio/tests/quic_e2e.rs	system	clock	two sessions over a loopback QUIC stream link, and its close at the certificate's expiry: the host QUIC link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-runtime-tokio/tests/router_hot_path_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/rx_delivery_lane_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/scouting_multicast_loopback.rs	pending	socket	census 2026-11-28: reached before the crate joined the gatedeterministic-test-layer: 521 row(s) for module(s) that reach a source and have none in docs/deterministic-tests/system-layer.tsv
+crates/wz-runtime-tokio/tests/scouting_multicast_loopback.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/serial_link_e2e.rs	system	clock	two sessions over a host pty pair and over an in-memory pair: the host serial device is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-runtime-tokio/tests/stream_tx_pool_allocations.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/tls_e2e.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/tls_harness/mod.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/tls_keylog_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/udp_reliable_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/udp_seam_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/udp_seam_e2e.rs	pending	clock,socket	a session accepted over UDP through the scheme-keyed accept seam; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
+crates/wz-runtime-tokio/tests/unixpipe_e2e.rs	system	clock	two sessions over a host named-pipe pair: the host pipe link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-runtime-tokio/tests/unixpipe_file_mask.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/ws_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/unixsock_e2e.rs	system	clock	two sessions over a host unix-domain socket: the host socket link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
+crates/wz-runtime-tokio/tests/vsock_e2e.rs	system	clock	two sessions over a host AF_VSOCK link: the host vsock link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
+crates/wz-runtime-tokio/tests/ws_e2e.rs	pending	clock,socket	two sessions over a loopback WebSocket link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-session-core/src/query_plane/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/src/session_tables/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/src/transport_compose/tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
