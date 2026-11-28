@@ -82,8 +82,30 @@ legs the group's; M6 is the work zenoh-pico's `multi-thread` does too.
 
 ## 6. Steps as landed
 
-(Recorded by the docs commit that follows the steps.)
+| step | commit | what it did | what its tests hold |
+|---|---|---|---|
+| W1 | `e4c75fa416` | `CoopEngine::read_faces` (`crates/wz-capi-coop/src/engine/direct.rs`) takes its reader as a parameter (`task`), not as a const generic, and `held_elsewhere` with it; `#[cfg_attr(feature = "threads", inline(never))]` makes it one body where the read task (`read_on_task`) and a program's read (`read_direct`, the step's and `zp_read`'s) both call it. A build without `threads` has one caller and the attribute is off there, so its walk is inlined as before | no branch is new: the two branches the reader decides are held as they were. `tests::direct_receive::a_read_from_a_callback_reads_nothing` and `a_read_from_a_callback_of_the_sessions_own_put_reads_nothing` (a program's read, inside a callback and from the session's own put, reads nothing, as before); `tests::step::a_session_without_its_read_task_round_trips_by_its_steps_alone` and `a_step_is_refused_while_the_read_task_runs` (a program's step); `tests::listen_host::the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound` (the read task's quiet read after a turn: red if `read_on_task` passed `false`, as no quiet read would be entered); `tests::a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return` |
+| W2 | `283e3babb3` | `CoopEngine::wait_until_let_go` (`crates/wz-capi-coop/src/engine.rs`) takes its table probe as `&dyn Fn(&CoopTables) -> bool` and no `settled` probe (every caller passed `self.releases().settled()`, now read in the loop); it is inlined whole, one delivery where every call runs on the caller's thread (the probe then read by nothing, so a build without `threads` links no probe), and its loop is `wait_for_let_go`, one body out of line for the subscriber's, the liveliness subscriber's, the queryable's and the get's release | no branch is new. `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (red if the loop returned while the probe still finds the row); `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it` and `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it` (each kind's probe); `tests::local_query::a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_get_returns` (the delivering thread returns at once) |
+
+Expected on main's measure against `cd4e64b41a`: W1 the twin's sessions area -1,000 to -1,500 and
+driver -150 to -300 (`zext_session_step` down to its door's own part, about 500 of 2,288, the
+walk one body); W2 the twin's sessions area -300 to -600. Neither moves `pico-client-coop-nostd`
+(no `threads`: one reader, and the release wait one delivery, as before) nor its receive Ir. A
+step that does not shrink the twin is reverted, and this section says why.
 
 ## 7. Verification (the main session's)
 
-This lane built and ran nothing. Each step names its commands in section 6.
+This lane built and ran nothing. For W1 and W2:
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,query,queryable,liveliness,local-subscriber,local-queryable`
+  (the default features carry `threads`: both readers, and the release waited for on other
+  threads); the tests named in section 6 among them;
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std`
+  (one reader, the release one delivery);
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+  and the same with `--no-default-features --features std` (`task` is read only under
+  `threads`, passed on to `held_elsewhere` in every build);
+- the explain report of `pico-api-coop-nostd`: `zext_session_step` and the read task's
+  `run_body` (one walk between them), `read_faces` as a body of its own, and the three
+  `wait_until_let_go` copies gone for one `wait_for_let_go`; and `pico-client-coop-nostd`
+  unchanged.
