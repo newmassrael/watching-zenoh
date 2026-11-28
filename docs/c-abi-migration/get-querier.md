@@ -199,5 +199,43 @@ After Q4 to Q7: about 10,750 to 10,850 against zenoh-pico's 11,832, before the t
 | `a032f26b9c` | Q6 | `engine.rs` `hand_out_ended_gets`: `Registry::forget_get` only for a get that did not end answered | `tests::get::a_run_of_answered_gets_each_finds_its_faces_one_row_free` (new, each seed, one row of gets: red if a leg outlives its Final in its face's table, which refuses the next get as `TableFull`) |
 | `2520297d5a` | Q7 | `get.rs`: `GetHeld` went; `GetMoved::adopt` takes `&self`, returns the closure alone and refuses a part with no room where it lies, and `GetMoved::ask` lends the ask off the same value; `get_inner` and `querier.rs` hold one value for the call | `get::tests::a_get_adopts_its_closure_before_a_refusal_for_room` (the null callback, both no-room parts refused after the closure is adopted, and the ask of an adopted get; red if `adopt` refuses before adopting, or the or-pattern drops a part) |
 
-Q8 is not taken: the turn's body (`step_pump`, `TransportTimers::next_due_ms`, `tell_facts`) is T3
-of `query-heap.md` 6.3, which `turn-structure-1128` owns.
+| `b0e5264406` | Q4's failed send | `tests/sim.rs`: `Sim::lose_writes_to(peer)` (query builds), a world under which every write of a datagram end to `peer` is dropped as `LinkDropCause::WriterGone` and reaches nothing: the session learns of it from the drop of its first write after, which closes its link's gate to the sends that follow | `tests::get::a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once` (each seed, two rows of gets: the first get's write is dropped, CONTROL `Ok(1)` and open; the second's one leg is held and its request refused at the closed gate, `Err(Unavailable)`, its one callback let go of before the get returns, no reply; a third get is refused `Unavailable`, not `TableFull`; nothing reaches the stand-in. Red if `forget_unsent_leg` ends no count or `note_ended_gets` after it goes, in a build without `group`: the get open at the return; or if the leg stays in its face's table: the third `TableFull`) |
+| `fe0dee5540` | Q8, first step | `runtime_impl.rs`: `CoopRuntime::time_to_next_timer_us` asks the timer table first and reads the clock only where a timer is registered, so a pump's due after each step (`LinkSession::due_ms`) reads no clock in a session whose runtime registers none, as the C ABI's engine's does not | `runtime_impl::tests::the_time_to_the_next_timer_reads_the_clock_only_where_one_is_registered` (red if the clock is read before the table is asked) |
+
+### 8.2 The API twin after Q1 to Q3
+
+Main's reading of `c7d074ecbd` against `cd4e64b41a`: `opprofile get` W 11,857 to 11,267, the client
+case unchanged (it links no get), `pico-api-coop-nostd` 658,075 to 658,930 (+855 B). Read against
+the base's explain document of the twin (built before Q1), the steps' own code accounts for less:
+
+- Q1: the row's acceptance read in the door (`effective_accept_replies`, its
+  `from_parameter_bytes` 65 B out of line), the options built before the gate so the refusal for
+  no key room drops them, `ReplyGate::admits`' read of the kind; less a `parameters_has_anyke`
+  call and the gate's flag: about +50 to +200.
+- Q2: the fan made and dropped under a branch: about +20 to +50.
+- Q3: `HeldReply::fill` out of line (one body for the hold and the room, its inlined copy in
+  `Registry::admit_to` gone), a scan for a free row, the room in `hand_out_ended_gets`; less the
+  rows' generic removal and `retain`, and `drain`'s inlined copy of the take: about -150 to +50.
+
+At most about +300. The rest is a body the inliner moved, which only the measured tree's explain
+document names: in the base `issue_get` is one body of 1,704 B called by `get_inner` and the
+querier's door, and a copy in each caller would read about +1,000 to +1,300 less the steps' own.
+To attribute it: the twin's explain document of `c7d074ecbd` (or of each of the three commits),
+diffed by symbol against the base's. No size change is made before that reading.
+
+### 8.3 Q8, the rest of the get's turn
+
+T3 is taken here (main, 2026-11-28); `open-next-1128` owns the open's turns and changes none of
+these bodies. `TransportTimers` already holds the lease's and the keep-alive's deadlines between
+checks (`link_due_held`); what a step pays is the question asked twice, by `fire_due` at the end
+of each datagram and by `next_due_ms` after the step, each polling the handshake tracker and
+reading `ReadUnder::of` (the moves count and the two duties' flags), the second also the
+application layer's wake and the runtime's timers (its clock reading went with `fe0dee5540`).
+
+- Next: the timers keep the due a check settles at `now_ms`, and `next_due_ms` at that instant
+  answers it with no question while the moves count stands; every store of a duty's flag counts a
+  move, so `ReadUnder` is the count and the handshake's standing. Expected about -60 to -90 a
+  step. Test: a step that took a datagram and moved no timer reads no due again; one whose record
+  armed the keep-alive reads it (red if the held due outlives an arming).
+- The facts (`DirectSlot::tell_facts`): the word is stored whether or not it moved; the slot keeps
+  the last word told and stores only a changed one. The reads off the link and the session stay.
