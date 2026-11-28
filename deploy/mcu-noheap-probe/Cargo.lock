@@ -660,6 +660,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "hmac",
+ "portable-atomic",
  "sce-forge-runtime",
  "sce-portable-bytes",
  "sha2",

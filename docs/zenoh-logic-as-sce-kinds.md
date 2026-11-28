@@ -333,16 +333,55 @@ decision and the questions of watching-zenoh-79's catalogue design; items 1 to
 7 did not move.
 
 Of the elements this census found missing, U3 is in 4a, U16 and U18 in ADR
-0111, U17 in 4b and U7 in 4c. Not yet scheduled: U5, U6, U13 and U14 (trees,
-graphs, a step reading another component's value, a document generic over the
-application's types), whose rows wz sent the SCE session for the record, to be
-placed after the zenoh-pico preset. U15 is decided below. U9 is U1 once a single
-deadline is a statechart timer (section 4.2). U10 and U12 are
-per preset: on MCU, `ARCHITECTURE.md` §2.3 excludes them, and whether they move
-for AP is a decision. P rows are measured one by one when their slice moves.
+0111, U17 in 4b and U7 in 4c. U5, U6, U13 and U14 (trees, graphs, a step
+reading another component's value, a document generic over the application's
+types) were sent the SCE session for the record on 2026-11-20, to be placed
+after the zenoh-pico preset; U10 and U12 were left per preset. The owner's
+ruling of 2026-11-28 schedules all six in the forms of section 5.0. U15 is
+decided below. U9 is U1 once a single deadline is a statechart timer (section
+4.2). P rows are measured one by one when their slice moves.
 
 Of the slices, S7 (the zenoh-pico preset's C ABI on the cooperative engine) and
 the MCU rows of S5 and S9 are what the C build reaches first.
+
+### 5.0 Every remaining gap is scheduled, in the textbook form (2026-11-28)
+
+The owner ruled on 2026-11-28, cost ignored, for the structure that is right in the long run
+and textbook: what is left of wz is SCE documents and thin seams, so no gap of section 4 is left
+"for the record" or "per preset". Each gets the form below, and each is requested of SCE with
+its models (ADR 0156: a kind comes with what the model generator reads of it).
+
+- **U10, unbounded data: no collection is unbounded.** Every list, map, queue and buffer has a
+  bound in its type, and the deployment chooses its storage (ADR 0108's storage parameter, ADR
+  0154's lent slots): fixed storage on an MCU, storage that grows on use on an AP, where the bound
+  is a quota checked when it is reached and its refusal counted, as wz's limits already are
+  (`deploy/wz-config.toml`). "Unbounded" on an AP is a large declared bound, not the absence of
+  one, so one document is the MCU's and the AP's and the model has a finite state space for
+  every deployment. `ARCHITECTURE.md` §2.3 stays: an MCU image states small bounds.
+- **U12, JSON documents: the schema comes first.** JSON (RFC 8259) and JSON5 are encodings of the
+  text-grammar codec (item 6), bound to typed records, unions, lists and maps as the codec
+  language binds a wire layout: configuration, admin replies and profiles are typed values with
+  a generated reader and printer. A schema written elsewhere (JSON Schema) is imported into a
+  document at build, as a `.proto` is (section 5.1, item 4). A value whose type is not known is
+  ADR 0101's any-value, bounded, never an untyped tree the logic walks.
+- **U5, recursive data: inductive types in an arena.** A recursive record or union is a type of
+  the language; its nodes live in a bounded arena addressed by index (no pointer, so the C11 and
+  Rust forms are the same and a node is a value the model can hold), and an algorithm over it is
+  structural recursion, terminating by the size of what it recurses on. A keyexpr trie is a map
+  keyed by a chunk path where that suffices, a recursive type where it does not.
+- **U6, graphs: a graph is a relation.** A node table and an edge table (U1's maps) and the
+  algorithms over them (reachability, breadth-first search, shortest paths, removal of what is no
+  longer reachable) from SCE's standard library, written and proved once. No pointer graph kind.
+- **U13, a value another component computed in the same macrostep, and an effect per element.**
+  The value travels as the data of an internal event (`<raise>`), so the order is the
+  statechart's and no component reads another's state; an effect per element of a collection is
+  a declared host effect inside `<foreach>`, ordered by the iteration.
+- **U14, a document generic over the application's types.** A document takes type parameters,
+  checked once on the document and instantiated at generation, as a Rust generic is
+  monomorphized; no erased type reaches the generated code.
+- **U2a and U2b, text.** The text-grammar codec (item 6) is a grammar whose parse is total and
+  refuses by rule, from which the reader and the printer are generated as a pair held to
+  `parse(print(v)) = v`; ADR 0149's automata judge the regular parts.
 
 ### 5.1 U15: a layout is a type, with one language and two bindings (2026-11-20)
 
