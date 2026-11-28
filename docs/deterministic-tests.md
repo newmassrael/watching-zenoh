@@ -275,7 +275,11 @@ any of them, a close letting its end go. `Sim::rest` brings a session to rest be
 asserts an absence, `Sim::reads_until` reads as a program's loop does, and
 `Sim::steps_until_closed` steps a session to its end, the step in which it ends refused as closed.
 The world's sends and waits are left out of a thread's allocation count
-(`redial_heap::uncounted`). The room of the streams to a peer can be withheld and given back
+(`redial_heap::uncounted`), whichever form of the wait the engine makes: a build without `listen`
+and `group` waits with `LinkWaits::wait`, whose copy of the entries it sorts is the world's too. A
+stand-in frozen (`StandIn::freeze`) reads and sends nothing until it is let go of or thawed
+(`StandIn::thaw`), when it reads what reached its end meanwhile: how a test holds one face's
+answer back while another's is read. The room of the streams to a peer can be withheld and given back
 (`Sim::withhold_room`, `Sim::give_room`), as a stream to a peer that reads nothing fills: a wait
 for that room, the owner's (`LinkWaits::wait_room` on the stream's `room_wait`) or the sender's
 (`StreamSocket::wait_writable`, which the stream link's `wait_for_room` makes), spends its whole
@@ -544,7 +548,11 @@ no lane builds still counts.
    `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
    `tests::direct_receive`, `tests::entity_tables`, `tests::faces`, `tests::arena`,
    `tests::held_keys`, `tests::arena_links` and `tests::app_listen` (section 8),
-   each in a commit that deletes its row of the table. They needed nothing of the world beyond
+   each in a commit that deletes its row of the table. Moved in part, their rows kept: the get of two faces of
+   `tests::face_table`, and the four tests of `tests::redial_heap` that open a session on a
+   stand-in (section 8). What is left of each is on the host: the face table's three other tests,
+   and the opens refused over the host's links, whose arena reservations are their subject; so
+   each module keeps its `pending` row, `tests::redial_heap`'s without `thread`. They needed nothing of the world beyond
    what the step tests use. A helper that a module still on the host takes moves to the test
    root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
    session under the same name and keeps no host form beside it. `tests::arena` moved split by
@@ -665,6 +673,10 @@ size and instruction lanes read the same as on its base.
 | `tests::shared_key_ids` | A put, a subscriber's declaration and a get by a shared id reach a session that holds the dictionary and are dropped by one that does not; each link names its keys as its stated form says; a reply and an Interest follow the link's form; the opens a form refuses | a listener and a client over loopback, each stepped by its read task; a peer stand-in on a host thread; loops of 5 s | a listener and a client of the world on two hosts, handed to it (`Sim::open_ip_keyed`), under each seed of `SEEDS`; the peer is the world's stand-in announcing itself a peer (`Sim::stand_in_announcing`), the session read until it saw the reply or the Interest | as each test names |
 | `tests::one_face` | Two nodes that dial each other at once keep one link, the lower zid's, neither seeing a face come up and go down; a second dial to a held node is refused; a node's dial role stands by for a node it holds and dials again once it is lost | twelve rounds of two threads released from one barrier; 300 ms sleeps; a port re-bound on loopback | under each seed of `SEEDS`, both dials begun before either node is stepped again and the seed's order of turns deciding which completes first, each zid order once; one face kept over 300 ms of the clock; the node made again at its fixed address of the world, the redial on the clock | a face kept at each end over different links, or a pair that keeps none |
 | `tests::arena` | A link's actions lie in its cell across a redial; a link nothing holds back takes no cell of the gates; a face past `max_faces` is not attached; a session rejoins the chains its config states; the pico preset holds two liveliness subscribers; the planes and the engine lie in the session's memory; a session its lost link ended reads closed | host stand-in thread; loops of 5 s; the stand-in started again on its port | the world's stand-in, under each seed of `SEEDS`; reads until the outcome (`Sim::reads_until`); a stand-in made again at its address and the dial again stepped on the session's clock, 10 ms a step | as each test names |
+| `tests::face_table` | A get is asked of every face and ends with the last face's Final | two host stand-in threads; a 5 s wait for two callbacks' ends, which a get could no longer give once it mints one callback for all its legs: the wait timed out on every run | the world's two stand-ins, under each seed of `SEEDS`; the second frozen (`StandIn::freeze`) while the first answers, the get found standing once the session rests (CONTROL), then thawed (`StandIn::thaw`) and read until it ends; its one callback, both payloads and both stand-ins' request ids read | a get ended by the first Final it reads; a leg that mints a callback of its own; a leg asked under an id its face numbers itself |
+| `tests::redial_heap` | A lost link dialled again read after read allocates nothing; CONTROL: the reads dialled | host links refused once a switch was set, the host stand-in closed; a 5 s wall-clock loop until three dials | the world's links refused at once (`DialPlan::HeldThenRefused(0)`), the stand-in closed (`Command::Close`); reads until three dials (`Sim::reads_until`), then twenty reads counted, under each seed of `SEEDS` | a dial again that takes memory of the heap |
+| `tests::redial_heap` | A face lost is told to a watcher of its rows with nothing allocated; CONTROL: a watcher of snapshots allocates | as above; the open over loopback refused as `NoAnswerInTime` on a loaded host | as above; reads until the face is gone counted, the world's sends and waits left out (`redial_heap::uncounted`, every form of the wait) | a row, or a list of rows, made on the heap at the loss |
+| `tests::redial_heap` | A watch made after the open takes nothing of the heap; one without the plane is refused taking nothing | a session opened on the host stand-in | a session of the world on its stand-in, under each seed of `SEEDS` | as each test names |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
