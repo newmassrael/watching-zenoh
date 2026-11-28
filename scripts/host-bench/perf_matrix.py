@@ -364,7 +364,9 @@ class Undelivered(Lost):
     reference's search for the highest rate it delivers whole."""
 
     def __init__(self, why: str, offered: float = 0.0, delivered: float = 0.0, procs: tuple = ()):
-        super().__init__(why)
+        # The base is named, not reached through super(): the Python selftest layer gate joins a bare
+        # `.__init__` to every __init__ of the modules this file imports, a thread pool's among them.
+        Lost.__init__(self, why)
         self.offered = offered
         self.delivered = delivered
         self.procs = list(procs)
@@ -374,7 +376,7 @@ class NotOffered(Lost):
     """A paced run that did not offer the rate it was asked (`offered_shortfall`): the library could not take it."""
 
     def __init__(self, why: str, procs: tuple = ()):
-        super().__init__(why)
+        Lost.__init__(self, why)
         self.procs = list(procs)
 
 
