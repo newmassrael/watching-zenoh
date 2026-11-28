@@ -217,6 +217,10 @@ where
     }
 }
 
+// Each entry is out of line, the one place its tag test is made: the table a face reads the link
+// behind holds these entries, and the session's own calls reach the same bodies instead of a copy
+// of the test and of both variants at each call. Left inline are the entries every variant answers
+// alike without reading the link, which a caller's branch on them folds away.
 impl<U, S, T, N, W> SessionDatagramLink for IpLink<U, S, T, N, W>
 where
     U: DatagramSocket + 'static,
@@ -225,52 +229,64 @@ where
     N: CountKind,
     W: InputWaiter,
 {
+    #[inline(never)]
     fn service(&self) {
         on_variant!(self, link => link.service())
     }
 
+    #[inline(never)]
     fn service_within(&self, max_wait_ms: u64) {
         on_variant!(self, link => link.service_within(max_wait_ms))
     }
 
+    #[inline(never)]
     fn uses_wake_budget(&self) -> bool {
         on_variant!(self, link => link.uses_wake_budget())
     }
 
+    #[inline(never)]
     fn try_recv(&self) -> Option<RxFrame> {
         on_variant!(self, link => link.try_recv())
     }
 
+    #[inline(never)]
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         on_variant!(self, link => link.recv_with(f))
     }
 
+    #[inline(never)]
     fn lost(&self) -> Option<LostCause> {
         on_variant!(self, link => link.lost())
     }
 
+    #[inline(never)]
     fn take_rx_dropped(&self) -> usize {
         on_variant!(self, link => link.take_rx_dropped())
     }
 
+    #[inline(never)]
     fn holds_input(&self) -> bool {
         on_variant!(self, link => link.holds_input())
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn waits_for_buffer(&self) -> bool {
         on_variant!(self, link => link.waits_for_buffer())
     }
 
+    #[inline(never)]
     fn owes_write(&self) -> bool {
         on_variant!(self, link => link.owes_write())
     }
 
+    #[inline(never)]
     fn owes_write_if_free(&self) -> Option<bool> {
         on_variant!(self, link => link.owes_write_if_free())
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn write_owed_now(&self) {
         on_variant!(self, link => link.write_owed_now())
     }
@@ -283,6 +299,7 @@ where
         on_variant!(self, link => link.keeps_input())
     }
 
+    #[inline(never)]
     fn keep(&self) {
         on_variant!(self, link => link.keep())
     }
@@ -291,10 +308,12 @@ where
         on_variant!(self, link => link.lends_until_next_receive())
     }
 
+    #[inline(never)]
     fn input_wait(&self) -> Option<WaitOn> {
         on_variant!(self, link => link.input_wait())
     }
 
+    #[inline(never)]
     fn room_wait(&self) -> Option<WaitOn> {
         on_variant!(self, link => link.room_wait())
     }
@@ -302,6 +321,9 @@ where
 
 /// The sends of the link, answered by the variant it is: the methods any variant states for
 /// itself, as [`crate::ip_stack::IpDriver`] answers them, the rest the trait's own.
+// Each entry is out of line, as the reads above are: a session sends through the link from many
+// places (every lease it lets go of gives its slot back here), and each carries a call instead of
+// the test and both variants. Left inline are the entries whose answer is the variant's alone.
 impl<U, S, T, N, W> BoxedLinkDriver for IpLink<U, S, T, N, W>
 where
     U: DatagramSocket + 'static,
@@ -310,23 +332,28 @@ where
     N: CountKind,
     W: InputWaiter,
 {
+    #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         on_variant!(self, link => link.send_blocking(bytes, reliability))
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
+    #[inline(never)]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         on_variant!(self, link => link.wait_for_room(priority, wait))
     }
 
+    #[inline(never)]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_variant!(self, link => link.tx_slot_acquire(want, priority))
     }
 
+    #[inline(never)]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
         on_variant!(self, link => link.tx_slot_storage(slot))
     }
 
+    #[inline(never)]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -338,16 +365,19 @@ where
         on_variant!(self, link => link.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    #[inline(never)]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_variant!(self, link => link.tx_slot_abort(slot))
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn tx_slot_spare(&self) -> bool {
         on_variant!(self, link => link.tx_slot_spare())
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn tx_slot_claimable(&self) -> bool {
         on_variant!(self, link => link.tx_slot_claimable())
     }
@@ -356,18 +386,22 @@ where
         on_variant!(self, link => link.open_blocking())
     }
 
+    #[inline(never)]
     fn close_blocking(&self) {
         on_variant!(self, link => link.close_blocking())
     }
 
+    #[inline(never)]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_variant!(self, link => link.link_ends())
     }
 
+    #[inline(never)]
     fn link_subject(&self) -> Option<&LinkSubject> {
         on_variant!(self, link => link.link_subject())
     }
 
+    #[inline(never)]
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         on_variant!(self, link => link.peer_credential_zid())
     }
@@ -376,10 +410,12 @@ where
         on_variant!(self, link => link.batch_length_prefixed())
     }
 
+    #[inline(never)]
     fn link_mtu(&self) -> usize {
         on_variant!(self, link => link.link_mtu())
     }
 
+    #[inline(never)]
     fn link_rx_capacity(&self) -> usize {
         on_variant!(self, link => link.link_rx_capacity())
     }
@@ -419,8 +455,8 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> LinkSet<E
 }
 
 /// The links of a stack nothing adds to: read and sent through as the stack's own type, so each
-/// call on a link is the tag test and its variant's body, inlined where it is made, and no table
-/// is reached.
+/// call on a link is a direct call of the link's entry, whose tag test calls its variant's body,
+/// and no table is reached.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClosedSet;
 
