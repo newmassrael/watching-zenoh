@@ -170,11 +170,13 @@ reading fills them: the job prints each row to paste. The `pico-api-coop-nostd` 
 `feat-query.md` Q1 to Q5 landed. Left in the API twin: `hand_lent_reply` 4,780,
 `get_on_wire` 5,489, `hand_lent_query` 2,342, `fan_get` (liveliness get) 3,358,
 `declare_queryable_on` 3,173, and `lent_response` 6,442 with `lent_request` 2,842 in the codec.
-New here: the face-kind copies of the read's record bodies (`FaceRecords::dispatch` 1,878 in two
-copies, `owe_staged_finals` 1,008 in two, `owe_final` 336 in two): **AS-5 (next)**, one body for
-each, taking the face's facts (its plane and generation) and its replies as `registry::reply_sink`
-hands them, the kind's own part (`record_peer`, `keep_request_keys`) a call through the kind; off
-the Push path, so receive Ir does not move. Expected -800 to -1,300.
+New here: the face-kind copies of the read's record bodies (`FaceRecords::dispatch` 920 and 962,
+`owe_staged_finals` 504 and 504, `owe_final` 413 and 447). AS-5 as first written (one body for
+each, the kind's part a call through an object) is not taken: it is the form AS-3 and AS-4 took,
+which main measured larger (section 6). Read from the listing instead (section 5.2): of
+`owe_staged_finals`' 504 bytes about 414 are `Registry::take_pending_final_rids` inlined (the
+face's lookup and the move of its stage, `reply_stage.rs` `take_owed`), and `dispatch` inlines
+the same; that body is the same for every kind, so **AS-5** puts it out of line (section 6).
 
 ### 4.4 `advanced` (+66,821) with its two behaviours
 
@@ -197,12 +199,15 @@ SC1 to SC5, CN1 to CN4 and K1, K2 landed or are designed there. Left large: `dri
 DR-4 took the port sets' locks through `with_called`; the doors' own locks still take the typed
 guard's exchange in line: `Connectivity::declare` 567, `declare_subscriber_state` 453,
 `fire_adv_miss` 383, `on_late_publisher` 380, `CancellationToken::cancel` 241,
-`MissRooms::remove` 200. **AS-6 (next)**: each door crate's lock helper (`connectivity::lock`,
-`CancellationToken::lock`, `wz_ext_pubsub::sync::lock_or_panic`) takes the lock through one called
-body of `wz-host-sync` that hands back the typed guard (`Mutex::lock_called`, its release the
-guard's drop as now), so condition variables keep the guard they wait with. Expected -1,000 to
--2,500; receive Ir 0, as no Push takes these locks. `size-steps.md` AD-4 (one lock a session at
-the facade) is the larger form after it.
+`MissRooms::remove` 200. Read by inlined frame (section 5.2), the largest single source of those
+takes in the doors is no lock helper but `OpenClosures::count_one` (`ffi.rs`), the count of a
+hold or a keep of a closure's place: 23 inline copies in 16 functions, 2,685 bytes, of which
+`declare_subscriber_state` holds 640. **AS-6** puts it out of line, as its release
+(`CountIn::let_go`) already is (section 6). The lock helpers themselves read, as takes of the
+inline exchange alone: `connectivity::lock` 268, `lock_or_panic` 414, `CancellationToken::lock`
+130 bytes, before the releases; a called guard for them is not written until a reading of the
+release side attributes it per helper. `size-steps.md` AD-4 (one lock a session at the facade) is
+the larger form after it.
 
 ### 4.7 `liveliness` (+12,341) and `liveliness-get` (+8,531)
 
@@ -220,13 +225,36 @@ explain's owners split them by module (4.2). The line reading needs the listing 
 its line tables, before the strip (`objdump -d -l --inlines` of the unstripped
 `libwz_capi_pico.so` the explain reads). Until then F5's rest is not started here.
 
+The unstripped library is the cost gate's own build: `capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`
+under the target directory carries its line tables (the build of `sessions-shape-1128`, read
+2026-11-28). F5's line reading is still to be made from it.
+
+### 5.2 Reading a step from the listing before writing it
+
+AS-3 and AS-4 were landed on estimates and measured larger: the API twin 735,328 to 736,894
+(+1,566: sessions +837, driver +414, doors +38) on one host, the client unchanged. A body shared
+through `&dyn FaceReplies` and a table read through `&dyn Fn` add a vtable, an indirect call at
+each site and the inlining the caller loses, which outweighed the copies they removed. Both are
+reverted. From here a step is written only after the bodies it removes are read in the unstripped
+listing, with their bytes, and main measures it; one that does not shrink is reverted.
+
+How the listing is read: `objdump -dl --inlines` of the library, each instruction given the chain
+of frames it was inlined through; the bytes of a body inlined into others are the instructions
+whose chain holds its lines, and its copies the containing functions and the atomic instructions
+of its own (`lock cmpxchg` of a take). Two steps came out of it, each a body the compiler copied
+into every caller and the same for every caller, put out of line once with no object and no
+indirect call (section 6).
+
 ## 6. Steps landed in this lane
 
 | step | commit | what changed | bytes expected | receive Ir | tests that hold it |
 |---|---|---|---|---|---|
-| **AS-3** one reply drain for every face kind | `5b77de5866` | `registry::FaceReplies` names the three sinks a face's staged replies leave through; `registry::reply_sink` hands a link's actions and a group's replies to the registry's drains as one object (`&dyn FaceReplies`) where the build has groups, and the link's own sink where links are the only kind. Every caller of `Registry::flush_pending_replies`, `settle`, `dispatch` and `dispatch_to` (the direct read, the round's dispatch, a group's dispatch, `settle_faces`) passes it, so the session core's `flush_pending_replies`, `drain_declare_replies` and `drain_query_replies` are compiled once | API twin -1,300 to -2,000 (sessions, transport, language: the second copies of `drain_declare_replies` 650, 218, 266 and of `drain_query_replies` 217, and of the registry's own drains); client 0 (no group: the same sink type as before, borrowed once more, which the forwarding impls inline) | 0: a run of Pushes stages no reply and sends none; a reply's send in a build with groups is one call through the object | no branch is new: the type of the sink is the build's. The reply paths of both kinds run in `tests::group::asked` (a member's query answered, its Final after the reply), `tests::direct_receive` (a query handed to two queryables, its Final after both) and `tests::group::a_members_subscriber_is_announced_on_the_group_and_retracted_from_it` |
-| **AS-4** one wait for an undeclared row | `9d1a8b6625` | `CoopEngine::wait_until_let_go` takes the table read as `&dyn Fn(&CoopTables) -> bool` and reads `releases().settled()` itself, which each of its four callers passed as the same closure; three copies (one a kind of row) become one | API twin -400 to -600 (the copies read 501 in sessions and 393 in driver over three bodies) | 0: an undeclaration's wait is never on the read | `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (the wait's loop), `a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself` (the delivering thread), `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it`, `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it`, `tests::get::a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer` |
+| **AS-3** one reply drain for every face kind (**reverted** in `5e8c5e31e8`: measured larger, section 5.2) | `5b77de5866` | `registry::FaceReplies` names the three sinks a face's staged replies leave through; `registry::reply_sink` hands a link's actions and a group's replies to the registry's drains as one object (`&dyn FaceReplies`) where the build has groups, and the link's own sink where links are the only kind. Every caller of `Registry::flush_pending_replies`, `settle`, `dispatch` and `dispatch_to` (the direct read, the round's dispatch, a group's dispatch, `settle_faces`) passes it, so the session core's `flush_pending_replies`, `drain_declare_replies` and `drain_query_replies` are compiled once | API twin -1,300 to -2,000 (sessions, transport, language: the second copies of `drain_declare_replies` 650, 218, 266 and of `drain_query_replies` 217, and of the registry's own drains); client 0 (no group: the same sink type as before, borrowed once more, which the forwarding impls inline) | 0: a run of Pushes stages no reply and sends none; a reply's send in a build with groups is one call through the object | no branch is new: the type of the sink is the build's. The reply paths of both kinds run in `tests::group::asked` (a member's query answered, its Final after the reply), `tests::direct_receive` (a query handed to two queryables, its Final after both) and `tests::group::a_members_subscriber_is_announced_on_the_group_and_retracted_from_it` |
+| **AS-4** one wait for an undeclared row (**reverted** in `ada27f4470`: measured larger, section 5.2) | `9d1a8b6625` | `CoopEngine::wait_until_let_go` takes the table read as `&dyn Fn(&CoopTables) -> bool` and reads `releases().settled()` itself, which each of its four callers passed as the same closure; three copies (one a kind of row) become one | API twin -400 to -600 (the copies read 501 in sessions and 393 in driver over three bodies) | 0: an undeclaration's wait is never on the read | `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (the wait's loop), `a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself` (the delivering thread), `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it`, `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it`, `tests::get::a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer` |
 | **D-API-1** the twin is the preset; each behaviour a row over it | `d6f32d1e0e` | section 4.1's table: `host-peer` is the four switches over the zenoh-pico defconfig; `RELEASE_BEHAVIOURS` and `HELD_APART` in `pico_windows_package.py`, 40 behaviour cases each held to a ratchet, `door_findings` over both lists, a behaviour's reading with no `door_bytes`; 40 unfilled rows in `deploy/pico_host_ceiling.json`; the Linux twin forbids `COOKIE_MAC` | twin (Linux and Windows) about -48,900 and the two behaviours not stepped; the client, the peer and the release DLL 0 | 0: no code changes, and `scripts/pico-compare.sh` builds the library from `host-peer-ext`, which keeps every behaviour | `pico_windows_package.py --selftest`: the targets arm (a behaviour a ratchet, the ratchet count `CEILING_CASES` and two widths of behaviours), the disjoint-lists arm, the unfilled behaviour row arm (well formed, its first reading prints a ratchet row with no `door_bytes`), the build order arm (doors then behaviours), the `door_findings` arms (a removed behaviour names `RELEASE_BEHAVIOURS`, a removed door `RELEASE_DOORS`), and, with kconfiglib, the arm that resolves both profiles: the twin has none of `HELD_APART` and the release is the twin and exactly them (red if a line of `host-peer.conf` turns a behaviour on, or `host-peer-ext.conf` gains a feature with no list); `capability_cost_gate.py --selftest` (every row of `CASE_TARGETS` in the table, well formed) and `--check pico-api-coop-nostd` (the `COOKIE_MAC` forbid) |
 | per-feature step names | `2bb747ff01` | `size_ledger_gate.py --per-feature` named a step's directory by joining every feature, which passed `NAME_MAX` past about eighteen features (`[Errno 36]` on the twin's chain); a step's id is now `step_id`: the base case, the count of its features and the first twelve hexadecimal digits of the SHA-256 of their list, and the list is kept in the directory's `features.txt` | none: a reading's name only | none | `size_ledger_gate.py --selftest`, the arm "a step of forty features is named under NAME_MAX": red if `step_id` joins the features again (the length check) or drops their order or count |
+| **AS-5** a face's owed Finals taken in one body | `6d65c940f3` | `Registry::take_pending_final_rids` `#[inline(never)]`: the face's lookup and the move of its stage of Finals, the same for a link's records and a group's, which `FaceRecords::dispatch` and `owe_staged_finals` of each kind inlined | from the listing: 4 inline copies of about 414 bytes (`owe_staged_finals` 504 of which about 90 are its loop and the call of `owe_final`), for one body of about 420 and four calls: API twin about -1,100; client and peer 0 (no `queryable`, so the function is not compiled) | 0: a Request's dispatch and a Final, never a Push | no branch is new: `registry::tests::the_finals_a_face_owes_are_taken_and_its_row_kept` (the body), `tests::direct_receive` and `tests::group::asked` (both kinds' Finals after their replies) |
+| **AS-6** a hold or a keep of a place counted in one body | `7c0457753a` | `OpenClosures::count_one` `#[inline(never)]`, as `CountIn::let_go`, its release, already is | from the listing: 23 inline copies in 16 functions, 2,685 bytes (about 117 each, the lock's take and release and the count), for one body of about 140 and 23 calls of about 15: API twin about -2,200; client 3 copies, 295 bytes, about -100 | 0: a hold is taken at a declaration and a get's leg, never at a sample | no branch is new: `ffi::tests::a_count_made_in_its_place_starts_empty_and_counts`, `a_counted_closure_is_open_until_its_drop_ran`, `the_last_closure_gives_back_the_place_its_owner_let_go_of`, `a_wait_for_all_but_its_own_hold_returns_when_the_others_go` (`crates/wz-capi-pico/src/ffi.rs`), and every declare test, which takes a hold |
 
-Next, in order: AS-5 (4.3), AS-6 (4.6).
+Next: read the release side of the doors' lock helpers by helper (4.6) and F5's lines (5.1) from the
+listing, then the rest of section 4 by the same reading.
