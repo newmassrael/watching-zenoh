@@ -417,7 +417,7 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
         let silent_turned = sim.beside(&silent);
         let standing = world_client(&sim, &endpoint, 4, 0xc2);
         sim.turns_until("the listener to be full", || full.faces_up() == 2);
-        let mut expected = vec![put(&*silent, 0x10, 0), put(&*standing, 0x20, 0)];
+        let mut expected = vec![put(&silent, 0x10, 0), put(&standing, 0x20, 0)];
         sim.turns_until("CONTROL: both faces heard", || {
             heard.lock().unwrap().len() == 2
         });
@@ -437,8 +437,8 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
         let late = world_client(&sim, &endpoint, 6, 0xc3);
         sim.turns_until("the face taken in its place", || full.faces_up() == 2);
         for at in 1..=12u8 {
-            expected.push(put(&*standing, 0x20, at));
-            expected.push(put(&*late, 0x30, at));
+            expected.push(put(&standing, 0x20, at));
+            expected.push(put(&late, 0x30, at));
         }
         sim.turns_until("every sample of both links", || {
             heard.lock().unwrap().len() == expected.len()
