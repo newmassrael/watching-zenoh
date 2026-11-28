@@ -1,7 +1,7 @@
 # The API twin's driver area body by body, and the peer and twin designs' estimates by area (twin-areas)
 
-Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with step TD1 landed beside it
-(section 6). Nothing here was built, run or measured by this lane: every current figure is a
+Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with steps TD1 and TD2 landed
+beside it (section 6). Nothing here was built, run or measured by this lane: every current figure is a
 reading named in section 1, every expected figure an estimate that says its basis. It extends
 `docs/c-abi-architecture.md` (sections 1 to 5), `docs/c-abi-migration/peer-proportion.md`,
 `peer-rows.md`, `feat-mcast.md`, `base-driver.md` and `arch-l0-driver.md`, and changes
@@ -96,7 +96,7 @@ ruling holds it, and a step that moves it up is not landed.
 | step | job | change | estimate, B | receive | lane, state |
 |---|---|---|---:|---|---|
 | **TD1** | J7 | the runtime of every form whose read steps its faces and its groups itself (`not(wz_round)`) is `RuntimeForm::Taskless`, a build that joins groups too: since `feat-mcast.md`'s F4 the read builds and steps each group's session in its row of the read slots' table (`GroupPump`), and no group is a task there; the cells the open added for groups (`RuntimeForm::Opening`), the walks of many cells and the store that takes memory while the open lasts are the round form's alone | -3,500 to -4,500 (`Taking::take`, `run_among`, `claim_among`, `drop_among`, `TaskStore::try_new::<false>`, most of `RuntimeTables::runtime`); language -100 to -300; two allocations of the open fewer (the added cells' table and its `Taking` box) | none: the read never passes over the runtime's cells in this form | this lane, **landed** (section 6) |
-| TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the release build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, next; it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
+| TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the release build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, **landed** (section 6.2); it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
 | TD3 | J3 | one plan a group: the group's join resolves its locator's keys and the link's default interface once (`Plan::resolve`, `with_link_default_iface`) and makes both sockets from that plan, where `bind_joined` and `bind_sender` each resolve their own | -1,500 to -3,000 | none: a join only | this lane, after TD2 (the plan's questions are TD2's walks); `group-link-writer-1128` touches the same file |
 | TD4 | J1 | the typed lock's take and release at the doors out of line: a door enters the session through one non-generic body that takes the session's lock and one that lets it go (`docs/c-abi-architecture.md` P7, one session lock at the façade), where 88 door bodies each inline the exchange and a release on each exit path; the engine's sites on the read keep their exchange in line (`base-driver.md` section 2: the receive's 2,586 kept on purpose) | -6,000 to -10,000, read by line before it is promised: the owner view gives 25,311 B to `wz_host_sync` over 152 bodies and does not split them by site | none: no door is on the read; the read's sites are not touched | this lane with `arch-l4-facade.md` (F4 to F10 move the doors onto L3) |
 | TD5 | J1 | the read thread started by one non-generic body over the engine's handle: `spawn_fn::<F>` moves the read task's body into the thread record field by field in each `start_reader` copy (`start_reader`'s closure 2,206, `run_body` 1,081) | -1,000 to -2,000, read by line first | none: once at the read's start | this lane |
@@ -132,7 +132,9 @@ are not what this step takes out"). TD2 next, then TD3 over its walks; TD4 with
 `arch-l4-facade.md`'s F4 to F10, as the doors' entry into L3 is the body the lock's take moves
 into; TD5 after a line reading of `start_reader`.
 
-## 6. TD1, as landed
+## 6. TD1 and TD2, as landed
+
+### 6.1 TD1
 
 `RuntimeTables::form` (`crates/wz-capi-coop/src/engine.rs`) chose `RuntimeForm::Opening` for
 every build with `group`, the read form included. In that form the read builds a group's session
@@ -160,6 +162,26 @@ Tests (`crates/wz-capi-coop/src/tests/direct_runtime.rs`, now compiled in every 
   for the read form again (the line `if cfg!(not(wz_round))` moved below the `group` arm).
 - The two tests of the file before it now run in `group` builds too, so a listening build with
   groups is held to a runtime of no cell as well.
+
+### 6.2 TD2
+
+`crates/wz-runtime-posix/src/interfaces.rs`: the three questions a group's sockets ask
+(`unicast_addresses_of_multicast_interfaces`, `unicast_addresses_of_interface`,
+`interface_indices_of_address`) read `InterfaceTable::read`, which copied every entry of the
+host's list into a row with an owned `String` name and asked each interface's index of the
+system, and then answered from the rows. Each is now a walk of the host's list where it lies
+(`HostList`, as `walk_multicast_interface_addresses` already was), and each rule is one function
+of the walked entries (`*_in`), which `InterfaceTable`'s methods call over its rows' entries, so
+the rule a table made for a test is held to is the host's. An entry of the host's list asks its
+index of the system only when a question reads it (`Entry::interface_index`), for an entry that
+holds the address asked; a name is compared as the bytes the system wrote.
+
+Tests: the table tests of the file (`a_link_reads_every_unicast_address_of_the_multicast_interfaces`,
+`a_named_interface_answers_with_its_addresses_or_why_not`,
+`an_address_selects_the_index_of_every_interface_that_holds_it`) now hold the shared rule
+functions; `the_hosts_list_answers_each_question_as_its_table_does` holds each question's walk
+of the host's list to the table read from it (red if a walk reads an entry otherwise than the
+table, or asks the index of another entry than the one that holds the address).
 
 ## 7. The peer and twin designs' estimates by area
 
@@ -301,3 +323,7 @@ This lane built and ran nothing. For TD1:
   `wz_runtime_coop::executor` owner line (4,200 on this reading); the step is read again if the
   area does not fall by at least 3,000;
 - the per-feature report again, so the sections 2 and 7 figures are read from main's tree.
+
+For TD2: `cargo test -p wz-runtime-posix interfaces` (the unix tests read the host's own list),
+clippy of `wz-runtime-posix`, and the explain report's `wz_runtime_posix::interfaces` owner line
+(4,518 on this reading) in `pico-api-coop-nostd` and `pico-peer-coop`.
