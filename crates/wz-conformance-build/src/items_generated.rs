@@ -108,6 +108,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("face-send-places", &["core", "pico"]),
     ("handshake-regions", &["core", "pico"]),
     ("ext-body-rules", &["core", "pico"]),
+    ("outbound-key-canon", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
