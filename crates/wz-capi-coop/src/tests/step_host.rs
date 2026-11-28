@@ -24,7 +24,7 @@ const STALL: Duration = Duration::from_secs(5);
 fn steps_until(engine: &Engine, most_ms: u32, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + STALL;
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(Instant::now() < deadline, "stalled waiting for {what}");
         SessionDrive::step_once(engine, most_ms).expect("a session without its read task steps");
     }
 }
