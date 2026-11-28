@@ -8937,8 +8937,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let timeout = match end {
                 GetEnd::TimedOut => tables
                     .pending_gets()
-                    .get(handle)
-                    .map(|row| row.request())
+                    .contains(handle)
+                    .then(|| wz_session_core::session_tables::request_of(handle))
                     .zip(tables.begin_reply(handle).map(GetCall::new)),
                 GetEnd::Answered | GetEnd::Standing => None,
             };
