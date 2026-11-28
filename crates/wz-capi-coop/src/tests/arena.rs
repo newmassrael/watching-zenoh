@@ -3348,7 +3348,7 @@ impl ArenaMemory for Recorded {
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
-    use crate::{EndpointRefusal, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, Refusal};
 
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
     each_seed(|seed| {
@@ -3371,7 +3371,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
         assert_eq!(
             refused,
             Some(OpenError::Unreachable(EndpointRefusal::new(
-                &long,
+                EndpointAt::Dial(0),
                 Refusal::TextTooLong
             )))
         );

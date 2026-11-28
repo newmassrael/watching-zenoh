@@ -1216,8 +1216,8 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// endpoint it reached beside its life's row: nothing in a build without `listen`, whose
     /// endpoint is the life's row alone.
     opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Why the last endpoint tried came to no link, with no text: what the session ends with
-    /// when the life ends it, its text read once then (`TransportState::walk_refused`).
+    /// Why the last endpoint tried came to no link: what the session ends with when the life ends
+    /// it, the endpoint named by its row (`WalkRefusal::refused`).
     refusal: Option<WalkRefusal>,
     /// When the life is next to be looked at, on the session's clock in microseconds.
     life_due_us: u64,
@@ -3177,15 +3177,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         self.step_groups(None);
         let held = self.live().ok_or(OpenError::NoEndpoint)?;
+        // The open joined the config's groups in its order, each at the place of its row.
         match held
             .0
             .transport
             .groups
             .iter()
-            .find(|group| group.has_ended())
+            .position(|group| group.has_ended())
         {
-            Some(group) => Err(OpenError::Group(EndpointRefusal::new(
-                &group.group_join().endpoint,
+            Some(row) => Err(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(row),
                 Refusal::GroupLinkDidNotOpen,
             ))),
             None => Ok(()),

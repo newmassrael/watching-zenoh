@@ -169,7 +169,7 @@ use wz_runtime_coop::sync::Lend;
 // the links' cells.
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::transport::ActionsCell;
-pub use wz_runtime_coop::transport::{EndpointRefusal, Refusal};
+pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
 use wz_runtime_coop::transport::{
     LinkCalls, TransportFaces, TransportRefusal, TransportSession, WalkRefusal, WireMaking,
 };
@@ -614,6 +614,20 @@ impl CoopConfig {
         };
         (config, endpoints, listen)
     }
+
+    /// The text of the endpoint `at` names in this config: what a refusal of a session opened
+    /// from it reads its endpoint as ([`EndpointRefusal::reads_as`]). Empty for a refusal that
+    /// names no endpoint, one named apart from the config (its text is the program's that named
+    /// it), or a row past the last.
+    pub fn endpoint_text(&self, at: EndpointAt) -> &str {
+        let text = match at {
+            EndpointAt::Dial(row) => self.endpoints.get(row),
+            EndpointAt::Listen(row) => self.listen.get(row),
+            EndpointAt::Group(row) => self.groups.get(row).map(|group| &group.endpoint),
+            EndpointAt::Unnamed | EndpointAt::Named => None,
+        };
+        text.map_or("", String::as_str)
+    }
 }
 
 /// The program's word that a clock it moves has moved on, as a read of this engine waits on it
@@ -691,15 +705,16 @@ pub enum OpenError {
     /// The configuration names no endpoint.
     NoEndpoint,
     /// An endpoint to listen on could not be listened on: it does not parse, the network opens no
-    /// listener for its protocol, or the port is taken. The endpoint and the reason; a build
-    /// without `listen` answers every listen endpoint this way.
+    /// listener for its protocol, or the port is taken. The endpoint, by its row of the config
+    /// ([`CoopConfig::endpoint_text`] reads its text), and the reason; a build without `listen`
+    /// answers every listen endpoint this way.
     Listen(EndpointRefusal),
     /// A group to join could not be: the network joins no group for its endpoint, or the group's
-    /// link did not open. The endpoint and the reason; a build without `group` answers every
-    /// group this way.
+    /// link did not open. The group, by its row of the config, and the reason; a build without
+    /// `group` answers every group this way.
     Group(EndpointRefusal),
     /// No endpoint could be dialled: each was refused, unreachable or did not complete the
-    /// handshake in time. The last endpoint's reason.
+    /// handshake in time. The last endpoint, by its row of the config, and its reason.
     Unreachable(EndpointRefusal),
     /// The platform gave no entropy for the session's zid or its cookie key.
     EntropyUnavailable,
@@ -771,8 +786,8 @@ impl From<TransportRefusal> for OpenError {
 
 /// The arena's refusal is the open's. Each step of the open that reserves memory refuses with the
 /// arena's refusal, a value of a few words, and the `?` that returns it makes it the open's here,
-/// in the place the open returns: an `OpenError` holds an endpoint's text, so one made in a step
-/// and moved out at each return would be a copy of its whole size at every step.
+/// in the place the open returns: an `OpenError` is several of the arena's refusal, so one made in
+/// a step and moved out at each return would be a copy of its whole size at every step.
 impl From<ArenaRefused> for OpenError {
     fn from(refused: ArenaRefused) -> Self {
         OpenError::Arena(refused)
@@ -5929,13 +5944,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The refusal a session whose walk over its endpoints ended ends with: the walk's last,
-    /// `refusal`, its endpoint's text read now, once; no endpoint at all when the walk passed
-    /// none. Out of line and cold: the open and the read end a session here.
+    /// `refusal`, naming the endpoint it passed by its row; no endpoint at all when the walk
+    /// passed none. Out of line and cold: the open and the read end a session here.
     #[cold]
     #[inline(never)]
     fn walk_ended(&self, refusal: Option<WalkRefusal>) -> OpenError {
         refusal.map_or(OpenError::NoEndpoint, |refusal| {
-            OpenError::from(self.transport.walk_refused(&refusal))
+            OpenError::from(refusal.refused())
         })
     }
 
@@ -6513,7 +6528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     .registry
                     .install_shared_key_ids(id, ids.clone());
             }
-            match self.join_group(held, join) {
+            match self.join_group(held, at, join) {
                 Ok(face) => self.transport.add_group(face),
                 Err(refused) => {
                     self.session.registry.remove_face(held);
@@ -6522,29 +6537,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
         }
         #[cfg(not(feature = "group"))]
-        if let Some(join) = self.config.groups.first() {
+        if !self.config.groups.is_empty() {
             return Err(OpenError::Group(EndpointRefusal::new(
-                &join.endpoint,
+                EndpointAt::Group(0),
                 Refusal::GroupsNotBuilt,
             )));
         }
         Ok(())
     }
 
-    /// What the group `join` names is joined with as the face `face` names, whose tables the
-    /// registry holds at its place: the stack joins the group, and the parameters, the waits and
-    /// the session's places its session runs with. [`OpenError::Group`] when the stack joins no
-    /// such group.
+    /// What the group `join`, the config's in row `row`, names is joined with as the face `face`
+    /// names, whose tables the registry holds at its place: the stack joins the group, and the
+    /// parameters, the waits and the session's places its session runs with. [`OpenError::Group`]
+    /// when the stack joins no such group, naming it by its row.
     #[cfg(feature = "group")]
     fn group_joining(
         &mut self,
         face: HeldFace,
+        row: usize,
         join: GroupJoin,
     ) -> Result<GroupJoining, OpenError> {
         let halves = self
             .transport
             .open_group(&join.endpoint)
-            .map_err(|why| OpenError::Group(EndpointRefusal::new(&join.endpoint, why)))?;
+            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why)))?;
         let params = join.profile.params(
             self.config.whatami,
             self.transport.wire_zid,
@@ -6607,18 +6623,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         })
     }
 
-    /// Join the group `join` names as the face `face` names, whose tables the registry holds at
-    /// its place: the stack joins the group, and its session, with a fresh dispatcher, is spawned
-    /// on the session's local set and stepped once. [`OpenError::Group`] when the stack joins no
-    /// such group or the session ended at its first step (its link did not open).
+    /// Join the group `join`, the config's in row `row`, names as the face `face` names, whose
+    /// tables the registry holds at its place: the stack joins the group, and its session, with a
+    /// fresh dispatcher, is spawned on the session's local set and stepped once.
+    /// [`OpenError::Group`] when the stack joins no such group or the session ended at its first
+    /// step (its link did not open).
     #[cfg(all(feature = "group", wz_round))]
     fn join_group(
         &mut self,
         face: HeldFace,
+        row: usize,
         join: GroupJoin,
     ) -> Result<GroupFace<L::Waits, C>, OpenError> {
-        let endpoint = join.endpoint.clone();
-        let joining = self.group_joining(face, join)?;
+        let joining = self.group_joining(face, row, join)?;
         #[cfg(feature = "queryable")]
         let generation = joining.generation;
         #[cfg(feature = "queryable")]
@@ -6638,7 +6655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.run_tasks();
         if group.has_ended() {
             return Err(OpenError::Group(EndpointRefusal::new(
-                &endpoint,
+                EndpointAt::Group(row),
                 Refusal::GroupLinkDidNotOpen,
             )));
         }
@@ -6650,20 +6667,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(group)
     }
 
-    /// Join the group `join` names as the face `face` names, whose tables the registry holds at
-    /// its place, where the read steps the group's session itself: the stack joins the group, and
-    /// the face owes the row of its place in the read slots' table what the row's slot takes of
-    /// the join, its session, with a fresh dispatcher, built in the row by the slot's holder
-    /// (`CoopEngine::step_groups`). Its first step is the read's, which tells a link that did not
-    /// open (`CoopEngine::first_group_steps`). [`OpenError::Group`] when the stack joins no such
-    /// group.
+    /// Join the group `join`, the config's in row `row`, names as the face `face` names, whose
+    /// tables the registry holds at its place, where the read steps the group's session itself:
+    /// the stack joins the group, and the face owes the row of its place in the read slots' table
+    /// what the row's slot takes of the join, its session, with a fresh dispatcher, built in the
+    /// row by the slot's holder (`CoopEngine::step_groups`). Its first step is the read's, which
+    /// tells a link that did not open (`CoopEngine::first_group_steps`). [`OpenError::Group`]
+    /// when the stack joins no such group.
     #[cfg(all(feature = "group", not(wz_round)))]
     fn join_group(
         &mut self,
         face: HeldFace,
+        row: usize,
         join: GroupJoin,
     ) -> Result<GroupFace<L::Waits, C>, OpenError> {
-        let joining = self.group_joining(face, join)?;
+        let joining = self.group_joining(face, row, join)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`DirectFaces::leave_groups`), a read that holds the
         // row leaves once it finds the session closed, and the engine's drop leaves first
@@ -6892,7 +6910,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 .filter(|group| group.rejoin_due(now_us))
                 .map(|group| group.group_join().clone());
             if let Some(join) = due {
-                match self.join_group(face, join) {
+                match self.join_group(face, at, join) {
                     Ok(joined) => {
                         // Where the read steps the group's session itself, the new join's
                         // session is built in the row of the group's place by the row's next

@@ -136,38 +136,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// is dialled once: a link that is lost or never completes takes the face with it, where the
     /// dial role's face is dialled again. [`OpenError::Unreachable`] when the session is closed,
     /// the endpoint's text is longer than `MAX_LOCATOR_LEN`, the session holds as many faces as
-    /// `max_faces` admits, or the endpoint is not reached.
+    /// `max_faces` admits, or the endpoint is not reached; the refusal names the endpoint as one
+    /// named apart from the config ([`EndpointAt::Named`]), whose text the caller holds.
     pub fn attach_face(&self, endpoint: &str) -> Result<u64, OpenError> {
+        let refused = |why| OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Named, why));
         let Some(mut guard) = self.live() else {
-            return Err(OpenError::Unreachable(EndpointRefusal::new(
-                endpoint,
-                Refusal::SessionClosed,
-            )));
+            return Err(refused(Refusal::SessionClosed));
         };
         let core = &mut guard.0;
         // The dial keeps the endpoint's text as its own, in a row's length, as the open keeps the
         // config's: no memory of the heap after the open.
         let Ok(named) = LocatorText::try_from(endpoint) else {
-            return Err(OpenError::Unreachable(EndpointRefusal::new(
-                endpoint,
-                Refusal::TextTooLong,
-            )));
+            return Err(refused(Refusal::TextTooLong));
         };
         // A face past `max_faces` would have no buffers: the arena holds the links of as many
         // faces as the config admits, and an accepted link past them is closed unread.
         if core.faces_full() {
-            return Err(OpenError::Unreachable(EndpointRefusal::new(
-                endpoint,
-                Refusal::FacesFull,
-            )));
+            return Err(refused(Refusal::FacesFull));
         }
         let id = core.transport.links.next_face_id();
         // The tables first: the link's task dispatches to them from its first step.
         let Ok(held) = core.session.registry.add_face(id) else {
-            return Err(OpenError::Unreachable(EndpointRefusal::new(
-                endpoint,
-                Refusal::FacesFull,
-            )));
+            return Err(refused(Refusal::FacesFull));
         };
         // Where the tables take their memory on use, the face's read slot is made at its place's
         // first face, before anything is dialled: one the allocator has no room for is refused as
@@ -179,10 +169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .is_none()
         {
             core.session.registry.remove_face(held);
-            return Err(OpenError::Unreachable(EndpointRefusal::new(
-                endpoint,
-                Refusal::FacesFull,
-            )));
+            return Err(refused(Refusal::FacesFull));
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
@@ -190,7 +177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Ok(begun) => begun,
             Err(why) => {
                 core.session.registry.remove_face(held);
-                return Err(OpenError::Unreachable(EndpointRefusal::new(endpoint, why)));
+                return Err(refused(why));
             }
         };
         core.transport.links.advance_face_id();

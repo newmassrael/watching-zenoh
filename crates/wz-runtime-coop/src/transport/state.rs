@@ -37,7 +37,7 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::unicast_rx::RouterLend;
 
-use super::{EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession, WalkRefusal};
+use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
@@ -442,25 +442,13 @@ impl<T: TransportFaces> TransportState<T> {
         self.links.begin_dial(endpoint)
     }
 
-    /// The text of the endpoint a dial reaches: the session's, by its row, or the one the dial
-    /// named; empty for none.
-    pub fn endpoint_text<'a>(&'a self, endpoint: Option<&'a DialEndpoint>) -> &'a str {
-        endpoint.map_or("", |endpoint| endpoint.text(&self.endpoints))
-    }
-
-    /// The refusal the walk over the endpoints ends the session with: `refusal`, the text of
-    /// the endpoint it passed read in the session's texts now, once.
-    pub fn walk_refused(&self, refusal: &WalkRefusal) -> TransportRefusal {
-        refusal.with_text(self.endpoint_text(refusal.passed()))
-    }
-
     /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
     /// stack's buffers is. Out of line: each part of a link a cell holds is refused by it.
     #[cold]
     #[inline(never)]
     pub fn cells_exhausted(&self, endpoint: Option<&DialEndpoint>) -> TransportRefusal {
         TransportRefusal::Unreachable(EndpointRefusal::new(
-            self.endpoint_text(endpoint),
+            EndpointAt::of_dial(endpoint),
             Refusal::Link(LinkOpenError::Exhausted),
         ))
     }
@@ -648,7 +636,8 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             let endpoint = self.endpoints.listen_text(row);
-            let refused = |why| TransportRefusal::Listen(EndpointRefusal::new(endpoint, why));
+            let refused =
+                |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
             let at =
                 parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
             // The key-wire form of a link taken on the port is the one stated for its endpoint
@@ -664,7 +653,7 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(not(feature = "listen"))]
         if self.endpoints.listens() > 0 {
             return Err(TransportRefusal::Listen(EndpointRefusal::new(
-                self.endpoints.listen_text(0),
+                EndpointAt::Listen(0),
                 Refusal::ListeningNotBuilt,
             )));
         }
@@ -897,7 +886,7 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> Result<OpenedOf<T>, TransportRefusal> {
         answer.map_err(|refused| {
             TransportRefusal::Unreachable(EndpointRefusal::new(
-                self.endpoint_text(endpoint),
+                EndpointAt::of_dial(endpoint),
                 Refusal::Link(refused),
             ))
         })

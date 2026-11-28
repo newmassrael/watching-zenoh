@@ -3422,6 +3422,35 @@ mod coop_open_refusal_tests {
             Z_ERR_TRANSPORT_OPEN_FAILED
         );
     }
+
+    /// A refused endpoint, one to dial, to listen on or a group to join, answers pico's failed
+    /// transport whichever row of the config it names: the code reads the refusal's kind, never
+    /// its endpoint. Turned red by a code chosen by the endpoint, or a refused endpoint answered as
+    /// another of the open's refusals.
+    #[test]
+    fn a_refused_endpoint_is_a_failed_transport_whichever_it_names() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        for at in [
+            EndpointAt::Dial(0),
+            EndpointAt::Listen(1),
+            EndpointAt::Group(2),
+            EndpointAt::Named,
+            EndpointAt::Unnamed,
+        ] {
+            let refusal = EndpointRefusal::new(at, Refusal::TextTooLong);
+            for refused in [
+                OpenError::Unreachable(refusal),
+                OpenError::Listen(refusal),
+                OpenError::Group(refusal),
+            ] {
+                assert_eq!(
+                    coop_open_refusal(&refused),
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    "{refused:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Close a session (pico `z_close`): stop the drive loop and join the driver

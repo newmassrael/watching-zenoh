@@ -12,18 +12,16 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use wz_session_core::bounded::push_text;
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face::{FaceLinkRow, FaceSnapshot};
 use wz_session_core::group_locator::GroupLocatorError;
 use wz_session_core::link::BoxedLinkDriver;
-use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::response_sink::ResponseSink;
 
 use crate::executor::SpawnRefusal;
-use crate::faces::{DialEndpoint, FaceId, FaceSession, HandshakeEnd};
+use crate::faces::{DialEndpoint, EndpointRole, FaceId, FaceSession, HandshakeEnd};
 #[cfg(feature = "group")]
 use crate::group_transport::{GroupReceive, GroupTransport};
 use crate::link_cells::{CellRc, CountKind};
@@ -43,39 +41,87 @@ pub use state::{
     StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
-/// An endpoint a session could not use, at its open or at a later dial: the endpoint as it was
-/// given, and why.
+/// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
+/// row of the config, and why.
 // Typed and not a text: the C ABIs answer a refusal with a code and never read its words, so the
-// formatter is linked only into a program that prints one (`Display`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+// formatter is linked only into a program that prints one (`Display`). The endpoint is named by
+// its row and not by a copy of its text, so a refusal is a value of a few words wherever a `?`
+// moves it, and the text is read where the refusal is reported, from the config it came from
+// (`Self::reads_as`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndpointRefusal {
-    /// The endpoint, as the config or the caller states it, at most `MAX_LOCATOR_LEN` bytes of
-    /// it; empty when the refusal is the session's and names no endpoint ([`Refusal::LinkLost`]).
-    pub endpoint: LocatorText,
+    /// The endpoint, by its row of the config; [`EndpointAt::Unnamed`] when the refusal is the
+    /// session's and names no endpoint ([`Refusal::LinkLost`]).
+    pub endpoint: EndpointAt,
     /// Why it could not be used.
     pub why: Refusal,
 }
 
 impl EndpointRefusal {
-    /// The refusal of `endpoint` for `why`. A refusal is made after the open too (a dial again
-    /// that fails), so it keeps the endpoint in a row's length and no memory of the heap: a text
-    /// longer than that is kept up to the last whole character that fits. Out of line: every way
-    /// an endpoint is refused makes one.
-    #[inline(never)]
-    pub fn new(endpoint: &str, why: Refusal) -> Self {
-        let mut cut = endpoint.len().min(caps::MAX_LOCATOR_LEN);
-        while !endpoint.is_char_boundary(cut) {
-            cut = cut.saturating_sub(1);
-        }
-        let mut kept = LocatorText::new();
-        // The cut is at most a row's length, so the text before it fits whole. One copy, and not
-        // heapless's append of a byte at a time.
-        let _ = push_text(&mut kept, endpoint.get(..cut).unwrap_or_default());
-        Self {
-            endpoint: kept,
-            why,
+    /// The refusal of the endpoint `endpoint` names, for `why`.
+    pub const fn new(endpoint: EndpointAt, why: Refusal) -> Self {
+        Self { endpoint, why }
+    }
+
+    /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the
+    /// refusal names in the config the session was opened with, the text the program named for
+    /// one named apart, empty for none.
+    pub fn reads_as<'a>(&self, text: &'a str) -> RefusalRead<'a> {
+        RefusalRead {
+            text,
+            why: self.why,
         }
     }
+}
+
+/// Which endpoint a refusal names: its row of one of the config's lists, where its text is, and
+/// not the text. The rows are the config's, in its order: the endpoints to dial, those to listen
+/// on, the groups to join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointAt {
+    /// None: the refusal is the session's ([`Refusal::LinkLost`]).
+    Unnamed,
+    /// The endpoint in this row of the config's endpoints to dial.
+    Dial(usize),
+    /// The endpoint in this row of the config's endpoints to listen on.
+    Listen(usize),
+    /// The group in this row of the config's groups to join.
+    Group(usize),
+    /// An endpoint named apart from the config, after the open, to the door that refused it (a
+    /// face the program attached): the program that named it holds its text.
+    Named,
+}
+
+impl EndpointAt {
+    /// The endpoint in row `row` of the config's endpoints of `role`.
+    pub const fn of_role(role: EndpointRole, row: usize) -> Self {
+        match role {
+            EndpointRole::Dial => Self::Dial(row),
+            EndpointRole::Listen => Self::Listen(row),
+        }
+    }
+
+    /// The endpoint a dial reached or a link was taken on, as `endpoint` names it: one of the
+    /// session's own to dial or to listen on, by its row, which the open wrote in the config's
+    /// order; one named apart; none for `None`.
+    pub fn of_dial(endpoint: Option<&DialEndpoint>) -> Self {
+        match endpoint {
+            None => Self::Unnamed,
+            Some(DialEndpoint::Listed(row)) => Self::Dial(*row),
+            #[cfg(feature = "listen")]
+            Some(DialEndpoint::Port(row)) => Self::Listen(*row),
+            #[cfg(feature = "listen")]
+            Some(DialEndpoint::Named(_)) => Self::Named,
+        }
+    }
+}
+
+/// A refusal read with its endpoint's text ([`EndpointRefusal::reads_as`]), as a program prints
+/// it: the text, then why; why alone where the text is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusalRead<'a> {
+    text: &'a str,
+    why: Refusal,
 }
 
 /// Why an endpoint could not be used ([`EndpointRefusal`]).
@@ -123,10 +169,8 @@ impl From<HandshakeEnd> for Refusal {
 }
 
 /// Why the walk over a session's endpoints passed an endpoint, kept until the walk ends the
-/// session with it: the endpoint passed, as its dial names it, and why, with no text. The text a
-/// caller reads is the endpoint's own, read once in the session's texts when the walk ends
-/// (`TransportState::walk_refused`), so each endpoint passed writes a value of a few words and
-/// not a refusal that holds `MAX_LOCATOR_LEN` bytes of text.
+/// session with it: the endpoint passed, as its dial names it, and why. The refusal the session
+/// ends with names the endpoint by its row ([`Self::refused`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkRefusal {
     endpoint: Option<DialEndpoint>,
@@ -176,17 +220,13 @@ impl WalkRefusal {
         Self { endpoint, why }
     }
 
-    /// The endpoint passed, when one is named.
-    pub fn passed(&self) -> Option<&DialEndpoint> {
-        self.endpoint.as_ref()
-    }
-
-    /// The refusal the session ends with, `text` being the passed endpoint's text.
-    pub fn with_text(&self, text: &str) -> TransportRefusal {
+    /// The refusal the session ends with: the endpoint passed, by its row, and why.
+    pub fn refused(&self) -> TransportRefusal {
         match self.why {
-            WalkCause::Endpoint(why) => {
-                TransportRefusal::Unreachable(EndpointRefusal::new(text, why))
-            }
+            WalkCause::Endpoint(why) => TransportRefusal::Unreachable(EndpointRefusal::new(
+                EndpointAt::of_dial(self.endpoint.as_ref()),
+                why,
+            )),
             WalkCause::NoEndpoint => TransportRefusal::NoEndpoint,
             WalkCause::EntropyUnavailable => TransportRefusal::EntropyUnavailable,
             WalkCause::NoTask(why) => TransportRefusal::NoTask(why),
@@ -195,12 +235,49 @@ impl WalkRefusal {
     }
 }
 
+/// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
+/// reads it with the endpoint's text.
 impl core::fmt::Display for EndpointRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if !self.endpoint.is_empty() {
+        if !matches!(self.endpoint, EndpointAt::Unnamed) {
             write!(f, "{}: ", self.endpoint)?;
         }
-        match self.why {
+        core::fmt::Display::fmt(&self.why, f)
+    }
+}
+
+impl core::fmt::Display for RefusalRead<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // An endpoint is read to a row of the session's endpoints at most, `MAX_LOCATOR_LEN`
+        // bytes cut at the last whole character: one refused for its length reads as the part of
+        // it a row would hold.
+        let mut cut = self.text.len().min(caps::MAX_LOCATOR_LEN);
+        while !self.text.is_char_boundary(cut) {
+            cut = cut.saturating_sub(1);
+        }
+        let text = self.text.get(..cut).unwrap_or_default();
+        if !text.is_empty() {
+            write!(f, "{text}: ")?;
+        }
+        core::fmt::Display::fmt(&self.why, f)
+    }
+}
+
+impl core::fmt::Display for EndpointAt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            EndpointAt::Unnamed => f.write_str("no endpoint"),
+            EndpointAt::Dial(row) => write!(f, "endpoint {row} to dial"),
+            EndpointAt::Listen(row) => write!(f, "endpoint {row} to listen on"),
+            EndpointAt::Group(row) => write!(f, "group {row}"),
+            EndpointAt::Named => f.write_str("the endpoint named"),
+        }
+    }
+}
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
             Refusal::Locator(why) => write!(f, "{why:?}"),
             Refusal::Link(why) => write!(f, "{why:?}"),
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
@@ -399,10 +476,13 @@ mod tests {
     use super::*;
     use std::string::ToString;
 
-    /// The endpoint is kept in a row's length, cut at the last whole character that fits, so a
-    /// refusal made after the open holds no memory of the heap.
+    /// A refusal reads as its endpoint's text, read where it is reported from the config's row it
+    /// names, then why: the text cut at the last whole character within a row's length, so one
+    /// refused for its length reads as the part a row would hold, and why alone for a refusal that
+    /// names no endpoint. Turned red by a text read past a row's length, a cut inside a character,
+    /// or a separator written where there is no text.
     #[test]
-    fn an_endpoint_longer_than_a_row_is_kept_to_its_last_whole_character() {
+    fn a_refusal_reads_as_its_endpoints_text_to_a_rows_length() {
         let row = caps::MAX_LOCATOR_LEN;
         let mut long = std::string::String::from("udp/");
         while long.len() < row.saturating_sub(1) {
@@ -411,37 +491,88 @@ mod tests {
         // A two-byte character across the row's end.
         long.push('\u{e9}');
         long.push_str(":7447");
-        let kept = EndpointRefusal::new(&long, Refusal::TextTooLong);
-        assert_eq!(kept.endpoint.as_str(), &long[..row.saturating_sub(1)]);
-        let short = EndpointRefusal::new("udp/1.2.3.4:5", Refusal::LinkLost);
-        assert_eq!(short.endpoint.as_str(), "udp/1.2.3.4:5");
+        let too_long = EndpointRefusal::new(EndpointAt::Dial(0), Refusal::TextTooLong);
+        assert_eq!(
+            too_long.reads_as(&long).to_string(),
+            std::format!(
+                "{}: the endpoint is longer than MAX_LOCATOR_LEN",
+                &long[..row.saturating_sub(1)]
+            )
+        );
+        let taken = EndpointRefusal::new(
+            EndpointAt::Listen(2),
+            Refusal::Link(LinkOpenError::AddressInUse),
+        );
+        assert_eq!(
+            taken.reads_as("udp/1.2.3.4:5").to_string(),
+            "udp/1.2.3.4:5: AddressInUse"
+        );
+        let lost = EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost);
+        assert_eq!(lost.reads_as("").to_string(), "the link was lost");
     }
 
-    /// A walk's refusal keeps a dial's or a handshake's reason with no text, and the refusal it
-    /// ends the session with carries the text it is read with; one no endpoint caused is the
-    /// session's as it was raised. Turned red by a reason lost or changed on the way, or by a
-    /// text kept from the refusal rather than read again.
+    /// A refusal names its endpoint by its row of the config's lists and holds no text: a dial's
+    /// row as one to dial, a port's as one to listen on, one named apart as such, none as none;
+    /// it is smaller than one row of text, and prints the row where no text is read. Turned red by
+    /// a row named in the other role's list, or by a text kept in the refusal.
     #[test]
-    fn a_walks_refusal_keeps_the_reason_and_reads_the_text_once() {
+    fn a_refusal_names_its_endpoint_by_its_row_and_holds_no_text() {
+        assert_eq!(EndpointAt::of_dial(None), EndpointAt::Unnamed);
+        assert_eq!(
+            EndpointAt::of_dial(Some(&DialEndpoint::Listed(1))),
+            EndpointAt::Dial(1)
+        );
+        #[cfg(feature = "listen")]
+        {
+            assert_eq!(
+                EndpointAt::of_dial(Some(&DialEndpoint::Port(2))),
+                EndpointAt::Listen(2)
+            );
+            let named = wz_session_core::locator_directory::LocatorText::try_from("tcp/1.2.3.4:1")
+                .expect("a row");
+            assert_eq!(
+                EndpointAt::of_dial(Some(&DialEndpoint::Named(named))),
+                EndpointAt::Named
+            );
+        }
+        assert_eq!(
+            EndpointAt::of_role(EndpointRole::Dial, 3),
+            EndpointAt::Dial(3)
+        );
+        assert_eq!(
+            EndpointAt::of_role(EndpointRole::Listen, 3),
+            EndpointAt::Listen(3)
+        );
+        assert!(core::mem::size_of::<EndpointRefusal>() < caps::MAX_LOCATOR_LEN);
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(1), Refusal::NoAnswerInTime).to_string(),
+            "endpoint 1 to dial: no answer in time"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupsNotBuilt).to_string(),
+            "group 0: joining a group is not built"
+        );
+    }
+
+    /// A walk's refusal keeps a dial's or a handshake's reason, and the refusal it ends the
+    /// session with names the endpoint passed by its row; one no endpoint caused is the session's
+    /// as it was raised. Turned red by a reason lost or changed on the way, or by the endpoint
+    /// named by another row or role.
+    #[test]
+    fn a_walks_refusal_names_the_endpoint_it_passed_by_its_row() {
         let dialled = TransportRefusal::Unreachable(EndpointRefusal::new(
-            "udp/1.2.3.4:5",
+            EndpointAt::Dial(1),
             Refusal::Link(LinkOpenError::Refused),
         ));
-        let kept = WalkRefusal::of(Some(DialEndpoint::Listed(1)), dialled);
-        assert_eq!(kept.passed(), Some(&DialEndpoint::Listed(1)));
-        assert_eq!(
-            kept.with_text("tcp/5.6.7.8:9"),
-            TransportRefusal::Unreachable(EndpointRefusal::new(
-                "tcp/5.6.7.8:9",
-                Refusal::Link(LinkOpenError::Refused),
-            )),
-            "the reason kept, the text the one read at the end"
-        );
+        let kept = WalkRefusal::of(Some(DialEndpoint::Listed(1)), dialled.clone());
+        assert_eq!(kept.refused(), dialled);
         let lost = WalkRefusal::endpoint(None, Refusal::LinkLost);
-        assert_eq!(lost.passed(), None);
         assert_eq!(
-            lost.with_text(""),
-            TransportRefusal::Unreachable(EndpointRefusal::new("", Refusal::LinkLost))
+            lost.refused(),
+            TransportRefusal::Unreachable(EndpointRefusal::new(
+                EndpointAt::Unnamed,
+                Refusal::LinkLost
+            ))
         );
         for raised in [
             TransportRefusal::NoEndpoint,
@@ -450,7 +581,7 @@ mod tests {
             TransportRefusal::HeapRefused,
         ] {
             let kept = WalkRefusal::of(Some(DialEndpoint::Listed(0)), raised.clone());
-            assert_eq!(kept.with_text("udp/1.2.3.4:5"), raised);
+            assert_eq!(kept.refused(), raised);
         }
     }
 
@@ -467,7 +598,7 @@ mod tests {
             Refusal::NoAnswerInTime
         );
         assert_eq!(
-            EndpointRefusal::new("", Refusal::LinkLost).to_string(),
+            EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),
             "the link was lost"
         );
     }
