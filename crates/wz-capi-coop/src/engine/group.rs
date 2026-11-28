@@ -1788,6 +1788,16 @@ pub(super) struct GroupSeat<W, C: ClockSource> {
     rx: ReceiveHalf,
 }
 
+/// A group's dispatcher, its members' gates kept in the word the session's links keep theirs in
+/// (`LockKind::Word` of the session's lock kind), so a member's frame is judged by the gate a
+/// link's is.
+#[cfg(not(wz_round))]
+type GroupDispatcher = MulticastDispatcher<
+    GROUP_MEMBERS,
+    wz_session_core::multicast_dispatch::FixedTable,
+    <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word,
+>;
+
 /// The place of a group's session, made once for the group and kept across its joins: the
 /// session core's dispatcher and the Router that stages its members' fragment chains, each built
 /// where it lies (a slot machine for each peer and for each chain, kilobytes in all), and the
@@ -1797,7 +1807,7 @@ pub(super) struct GroupSeat<W, C: ClockSource> {
 /// are built exactly while `run` holds a session.
 #[cfg(not(wz_round))]
 struct GroupPlace<T> {
-    dispatcher: MaybeUninit<MulticastDispatcher<GROUP_MEMBERS>>,
+    dispatcher: MaybeUninit<GroupDispatcher>,
     reasm: MaybeUninit<CoopReassembly>,
     run: Option<GroupRun<T>>,
 }
@@ -1983,7 +1993,7 @@ impl<T: GroupTransport> GroupRun<T> {
     /// sweep while the group holds a member or the stage's driver holds back a frame.
     fn next_due_us<C: ClockSource + 'static>(
         &self,
-        dispatcher: &MulticastDispatcher<GROUP_MEMBERS>,
+        dispatcher: &GroupDispatcher,
         turn: &GroupTurn<'_, C>,
     ) -> u64 {
         if self.resume.is_some() {
@@ -2007,7 +2017,7 @@ impl<T: GroupTransport> GroupRun<T> {
     /// the Close.
     fn step<C: ClockSource + 'static>(
         &mut self,
-        dispatcher: &mut MulticastDispatcher<GROUP_MEMBERS>,
+        dispatcher: &mut GroupDispatcher,
         reasm: &mut CoopReassembly,
         turn: &GroupTurn<'_, C>,
         events: &mut dyn EventSink,

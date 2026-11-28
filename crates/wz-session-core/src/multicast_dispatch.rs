@@ -127,6 +127,7 @@ use crate::multicast_peer_rows::{PeerRows, RowIndex};
 use crate::reassembly_dispatch::Fragment as ReassemblyFragment;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
+use crate::runtime_cell::WordCell;
 use crate::session_fsm_multicast::{
     SessionFsmMulticastActions, SessionFsmMulticastEvent, SessionFsmMulticastPolicy,
     SessionFsmMulticastState,
@@ -540,7 +541,7 @@ impl MulticastPeerActions for PeerBinding {
 /// One peer-table slot: the engine-free per-peer FSM plus the Router-owned
 /// membership state (peer ZID + last_seen). `zid` is `Some` while the slot
 /// holds a live peer (FSM != Free) and `None` when the slot is free.
-struct PeerSlot {
+struct PeerSlot<W: WordCell> {
     engine: Engine<MulticastPeerPolicy<PeerBinding>>,
     /// Open-debt item 913 — the declarations this member handed the session's observer, while
     /// the dispatcher keeps members apart ([`MulticastDispatcher::scope_member_declarations`]).
@@ -567,21 +568,15 @@ struct PeerSlot {
     /// multicast/rx.c:393/456). Valid iff `src.is_some()`; the sweep
     /// holds the peer for `min(this, MulticastConfig::lease_ms)`.
     lease_ms: u64,
-    /// The peer's SN ring mask, derived from its JOIN-advertised
-    /// `seq_num_res` ([`sn::mask_from_res`]; zenoh-pico
-    /// `entry->_sn_res = _z_sn_max(msg->_seq_num_res)`). Valid iff
-    /// `src.is_some()`.
-    sn_mask: crate::sn::Sn,
-    /// Last-seen SN per `(priority, channel)` conduit, seeded one before the
-    /// JOIN-advertised `next_sn` (§3.2 `init_rx_seq`) and advanced by each admitted
-    /// frame. Valid iff `src.is_some()`. R311y227 — under `transport-qos` a qos
-    /// peer fills all `Priority::NUM` conduits from its JOIN `ext_qos` (each gating
-    /// on its OWN SN stream, so a high-priority frame at a high SN and a low frame
-    /// at a low SN both admit); a non-qos peer (and every non-`transport-qos`
-    /// build) fills only the single DEFAULT conduit — the pico-faithful 2-channel
-    /// gate, byte-identical to the pre-R311y227 `rx_sn_reliable`/`_best_effort`
-    /// pair.
-    rx_sn: crate::sn::MulticastRxConduits,
+    /// The member's inbound gates, the type a link keeps for its one peer, in the word the
+    /// dispatcher is built over: the ring its JOIN states (`seq_num_res`, zenoh-pico
+    /// `entry->_sn_res = _z_sn_max(msg->_seq_num_res)`) and the last admitted SN of each
+    /// `(priority, channel)` conduit, seeded one before the JOIN-advertised `next_sn` (§3.2
+    /// `init_rx_seq`) and moved by each admitted frame. Valid iff `src.is_some()`. Under
+    /// `transport-qos` a qos member's JOIN seeds every conduit from its own pair; a non-qos
+    /// member's, and every JOIN of a build without the feature, the DEFAULT conduit, zenoh-pico's
+    /// 2-channel gate.
+    rx_sn: crate::sn::RxConduitWords<W>,
     /// §5.21 routing-namespace — this peer's stateful ingress decorator (the
     /// `ENamespace` mirror): strips the namespace from inbound keyexprs and
     /// correlates id-only undeclares against the declares it dropped. PER-PEER
@@ -669,7 +664,7 @@ struct PeerSlot {
     patch: u8,
 }
 
-impl PeerSlot {
+impl<W: WordCell> PeerSlot<W> {
     /// Build a free slot in `slot`, where the dispatcher keeps it, and enter its machine's
     /// initial `Free` leaf.
     ///
@@ -692,7 +687,6 @@ impl PeerSlot {
                 zid: _,
                 last_seen_ms: _,
                 lease_ms: _,
-                sn_mask: _,
                 rx_sn: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace_ingress: _,
@@ -725,8 +719,7 @@ impl PeerSlot {
             addr_of_mut!((*at).zid).write(None);
             addr_of_mut!((*at).last_seen_ms).write(0);
             addr_of_mut!((*at).lease_ms).write(0);
-            addr_of_mut!((*at).sn_mask).write(0);
-            addr_of_mut!((*at).rx_sn).write(crate::sn::MulticastRxConduits::default());
+            addr_of_mut!((*at).rx_sn).write(crate::sn::RxConduitWords::new(0));
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace_ingress).write(None);
             #[cfg(feature = "multicast-declarations")]
@@ -773,7 +766,7 @@ impl PeerSlot {
         baseline: JoinBaseline,
         qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
     ) {
-        self.sn_mask = sn::mask_from_res(baseline.sn_res);
+        let mask = sn::mask_from_res(baseline.sn_res);
         // R311y227 — a qos peer's JOIN `ext_qos` carries a DISTINCT next-SN pair
         // per priority, so seed each conduit from its OWN origin (NOT the
         // single-origin unicast seed — that would stale-drop a high-priority
@@ -783,14 +776,14 @@ impl PeerSlot {
         // to the pre-R311y227 2-SN seed.
         #[cfg(feature = "transport-qos")]
         if let Some(pairs) = qos_next_sns {
-            self.rx_sn.seed_per_priority(self.sn_mask, &pairs);
+            self.rx_sn.seed_join_per_priority(mask, &pairs);
             self.lease_ms = baseline.lease_ms;
             return;
         }
         #[cfg(not(feature = "transport-qos"))]
         let _ = qos_next_sns;
-        self.rx_sn.seed_plain(
-            self.sn_mask,
+        self.rx_sn.seed_join(
+            mask,
             sn::from_wire(baseline.next_sn_reliable),
             sn::from_wire(baseline.next_sn_best_effort),
         );
@@ -881,8 +874,7 @@ impl PeerSlot {
         self.zid = None;
         self.last_seen_ms = 0;
         self.lease_ms = 0;
-        self.sn_mask = 0;
-        self.rx_sn = crate::sn::MulticastRxConduits::default();
+        self.rx_sn.clear();
         // §5.21 routing-namespace — drop this peer's blocked-id / incomplete-alias
         // correlation state with the slot so a recycled index can never inherit a
         // dead peer's namespace ingress state (the same recycle-safety the SN /
@@ -927,10 +919,17 @@ impl PeerSlot {
 /// ([`TableGrowth`]), rows added past them up to the cap its config states
 /// ([`MulticastConfig::max_sessions`]). The host that builds the dispatcher names `Grow`; the
 /// default, [`FixedTable`], holds nothing for growth, so a host that never names another links
-/// none of it. See the module docs for the division of labour with the engine-free FSMs.
-pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = FixedTable> {
+/// none of it. It names `W` too, the word each member's gates are kept in
+/// ([`crate::sn::RxConduitWords`]): a host whose links keep theirs in a word of their runtime's
+/// names that word, so a member's frame is judged by the gate a link's is; the default, a cell,
+/// serves a host that reaches the dispatcher under `&mut` alone. See the module docs for the division of labour with the engine-free FSMs.
+pub struct MulticastDispatcher<
+    const MAX_PEERS: usize,
+    Grow: TableGrowth = FixedTable,
+    W: WordCell = core::cell::Cell<u64>,
+> {
     session: Engine<SessionFsmMulticastPolicy<SessionBinding>>,
-    peers: PeerRows<PeerSlot, MAX_PEERS, Grow>,
+    peers: PeerRows<PeerSlot<W>, MAX_PEERS, Grow>,
     /// The row of each member by the address its datagrams come from, kept by a table that grows
     /// and an empty type in one that does not, which scans its few rows. Every datagram is
     /// attributed through [`Self::find_by_src`], so a grown table answers it without walking a
@@ -1034,7 +1033,8 @@ pub type MulticastIngressGate =
 // table that grows keeps (a vector, a hash map, its hasher's seed) is reachable from it.
 const _: () = {
     assert!(
-        core::mem::size_of::<<FixedTable as TableGrowth>::Rows<PeerSlot>>() == 0,
+        core::mem::size_of::<<FixedTable as TableGrowth>::Rows<PeerSlot<core::cell::Cell<u64>>>>()
+            == 0,
         "a fixed table holds grown rows"
     );
     assert!(
@@ -1043,7 +1043,9 @@ const _: () = {
     );
 };
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, Grow> {
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
+    MulticastDispatcher<MAX_PEERS, Grow, W>
+{
     /// Build a Router with an Idle session and `MAX_PEERS` free slots over
     /// `config`.
     pub fn new(config: MulticastConfig) -> Self {
@@ -1100,7 +1102,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
                 ),
             );
             let peers = &mut *addr_of_mut!((*at).peers)
-                .cast::<MaybeUninit<PeerRows<PeerSlot, MAX_PEERS, Grow>>>();
+                .cast::<MaybeUninit<PeerRows<PeerSlot<W>, MAX_PEERS, Grow>>>();
             PeerRows::init_in(peers, |cell| {
                 PeerSlot::init_in(cell);
             });
@@ -2156,10 +2158,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any frame from a known address refreshes the lease.
         slot.last_seen_ms = now_ms;
-        let mask = slot.sn_mask;
-        if !slot
+        if slot
             .rx_sn
-            .admit(priority, mask, reliable, sn::from_wire(frame_sn))
+            .admit_judged(priority, reliable, sn::from_wire(frame_sn))
+            == sn::RxAdmit::Stale
         {
             return FrameIngest::OutOfOrder;
         }
@@ -2226,16 +2228,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
         // Liveness before validity (pico `_received = true` precedes the
         // SN gate): any fragment from a known address refreshes the lease.
         slot.last_seen_ms = now_ms;
-        let mask = slot.sn_mask;
-        if !slot
+        if slot
             .rx_sn
-            .admit(priority, mask, reliable, sn::from_wire(frame_sn))
+            .admit_judged(priority, reliable, sn::from_wire(frame_sn))
+            == sn::RxAdmit::Stale
         {
             return FragmentIngest::OutOfOrder { peer_idx: idx };
         }
         FragmentIngest::Admitted {
             peer_idx: idx,
-            sn_mask: mask,
+            sn_mask: slot.rx_sn.ring(),
         }
     }
 
@@ -2501,8 +2503,9 @@ pub fn ingest_multicast_fragment<
     S,
     F,
     Grow: TableGrowth,
+    W: WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
@@ -2561,8 +2564,9 @@ pub(crate) fn ingest_multicast_fragment_counted<
     F,
     C,
     Grow: TableGrowth,
+    W: WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
@@ -2768,8 +2772,9 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     S,
     F,
     Grow: TableGrowth,
+    W: WordCell,
 >(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow, W>,
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
@@ -2923,8 +2928,8 @@ pub(crate) struct MemberRecords<'s, E: ?Sized> {
 ))]
 impl<'s, E: crate::driver_loop::EventSink + ?Sized> MemberRecords<'s, E> {
     /// The records the member at `src` of `dispatcher` sent, handed to `inner`.
-    pub(crate) fn of<const MAX_PEERS: usize, Grow: TableGrowth>(
-        dispatcher: &'s mut MulticastDispatcher<MAX_PEERS, Grow>,
+    pub(crate) fn of<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>(
+        dispatcher: &'s mut MulticastDispatcher<MAX_PEERS, Grow, W>,
         src: SocketAddr,
         inner: &'s mut E,
     ) -> Self {
@@ -3071,8 +3076,13 @@ impl<E: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink
         )
     )
 ))]
-pub(crate) fn count_received_network_messages<const MAX_PEERS: usize, C, Grow: TableGrowth>(
-    dispatcher: &MulticastDispatcher<MAX_PEERS, Grow>,
+pub(crate) fn count_received_network_messages<
+    const MAX_PEERS: usize,
+    C,
+    Grow: TableGrowth,
+    W: WordCell,
+>(
+    dispatcher: &MulticastDispatcher<MAX_PEERS, Grow, W>,
     src: SocketAddr,
     outcome: &crate::driver_loop::DriverLoopOutcome,
     count: &mut C,
@@ -4620,6 +4630,61 @@ mod tests {
             d.ingest_frame_by_src(SRC_A, true, 43, 30),
             FrameIngest::Admitted,
             "a data frame continues the ring the fragment advanced"
+        );
+    }
+
+    /// A dispatcher built over an atomic word, as a host whose links keep their gates in one
+    /// names it, judges a member as one over a cell does: its frames and fragments on the ring its
+    /// JOIN states, a duplicate out of order, and its re-JOIN re-seeding the gate. Turned red by a
+    /// member's gate judged on another ring than its JOIN's (the fragment's mask, the seam), or by a
+    /// re-JOIN that leaves the baseline the frames moved.
+    #[cfg(target_has_atomic = "64")]
+    #[test]
+    fn a_dispatcher_over_an_atomic_word_judges_its_members_as_over_a_cell() {
+        let mut d = MulticastDispatcher::<4, FixedTable, core::sync::atomic::AtomicU64>::new(
+            MulticastConfig::new(5_000),
+        );
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        let baseline = JoinBaseline {
+            sn_res: 0x00,
+            next_sn_reliable: 0x7F,
+            next_sn_best_effort: 0,
+            lease_ms: 5_000,
+            whatami: None,
+        };
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, baseline, 0),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 0x7F, 10),
+            FrameIngest::Admitted
+        );
+        assert!(
+            matches!(
+                d.ingest_fragment_by_src(SRC_A, true, 0, 20),
+                FragmentIngest::Admitted { sn_mask, .. } if sn_mask == sn::mask_from_res(0x00)
+            ),
+            "the fragment past the seam of the JOIN's ring, under that ring"
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 0, 30),
+            FrameIngest::OutOfOrder,
+            "a duplicate is stale"
+        );
+        let rejoin = JoinBaseline {
+            next_sn_reliable: 0,
+            ..baseline
+        };
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, rejoin, 40),
+            JoinOutcome::Refreshed
+        );
+        assert_eq!(
+            d.ingest_frame_by_src(SRC_A, true, 0, 50),
+            FrameIngest::Admitted,
+            "the re-JOIN's seed makes the refused frame the next one"
         );
     }
 

@@ -165,7 +165,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
 use wz_session_core::link::LostCause;
 use wz_session_core::multicast_dispatch::{
-    MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
+    FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
 };
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
@@ -1001,8 +1001,12 @@ where
 /// `false` when an open failed (the machine has heard `link.lost` and released
 /// the link). Every shell of a group's session answers its dispatcher by this one
 /// body: this loop's pump, and a host that steps the dispatcher itself.
-pub fn perform_link_duties<T: GroupTransport, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
+pub fn perform_link_duties<
+    T: GroupTransport,
+    const MAX_PEERS: usize,
+    W: wz_session_core::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, FixedTable, W>,
     transport: &mut T,
     mut duties: MulticastLinkDuties,
 ) -> bool {
