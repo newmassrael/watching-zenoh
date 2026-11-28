@@ -508,10 +508,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
-| `crates/wz-runtime-coop/src/face_send.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
 | `crates/wz-runtime-coop/src/group_transport.rs` | S5 | |
-| `crates/wz-runtime-coop/src/handed.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ip_stack.rs` | S5 | |
 | `crates/wz-runtime-coop/src/join_handle.rs` | S5 | |
 | `crates/wz-runtime-coop/src/kept.rs` | S5 | |
@@ -842,6 +840,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extshm.rs` | S1 | |
 | `crates/wz-session-core/src/face.rs` | S1 | |
 | `crates/wz-session-core/src/face_plane.rs` | S2 | |
+| `crates/wz-session-core/src/face_send.rs` | S1 | |
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
 | `crates/wz-session-core/src/feature_bits_generated.rs` | S3 | |
 | `crates/wz-session-core/src/foreign_version.rs` | S10 | |
@@ -852,6 +851,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/group_locator.rs` | S1 | |
 | `crates/wz-session-core/src/group_membership.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
+| `crates/wz-session-core/src/handed.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_encode.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_stray.rs` | S12 | |
 | `crates/wz-session-core/src/heap_account.rs` | S3 | |

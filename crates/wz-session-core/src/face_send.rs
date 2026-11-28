@@ -6,10 +6,11 @@
 //! others, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
 //! and what each face of a fan-out is sent, with no I/O in any of it.
 //!
-//! The executor holds the session's lock, the rooms of its faces and the mark of who holds the
-//! session, the publishes kept for other faces, the clock and the sends. It asks here what each of
-//! them comes to, does it, and reports back what the sends found; the decisions are here once,
-//! testable without a link, as a face's link life is (`wz_session_core::link_life`).
+//! The transport's half of a face's sending (layer L2 of `docs/c-abi-architecture.md`): the
+//! driver holds the session's lock, the rooms of its faces and the mark of who holds the session,
+//! the publishes kept for other faces, the clock and the sends. It asks here what each of them
+//! comes to, does it, and reports back what the sends found; the decisions are here once,
+//! testable without a link, as a face's link life is ([`crate::link_life`]).
 //!
 //! What a droppable publish that finds the session held does, by what the rooms answered:
 //!
@@ -26,9 +27,8 @@
 //! slot waited for, within the publish's `wait_before_close`, and the fan-out goes on from that
 //! face, each time with what was handed meanwhile sent after it.
 
-use wz_session_core::qos::{CongestionControl, Priority};
-
-use crate::faces::FaceId;
+use crate::qos::{CongestionControl, Priority};
+use crate::session_tables::FaceId;
 
 /// Whether a publish may be dropped: a best-effort one, or one whose congestion control is
 /// `Drop`, as zenoh's `is_droppable` reads a message

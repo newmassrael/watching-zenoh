@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The droppable publishes a session that holds every face under one lock owes its other faces.
+//! The droppable publishes a session that holds every face under one lock owes its other faces:
+//! the hand-off of a dropped publish, kept in rows of the session's region (layer L2 of
+//! `docs/c-abi-architecture.md`).
 //!
 //! Each of zenoh's transports has a transmission queue of its own, so a message one transport's
 //! full queue drops is still queued on the others. A session that holds its faces under one lock
@@ -22,16 +24,13 @@
 //! rooms ([`FaceSlots`]), with the mark of when the set was read: a face that took a place after
 //! that is not one the publish was dropped on, whatever place it holds.
 
-#[cfg(not(feature = "session-slot"))]
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "session-slot"))]
-use wz_session_core::bounded::OnUse;
-use wz_session_core::bounded::{BoundedVec, CapacityFull, Lent, Storage};
-use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
-use wz_session_core::publish_options::{PublishEncoding, PublishOptions};
-use wz_session_core::qos::Priority;
-use wz_session_core::sample::BoundedEncoding;
+use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, Storage};
+use crate::byte_cells::{zeroed_bytes, ByteBuf, LentByteCells};
+use crate::publish_options::{PublishEncoding, PublishOptions};
+use crate::qos::Priority;
+use crate::sample::BoundedEncoding;
 
 /// A set of the places of a session's table of rooms, `WORDS` words of bits, read when the
 /// table's mark stood at [`Self::as_of`]: the faces a droppable publish was dropped on.
@@ -218,7 +217,6 @@ impl LegStorage for Lent {
 /// session's batch, taken of the heap when a publish finds every place taken before held, at most
 /// as many as the table has rows, and kept once its publish is sent for the next. Unsized
 /// ([`Default`]), it gives no place.
-#[cfg(not(feature = "session-slot"))]
 #[derive(Debug, Default)]
 pub struct OwnPlaces {
     /// The bytes of each place.
@@ -231,7 +229,6 @@ pub struct OwnPlaces {
     spare: Vec<Vec<u8>>,
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl OwnPlaces {
     /// At most `count` places of `bytes` each, none taken.
     pub const fn sized(bytes: usize, count: usize) -> Self {
@@ -244,7 +241,6 @@ impl OwnPlaces {
     }
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl LegStorage for OnUse {
     type Places = OwnPlaces;
     type Place = Vec<u8>;
@@ -258,7 +254,7 @@ impl LegStorage for OnUse {
         if places.taken >= places.count {
             return None;
         }
-        let place = crate::link_storage::zeroed_bytes(places.bytes)?;
+        let place = zeroed_bytes(places.bytes)?;
         places.taken = places.taken.saturating_add(1);
         Some(place)
     }
@@ -308,7 +304,6 @@ unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, Lent> {}
 // SAFETY: the table's places and rows are allocations of its own, reached by nothing but this
 // table, and its holder reaches the table only under one lock, as the lent form's; a leg keeps no
 // borrow, its encoding and attachment copied into the leg (`HandedLegs::keep`).
-#[cfg(not(feature = "session-slot"))]
 unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, OnUse> {}
 
 impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
@@ -324,7 +319,6 @@ impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
     }
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl<const WORDS: usize> HandedLegs<WORDS, OnUse> {
     /// At most `legs` publishes, each in a place of `place_bytes`: the rows taken at the first
     /// publish kept, all of them at once, and each place as it is first needed.
@@ -439,9 +433,9 @@ fn write_parts(into: &mut [u8], parts: [&[u8]; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{Arena, ARENA_ALIGN};
     use core::alloc::Layout;
     use core::ptr::NonNull;
-    use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
     const WORDS: usize = 2;
 
@@ -476,7 +470,6 @@ mod tests {
     /// The same where the table takes its memory on use: its rows and its places its own, two of
     /// each, places of 32 bytes. Turned red by a place given back that the next publish does not
     /// find, or a place taken past the count.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_publish_kept_in_its_own_place_reads_back_whole_and_its_place_comes_back() {
         reads_back_whole(HandedLegs::<WORDS, OnUse>::counted(32, 2));
@@ -582,7 +575,6 @@ mod tests {
     /// publish, a place for each publish that finds every place taken before held and none past its
     /// count, and keeps a place given back for the next. Turned red by rows taken when the table is
     /// made, a place taken past the count, or a place given back let go of.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn an_own_table_takes_its_rows_at_its_first_publish_and_no_place_past_its_count() {
         let mut handed = HandedLegs::<WORDS, OnUse>::counted(32, 2);
@@ -628,7 +620,6 @@ mod tests {
     /// A table sized to nothing keeps nothing, and a place the heap has no room for is a publish not
     /// kept, which takes no row: the refusal is a value. Turned red by a place made by a path that
     /// ends the process when the heap refuses it, or rows taken before the place they would hold.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_place_the_heap_refuses_keeps_nothing_and_takes_no_row() {
         let mut none = HandedLegs::<WORDS, OnUse>::default();

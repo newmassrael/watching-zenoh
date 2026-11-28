@@ -1074,6 +1074,12 @@ pub mod encoding_hint;
 #[cfg(feature = "alloc")]
 pub mod publish_options;
 
+/// The droppable publishes a session that holds its faces under one lock keeps for the faces they
+/// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
+/// it keeps are.
+#[cfg(feature = "alloc")]
+pub mod handed;
+
 /// What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
 /// default timeout, the consolidation a requester transmits and applies). Moved down from
 /// `wz-runtime-tokio`, which re-exports it, so a session on any runtime asks with one set of
@@ -2684,6 +2690,12 @@ pub mod unicast_link {
 /// [`unicast_link`] machine. Gated as the machine is.
 #[cfg(feature = "session-unicast")]
 pub mod link_life;
+
+/// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
+/// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
+/// link's life is, the transport's other value a driver carries out.
+#[cfg(feature = "session-unicast")]
+pub mod face_send;
 
 // The class of the machines a unicast client session runs, held against their generated tables.
 #[cfg(all(test, feature = "session-unicast"))]

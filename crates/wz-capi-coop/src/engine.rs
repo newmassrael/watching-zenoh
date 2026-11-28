@@ -140,11 +140,6 @@ use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::face_send::{self, Behind, FaceSend, Pass, PublishRun, Then, FIRST_FACE};
-#[cfg(all(feature = "listen", feature = "tx-probe"))]
-use wz_runtime_coop::face_send::{after_probe, AfterProbe, ProbeAnswer};
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-use wz_runtime_coop::face_send::{DropSet, HandedLimits};
 #[cfg(wz_round)]
 use wz_runtime_coop::faces::DialAnswer;
 #[cfg(feature = "listen")]
@@ -191,6 +186,11 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
+use wz_session_core::face_send::{self, Behind, FaceSend, Pass, PublishRun, Then, FIRST_FACE};
+#[cfg(all(feature = "listen", feature = "tx-probe"))]
+use wz_session_core::face_send::{after_probe, AfterProbe, ProbeAnswer};
+#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+use wz_session_core::face_send::{DropSet, HandedLimits};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_push;
 use wz_session_core::limits::SessionLimits;
