@@ -23,10 +23,11 @@
 //! told to keep again from there. The round's form reads a record's parts only where its link
 //! lent them, so an end that handed out a copy would have every sample with a payload refused.
 //!
-//! An end has room unless the test withholds the room of the ends that dialled a peer
-//! (`Sim::withhold_room`), as the links to a peer that reads nothing fill: a wait for that room
-//! spends its whole bound of the clock and finds none, and what a test runs beside a blocking
-//! sender runs inside that sender's wait (`Sim::beside_withheld_room`).
+//! A datagram end names no wait for its room and has room at once, as the UDP link it stands in
+//! for does: a socket takes a datagram whole. A stream has room unless the test withholds the room
+//! of the streams to a peer (`Sim::withhold_room`), as a stream to a peer that reads nothing
+//! fills: a wait for that room spends its whole bound of the clock and finds none, and what a test
+//! runs beside a sender held waiting runs inside that sender's wait (`Sim::beside_withheld_room`).
 //!
 //! The network is also a platform's datagram sockets (`SimUdpSocket`) and its TCP stack
 //! (`SimTcpDial`: connections made at once to what listens, two byte queues each), which the
@@ -63,7 +64,7 @@ use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
-    RoomPermit, RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -266,10 +267,10 @@ struct Listening {
 pub(super) struct StreamReset;
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
-/// on by, what was sent to each address, bound or not, the peer of each end
-/// that dialled one, and the peers whose ends take no more (`Sim::withhold_room`); and its
-/// streams: the ends of each connection, the listeners, and the stream addresses held. It holds
-/// the world's clock, which a wait for room that finds none spends.
+/// on by, and what was sent to each address, bound or not; its streams: the ends of each
+/// connection, the listeners, the stream addresses held, and the peers the streams to which take
+/// no more (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds
+/// none spends.
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
@@ -284,7 +285,6 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
-    peers: BTreeMap<usize, SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     next_id: usize,
     next_port: u16,
@@ -316,11 +316,11 @@ impl NetState {
         }
     }
 
-    /// Whether the end `on` names takes more bytes: every end does, but one whose peer the test
-    /// withholds the room of, as a stream to a peer that reads nothing stops taking them.
+    /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
+    /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
         !matches!(on, WaitOn::Socket(id)
-            if self.peers.get(&id).is_some_and(|peer| self.withheld.contains(peer)))
+            if self.streams.get(&id).is_some_and(|end| self.withheld.contains(&end.peer)))
     }
 
     /// The datagram address `claim` names, registered with a handle of its own; `None` when it
@@ -405,7 +405,6 @@ impl NetState {
             .ok_or(LinkOpenError::Exhausted)?;
         let (dialled, accepted) = (self.handle(), self.handle());
         self.stream_claims.insert(dialled, local);
-        self.peers.insert(dialled, to);
         self.streams
             .insert(dialled, StreamEnd::new(local, to, accepted));
         self.streams
@@ -484,7 +483,6 @@ impl NetState {
         self.end_stream(id);
         self.streams.remove(&id);
         self.stream_claims.remove(&id);
-        self.peers.remove(&id);
     }
 
     /// Let go of the listener `listener`: its address is free, and the connections it had not
@@ -502,7 +500,6 @@ impl NetState {
     fn release(&mut self, id: usize, at: SocketAddr) {
         self.queues.remove(&at);
         self.ends.remove(&id);
-        self.peers.remove(&id);
     }
 }
 
@@ -524,14 +521,10 @@ impl Net {
         peer: Option<SocketAddr>,
         owner_waits: bool,
     ) -> Result<OpenedLink<CellRc<SimEnd, N>, N>, LinkOpenError> {
-        let (id, local) = {
-            let mut state = self.state();
-            let (id, local) = state.claim(claim).ok_or(LinkOpenError::AddressInUse)?;
-            if let Some(peer) = peer {
-                state.peers.insert(id, peer);
-            }
-            (id, local)
-        };
+        let (id, local) = self
+            .state()
+            .claim(claim)
+            .ok_or(LinkOpenError::AddressInUse)?;
         let end = SimEnd {
             net: self.clone(),
             local,
@@ -673,7 +666,9 @@ impl TxStore for SimTx {
 }
 
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
-/// inbound pump in one object.
+/// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
+/// link it stands in for (`UdpDriver`) does: a socket takes a datagram whole, so what fills is a
+/// stream's (`SimStream`).
 pub(super) struct SimEnd {
     net: Net,
     local: SocketAddr,
@@ -751,33 +746,6 @@ impl BoxedLinkDriver for SimEnd {
         self.tx.release(slot);
     }
 
-    // A wait for room the end has not spends its whole bound and finds none. A sender that may
-    // not drop runs what the test set beside its wait (`Sim::beside_withheld_room`) from inside
-    // it, holding what such a sender holds while it waits.
-    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
-        if self.net.state().has_room(WaitOn::Socket(self.id)) {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
-        if !wait.is_droppable() {
-            let beside = WORLD.with(|world| world.beside.borrow_mut().take());
-            if let Some(beside) = beside {
-                beside();
-            }
-        }
-        self.net.spend_us(wait.wait_us());
-        RoomAnswer {
-            room: LinkRoom::Congested,
-            waited_us: wait.wait_us(),
-        }
-    }
-
-    fn try_reserve_room(&self, _priority: Priority) -> Option<RoomPermit> {
-        self.net
-            .state()
-            .has_room(WaitOn::Socket(self.id))
-            .then(RoomPermit::trivial)
-    }
-
     fn open_blocking(&self) {}
 
     fn close_blocking(&self) {}
@@ -845,10 +813,6 @@ impl SessionDatagramLink for SimEnd {
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             self.owner_waits.then_some(WaitOn::Socket(self.id))
-        }
-
-        fn room_wait(&self) -> Option<WaitOn> {
-            Some(WaitOn::Socket(self.id))
         }
     }
 }
@@ -1304,7 +1268,10 @@ impl Drop for SimTcpListener {
 
 /// One end of a connection of the world's network. A write takes every byte at once unless the
 /// room of its peer is withheld (`Sim::withhold_room`), when it takes none, and a wait for room
-/// then spends its whole bound of the clock, as a wait on a link to a peer that reads nothing does.
+/// then spends its whole bound of the clock, as a wait on a link to a peer that reads nothing does:
+/// the owner's (`LinkWaits::wait_room` on `StreamSocket::room_wait`) and the link's own, which a
+/// sender makes holding the link's send part (`StreamSocket::wait_writable`), and inside which
+/// what the test set beside it runs (`Sim::beside_withheld_room`).
 pub(super) struct SimStream {
     net: Net,
     id: usize,
@@ -1347,6 +1314,10 @@ impl StreamSocket for SimStream {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         if self.net.state().has_room(WaitOn::Socket(self.id)) {
             return (true, 0);
+        }
+        let beside = WORLD.with(|world| world.beside.borrow_mut().take());
+        if let Some(beside) = beside {
+            beside();
         }
         self.net.spend_us(timeout_us);
         (false, timeout_us)
@@ -1399,7 +1370,7 @@ struct World {
     draws: Cell<u64>,
     /// The waits left to pass before one turns the world.
     turn_in: Cell<u64>,
-    /// What the test runs inside the next wait for room withheld of a sender that may not drop.
+    /// What the test runs inside the next wait a stream's sender makes for room withheld.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
@@ -1778,22 +1749,24 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
-    /// From now on every end that dialled `peer` takes no more bytes: a wait for its room spends
-    /// its whole bound of the clock and finds none, as the links to a peer that reads nothing fill.
-    /// What it is sent without asking is still carried.
+    /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its
+    /// whole bound of the clock and finds none, as a stream to a peer that reads nothing fills. What
+    /// the peer sends is still carried. A datagram end has room whatever is withheld, as a UDP
+    /// socket takes each datagram whole.
     pub(super) fn withhold_room(&self, peer: SocketAddr) {
         self.net.state().withheld.insert(peer);
     }
 
-    /// Give back the room [`Self::withhold_room`] withheld from the ends that dialled `peer`.
+    /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
     }
 
-    /// Run `beside` once, on this thread, inside the next wait for room withheld that a sender
-    /// that may not drop makes, before the wait spends its bound: what a test runs beside a
-    /// blocking publish while it holds its link waiting, the one interleaving a second thread
-    /// would reach only by its schedule.
+    /// Run `beside` once, on this thread, inside the next wait for room withheld that a stream's
+    /// sender makes (`StreamSocket::wait_writable`), before the wait spends its bound: what a test
+    /// runs beside a blocking publish while it holds its link waiting, the one interleaving a second
+    /// thread would reach only by its schedule. The owner's wait for room (`LinkWaits::wait_room`),
+    /// which a sender makes with nothing of the link held, runs nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
@@ -2255,87 +2228,42 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
     assert_eq!(dials.count(), 1, "counted from the plan's setting");
 }
 
-/// An end that dialled a peer the test withholds the room of takes no more bytes until the room is
-/// given back: a wait for its room, the owner's or the sender's, spends its whole bound of the
-/// clock and finds none, no room is promised, and a wait for input or room finds it not ready.
-/// What the test set beside a withheld wait runs once, inside the wait of a sender that may not
-/// drop and not of one that may. The CONTROL is the same end before the room is withheld and after
-/// it is given back: room at once, the clock still. Turned red by a withheld wait that finds room
-/// or takes no time, and by a hook run outside the blocking sender's wait or run twice.
+/// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
+/// for does (`UdpDriver`): a socket takes a datagram whole, so the room the test withholds from a
+/// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
+/// to the same peer, which the same withholding leaves with none. Turned red by an end that names
+/// a wait for room, which a session holds a room's place for where the host's datagram link makes
+/// none, or one whose room the withholding takes.
 #[test]
-fn an_end_whose_room_is_withheld_takes_nothing_until_it_is_given_back() {
+fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
     let sim = Sim::new(0x5eed_4004);
     let OpenedLink { pump: end, .. } = sim
         .net
         .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
         .expect("the dynamic range is free");
-    let waits = SimWaits {
-        net: sim.net.clone(),
-    };
-    let on = end.room_wait().expect("an end names the wait for its room");
-    let block = RoomWait::Block { wait_us: 2_000_000 };
-    let may_drop = RoomWait::Drop { wait_us: 1_000 };
-    let still = sim.clock.now_us();
-    assert!(waits.wait_room(on, 1_000), "CONTROL: room at first");
-    assert_eq!(
-        end.wait_for_room(Priority::DEFAULT, block),
-        RoomAnswer::at_once(LinkRoom::Free)
-    );
-    assert_eq!(sim.clock.now_us(), still, "CONTROL: room found at once");
-
-    sim.withhold_room(STAND_IN_AT);
-    let ran = Rc::new(Cell::new(0));
-    let runs = ran.clone();
-    sim.beside_withheld_room(move || runs.set(runs.get() + 1));
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let _listener = tcp.listen(STAND_IN_AT).expect("the port is free");
+    let stream = tcp.dial(STAND_IN_AT).expect("something listens there");
     assert!(
-        !waits.wait_room(on, 1_000),
-        "the owner's wait finds no room"
+        end.room_wait().is_none(),
+        "a datagram end names no wait for its room"
     );
+    sim.withhold_room(STAND_IN_AT);
     assert_eq!(
-        end.wait_for_room(Priority::DEFAULT, may_drop),
-        RoomAnswer {
-            room: LinkRoom::Congested,
-            waited_us: 1_000
-        }
+        stream.write(b"a"),
+        Ok(0),
+        "CONTROL: the stream to the peer has no room"
     );
+    let still = sim.clock.now_us();
     assert_eq!(
-        ran.get(),
-        0,
-        "a sender that may drop runs nothing beside it"
-    );
-    assert_eq!(
-        sim.clock.now_us() - still,
-        2_000,
-        "each wait spent its bound"
-    );
-    assert_eq!(
-        end.wait_for_room(Priority::DEFAULT, block),
-        RoomAnswer {
-            room: LinkRoom::Congested,
-            waited_us: 2_000_000
-        }
-    );
-    assert_eq!(
-        ran.get(),
-        1,
-        "what was set beside ran inside the blocking wait"
-    );
-    assert_eq!(sim.clock.now_us() - still, 2_002_000);
-    let _ = end.wait_for_room(Priority::DEFAULT, block);
-    assert_eq!(ran.get(), 1, "what was set beside runs once");
-    assert!(end.try_reserve_room(Priority::DEFAULT).is_none());
-    assert!(!sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
-
-    sim.give_room(STAND_IN_AT);
-    let given = sim.clock.now_us();
-    assert!(waits.wait_room(on, 1_000), "CONTROL: room given back");
-    assert_eq!(
-        end.wait_for_room(Priority::DEFAULT, block),
+        end.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 2_000_000 }),
         RoomAnswer::at_once(LinkRoom::Free)
     );
-    assert!(end.try_reserve_room(Priority::DEFAULT).is_some());
-    assert!(sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
-    assert_eq!(sim.clock.now_us(), given, "CONTROL: room found at once");
+    assert!(
+        end.try_reserve_room(Priority::DEFAULT).is_some(),
+        "room is promised"
+    );
+    assert_eq!(sim.clock.now_us(), still, "and found at once");
 }
 
 /// A session over links whose dials it plans is stepped as any other: its link lost to a lease
@@ -2672,30 +2600,72 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     );
 }
 
-/// A stream whose peer's room is withheld takes no byte, and its wait for room spends its whole
-/// bound of the world's clock and finds none; given back, the room is there at once. The CONTROL
-/// is the write before the room is withheld. Turned red by a stream that writes past a peer that
-/// reads nothing, or a wait for room that takes no time.
+/// A stream to a peer whose room is withheld takes no byte until the room is given back: a wait
+/// for its room, the owner's or the sender's, spends its whole bound of the world's clock and finds
+/// none, and a wait for input or room finds it not ready. What the test set beside a withheld wait
+/// runs once, inside the sender's wait and not the owner's. The other way of the stream, to the end
+/// that dialled, still has room. The CONTROL is the stream before the room is withheld and after it
+/// is given back: room at once, the clock still. Turned red by a stream that writes past a peer that
+/// reads nothing, a wait for room that takes no time, or a hook run outside the sender's wait or
+/// run twice.
 #[test]
 fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound() {
     let sim = Sim::new(0x5eed_57e6);
     let tcp = SimTcpDial::on(SESSION_HOST);
     let at = SocketAddr::new(SESSION_HOST, 7447);
-    let _listener = tcp.listen(at).expect("the port is free");
+    let listener = tcp.listen(at).expect("the port is free");
     let dialled = tcp.dial(at).expect("something listens there");
+    let accepted = listener
+        .accept()
+        .expect("a listener of the world takes what waits")
+        .expect("the dial waits at the listener");
+    let waits = SimWaits {
+        net: sim.net.clone(),
+    };
+    let on = dialled
+        .room_wait()
+        .expect("a stream names the wait for its room");
+    let still = sim.clock().now_us();
     assert_eq!(dialled.write(b"a"), Ok(1), "CONTROL: room");
+    assert!(waits.wait_room(on, 1_000), "CONTROL: the owner finds room");
+    assert_eq!(sim.clock().now_us(), still, "CONTROL: room found at once");
+
     sim.withhold_room(at);
+    let ran = Rc::new(Cell::new(0));
+    let runs = ran.clone();
+    sim.beside_withheld_room(move || runs.set(runs.get() + 1));
     assert_eq!(dialled.write(b"b"), Ok(0), "no room, nothing taken");
-    let before = sim.clock().now_us();
+    assert!(
+        !waits.wait_room(on, 1_000),
+        "the owner's wait finds no room"
+    );
+    assert_eq!(ran.get(), 0, "the owner's wait runs nothing beside it");
+    assert!(!sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
     assert_eq!(dialled.wait_writable(2_000), (false, 2_000));
     assert_eq!(
-        sim.clock().now_us() - before,
-        2_000,
-        "the wait spent its bound"
+        ran.get(),
+        1,
+        "what was set beside ran inside the sender's wait"
     );
+    let _ = dialled.wait_writable(2_000);
+    assert_eq!(ran.get(), 1, "what was set beside runs once");
+    assert_eq!(
+        sim.clock().now_us() - still,
+        5_000,
+        "each wait spent its bound"
+    );
+    assert_eq!(
+        accepted.write(b"c"),
+        Ok(1),
+        "the stream to the end that dialled has room"
+    );
+
     sim.give_room(at);
+    let given = sim.clock().now_us();
     assert_eq!(dialled.wait_writable(2_000), (true, 0));
+    assert!(waits.wait_room(on, 1_000), "CONTROL: room given back");
     assert_eq!(dialled.write(b"b"), Ok(1));
+    assert_eq!(sim.clock().now_us(), given, "CONTROL: room found at once");
 }
 
 /// An engine handed to the world is stepped by its turns while the hold lasts: the subscriber it

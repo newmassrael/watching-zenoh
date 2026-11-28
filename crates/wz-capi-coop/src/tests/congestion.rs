@@ -11,7 +11,7 @@
 //! queue: the session's other faces are still sent it.
 //!
 //! The tests of a session run in the simulated world (`tests::sim`) under each seed of its list:
-//! a full link is one whose room the world withholds, and a publish made beside another is made
+//! a full link is a stream whose room the world withholds, and a publish made beside another is made
 //! inside the other's wait, on the test's own thread, so the time each took is the session's
 //! clock and the interleaving is the script's.
 
@@ -707,7 +707,16 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 // (`Sim::beside_withheld_room`): the one interleaving the tests are about is the script's, and the
 // time each publish took is the session's clock, which a wait for room withheld spends whole.
 // Its droppable publishes behind a held session are zenoh's queue profile's, which asks for room.
-#[cfg(all(feature = "listen", feature = "threads", feature = "tx-held-wait"))]
+// The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
+// takes each datagram whole. A stream link built without `tx-stream-owed` waits for its stream
+// inside the write, as zenoh-pico's does, and answers no question of its room with none, so a
+// session held waiting for room within `wait_before_close` is that build's alone.
+#[cfg(all(
+    feature = "listen",
+    feature = "threads",
+    feature = "tx-held-wait",
+    feature = "tx-stream-owed"
+))]
 mod stalled_link {
     use std::cell::RefCell;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -721,8 +730,8 @@ mod stalled_link {
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::session_init_params::{HeldDrop, TxQueueConf, WAIT_BEFORE_CLOSE_US};
 
-    use super::super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
-    use super::super::{client_config, config_zid, CatchAll};
+    use super::super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
+    use super::super::{client_config, config_zid, CatchAll, ROUTER_ZID};
     use crate::{CoopConfig, EngineHold};
 
     /// How long a blocking publish waits for room before the session is closed, in microseconds.
@@ -734,6 +743,9 @@ mod stalled_link {
     const NOT_HELD_US: u64 = 1_000_000;
     /// Where the second node accepts, beside the first stand-in's address.
     const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+    /// The most blocking publishes made before one holds the session waiting: the stream takes the
+    /// first's frame or owes it, and the one after it asks for room.
+    const FILL_AT_MOST: usize = 4;
 
     fn publish(congestion: CongestionControl) -> PublishOptions<'static> {
         PublishOptions::put()
@@ -777,12 +789,12 @@ mod stalled_link {
         }
     }
 
-    /// Have `publisher` publish `payload` on `key` with `options` inside the next wait for room
-    /// withheld of a blocking sender: what it came to, once it has run. The publish's options are
+    /// Have `publisher` publish `payload` on `key` with `options` inside the next wait a stream's
+    /// sender makes for room withheld: what it came to, once it has run. The publish's options are
     /// made before it is counted, as a program makes them before its put.
     fn beside_the_wait(
         sim: &Sim,
-        publisher: &EngineHold<SimEngine>,
+        publisher: &EngineHold<IpEngine>,
         key: &'static str,
         payload: &'static [u8],
         options: PublishOptions<'static>,
@@ -808,6 +820,42 @@ mod stalled_link {
         kept
     }
 
+    /// A client publisher of `seed`'s world whose queue is `tx_queue`, dialling a stand-in that
+    /// listens on TCP at [`STAND_IN_AT`] and holds the router's catch-all subscriber.
+    fn stalling_publisher(sim: &Sim, zid: u8, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
+        sim.open_ip(CoopConfig {
+            zid: config_zid(zid),
+            tx_queue: stalling(tx_queue),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        })
+    }
+
+    /// Make blocking publishes on `publisher`, whose link to [`STAND_IN_AT`] takes nothing more,
+    /// until one holds the session waiting for room on it, which runs what was set beside that
+    /// wait (`beside`): the session's clock that publish took. The stream takes the first frame
+    /// or owes it, and a publish after it asks for room; [`FILL_AT_MOST`] bounds how many are made.
+    fn hold_with_a_blocking_publish(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        beside: &RefCell<Option<Dropped>>,
+    ) -> u64 {
+        for _ in 0..FILL_AT_MOST {
+            let started = sim.clock().now_us();
+            let _ = publisher.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &publish(CongestionControl::Block),
+            );
+            let took_us = sim.clock().now_us() - started;
+            if beside.borrow().is_some() {
+                return took_us;
+            }
+        }
+        0
+    }
+
     /// A client publisher whose queue is `tx_queue` brings its session up with the stand-in, whose
     /// link then takes nothing more; a blocking publish holds the session waiting for room on it,
     /// and a droppable one with `options` is made inside that wait. The session is stepped until
@@ -818,24 +866,12 @@ mod stalled_link {
         options: PublishOptions<'static>,
     ) -> Behind {
         let sim = Sim::new(seed);
-        let _peer = sim.stand_in(CatchAll::Held);
-        let publisher = sim.open(CoopConfig {
-            zid: config_zid(0xb7),
-            tx_queue: stalling(tx_queue),
-            ..sim.config()
-        });
+        let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let publisher = stalling_publisher(&sim, 0xb7, tx_queue);
         sim.rest(&publisher);
         sim.withhold_room(STAND_IN_AT);
         let beside = beside_the_wait(&sim, &publisher, "demo/stall", b"dropped", options);
-
-        let started = sim.clock().now_us();
-        let _ = publisher.publish_on_wire_all(
-            "demo/stall",
-            &WireKey::literal(),
-            b"blocking",
-            &publish(CongestionControl::Block),
-        );
-        let waited_us = sim.clock().now_us() - started;
+        let waited_us = hold_with_a_blocking_publish(&sim, &publisher, &beside);
         sim.steps_until_closed(
             &publisher,
             "the session to close after the blocking publish's wait",
@@ -1009,22 +1045,18 @@ mod stalled_link {
         heard_beside: usize,
     }
 
-    /// A publisher whose queue is `tx_queue` dials two stand-ins as two faces, each holding the
-    /// router's catch-all subscriber; the first one's link takes nothing more once both are up.
+    /// A publisher whose queue is `tx_queue` dials two stand-ins listening on TCP as two faces,
+    /// each holding the router's catch-all subscriber; the first one's link takes nothing more once both are up.
     /// A blocking publish holds the session waiting for room on it, the droppable sample is
     /// published inside that wait, and the second stand-in is heard once the blocking publish has
     /// ended.
     fn beside_a_blocking_publish(seed: u64, tx_queue: TxQueueConf) -> Beside {
         let sim = Sim::new(seed);
-        let _stalled = sim.stand_in(CatchAll::Held);
-        let reading = sim.stand_in_as(SECOND_AT, 0xc8, CatchAll::Held);
-        let publisher = sim.open(CoopConfig {
-            zid: config_zid(0xb8),
-            tx_queue: stalling(tx_queue),
-            ..sim.config()
-        });
+        let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+        let publisher = stalling_publisher(&sim, 0xb8, tx_queue);
         publisher
-            .attach_face(&format!("udp/{SECOND_AT}"))
+            .attach_face(&format!("tcp/{SECOND_AT}"))
             .expect("the second stand-in is dialled");
         sim.steps_until(&publisher, 0, "both faces to be up", || {
             publisher.faces_up() == 2
@@ -1038,12 +1070,7 @@ mod stalled_link {
             b"beside",
             publish(CongestionControl::Drop),
         );
-        let _ = publisher.publish_on_wire_all(
-            "demo/stall",
-            &WireKey::literal(),
-            b"blocking",
-            &publish(CongestionControl::Block),
-        );
+        let _ = hold_with_a_blocking_publish(&sim, &publisher, &beside);
         // What either publish sent the second face has left: the turn hands it to the stand-in.
         sim.turn();
         let heard_beside = reading.seen(|seen| {
