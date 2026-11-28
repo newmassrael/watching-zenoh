@@ -513,7 +513,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) -> usize {
         let reliability = Reliability::from_reliable_bool(reliable);
         let mut keys = PlainPutKeys::new(frame);
-        let mut untaken = 0;
+        let mut untaken: usize = 0;
         for put in puts {
             let Some(repeats) = self.plain_put_key(&*subs, &mut keys, put) else {
                 untaken = untaken.saturating_add(1);
