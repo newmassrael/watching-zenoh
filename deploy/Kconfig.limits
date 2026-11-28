@@ -771,17 +771,6 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  its MAX_GROUP_MEMBERS members when the session opens. The default is
 	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
 
-config WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS
-	int "MAX_CONNECTIVITY_REPLAY_EVENTS"
-	default 8
-	help
-	  The transport or link events a connectivity listener declared with history
-	  holds while its history is replayed, each told after it in order. A put
-	  followed by a delete of the same transport cancel out, and a delete then a
-	  put of it (a reconnect) are both told. When every row is held, the rest of
-	  the replay's window is told by comparing the transports that stand with
-	  those the listener was told, which may lose one reconnect.
-
 config WZ_LIMIT_MAX_SCOUT_INTERFACES
 	int "MAX_SCOUT_INTERFACES"
 	default 10
