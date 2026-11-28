@@ -126,4 +126,60 @@ written, as the codec's half was.
 
 ## 4. Landed steps
 
-(Filled as each step lands: the commit, what it did and what its tests hold.)
+Nothing of them was built in the lane that wrote them; the bytes are the rows' estimates, to be
+read by the per-feature reading against `cd4e64b41a`.
+
+- **T1** (`bc44d13736`). `lent_layout::Layout` holds the three places (`window`, `in_turn`,
+  `count`), the codec runtime's VLE (`vle`) and a ZBuf entry (`zbuf_entry`); a store past the
+  window, into the sink or counted is `past`, cold and out of line, which counts the store and
+  hands it to the sink until the sink first refuses. `ResponseWriter::write_layout` takes
+  `&mut Layout` and is out of line, one body: `direct_len` is it run into a count,
+  `write_direct` and `encode_tx`'s whole-room path into a window, `encode` and `encode_tx`'s
+  windowless path into the codec's sink in turn (`encode` takes `&mut dyn SceSink<Error =
+  CodecError>`, so it is one body too). `LayoutOut`, `Window`, `SinkOut`, `sum`,
+  `encoding_len`, `entry_len` and `BodyExtras::len` are gone. `IdentityBody` is an array and
+  its length, laid out by a window, where it was a codec sink and a list copied from it. The tests:
+  `lent_layout::tests` hold the window's refusal of a wrong measure without an overrun, the VLE at
+  every width, the entry's chain flag, the sink's first refusal, the saturated count, each laid
+  out alike in the three places (`each_way`); `lent_response::tests` hold every reply shape
+  against the codec's encoder (`encode_generic`) and the owned path, the count (`direct_len`,
+  `encoded_len`) against the bytes, and `a_buffer_that_hands_out_no_window_is_written_in_turn`
+  the windowless path against the codec's bytes where `transport-fragmentation` reaches it and its
+  refusal elsewhere, and a buffer whose room runs out part way. The tests of the window that moved
+  to `lent_layout` (`a_window_the_measure_got_wrong_is_refused_and_not_overrun`, the VLE's, the
+  saturated count's) left `lent_response` with the types they read.
+- **T2** (`a99b7a915f`). `RequestWriter::write_layout` lays a get out over `&mut Layout`, out
+  of line, with the body's extensions `checked_body` read (`Body`); `encoded_len` is it run into
+  a count (the field-by-field sum is gone), `encode` into the codec's sink in turn, and the new
+  `encode_tx` stores a get in the whole room of a slot, in a window of the count of a buffer
+  without an end, or in turn into a buffer that hands out no window. The link's send
+  (`SessionLinkActions::send_get_parts`) and the group's (`multicast_tx_request`) write through
+  `encode_tx`. A source info's nibble is laid out with the bound `body_len` already held. The
+  timestamp stack a get carries (`pubsub-ts-stack`) is laid out by its one writer
+  (`TsStack::write`) through the layout as a codec sink: `Layout` implements `SceSink`,
+  refusing nothing, its position the bytes stored and the bytes past the window (`whole` is the
+  window less what a short store gave up). `zbuf_entry` and its test are the response's, under
+  `codec-response`, so a build with `codec-request` alone carries no dead body. The tests:
+  `lent_request::tests` as before (every get against the owned builder, the count against the
+  bytes, the refusals) and `a_get_is_stored_by_the_transmit_path_as_it_is_written_in_turn` (the
+  whole room of a slice, a slice held to the get's length, a vector, a buffer with no window, and
+  a slice one byte short, which keeps nothing); `lent_layout::tests::a_codec_writer_lays_out_through_the_layout_as_its_sink`.
+
+## 5. Verification (the main session's)
+
+- T1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
+  (6 tests) and `... --features codec-response,transport-fragmentation lent_response::` (8 tests);
+  `... --features codec-response,pubsub-timestamp,pubsub-attachment,reply-source-info,pubsub-encoding,query-reply-err,transport-fragmentation lent_response::`
+  (10) and `... --features shared-key-ids,codec-response lent_response::` (9); clippy of
+  `wz-session-core` with `--features codec-response --all-targets` and with
+  `--no-default-features --features alloc,codec-response --all-targets`; the group stage that
+  writes replies: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`.
+- T2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-request,query-selector-parameters,query-value,query-source-info,query-attachment lent_request::`
+  (7 tests), `... --features codec-request,pubsub-ts-stack lent_request::` (8) and
+  `... --features codec-request lent_layout::` (5); clippy of `wz-session-core` with
+  `--no-default-features --features alloc,codec-request --all-targets` (the layout without the
+  response) and `--features codec-request,codec-response,pubsub-ts-stack --all-targets`; the
+  group's get: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::asked` (2 tests).
+- The per-feature reading of `pico-api-coop-nostd`: the `queryable` step's codec lower by T1, the
+  `query` step's by T2; `pico-client-coop-nostd` byte for byte (neither `codec-response` nor
+  `codec-request` is in it) and its receive Ir as before.
