@@ -26,15 +26,27 @@ instructions per get under a z_get of 3,860). Exclusive costs are additive whate
         the reader, the attribution and the rules over synthetic callgrind files, and the committed
         rules table read whole
     op_stages.py read --run DIR --op OP --base N --count N [--arms P,W] [--rules FILE] [--tsv FILE]
-                      [--detail N] [--unclassified-at-most SHARE]
+                      [--detail N] [--unclassified-at-most SHARE] [--thread T|all]
         DIR/<OP>-<ARM>-<N>.callgrind and DIR/<OP>-<ARM>-<N>.op (its done= count) of both counts; prints
         the stages of each arm with W over P, each stage's largest functions (--detail, 6), and the
         unclassified functions of each arm; with --tsv, writes the rows stage, arm, instructions per
+        operation to FILE. With --thread, the files a run under callgrind's --separate-threads=yes
+        left, DIR/<OP>-<ARM>-<N>.callgrind-<T>: thread T's alone, or every thread's as one (all).
+    op_stages.py threads --run DIR --op OP --arm P|W --base N --count N --turn PATTERN [--tsv FILE]
+        the line of one arm by thread, from the files of its two runs under --separate-threads=yes:
+        each thread's instructions per operation, the calls of the functions PATTERN matches (a shell
+        pattern over callgrind's names: a turn of the arm's read task) per operation, and what the
+        thread started in; with --tsv, writes the rows thread, arm, instructions and turns per
         operation to FILE.
+
+THE THREADS. callgrind numbers a thread by valgrind's slot for it, which a thread started after
+another ended may take again, and keeps one count a slot: a file of a slot holds every thread that had
+it (the read task of each open of a run, one after another). A thread's file names what it started in
+by the functions glibc's start_thread called in it; the program's own thread runs main.
 
 Exit 0 every arm read, its unclassified share at most --unclassified-at-most of its line (0.02);
 1 an arm read with more unclassified than that (the rules miss functions the report names); 2 an input
-refused (a file missing or malformed, no rule for OP).
+refused (a file missing or malformed, no rule for OP, no file of a thread).
 """
 
 from __future__ import annotations
@@ -63,11 +75,13 @@ class Refused(Exception):
 
 class Profile:
     """One callgrind file: the exclusive Ir of each function (by name, every node of the name merged),
-    the Ir of each call arc (caller name to callee name, inclusive), and the file's total."""
+    the Ir of each call arc (caller name to callee name, inclusive), how many times each function was
+    called (every caller's calls= summed), and the file's total."""
 
     def __init__(self) -> None:
         self.exclusive: dict[str, int] = {}
         self.arcs: dict[str, dict[str, int]] = {}
+        self.calls: dict[str, int] = {}
         self.total = 0
         self.summary: int | None = None
 
@@ -136,6 +150,8 @@ def parse_callgrind(text: str, where: str) -> Profile:
             else:
                 callee = name
         elif key == "calls":
+            if callee is not None:
+                prof.calls[callee] = prof.calls.get(callee, 0) + int(value.split()[0])
             call_cost_next = True
     if prof.summary is not None and prof.summary != prof.total:
         raise Refused(f"{where}: its functions' own costs add up to {prof.total}, its summary says {prof.summary}")
@@ -234,6 +250,76 @@ def per_operation(lo: dict[str, float], hi: dict[str, float], ops: int) -> dict[
     return {name: (hi.get(name, 0.0) - lo.get(name, 0.0)) / ops for name in set(lo) | set(hi)}
 
 
+def merged(profiles: list[Profile]) -> Profile:
+    """The files of one run's threads as one file: a cost is apart by thread only, so each adds."""
+    whole = Profile()
+    for prof in profiles:
+        for name, cost in prof.exclusive.items():
+            whole.exclusive[name] = whole.exclusive.get(name, 0) + cost
+        for caller, callees in prof.arcs.items():
+            into = whole.arcs.setdefault(caller, {})
+            for callee, cost in callees.items():
+                into[callee] = into.get(callee, 0) + cost
+        for callee, count in prof.calls.items():
+            whole.calls[callee] = whole.calls.get(callee, 0) + count
+        whole.total += prof.total
+    return whole
+
+
+def profile_of(path: pathlib.Path) -> Profile:
+    return parse_callgrind(path.read_text(encoding="utf-8", errors="replace"), str(path))
+
+
+def thread_files(run: pathlib.Path, op: str, arm: str, n: int) -> dict[str, pathlib.Path]:
+    """The files a run under --separate-threads=yes left, by thread: <OP>-<ARM>-<N>.callgrind-<T>,
+    each keyed by its thread's number written in two digits at least, as callgrind writes it."""
+    prefix = f"{op}-{arm}-{n}.callgrind-"
+    found: dict[str, pathlib.Path] = {}
+    if run.is_dir():
+        for path in run.iterdir():
+            tail = path.name[len(prefix):]
+            if path.name.startswith(prefix) and tail.isdigit():
+                found[f"{int(tail):02d}"] = path
+    return found
+
+
+def run_profile(run: pathlib.Path, op: str, arm: str, n: int, thread: str) -> Profile:
+    """One run of an arm: its one file, or, with thread, the file of that thread or (all) of every
+    thread as one."""
+    if not thread:
+        path = run / f"{op}-{arm}-{n}.callgrind"
+        if not path.exists():
+            raise Refused(f"{path} is missing")
+        return profile_of(path)
+    files = thread_files(run, op, arm, n)
+    if thread == "all":
+        if not files:
+            raise Refused(f"no {op}-{arm}-{n}.callgrind-<thread> under {run}: a run without --separate-threads=yes")
+        return merged([profile_of(files[t]) for t in sorted(files)])
+    if not thread.isdigit():
+        raise Refused(f"--thread {thread} is not a thread's number or all")
+    key = f"{int(thread):02d}"
+    if key not in files:
+        raise Refused(f"{run / (op + '-' + arm + '-' + str(n) + '.callgrind-' + key)} is missing")
+    return profile_of(files[key])
+
+
+def calls_of(prof: Profile, pattern: str) -> int:
+    """The calls of every function whose name the shell pattern matches."""
+    return sum(count for name, count in prof.calls.items() if fnmatch.fnmatchcase(name, pattern))
+
+
+def started_in(prof: Profile) -> str:
+    """What a thread's file says its threads started in: the functions glibc's start_thread called,
+    the costliest first; main for the program's own thread; - where neither is in the file."""
+    called = prof.arcs.get("start_thread", {})
+    if called:
+        return ", ".join(name for name, _ in sorted(called.items(), key=lambda kv: (-kv[1], kv[0]))[:3])
+    if "main" in prof.exclusive:
+        return "main"
+    return "-"
+
+
 def done_count(path: pathlib.Path) -> int:
     if not path.exists():
         raise Refused(f"{path} is missing")
@@ -243,18 +329,21 @@ def done_count(path: pathlib.Path) -> int:
     return int(found[-1])
 
 
-def read_arm(run: pathlib.Path, op: str, arm: str, base: int, count: int,
-             rules: list[Rule]) -> tuple[dict[str, float], dict[str, float], float, Classifier]:
-    """The stages of one arm and the functions behind them, per operation, and the arm's line."""
-    files = [run / f"{op}-{arm}-{n}.callgrind" for n in (base, count)]
-    for path in files:
-        if not path.exists():
-            raise Refused(f"{path} is missing")
+def operations(run: pathlib.Path, op: str, arm: str, base: int, count: int) -> int:
+    """The operations the larger run of an arm did past the smaller one."""
     ops = done_count(run / f"{op}-{arm}-{count}.op") - done_count(run / f"{op}-{arm}-{base}.op")
     if ops <= 0:
         raise Refused(f"the run of {count} {op} operations on arm {arm} did not do more than the run of {base}")
+    return ops
+
+
+def read_arm(run: pathlib.Path, op: str, arm: str, base: int, count: int,
+             rules: list[Rule], thread: str = "") -> tuple[dict[str, float], dict[str, float], float, Classifier]:
+    """The stages of one arm and the functions behind them, per operation, and the arm's line; of one
+    thread's files, or of every thread's as one, where thread names it (run_profile)."""
+    lo_prof, hi_prof = (run_profile(run, op, arm, n, thread) for n in (base, count))
+    ops = operations(run, op, arm, base, count)
     classify = Classifier(rules, op, arm)
-    lo_prof, hi_prof = (parse_callgrind(p.read_text(encoding="utf-8", errors="replace"), str(p)) for p in files)
     functions = per_operation(attribute(lo_prof, classify), attribute(hi_prof, classify), ops)
     stages: dict[str, float] = {}
     for name, cost in functions.items():
@@ -276,12 +365,13 @@ def cmd_read(args: argparse.Namespace) -> int:
     if not arms or any(a not in ("P", "W") for a in arms):
         raise Refused(f"--arms {args.arms} is not a list of P and W")
     run = pathlib.Path(args.run)
-    read = {arm: read_arm(run, args.op, arm, args.base, args.count, rules) for arm in arms}
+    read = {arm: read_arm(run, args.op, arm, args.base, args.count, rules, args.thread) for arm in arms}
     order = stage_order(rules, args.op)
     for arm in arms:
         order += [s for s in read[arm][0] if s not in order]
+    of_thread = {"": "", "all": "; every thread"}.get(args.thread, f"; thread {args.thread}")
     print(f"  op={args.op} stages, instructions per operation (n={args.count} past n={args.base}; "
-          f"rules {pathlib.Path(args.rules).name}):")
+          f"rules {pathlib.Path(args.rules).name}{of_thread}):")
     print("    " + f"{'stage':<14}" + "".join(f"{a:>12}" for a in arms) + ("     W/P" if arms == ["P", "W"] else ""))
     for stage in order:
         row = [read[a][0].get(stage, 0.0) for a in arms]
@@ -320,6 +410,44 @@ def cmd_read(args: argparse.Namespace) -> int:
                 for stage in order:
                     out.write(f"{stage}\t{arm}\t{read[arm][0].get(stage, 0.0):.1f}\n")
     return status
+
+
+def read_threads(run: pathlib.Path, op: str, arm: str, base: int, count: int,
+                 turn: str) -> tuple[int, list[tuple[str, int, int, int, int, str]]]:
+    """The operations the larger run of an arm did past the smaller one, and each thread of the two
+    runs: its total in the smaller and the larger, the calls of the turn's functions in each, and what
+    it started in. A thread one run did not have counts nothing there."""
+    lo, hi = (thread_files(run, op, arm, n) for n in (base, count))
+    if not lo or not hi:
+        raise Refused(f"no {op}-{arm}-<n>.callgrind-<thread> of n={base} and n={count} under {run}: "
+                      "a run without --separate-threads=yes")
+    ops = operations(run, op, arm, base, count)
+    rows = []
+    for thread in sorted(set(lo) | set(hi)):
+        lo_prof = profile_of(lo[thread]) if thread in lo else Profile()
+        hi_prof = profile_of(hi[thread]) if thread in hi else Profile()
+        rows.append((thread, lo_prof.total, hi_prof.total, calls_of(lo_prof, turn), calls_of(hi_prof, turn),
+                     started_in(hi_prof if thread in hi else lo_prof)))
+    return ops, rows
+
+
+def cmd_threads(args: argparse.Namespace) -> int:
+    if args.arm not in ("P", "W"):
+        raise Refused(f"--arm {args.arm} is not P or W")
+    ops, rows = read_threads(pathlib.Path(args.run), args.op, args.arm, args.base, args.count, args.turn)
+    print(f"  op={args.op} arm={args.arm} role=op by thread (callgrind --separate-threads=yes; n={args.count} "
+          f"past n={args.base}, over {ops} operations; turns: calls of {args.turn}):")
+    for thread, ir_lo, ir_hi, turns_lo, turns_hi, started in rows:
+        print(f"    thread {thread}: Ir per operation {(ir_hi - ir_lo) / ops:.1f} (n={args.base} {ir_lo}, "
+              f"n={args.count} {ir_hi}); turns per operation {(turns_hi - turns_lo) / ops:.2f} "
+              f"(n={args.base} {turns_lo}, n={args.count} {turns_hi}); started in {started}")
+    whole = sum(ir_hi - ir_lo for _, ir_lo, ir_hi, _, _, _ in rows) / ops
+    print(f"    every thread: Ir per operation {whole:.1f}")
+    if args.tsv:
+        with open(args.tsv, "w", encoding="utf-8") as out:
+            for thread, ir_lo, ir_hi, turns_lo, turns_hi, _ in rows:
+                out.write(f"{thread}\t{args.arm}\t{(ir_hi - ir_lo) / ops:.1f}\t{(turns_hi - turns_lo) / ops:.2f}\n")
+    return 0
 
 
 # -- the selftest -----------------------------------------------------------------------------------
@@ -394,6 +522,7 @@ def cmd_selftest() -> int:
     expect("own costs add up to the summary", prof.total, 315)
     expect("a call's cost is its arc's, not the caller's own", prof.arcs["z_get"]["send_request"], 170)
     expect("an arc named by its number", prof.arcs["send_request"]["memcpy"], 20)
+    expect("a function's calls: every caller's calls= summed", prof.calls.get("memcpy"), 3)
     refused("a summary its functions do not add up to",
             lambda: parse_callgrind(callgrind_text(10, 100, 50, 30, 20, 40, 60, 5).replace("summary: 315", "summary: 316"), "s"))
     refused("a function named by a number never defined", lambda: parse_callgrind(
@@ -444,7 +573,8 @@ def cmd_selftest() -> int:
         expect("a function's figure per operation", functions.get("stray_function"), 1.0)
         tsv = run / "stages.tsv"
         args = argparse.Namespace(run=str(run), op="get", base=200, count=300, arms="P,W",
-                                  rules=str(run / "rules.tsv"), tsv=str(tsv), detail=2, unclassified_at_most=0.02)
+                                  rules=str(run / "rules.tsv"), tsv=str(tsv), detail=2, unclassified_at_most=0.02,
+                                  thread="")
         expect("an unclassified share over the limit exits 1", cmd_read(args), 1)
         rows = tsv.read_text().splitlines()
         expect("the tsv: every stage of both arms", len(rows), 8)
@@ -458,6 +588,52 @@ def cmd_selftest() -> int:
         refused("a larger run that did fewer operations", lambda: cmd_read(args))
         (run / "get-W-300.op").unlink()
         refused("a missing .op file", lambda: cmd_read(args))
+        refused("a run of one file read by thread", lambda: read_threads(run, "get", "P", 200, 300, "*"))
+        args.thread = "all"
+        refused("a run of one file read as its threads", lambda: cmd_read(args))
+
+        # A run under --separate-threads=yes: the program's thread (main), the read task's slot, whose
+        # threads turn the faces, and a slot the larger run alone had; 100 operations past the smaller.
+        def thread_text(root: str, own: int, body: int, turns: int, turn_cost: int) -> str:
+            lines = ["events: Ir", f"summary: {own + body + turn_cost}", f"fn=(1) {root}", f"0 {own}"]
+            if body or turns:
+                lines += ["cfn=(2) reader_run", "calls=1 0", f"0 {body + turn_cost}", "fn=(2)", f"0 {body}",
+                          "cfn=(3) <wz_capi_coop::engine::CoopEngine<L, C>>::face_turn", f"calls={turns} 0",
+                          f"0 {turn_cost}", "fn=(3)", f"0 {turn_cost}"]
+            return "\n".join(lines) + "\n"
+
+        (run / "open-W-20.callgrind-01").write_text(thread_text("main", 1000, 0, 0, 0))
+        (run / "open-W-120.callgrind-01").write_text(thread_text("main", 6000, 0, 0, 0))
+        (run / "open-W-20.callgrind-02").write_text(thread_text("start_thread", 10, 100, 40, 400))
+        (run / "open-W-120.callgrind-02").write_text(thread_text("start_thread", 10, 600, 240, 2400))
+        (run / "open-W-120.callgrind-03").write_text(thread_text("start_thread", 300, 0, 0, 0))
+        (run / "open-W-20.op").write_text("op_probe op=open done=20\n")
+        (run / "open-W-120.op").write_text("op_probe op=open done=120\n")
+        turn = "*CoopEngine*>::face_turn"
+        ops, rows = read_threads(run, "open", "W", 20, 120, turn)
+        expect("by thread: the operations the larger run did past the smaller", ops, 100)
+        expect("by thread: each thread of either run, by its number", [r[0] for r in rows], ["01", "02", "03"])
+        expect("by thread: the program's thread, its totals and no turn", rows[0], ("01", 1000, 6000, 0, 0, "main"))
+        expect("by thread: the read task's totals, its turns and what start_thread called",
+               rows[1], ("02", 510, 3010, 40, 240, "reader_run"))
+        expect("by thread: a slot the smaller run did not have counts nothing there",
+               rows[2], ("03", 0, 300, 0, 0, "-"))
+        expect("by thread: every thread adds up to the run's line",
+               sum(r[2] - r[1] for r in rows) / ops, (9310 - 1510) / 100)
+        whole = run_profile(run, "open", "W", 120, "all")
+        expect("every thread as one: the totals add", whole.total, 9310)
+        expect("every thread as one: the calls add", calls_of(whole, turn), 240)
+        expect("one thread by its number as given", run_profile(run, "open", "W", 20, "2").total, 510)
+        refused("a thread the run did not have", lambda: run_profile(run, "open", "W", 20, "3"))
+        refused("a thread named by no number", lambda: run_profile(run, "open", "W", 20, "two"))
+        threads_tsv = run / "threads.tsv"
+        targs = argparse.Namespace(run=str(run), op="open", arm="W", base=20, count=120, turn=turn,
+                                   tsv=str(threads_tsv))
+        expect("threads exits 0 once read", cmd_threads(targs), 0)
+        expect("the threads' tsv: the read task's row", "02\tW\t25.0\t2.00" in threads_tsv.read_text().splitlines(),
+               True)
+        targs.arm = "X"
+        refused("an arm that is not P or W", lambda: cmd_threads(targs))
 
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
     expect("the committed rules read whole and name the get's stages",
@@ -475,22 +651,27 @@ def cmd_selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
-    if len(argv) < 2 or argv[1] != "read":
+    if len(argv) < 2 or argv[1] not in ("read", "threads"):
         print(__doc__, file=sys.stderr)
         return 2
-    parser = argparse.ArgumentParser(prog="op_stages.py read")
+    parser = argparse.ArgumentParser(prog=f"op_stages.py {argv[1]}")
     parser.add_argument("--run", required=True)
     parser.add_argument("--op", required=True)
     parser.add_argument("--base", type=int, required=True)
     parser.add_argument("--count", type=int, required=True)
-    parser.add_argument("--arms", default="P,W")
-    parser.add_argument("--rules", default=str(RULES))
     parser.add_argument("--tsv", default="")
-    parser.add_argument("--detail", type=int, default=6)
-    parser.add_argument("--unclassified-at-most", type=float, default=0.02)
+    if argv[1] == "read":
+        parser.add_argument("--arms", default="P,W")
+        parser.add_argument("--rules", default=str(RULES))
+        parser.add_argument("--detail", type=int, default=6)
+        parser.add_argument("--unclassified-at-most", type=float, default=0.02)
+        parser.add_argument("--thread", default="")
+    else:
+        parser.add_argument("--arm", required=True)
+        parser.add_argument("--turn", required=True)
     args = parser.parse_args(argv[2:])
     try:
-        return cmd_read(args)
+        return cmd_read(args) if argv[1] == "read" else cmd_threads(args)
     except (Refused, OSError, ValueError, IndexError) as err:
         print(f"op_stages: REFUSED, {err}", file=sys.stderr)
         return 2
