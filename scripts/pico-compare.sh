@@ -210,6 +210,73 @@ pico_form() {
 out="$WZ_ARTIFACTS/target/pico-compare"
 mkdir -p "$out/bin"
 
+# THE BUILD LOCK. Every mode builds into paths that runs of this tree share ($out, the pico and zenoh-c builds under
+# target/, the crates' target) and then reads what it built for as long as it measures, so two runs side by side
+# would each write a library, a program or a log the other reads. One lock file orders them: a build holds it
+# exclusive, and a run holds it shared from the end of its builds to its own end (the processes it starts inherit
+# it), so no build writes a path while a run reads it, and runs that read the same build go side by side. A build
+# of the libraries and the bench programs is made once for a tree (bench_build, its stamp the tree's commit, its
+# uncommitted changes and the settings that choose a build); a mode that builds its own arms into a fresh directory
+# (parity, perf, run-text, batch, fanin) builds under the lock every time (bench_build_locked). What a run writes
+# goes to a run directory of its own (bench_run_dir).
+BUILD_LOCK_FD=""
+# bench_lock <-x|-s>: the build lock taken exclusive or shared, waiting for it; converting a held lock is flock(2)'s
+# (the old lock let go, then the new one taken), so two runs that both want to build do not wait on each other.
+bench_lock() {
+    [ -n "$BUILD_LOCK_FD" ] || exec {BUILD_LOCK_FD}>>"$out/.build.lock"
+    flock "$1" "$BUILD_LOCK_FD"
+}
+
+# bench_tree_stamp: what a build is made of: the tree's commit, its uncommitted changes, its submodules and the
+# settings that choose a build.
+bench_tree_stamp() {
+    # A tree git cannot read has no stamp to keep: every build of it is made again.
+    git -C "$root" rev-parse HEAD >/dev/null 2>&1 || { echo "unread-$$-$(date +%s%N)"; return 0; }
+    {
+        git -C "$root" rev-parse HEAD
+        git -C "$root" diff HEAD
+        git -C "$root" submodule status 2>/dev/null
+        echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
+    } | sha256sum | cut -d' ' -f1
+}
+
+# bench_build <set> <command...>: the build <set> made once for this tree: when its stamp ($out/.built-<set>) is not
+# this tree's, the command runs under the lock held exclusive (the stamp looked at again there, as another run may
+# have built it meanwhile) and the stamp is written after it; the lock is then held shared. A build that fails exits
+# and leaves no stamp. The command runs in this shell, so what it sets is the run's.
+bench_build() {
+    local set="$1" stamp
+    shift
+    stamp="$(bench_tree_stamp)"
+    bench_lock -s
+    [ "$(cat "$out/.built-$set" 2>/dev/null)" != "$stamp" ] || return 0
+    bench_lock -x
+    if [ "$(cat "$out/.built-$set" 2>/dev/null)" != "$stamp" ]; then
+        rm -f "$out/.built-$set"
+        "$@"
+        echo "$stamp" >"$out/.built-$set"
+    fi
+    bench_lock -s
+}
+
+# bench_build_locked <command...>: a build the command makes afresh every time, under the lock held exclusive; the
+# lock is then held shared.
+bench_build_locked() {
+    bench_lock -x
+    "$@"
+    bench_lock -s
+}
+
+# bench_run_dir <mode>: a run directory of its own, named by the time and this script's process, so two runs that
+# start in the same second do not share one; not made here (the readers that take it make it).
+bench_run_dir() {
+    echo "$out/$1-runs/host-$(date -u +%Y%m%dT%H%M%S)-$$"
+}
+
+# Every run reads the shared builds under the lock held shared from here, a run that builds nothing too; a build
+# below converts it.
+[ "${1:-}" = selftest ] || bench_lock -s
+
 # The engine the wz library is built on: one answer for every build of it below (`wz_config.py --bench-engine`,
 # which reads the package's profile unless PICO_CMP_ENGINE names one), whose cargo words come from the same tool
 # (`--bench-cargo-args`), so no mode names an engine of its own. A build leaves the engine in a stamp beside what it
@@ -241,9 +308,8 @@ stamped_engine() {
     pico_form
 }
 
-if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "${1:-}" != nodrop-c ] && [ "${1:-}" != parity ] && [ "${1:-}" != perf ] \
-    && [ "${1:-}" != batch ] && [ "${1:-}" != fanin ] && [ "${1:-}" != subprofile ] && [ "${1:-}" != opprofile ] \
-    && [ "${1:-}" != selftest ]; then
+# build_libraries: the pico library and the wz library on the bench's engine, with the wz library's config.h.
+build_libraries() {
     resolve_wz_engine
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
@@ -258,6 +324,12 @@ if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "${1:-}" != nodrop-c ] && [ "${1:-}" 
     python3 -I scripts/lib/wz_config.py --bench-config-h "$wz_engine" >"$out/include-W/zenoh-pico/config.h" \
         || { echo "pico-compare: NOT-MEASURED, the config.h of the wz library did not render"; exit 2; }
     echo "$wz_engine" >"$out/wz-engine"
+}
+
+if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "${1:-}" != nodrop-c ] && [ "${1:-}" != parity ] && [ "${1:-}" != perf ] \
+    && [ "${1:-}" != batch ] && [ "${1:-}" != fanin ] && [ "${1:-}" != subprofile ] && [ "${1:-}" != opprofile ] \
+    && [ "${1:-}" != selftest ]; then
+    bench_build libraries build_libraries
 fi
 # A program of the wz arm finds the config.h of the library it links before the pico build's: against another
 # config.h it allocates the option structs of another build.
@@ -280,22 +352,25 @@ esac
 # earlier build is read, and its record names its form.
 shipped_dir="$out/shipped"
 wz_bench_lib="$wz_pico_lib"
+# build_shipped: the pico library and the shipped wz arm.
+build_shipped() {
+    local shipped_stdlib
+    bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
+        || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
+    bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
+        || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
+    rm -rf "$shipped_dir"
+    mkdir -p "$shipped_dir"
+    shipped_stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib ${PICO_CMP_STDLIB:+"$PICO_CMP_STDLIB"})" \
+        || { echo "pico-compare: NOT-MEASURED, the standard library of the wz arm did not resolve"; exit 2; }
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" preset-arm --out "$shipped_dir" --original zenoh-pico \
+        --stdlib "$shipped_stdlib" >"$shipped_dir/build.txt" \
+        || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
+             echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
+}
 case "${1:-}" in
     subprofile | opprofile)
-        if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
-            bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
-                || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
-            bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
-                || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
-            rm -rf "$shipped_dir"
-            mkdir -p "$shipped_dir"
-            shipped_stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib ${PICO_CMP_STDLIB:+"$PICO_CMP_STDLIB"})" \
-                || { echo "pico-compare: NOT-MEASURED, the standard library of the wz arm did not resolve"; exit 2; }
-            python3 -I "$root/scripts/host-bench/perf_matrix.py" preset-arm --out "$shipped_dir" --original zenoh-pico \
-                --stdlib "$shipped_stdlib" >"$shipped_dir/build.txt" \
-                || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
-                     echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
-        fi
+        [ "${PICO_CMP_NO_BUILD:-0}" = 1 ] || bench_build shipped build_shipped
         [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
             || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
         wz_bench_lib="$shipped_dir/lib-W"
@@ -346,6 +421,23 @@ build_bench() {
         || { echo "pico-compare: NOT-MEASURED, $name against $variant did not build (see $out/build-${name}_$variant.log)"; exit 2; }
 }
 
+# build_programs <builder> <program...>: each program built by <builder> (build_bench or build_example) for both arms.
+build_programs() {
+    local builder="$1" program variant
+    shift
+    for program in "$@"; do
+        for variant in P W; do
+            "$builder" "$program" "$variant"
+        done
+    done
+}
+
+# build_get_relay: the get's link of opprofile, which uses no zenoh library.
+build_get_relay() {
+    cc -std=gnu11 -O2 "$root/scripts/host-bench/get_relay.c" -o "$out/bin/get_relay" 2>"$out/build-get_relay.log" \
+        || { echo "pico-compare: NOT-MEASURED, get_relay did not build (see $out/build-get_relay.log)"; exit 2; }
+}
+
 # build_zenoh_c_family: the zenoh-c counterpart of the pico family, for `nodrop-c`. Variant P is the zenoh-c
 # release (its headers and libzenohc.so at the pinned version), variant W the wz library that stands in for it
 # (wz-capi-c built for the features of that release's zenoh_configure.h, the way Layer C1cc builds it). The
@@ -388,31 +480,19 @@ case "${1:-}" in
         # each builds its own arms (parity, perf, run-text, batch and fanin below)
         ;;
     nodrop-c)
-        build_zenoh_c_family
+        bench_build zenoh-c build_zenoh_c_family
         ;;
     opprofile)
-        for bench in op_probe count_sub; do
-            for variant in P W; do
-                build_bench "$bench" "$variant"
-            done
-        done
+        bench_build programs-opprofile build_programs build_bench op_probe count_sub
         # The get's link (opprofile_trial), the same program for both arms: it uses no zenoh library.
-        cc -std=gnu11 -O2 "$root/scripts/host-bench/get_relay.c" -o "$out/bin/get_relay" 2>"$out/build-get_relay.log" \
-            || { echo "pico-compare: NOT-MEASURED, get_relay did not build (see $out/build-get_relay.log)"; exit 2; }
+        bench_build get-relay build_get_relay
         ;;
     nodrop|profile|tids|subprofile)
-        for bench in paced_pub count_sub; do
-            for variant in P W; do
-                build_bench "$bench" "$variant"
-            done
-        done
+        # Per mode: subprofile links the shipped arm, the others the bench's library.
+        bench_build "programs-${1:-}" build_programs build_bench paced_pub count_sub
         ;;
     rtt | thr)
-        for example in z_ping z_pong z_pub_thr z_sub_thr; do
-            for variant in P W; do
-                build_example "$example" "$variant"
-            done
-        done
+        bench_build programs-examples build_programs build_example z_ping z_pong z_pub_thr z_sub_thr
         ;;
     *)
         # selftest builds nothing (its helpers are read on no build), and a mode not named above is refused below.
@@ -1273,7 +1353,7 @@ subprofile() {
     [ "${PICO_CMP_SUBPROF_TRIES:-3}" -ge 1 ] \
         || { echo "pico-compare: NOT-MEASURED, PICO_CMP_SUBPROF_TRIES is 0, and a run needs one try"; exit 2; }
     bench_transport_ok || exit 2
-    run="$out/subprofile-runs/host-$(date -u +%Y%m%dT%H%M%S)"
+    run="$(bench_run_dir subprofile)"
     mkdir -p "$run"
     : >"$run/per-message.tsv"
     {
@@ -1787,7 +1867,7 @@ opprofile() {
             exit 2
         fi
     done
-    run="$out/opprofile-runs/host-$(date -u +%Y%m%dT%H%M%S)"
+    run="$(bench_run_dir opprofile)"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
     {
@@ -2049,14 +2129,9 @@ wz_cargo_args=wz-capi-core features $feats (from: $args), unified with what the 
 wz_build_env=${build_env[*]}"
 }
 
-# parity <family> [boots] [sizes]
-parity() {
-    local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc
-    case "$family" in
-        pico | c | rust) ;;
-        *) echo "usage: $0 parity <pico|c|rust> [boots] [sizes]" >&2; exit 2 ;;
-    esac
-    dir="$out/parity/$family"
+# parity_build_arms <dir> <family>: the family's arms built afresh into <dir>, with the heap shim and the launcher.
+parity_build_arms() {
+    local dir="$1" family="$2"
     rm -rf "$dir"
     mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
     bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
@@ -2066,7 +2141,18 @@ parity() {
     cc -O2 -o "$dir/bin/fork_rss" "$root/scripts/host-bench/fork_rss.c" 2>"$dir/build-fork-rss.log" \
         || parity_fail "the launcher that reads a peak resident set did not build (see $dir/build-fork-rss.log)"
     "parity_build_$family" "$dir"
-    tag="host-$family-$(date -u +%Y%m%dT%H%M%S)"
+}
+
+# parity <family> [boots] [sizes]
+parity() {
+    local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc
+    case "$family" in
+        pico | c | rust) ;;
+        *) echo "usage: $0 parity <pico|c|rust> [boots] [sizes]" >&2; exit 2 ;;
+    esac
+    dir="$out/parity/$family"
+    bench_build_locked parity_build_arms "$dir" "$family"
+    tag="host-$family-$(date -u +%Y%m%dT%H%M%S)-$$"
     run="$out/parity-runs/$tag"
     python3 -I "$root/scripts/host-bench/parity.py" --family "$family" --bin-dir "$dir/bin" --run "$run" \
         --boots "$boots" --sizes "$sizes" --image "$PARITY_IMAGE" --reference "$PARITY_REFERENCE" \
@@ -2281,11 +2367,11 @@ perf_build() {
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
     local external_args=() gate_args=()
-    perf_build "$dir"
+    bench_build_locked perf_build "$dir"
     if [ -f "$dir/external.json" ]; then
         external_args=(--external-record "$dir/external.json")
     fi
-    run="$out/perf-runs/host-$(date -u +%Y%m%dT%H%M%S)"
+    run="$(bench_run_dir perf)"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$run" --reps "$reps" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
@@ -2316,8 +2402,8 @@ perf_matrix() {
 # exit is run-text's for arm W: 0 the list was written, 2 an input was refused, 3 no profile named its code.
 perf_run_text() {
     local dir="$out/perf" trace
-    perf_build "$dir"
-    trace="$out/perf-runs/trace-$(date -u +%Y%m%dT%H%M%S)"
+    bench_build_locked perf_build "$dir"
+    trace="$out/perf-runs/trace-$(date -u +%Y%m%dT%H%M%S)-$$"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$trace/run" --reps 1 \
         --sizes 8,64,1024 --transports tcp,udp,multicast --batching off,on --workloads rtt,thr \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings 500 --warmup-ms 500 --window-s 2 \
@@ -2350,26 +2436,32 @@ batch_control() {
     local list=()
     IFS=, read -r -a list <<<"$sizes"
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
-        rm -rf "${dir:?}/bin"
-        mkdir -p "$dir/bin"
-        bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
-            || perf_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
-        resolve_wz_engine
-        python3 -I "$root/scripts/host-bench/batch_control.py" reference --out "$dir" --engine "$wz_engine" \
-            --sizes "$sizes" >"$dir/build-reference.log" 2>&1 \
-            || perf_fail "the zenoh-pico builds did not finish (see $dir/build-reference.log)"
-        cat "$dir/build-reference.log"
-        perf_wz_arm "$dir" W config-document
-        for size in "${list[@]}"; do
-            batch_probe_build "$dir" "P$size" zenohpico
-        done
-        batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$root/crates/wz-capi-core/include"
+        bench_build_locked batch_build_arms
     else
         stamped_engine "$(recorded_engine "$dir/reference.json")"
     fi
-    run="$out/batch-runs/host-$(date -u +%Y%m%dT%H%M%S)"
+    run="$(bench_run_dir batch)"
     python3 -I "$root/scripts/host-bench/batch_control.py" run --bin-dir "$dir/bin" --lib-dir "$dir" --run "$run" \
         --sizes "$sizes" --count "$count"
+}
+
+# batch_build_arms: batch_control's arms built afresh under its dir; it reads batch_control's dir, sizes and list.
+batch_build_arms() {
+    local size
+    rm -rf "${dir:?}/bin"
+    mkdir -p "$dir/bin"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || perf_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    resolve_wz_engine
+    python3 -I "$root/scripts/host-bench/batch_control.py" reference --out "$dir" --engine "$wz_engine" \
+        --sizes "$sizes" >"$dir/build-reference.log" 2>&1 \
+        || perf_fail "the zenoh-pico builds did not finish (see $dir/build-reference.log)"
+    cat "$dir/build-reference.log"
+    perf_wz_arm "$dir" W config-document
+    for size in "${list[@]}"; do
+        batch_probe_build "$dir" "P$size" zenohpico
+    done
+    batch_probe_build "$dir" W wz_capi_pico -DBATCH_PROBE_DOCUMENT -I"$root/crates/wz-capi-core/include"
 }
 
 # ── fanin: several publishers of large samples to one subscriber ──────────────────────────────────────────────
@@ -2377,6 +2469,15 @@ batch_control() {
 # fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]: wz_fanin built for both arms of the Rust
 # family (parity_build_rust), then scripts/host-bench/fanin.py over TCP loopback on this host. With
 # PICO_CMP_NO_BUILD=1 the programs a previous fanin built are run again.
+fanin_build() {
+    local dir="$1"
+    rm -rf "$dir"
+    mkdir -p "$dir/bin"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    parity_build_rust "$dir" wz_fanin
+}
+
 fanin() {
     local rounds="${1:-4}" pubs="${2:-3}" size="${3:-4000000}" hz="${4:-20}" seconds="${5:-10}" cc="${6:-block}"
     local pairs="${7:-PP,WW}"
@@ -2386,13 +2487,9 @@ fanin() {
             || parity_fail "PICO_CMP_NO_BUILD=1 and no wz_fanin of an earlier fanin under $dir/bin"
         PARITY_REFERENCE="(not rebuilt)" PARITY_IMAGE="(not rebuilt)" PARITY_NOTES="programs of an earlier fanin build"
     else
-        rm -rf "$dir"
-        mkdir -p "$dir/bin"
-        bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
-            || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
-        parity_build_rust "$dir" wz_fanin
+        bench_build_locked fanin_build "$dir"
     fi
-    run="$out/fanin-runs/host-$(date -u +%Y%m%dT%H%M%S)"
+    run="$(bench_run_dir fanin)"
     python3 -I "$root/scripts/host-bench/fanin.py" --bin-dir "$dir/bin" --run "$run" --rounds "$rounds" \
         --publishers "$pubs" --size "$size" --hz "$hz" --seconds "$seconds" --cc "$cc" --pairs "$pairs"
     rc=$?
@@ -2511,6 +2608,32 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
         "1 count_sub ended before it heard a member of the group"
     bench_transport="$q"
+    q="$out"
+    out="$dir/locked"
+    mkdir -p "$out"
+    selftest_build() {
+        echo start >>"$out/builds"
+        sleep 0.5
+        echo end >>"$out/builds"
+    }
+    (BUILD_LOCK_FD="" && bench_build selftest selftest_build) &
+    p=$!
+    (BUILD_LOCK_FD="" && bench_build selftest selftest_build) &
+    wait "$p" "$!" 2>/dev/null
+    held="$(tr '\n' ' ' <"$out/builds")"
+    selftest_check "bench_build: two builders of one set under one lock build once" "$held" "start end "
+    rm -f "$out/builds"
+    (BUILD_LOCK_FD="" && bench_lock -s && echo read >>"$out/builds" && sleep 0.5 && echo done >>"$out/builds") &
+    p=$!
+    for _ in $(seq 1 50); do
+        grep -q read "$out/builds" 2>/dev/null && break
+        sleep 0.1
+    done
+    (BUILD_LOCK_FD="" && bench_build_locked selftest_build) &
+    wait "$p" "$!" 2>/dev/null
+    held="$(tr '\n' ' ' <"$out/builds")"
+    selftest_check "bench_build_locked: a build waits for a run that reads under the lock" "$held" "read done start end "
+    out="$q"
     held=no
     if bench_gate "$dir/gate"; then
         p="$BENCH_GATE_FD"
