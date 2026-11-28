@@ -106,7 +106,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1028,23 +1028,34 @@ struct StreamProxy {
 
 struct ProxyShared {
     upstream: u16,
-    stalled: AtomicBool,
+    /// Whether the relay reads nothing from the dialler; a pump that holds waits on `resumed`.
+    stalled: Mutex<bool>,
+    resumed: Condvar,
     stop: AtomicBool,
     accepted: AtomicUsize,
     /// A handle on each socket of each connection carried, for the cut.
     live: Mutex<Vec<TcpStream>>,
 }
 
+impl ProxyShared {
+    /// Wait while the relay is stalled: `false` once it stops.
+    fn wait_while_stalled(&self) -> bool {
+        let mut stalled = self.stalled.lock().expect("the relay lock");
+        while *stalled && !self.stop.load(Ordering::SeqCst) {
+            stalled = self.resumed.wait(stalled).expect("the relay lock");
+        }
+        !self.stop.load(Ordering::SeqCst)
+    }
+}
+
 impl StreamProxy {
     fn start(upstream: u16) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the relay");
-        listener
-            .set_nonblocking(true)
-            .expect("a relay listener that can be polled");
         let port = listener.local_addr().expect("the relay's address").port();
         let shared = Arc::new(ProxyShared {
             upstream,
-            stalled: AtomicBool::new(false),
+            stalled: Mutex::new(false),
+            resumed: Condvar::new(),
             stop: AtomicBool::new(false),
             accepted: AtomicUsize::new(0),
             live: Mutex::new(Vec::new()),
@@ -1062,7 +1073,8 @@ impl StreamProxy {
 
     /// Stop (or resume) reading what the dialler sends.
     fn stall(&self, stalled: bool) {
-        self.shared.stalled.store(stalled, Ordering::SeqCst);
+        *self.shared.stalled.lock().expect("the relay lock") = stalled;
+        self.shared.resumed.notify_all();
     }
 
     /// Close both sockets of every connection carried so far, as a link that breaks does; the
@@ -1082,7 +1094,12 @@ impl StreamProxy {
 impl Drop for StreamProxy {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        // Taken under the lock a stalled pump waits with, so it cannot miss the stop.
+        drop(self.shared.stalled.lock().expect("the relay lock"));
+        self.shared.resumed.notify_all();
         self.cut();
+        // The acceptor waits in `accept`: a dial of its own ends the wait, and it reads the stop.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
@@ -1090,17 +1107,14 @@ impl Drop for StreamProxy {
 }
 
 fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
-    while !shared.stop.load(Ordering::SeqCst) {
-        let client = match listener.accept() {
-            Ok((client, _)) => client,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-        };
-        if client.set_nonblocking(false).is_err() {
-            continue;
+    for client in listener.incoming() {
+        // The relay's drop dials it once to end this wait, after it has said it stops.
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
         }
+        let Ok(client) = client else {
+            continue;
+        };
         // A dial while the listener is not there is closed, as the listener's host would.
         let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, shared.upstream)) else {
             continue;
@@ -1130,19 +1144,13 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<ProxyShared>) {
 }
 
 /// Carry bytes from `from` to `to` until either closes. The dialler's direction is the one the
-/// stall stops: while it holds, nothing is read from the dialler.
+/// stall stops: while it holds, nothing is read from the dialler. A cut or the relay's drop shuts
+/// the sockets down, which ends the read.
 fn pump(mut from: TcpStream, mut to: TcpStream, shared: &ProxyShared, stallable: bool) {
-    if from
-        .set_read_timeout(Some(Duration::from_millis(20)))
-        .is_err()
-    {
-        return;
-    }
     let mut buf = [0u8; 64 * 1024];
-    while !shared.stop.load(Ordering::SeqCst) {
-        if stallable && shared.stalled.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(5));
-            continue;
+    loop {
+        if stallable && !shared.wait_while_stalled() {
+            break;
         }
         match from.read(&mut buf) {
             Ok(0) => break,
@@ -1151,11 +1159,7 @@ fn pump(mut from: TcpStream, mut to: TcpStream, shared: &ProxyShared, stallable:
                     break;
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(_) => break,
         }
     }

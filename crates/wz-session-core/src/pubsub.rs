@@ -1591,6 +1591,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// (`vendor/zenoh-pico/src/session/loopback.c` 70-100 calls
     /// `_z_handle_network_message` with a wz-equivalent
     /// `is_remote = false` semantic).
+    ///
+    /// One when no subscription took the Push (none matched, the key gate refused it, or the
+    /// projection dropped it), else none.
     #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
     #[cfg(feature = "alloc")]
     fn dispatch_push<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
@@ -1601,13 +1604,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         reliability: Reliability,
         is_remote: bool,
         sender: u64,
-    ) {
+    ) -> usize {
         let Some(sample) = self.project_push(&*subs, push, reliability, is_remote, sender) else {
-            return;
+            return 1;
         };
         // The rows this sample reaches are handed it in one fan-out, each told its turn.
         let mut turn = FanOut::begin();
-        if is_remote {
+        let reached = if is_remote {
             subs.deliver_from_peer(
                 sample.keyexpr(),
                 self.class,
@@ -1616,13 +1619,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 },
-            );
+            )
         } else {
             subs.fire_matching(sample.keyexpr(), true, false, |id, row| {
                 cx.deliver(id, row, &sample, turn);
                 turn = FanOut::later();
-            });
-        }
+            })
+        };
+        usize::from(reached == 0)
     }
 
     /// The projection of `push` into the [`Sample`] its subscribers are handed, by
@@ -1938,6 +1942,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// This is the side the sending peer owns (its aliases, its interests); `subs` are the
     /// session's subscriptions, any [`LocalSubscribers`], passed in so one table serves many
     /// sessions. A [`SubscriberRegistry`] passes its own table.
+    ///
+    /// Returns how many of the event's Pushes no subscription took: one that matched no
+    /// subscription, one the key gate refused, and one dropped before any match (a key that does
+    /// not resolve, a body this build does not deliver, the session's own sample echoed back).
+    /// Nothing else says that a peer's put reached no one, and a node that keeps no count of it
+    /// lets the value go.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
@@ -1947,7 +1957,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         cx: &mut X,
         event: IterationEvent<'_, '_>,
-    ) {
+    ) -> usize {
         // A build that delivers no sample reads no context.
         let _ = &cx;
         match event {
@@ -1955,12 +1965,15 @@ impl<Q: Storage> SubscriberPeer<Q> {
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
                 messages, reliable, ..
             }) => {
+                let mut untaken: usize = 0;
                 if let Some(messages) = crate::driver_loop::owned_records(messages) {
                     let reliability = Reliability::from_reliable_bool(*reliable);
                     for message in messages {
-                        self.dispatch(subs, cx, message, reliability);
+                        untaken =
+                            untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
                     }
                 }
+                untaken
             }
             // A frame of plain Puts, reported as where they lie in it: the stream
             // lane, delivered without an owned message per record. The lane is the copying
@@ -1973,7 +1986,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 ..
             }) => {
                 if crate::driver_loop::OWNED_RECORDS {
-                    self.dispatch_plain_puts(subs, cx, *reliable, payload, puts);
+                    self.dispatch_plain_puts(subs, cx, *reliable, payload, puts)
+                } else {
+                    0
                 }
             }
             // A Push lent where its frame lies, and the control records lent beside
@@ -1985,12 +2000,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "rx-lent-control"
             ))]
             IterationEvent::InPlace(record) => {
-                #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-                self.dispatch_in_place(subs, cx, &record);
+                // One record is of one kind, so its control side and its Push are taken in
+                // either order.
                 #[cfg(feature = "rx-lent-control")]
                 self.dispatch_in_place_control(subs, &record);
+                #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
+                {
+                    self.dispatch_in_place(subs, cx, &record)
+                }
+                #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
+                {
+                    0
+                }
             }
-            _ => {}
+            _ => 0,
         }
     }
 
@@ -2086,7 +2109,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// agnostic (declarations always travel on the reliable channel).
     ///
     /// `subs` are the subscriptions delivered to; see
-    /// [`dispatch_iteration_event`](Self::dispatch_iteration_event).
+    /// [`dispatch_iteration_event`](Self::dispatch_iteration_event), which says what the
+    /// returned count is: one for a Push no subscription took, else none.
     #[cfg(feature = "alloc")]
     pub fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
@@ -2094,7 +2118,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         message: &NetworkMessage,
         _reliability: Reliability,
-    ) {
+    ) -> usize {
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         let reliability = _reliability;
         // R227 — wire-arrived Push carries `is_remote = true` so
@@ -2116,12 +2140,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // unguarded — it does not depend on the wire codec gate.
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
-            self.dispatch_push(subs, cx, push, reliability, true, 0);
-            return;
+            return self.dispatch_push(subs, cx, push, reliability, true, 0);
         }
         self.take_control_record(subs, message);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
         let _ = &cx;
+        0
     }
 
     /// The subscribers' side of `message`, an owned record that is no Push, as [`Self::dispatch`]

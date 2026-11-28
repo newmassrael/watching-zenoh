@@ -696,10 +696,10 @@ struct Report {
     replayed: ReplayWatch<REPLAYS>,
     #[cfg(feature = "get")]
     queried: QueryWatch<QUERIERS>,
-    /// The group's joins, join refusals, JOINs its member table turned away and members when they
-    /// were last said.
+    /// The group's joins, join refusals, JOINs its member table turned away, chains its reassembly
+    /// gave up, puts no subscription took and members when they were last said.
     #[cfg(feature = "multicast")]
-    group: (u32, u32, u32, u32),
+    group: (u32, u32, u32, u32, u32, u32),
     /// How many decisions the verbs' monitor had made when they were last said.
     #[cfg(feature = "verbs")]
     decided: u32,
@@ -710,23 +710,28 @@ impl NodeApp for Report {
         #[cfg(feature = "verbs")]
         say_decisions(&mut self.decided);
         // The group, said once for each round that found it changed: `HOST-WZ-GROUP <locator>
-        // joins=<n> refused=<n> turned_away=<n> members=<n>`. A lab waits for `members=1` to know
-        // the node has admitted a peer's JOIN, for `joins=1` to know the group is joined at all, and
-        // reads `turned_away` above none as the member table being full: the peers it turned away
-        // are not members, and nothing else on the line says they tried.
+        // joins=<n> refused=<n> turned_away=<n> chains_dropped=<n> untaken=<n> members=<n>`. A lab
+        // waits for `members=1` to know the node has admitted a peer's JOIN, for `joins=1` to know
+        // the group is joined at all, for `chains_dropped` to move to know a put cut into a chain
+        // that could not come whole was given up, and for `untaken` to move to know a member's put
+        // reached no subscription; it reads `turned_away` above none as the member table being
+        // full: the peers it turned away are not members, and nothing else on the line says they
+        // tried.
         #[cfg(feature = "multicast")]
         {
             let now = (
                 GROUP_STATE.joins(),
                 GROUP_STATE.join_refused(),
                 GROUP_STATE.members_turned_away(),
+                GROUP_STATE.chains_dropped(),
+                GROUP_STATE.pushes_untaken(),
                 GROUP_STATE.members(),
             );
             if now != self.group {
                 self.group = now;
                 log_args(format_args!(
-                    "HOST-WZ-GROUP {} joins={} refused={} turned_away={} members={}",
-                    GROUP, now.0, now.1, now.2, now.3
+                    "HOST-WZ-GROUP {} joins={} refused={} turned_away={} chains_dropped={} untaken={} members={}",
+                    GROUP, now.0, now.1, now.2, now.3, now.4, now.5
                 ));
             }
         }
@@ -1109,7 +1114,7 @@ fn run() -> i32 {
         #[cfg(feature = "get")]
         queried: QueryWatch::new(),
         #[cfg(feature = "multicast")]
-        group: (0, 0, 0, 0),
+        group: (0, 0, 0, 0, 0, 0),
         #[cfg(feature = "verbs")]
         decided: 0,
     };

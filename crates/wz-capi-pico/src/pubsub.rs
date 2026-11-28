@@ -1557,21 +1557,6 @@ impl PublisherQos {
         self.levels.destination.allows_local()
     }
 
-    /// These QoS for another publisher of the same declaration, the encoding kept again in a slot
-    /// of its own: `None` when the pool of encodings has no slot free. An advanced publisher
-    /// declares its publisher with the QoS it was declared with (`crate::advanced_plane`).
-    #[cfg(feature = "advanced")]
-    pub(crate) fn try_clone(&self) -> Option<Self> {
-        let encoding = match &self.encoding {
-            Some(encoding) => Some(crate::encoding::hold(encoding.view())?),
-            None => None,
-        };
-        Some(Self {
-            encoding,
-            levels: self.levels,
-        })
-    }
-
     /// What one C `z_publisher_options_t` declares, consuming its moved
     /// encoding: pico steals it at declare (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`),

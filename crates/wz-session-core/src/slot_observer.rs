@@ -1756,6 +1756,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// What a queryable stages goes to `peers.replies` / `peers.finals`, and a
     /// `Request` whose `Final` the table cannot hold never reaches one
     /// ([`crate::reply_stage`]). `requesters` is the session's own.
+    ///
+    /// Returns how many of the event's Pushes no subscription took
+    /// (`SubscriberPeer::dispatch_iteration_event`), for a node that says so.
     // Not inlined, for the stack: each plane's fan leaves its temporaries in the frame it runs
     // in, and inlined into the session's `on_event` they are all there for the length of the
     // application layer's call.
@@ -1766,7 +1769,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         peers: &mut PeerTables<T>,
         requesters: &mut Q,
         event: IterationEvent<'_, '_>,
-    ) where
+    ) -> usize
+    where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
         self.dispatch_event_among(
@@ -1776,13 +1780,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             event,
             &NoOtherPeers,
             TakenAhead::default(),
-        );
+        )
     }
 
     /// [`Self::dispatch_event`] for a session that holds other faces: `others` is what their
     /// peers declare, counted by the matching verdicts beside this face's own. What the caller took
     /// of the event's records itself, before this, it says with `taken`, and the planes of those
-    /// parts take nothing of them.
+    /// parts take nothing of them. Returns what [`Self::dispatch_event`] returns.
     // Each plane's fan below is a function of its own and not inlined here: inlined, the
     // temporaries of every plane (the views and records each decodes) are laid out in this one
     // frame, which the compiler does not overlap reliably, and the frame is held on every event
@@ -1797,10 +1801,11 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         event: IterationEvent<'_, '_>,
         others: &O,
         taken: TakenAhead,
-    ) where
+    ) -> usize
+    where
         K::Delivery: SampleDelivery<K::Subscriber, K::SubscriberId>,
     {
-        peers
+        let untaken = peers
             .subscribers
             .dispatch_iteration_event(&mut self.tables, cx, event);
         let taken = Taken {
@@ -1808,6 +1813,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             ahead: taken,
         };
         self.planes_beside_subscribers(cx, peers, requesters, event, others, taken);
+        untaken
     }
 
     /// [`Self::dispatch_event_among`] for a caller that hands every sample of the event out itself,
@@ -2655,7 +2661,7 @@ mod tests {
             fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, "theirs/x")),
         ))]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
         });
 
         let mut record = |literal: &str| {
@@ -2738,9 +2744,63 @@ mod tests {
             NetworkMessage::Push(Box::new(push_literal("topic/b"))),
         ]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
+    }
+
+    /// The fan says how many of a frame's Pushes no subscription took: one on a key nobody
+    /// subscribed to, and one named by an id the peer never declared, which is dropped before
+    /// any match; the Push a subscription took is not among them, and a frame of no Push says
+    /// none.
+    #[test]
+    fn the_slot_fan_says_how_many_pushes_no_subscription_took() {
+        use crate::session_tables::KeyForm;
+        use wz_codecs::lent::{Push, WireexprLocal};
+        let mut observer = SlotObserverOf::<super::lent_tests::TableSinks>::new();
+        let mut peers = PeerTables::new();
+        let mut requesters = Req::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = seen.clone();
+        observer
+            .tables
+            .declare_subscriber(
+                "topic/a",
+                Locality::Any,
+                KeyForm::default(),
+                BoxedSink::new(move |s: &dyn SampleView| {
+                    into.lock().unwrap().push(s.keyexpr().to_string());
+                }),
+            )
+            .expect("a table of the build's bound has room");
+        let undeclared = Push {
+            keyexpr: Wireexpr {
+                body: WireexprVariant::WireexprLocal(WireexprLocal {
+                    id: 9,
+                    suffix_len: None,
+                    suffix: None,
+                }),
+            },
+            ..Push::default()
+        }
+        .try_into_owned_in::<crate::wire::WireStorage>()
+        .unwrap();
+        let outcome = frame(vec![
+            NetworkMessage::Push(Box::new(push_literal("topic/a"))),
+            NetworkMessage::Push(Box::new(push_literal("topic/b"))),
+            NetworkMessage::Push(Box::new(undeclared)),
+        ]);
+        let mut untaken = 0;
+        crate::driver_loop::deliver_frame(&outcome, |event| {
+            untaken += observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+        });
+        assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
+        assert_eq!(untaken, 2, "the unmatched key and the undeclared id");
+        let mut untaken = 0;
+        crate::driver_loop::deliver_frame(&frame(vec![]), |event| {
+            untaken += observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+        });
+        assert_eq!(untaken, 0, "a frame of no Push");
     }
 
     /// A session that asks nothing holds its requesters as [`NoRequesters`], of no size, and the
@@ -2771,7 +2831,7 @@ mod tests {
             NetworkMessage::Push(Box::new(push_literal("topic/b"))),
         ]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
         });
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
         assert!(!stages_replies(&peers, &requesters));
@@ -2868,7 +2928,7 @@ mod tests {
         ]);
         let mut log = HandleLog::default();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
         });
         assert_eq!(log.0, vec![reached.handle]);
         assert_eq!(
@@ -2932,7 +2992,7 @@ mod tests {
         .unwrap();
         let outcome = frame(vec![NetworkMessage::Push(Box::new(aliased))]);
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
         });
         assert_eq!(
             log.0,
@@ -3129,7 +3189,7 @@ mod tests {
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
         });
         assert_eq!(log.0, vec![asked.handle]);
         assert!(
@@ -3219,7 +3279,7 @@ mod tests {
                         tokens: false,
                         declares: false,
                     },
-                )
+                );
             });
             if taken {
                 assert!(
@@ -3253,7 +3313,7 @@ mod tests {
             .expect("a table of the build's bound has room");
         let mut log = QueryLog::default();
         crate::driver_loop::deliver_frame(&query_frame(), |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
         });
         assert!(log.0.is_empty(), "no row of no queryable is recorded");
         assert!(
@@ -3379,7 +3439,7 @@ mod tests {
         ))]);
         let mut log = TokenLog::default();
         crate::driver_loop::deliver_frame(&outcome, |event| {
-            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event)
+            observer.dispatch_event(&mut log, &mut peers, &mut requesters, event);
         });
         assert_eq!(log.0, vec![(told.handle, LivelinessSampleKind::Put)]);
         assert_eq!(
@@ -3436,7 +3496,7 @@ mod tests {
                         tokens: taken,
                         declares: false,
                     },
-                )
+                );
             });
             let ended = observer
                 .tables
@@ -3479,7 +3539,7 @@ mod tests {
         let outcome = own_alias_frame();
         crate::driver_loop::deliver_frame(&outcome, |event| {
             f.observer
-                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event)
+                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event);
         });
         assert_eq!(
             *f.ours.lock().unwrap(),
@@ -3559,7 +3619,7 @@ mod tests {
         let outcome = own_alias_frame();
         crate::driver_loop::deliver_frame(&outcome, |event| {
             f.observer
-                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event)
+                .dispatch_event(&mut (), &mut f.peers, &mut f.requesters, event);
         });
         assert!(
             f.ours.lock().unwrap().is_empty() && f.theirs.lock().unwrap().is_empty(),

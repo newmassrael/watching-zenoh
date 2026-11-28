@@ -2209,6 +2209,19 @@ fn hold_keyexpr<P: Storage>(keyexprs: &Keyexprs<P>, held: Option<KeyexprHandle>)
     }
 }
 
+/// Hold once more each declaration of the pair a row names ([`EntityKey::holds`]), for a row put in
+/// its table after their counts were found to have room ([`Declaring::holdable`]).
+// Out of line: one body for the rows of every kind, where each kind's put held its two of its own.
+#[inline(never)]
+fn hold_keyexprs<P: Storage>(keyexprs: &Keyexprs<P>, (prefix, named): KeyHolds) {
+    hold_keyexpr(keyexprs, prefix);
+    hold_keyexpr(keyexprs, named);
+}
+
+/// The declarations a row holds, each once: the one its key is named by, and the one of the
+/// entity's own key when that is another ([`EntityKey::holds`]).
+type KeyHolds = (Option<KeyexprHandle>, Option<KeyexprHandle>);
+
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
 fn release_keyexpr<P: Storage>(
@@ -2520,12 +2533,11 @@ impl<K, R: Entity, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     /// Write the row `make` builds of the entity's id and key in the slot taken for it, and hold
     /// the declarations its key names: what the entity is declared as.
     fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
-        let (prefix, named) = self.key.holds();
+        let holds = self.key.holds();
         let (handle, row) = self.vacant.insert(make(self.id, self.key));
         let key = row.row_key();
         // The counts were found to have room when the entity was admitted.
-        hold_keyexpr(self.keyexprs, prefix);
-        hold_keyexpr(self.keyexprs, named);
+        hold_keyexprs(self.keyexprs, holds);
         Declared {
             handle,
             id: self.id,

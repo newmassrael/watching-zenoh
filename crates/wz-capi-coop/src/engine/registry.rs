@@ -1323,15 +1323,19 @@ impl Registry {
         }) = self.split(self.place(face))
         {
             match planes {
+                // The session says nothing of a push no subscription took, so the count the
+                // fan returns of them is not kept.
                 #[cfg(wz_round)]
-                Planes::All => app.dispatch_event_among(
-                    delivery,
-                    &mut set.peer,
-                    &mut set.gets,
-                    event,
-                    &others,
-                    READ_TAKES,
-                ),
+                Planes::All => {
+                    app.dispatch_event_among(
+                        delivery,
+                        &mut set.peer,
+                        &mut set.gets,
+                        event,
+                        &others,
+                        READ_TAKES,
+                    );
+                }
                 // The read that hands each record out as it is read hands every sample out
                 // itself, one subscriber at a time (`pinned`), so the planes hand none to the
                 // round.
