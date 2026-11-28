@@ -873,10 +873,10 @@ rx-busy-poll = ["engine-tokio", "wz-capi-core/rx-busy-poll"]
 # fails.
 transport-link-unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-posix?/unixpipe"]
 
-# R311y406 — off-default `quic/` ACCEPT transport, forwarding wz-runtime-tokio's
-# `transport-link-quic`. Unlike unixpipe, quic IS a zenoh-pico-native link (though
-# stock zenoh-pico's quic is client-dial only); wz-capi-pico adds the LISTEN side
-# with a server cert threaded from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
+# Off-default `quic/` transport, forwarding wz-runtime-tokio's
+# `transport-link-quic`. Like unixpipe, quic is no zenoh-pico link: zenoh-pico has
+# no quic scheme to dial or accept, so both sides are wz's. The listener takes its
+# server cert from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
 # PRIVATE_KEY}_KEY` config values (zenoh feeds ONE tls block to both tls + quic).
 # With it, `z_open(listen="quic/..")` + those cert keys binds a mesh quic listener
 # (the --peer/--router/--router-hat demo twin, R311y405/y406); without it the
