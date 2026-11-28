@@ -1,7 +1,8 @@
 # The API twin's driver area body by body, and the peer and twin designs' estimates by area (twin-areas)
 
 Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with steps TD1, TD2, TD3 and TD5
-landed beside it and TD4 read by line (section 6). Nothing here was built, run or measured by this lane: every current figure is a
+landed beside it, TD4 read by line (section 6), and the TL steps read against the code (section
+9.5). Nothing here was built, run or measured by this lane: every current figure is a
 reading named in section 1, every expected figure an estimate that says its basis. It extends
 `docs/c-abi-architecture.md` (sections 1 to 5), `docs/c-abi-migration/peer-proportion.md`,
 `peer-rows.md`, `feat-mcast.md`, `base-driver.md` and `arch-l0-driver.md`, and changes
@@ -182,6 +183,16 @@ Tests: the table tests of the file (`a_link_reads_every_unicast_address_of_the_m
 functions; `the_hosts_list_answers_each_question_as_its_table_does` holds each question's walk
 of the host's list to the table read from it (red if a walk reads an entry otherwise than the
 table, or asks the index of another entry than the one that holds the address).
+
+The three rule functions first took `entries: impl Iterator<Item = Entry<'_>>`, an anonymous
+lifetime in an argument's `impl Trait`, which the pinned compiler refuses (E0658,
+`anonymous_lifetime_in_impl_trait`); each now names it (`fn ..<'a>(entries: impl Iterator<Item =
+Entry<'a>>, ..)`). The verification of section 8 did not see it: `interfaces`, `multicast` and
+`scouting` are compiled only with `host-multicast` (`crates/wz-runtime-posix/src/lib.rs`), not a
+default of the crate, and the commands named no feature, so they built neither module and their
+filters ran no test. The release library (`pico-api-coop-nostd`) was the first build to compile
+them; the commands of section 8 now name the feature, as the non-default tests gate's row
+`wz-runtime-posix|hook|host-multicast|` does.
 
 ### 6.3 TD3
 
@@ -441,13 +452,14 @@ This lane built and ran nothing. For TD1:
   area does not fall by at least 3,000;
 - the per-feature report again, so the sections 2 and 7 figures are read from main's tree.
 
-For TD2: `cargo test -p wz-runtime-posix interfaces` (the unix tests read the host's own list),
-clippy of `wz-runtime-posix`, and the explain report's `wz_runtime_posix::interfaces` owner line
+For TD2: `cargo test -p wz-runtime-posix --features host-multicast interfaces` (the unix tests
+read the host's own list), clippy of `wz-runtime-posix` with `host-multicast` (and with
+`host-multicast,scout-group-socket`), and the explain report's `wz_runtime_posix::interfaces` owner line
 (4,518 on this reading) in `pico-api-coop-nostd` and `pico-peer-coop`.
 
-For TD3: `cargo test -p wz-runtime-posix multicast` (the three new tests and the no-group test run
-on any host; none joins a group), `cargo test -p wz-capi-coop host_group` with `group`, clippy of
-both crates; the explain report's `bind_joined`, `bind_sender` and `Plan::resolve` bodies (gone
+For TD3: `cargo test -p wz-runtime-posix --features host-multicast multicast` (the three new tests and the no-group test run
+on any host; none joins a group), `cargo test -p wz-capi-coop host_group` with `group-host`, clippy of
+both crates (`wz-runtime-posix` with `host-multicast`); the explain report's `bind_joined`, `bind_sender` and `Plan::resolve` bodies (gone
 from the twin) and `bind_link`'s, against -1,500 at least in the driver area.
 
 For TD5: `cargo test -p wz-host-sync` (the pool's tests run real threads), clippy of
@@ -530,6 +542,58 @@ names no further step there.
   group's keys); the dial and accept tests of `faces` and `ip_stack` over plans.
 - TL4: the direct engine's tests with `threads` (the read and the doors on two threads), since the
   row's hold replaces the session's own locks there.
+
+### 9.5 The steps read against the code
+
+Read by line on `twin-areas-1128` before any of them was written.
+
+**TL1: the premise is false as stated; the step is a redesign of the link's handle.** A face is
+two parts (`crates/wz-capi-coop/src/engine/direct.rs` @ `pub(super) struct DirectFace`): `slot`,
+the read's (`DirectSlot`: the pump, the records, the Router), and `site`, the send place every
+send holds, from any thread (`DirectSite`, the wire's parts in `FaceHeld`). The link is reached
+from both: the read's pump through `PumpFields::link` in the slot, a send through the site's wire,
+its actions and their sink (`OpenedLink::sink`). With `threads` a door's send holds the site on
+the caller's thread while the read holds the slot on its own, and both reach the same link, which
+its own cells (of the session's lock kind) keep sound today. A link held by value in the read
+slot's row would be borrowed by a door out of a value the read holds `&mut`. Its by-value home is
+the face itself, which both parts reach by `&`: written by `place_link_session` with the slot
+held and the site empty, dropped by `DirectSlot::drop_link` after the pump is dropped and the
+site emptied, the order `drop_link` keeps now (`drop_pump`, then `empty_site`).
+
+The handles the step replaces are typed in the shared session drive, not in the engine:
+`OpenedLink::sink` (`CellRc<P::Sink, N>`, `crates/wz-runtime-coop/src/session_drive.rs`),
+`SharedPump::share`, `PumpFields::link`, the gates' `gated_link`, the wire's `into_dyn(link)`
+(`crates/wz-runtime-coop/src/transport/state.rs` @ `pub fn place_wire`) and the actions' sink
+(the runtime's `Sink`, `CoopRuntime<Clock, SinkOf<T>, Lock>`). The same types serve the open set
+(`OpenSet`), the MCU nodes (`wz-session-mcu` over `OpenSetLinks`) and every other stack. So the
+step is a kind of handle beside `CellRc` (a pointer into the face's place that counts nothing,
+its life the face's order above), named by `LinkSet::Pump` for `ClosedSet`, with those types
+generic over the handle; not a change of the engine alone, and not one to write without a
+compiler at hand. Its stages, each a commit that builds:
+
+- TL1a: `OpenedLink`, `SharedPump`, `PumpFields`, the gates and `Wire` generic over the handle,
+  every stack still giving `CellRc`: no byte moves, the seam only.
+- TL1b: the face's place for its link (`DirectFace`), and `ClosedSet`'s handle a pointer into it;
+  `heap_link`'s claim and `ClosedLink` go for the closed set, the open set keeps its cells.
+  `OneFace` stays: the actions' cell (`ActionsCell`) is counted by it until TL4.
+
+**TL3 and TL4 wait on TL1b.** TL3 writes the link into the place TL1b makes; the plan it reads is
+not there yet: `crates/wz-runtime-coop/src/dial.rs` @ `pub struct LinkPlan<'a>` is the dial's
+text and the reader its stack picks, not a `Copy` value of the kind, the address and the keys.
+TL4 makes the session's kernel and the link's state (the halves of `ActionsCell`, one cell with
+the actions, counted as the session's lock kind counts a link's parts) fields of the same place.
+
+**TL2: the premise holds, and the axis is a type already.** The on-use preset's kind is
+`OnHeap<K>` (`crates/wz-runtime-coop/src/link_cells.rs`) under the lock kind `LinksOnHeap<K>`
+(`crates/wz-runtime-coop/src/sync.rs`): its sources have one arm (`HeapCells`, `HeapBuffers`,
+whose `Rx` is a `Vec<u8>`). The at-open kinds (`OneTask`, `OneFace`) keep `Option` sources whose
+`None` is the heap (`head_in` to `heap_head`; `heap_link_buffers` to `own_link_buffers` and the
+`Owned` arms of `RxBuffer` and `TxBuffer`), which a session of the C ABI never reaches: its open
+lends the buffers and the cells before any link opens (`crates/wz-capi-coop/src/engine.rs` @
+`links.lend_buffers(lent.transport.links);`). The step is `OnHeap`'s mirror: a kind and a lock kind
+whose cells and buffers are the lent table's alone (a link before the lend refused, as one past the
+table is), which the C ABI's at-open form names; the plain kinds keep both arms for the stacks
+whose sessions lend nothing (the MCU nodes, the runtime's own tests).
 
 ## 10. The release profile's behaviours as contract-switches rows
 
