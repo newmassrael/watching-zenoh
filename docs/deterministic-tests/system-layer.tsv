@@ -17,7 +17,6 @@ crates/wz-capi-coop/src/tests/decl_watch.rs	pending	clock,socket,thread,random	s
 crates/wz-capi-coop/src/tests/direct_runtime.rs	pending	clock	names the host clock
 crates/wz-capi-coop/src/tests/face_order.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, Router of the test root
 crates/wz-capi-coop/src/tests/face_table.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, until, Engine of the test root
-crates/wz-capi-coop/src/tests/faces.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes config, open, open_with of the test root
 crates/wz-capi-coop/src/tests/group.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_congested.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_stack.rs	pending	clock,random	names the host clock; draws the host entropy

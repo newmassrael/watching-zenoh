@@ -427,7 +427,7 @@ no lane builds still counts.
 
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
    `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
-   `tests::direct_receive` and `tests::entity_tables` (section 8),
+   `tests::direct_receive`, `tests::entity_tables` and `tests::faces` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. A helper that a module still on the host takes moves to the test
    root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
@@ -514,6 +514,9 @@ size and instruction lanes read the same as on its base.
 | `tests::direct_receive` | What a read costs: a frame in one take, one delivery a read, no bookkeeping per batch, each face turned once, the read slot tried as the build's table asks, nothing of the session for a wait on held input | counted right after the host's reads, whatever the stand-in thread had sent meanwhile; a 10 s loop | counted once the session rests, so the counted reads read only what the test had the stand-in send | as each test names |
 | `tests::entity_tables` | A declaration, a key, a write filter or a listener past its table, its row, the key arena or the session's bound is refused before an id is taken, a callback minted or anything sent or asked; a row given back takes the next; each is refused as closed on a closed session | host stand-in thread; loops of 5 s; twenty reads, then nothing sent asserted | the world's stand-in, under each seed of `SEEDS`; reads until the stand-in has seen what was sent (`Sim::reads_until`); nothing sent asserted once the session rests (`Sim::rest`) | a refused declaration that sends, asks or mints anything, or keeps its row |
 | `tests::entity_tables` | Each filter and each keys' listener asks an Interest of its own and is told its Final; a filter that asks nothing holds its place and is told nothing | as above | as above, each Interest and Final read off the stand-in's record in order | an Interest shared between two askers, or one told to a filter that asked none |
+| `tests::faces` | The face a session stands on: the router's zid and role, one UDP link from the session's end to the router's, an outbound budget | host stand-in over loopback, the router's port | the world's stand-in, under each seed of `SEEDS`: the link from the session's host to the stand-in's address | a snapshot that misses the link or names its ends wrong |
+| `tests::faces` | A watcher is told the face lost and the one dialled again, in order, with the session free; the told bits and tombs of a replaying listener follow the face across its loss and its return, under the same key and under another node's | the stand-in closed, then started again on its port (or as another node), reads until the events, loops of 5 s | the stand-in's close ends the face; a stand-in made again at its address (or as another node, `Sim::stand_in_as`); the dial again stepped on the session's clock, 10 ms a step (`Sim::steps_with_time`), past the redial wait | an event told out of order or under the lock; a tomb lost, kept twice or told twice |
+| `tests::faces` | Walking the faces and noting what a listener was told allocate nothing | the test thread's allocations counted | the same count, which covers no call of the world | a row built or a ledger kept on the heap |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that

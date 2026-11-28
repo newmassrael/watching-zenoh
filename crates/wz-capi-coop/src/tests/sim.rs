@@ -65,7 +65,7 @@ pub(super) const STAND_IN_AT: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 7447);
 
 /// The host the session under test opens its links on.
-const SESSION_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+pub(super) const SESSION_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
 
 /// The first port a dial is given: the start of the dynamic range.
 const FIRST_EPHEMERAL_PORT: u16 = 49_152;
