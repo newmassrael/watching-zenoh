@@ -105,22 +105,86 @@ chunk is added only when every cell is taken and is as large as the table) and
 `a_sealed_opening_table_gives_an_empty_cell_no_bytes` (sealed before its bare cell had bytes,
 the open refuses a task no reserved cell fits as too large and one they fit for want of a cell).
 
+### Step 3: the image makes its runtime reserved for its one task
+
+The measured gap: `qemu-demo` on thumbv7m reads 26,520 B at cd4e64b41a (steps 1 and 2 landed),
+1,644 B over the row of 11-23 (24,876).
+
+The cause, read in the code: `CoopRuntime::try_new` makes the task table that grows
+(`ExecutorState::try_growing`, a `Growing` behind `TakesMemory`), the timer table that grows
+(`TimerQueue::growing`) and the walks of a table of any count of cells (`MANY_CELLS`). The image
+hosts one task, whose size is known when it is built, and waits on one sleep at a time. What that
+links in the image, by the listing of 23a7cba894 (`nm -S`, names as they are now):
+
+| symbols | bytes there |
+|---|---:|
+| `Growing::take` with `add_chunk`, `fitted` and `fit_cell` folded in (`Taking::take` and its `find_map` closure there; step 2 took part of it) | 802 |
+| `Growing`'s `cell_at`, `count`, drop and vtable | about 290 |
+| `give_back_fitted`, `timer::grow_by_one` | 102 |
+| the growth of `RawVec` only the table of chunks and the growing timer entries reach (`grow_one` twice, `grow_amortized`, `finish_grow`, `capacity_overflow`, `handle_error`) | 330 |
+| the walks of many cells: `claim_among`, `run_among`, `drop_among` | 986 |
+| `ExecutorState::cell_at`, which only `run_among` and the diagnostics reach | 78 |
+
+The change: `run` makes `CoopRuntime::try_reserved_for_one(SystickClockRef, RUNTIME_ROWS)`, with
+`RuntimeRows { tasks: 1, task_bytes: cell_bytes_of(echo_task), timers: 1 }` a constant of the
+image. Its walks are `ONE_CELL`'s (`claim_one`, `run_one`, `drop_one`), its task table one cell
+reserved at the making (`TaskStore::try_new::<true>`), its timer table one entry
+(`TimerQueue::reserved(1)`). Nothing in the runtime crate changes: the growing table is the same
+code for the tests that hold it and the images that make it (`deploy/mcu-admin-node`,
+`deploy/zephyr-admin-node`, the FreeRTOS two-session demo, `wz-mcu-session-acceptor`,
+`wz-mcu-multicast-e2e`).
+
+The behaviour is the image's echo as before. The task takes the one cell, whose bytes are what a
+spawn checks it against (`cell_bytes_of`); each 1 ms sleep takes the timer entry the sleep before
+it gave back. A spawn could be refused only for a cell too small or already taken, which the count
+and the one spawn rule out; a sleep refused an entry would end by polling, correct and not idle.
+The runtime's state and its cell are taken of the image's heap once, at the making, as the
+socket's queue is; no spawn and no sleep allocates after it.
+
+Expected: -1,200 to -1,900 B of ROM on thumbv7m, thumbv7em-hf and thumbv8m.main, the three targets
+whose image makes the runtime (thumbv6m takes the sync path and does not move). The symbols above
+leave (about 2,600 B there, of which step 2 took part of the first row), less what the fixed form
+adds: the walks of one cell (about 350 B) and the reservation of one timer entry (`empty_slots`,
+about 60 B). The lower bound allows for growth code a crate outside the runtime keeps and for what
+step 2 already took. That puts thumbv7m near 24,600 to 25,300, so the row's figure is left to a
+Layer Q reading of this commit, and the row's note says what it measures from now on. Receive Ir
+and the pico cases do not move: no pico build makes this image's runtime, and no code they link
+changes.
+
+Tests: `a_runtime_made_for_one_task_hosts_it_and_its_sleeps_in_one_timer_row` (`table_tests`): a
+runtime made by `try_reserved_for_one` for an `async fn` task, its cell of `cell_bytes_of` that
+function and one timer entry, hosts the task through `Runtime::spawn`; its three sleeps take the
+entry in turn, none refused, and nothing allocates after the making; a second spawn while the task
+holds the cell is refused for want of a cell, and the task in a cell a byte short as too large,
+each counted. The image's own check is Layer Q's run (`Q.2`): the echo is read back within its
+100 ms budget.
+
 ## 3. Not taken back, and why
 
 - The batch of four wakers a section (493a551b05): behaviour, tested; step 1 takes its copies.
 - `classify` out of line (493a551b05): one body for the two looks a pass takes at a cell.
 - The refusal at the making (23a7cba894): behaviour of a fallible heap the image answers.
 - The task-table executor itself (72465c27c9): the design of a spawn that allocates nothing.
+- The look ahead of the timer walk (`TABLE_WALK.next`, `earliest_deadline`, 156 B at
+  23a7cba894) is linked by every build that places a deadline, and this image never asks for the
+  next one. A cached earliest deadline, kept by `register` and the pass, would take it out of the
+  image, but would put a section into `next_deadline_us`, which the session steps of the
+  cooperative engine call (`wake_budget_ms`, `due_ms`) and which reads one pointer there today:
+  the pico cases would grow by it, so it is not taken.
 
-## 4. Open question for the owner
+## 4. The image's form, decided
 
-The image makes its runtime with `try_new`, so it carries the growing table (`Growing`, its
-chunks, `fit_cell`, `give_back_fitted`, a store per chunk: about 1.5 KB at 23a7cba894) and the
-growing timer table, for one task of a size known at build time. The ship form of an MCU image is
-a table stated at its making: `CoopRuntime::try_reserved_for_one` with
-`cell_bytes_of(echo_task)` and one timer row links none of that growth. Changing the image's
-making changes what the `qemu-demo` footprint row measures (the floor of the growing heap form
-today), so it is the owner's to decide; this lane does not change the image.
+The question this section put (whether the image keeps the growing table it makes with `try_new`,
+for one task of a size known when it is built) is answered: the MCU demo image makes its runtime in
+the form an MCU ships, reserved at its making (`CoopRuntime::try_reserved_for_one` with one cell of
+`cell_bytes_of(echo_task)` bytes and one timer entry), and the `qemu-demo` footprint row measures
+that form. The growing table stays where a test or another image makes it. Step 3 does it.
+
+What the image still takes of its heap: the runtime's state, its one cell and its timer entry, once
+at the making, and the socket's queue at its bind. The form with no heap at all (the runtime in a
+`RuntimeCell` the image declares, under `session-slot`, and the socket in storage of its own) is
+another build of the facade, without `alloc`, and another row of the no-allocator gate; it is not
+this lane's.
 
 ## 5. Verification for the main session
 
