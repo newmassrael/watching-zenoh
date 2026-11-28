@@ -418,9 +418,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A: RecordActions>
             IterationEvent::InPlace(ref record) if record.response().is_some() => {
                 self.engine.hand_lent_reply(self.records.face, record);
             }
-            // A ResponseFinal is read by the pending gets alone: handed to them by its kind, as
-            // a Push is to the subscribers, and what follows it is put off alike, the get it ends
-            // handed out by the read's delivery.
+            // A ResponseFinal is read by the pending gets alone, handed to them by its kind as a
+            // Push is to the subscribers. The leg it ends is the session's own ask and stages
+            // nothing for the face's peer, so it owes no drain (`Registry::settle`); the get it
+            // ends is handed out by the read's delivery.
             #[cfg(feature = "query")]
             IterationEvent::InPlace(ref record) if record.is_reply() => {
                 if let Some(mut held) = self.engine.live() {
@@ -431,7 +432,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A: RecordActions>
                     // The Final may have ended its get: the delivery after the read hands it out.
                     self.engine.note_ended_gets(&held.0);
                 }
-                self.records.after_pushes = true;
                 return;
             }
             // Handed to each queryable it reaches with the session let go of (`queries`), none of it

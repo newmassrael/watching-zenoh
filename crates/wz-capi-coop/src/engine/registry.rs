@@ -724,6 +724,10 @@ pub(super) struct Registry {
     /// it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     drains_within_frames: usize,
+    /// How often what a face's peer is owed was settled outside the dispatch of a record
+    /// ([`Self::settle`]): what a test of what a reply owes counts.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    settles: usize,
 }
 
 /// The faces as the session's state reaches them (`SessionState`): what a lost face's peer
@@ -874,6 +878,8 @@ impl Registry {
             replies_alone: 0,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             drains_within_frames: 0,
+            #[cfg(all(test, feature = "std", feature = "query"))]
+            settles: 0,
         };
         // Lent whole and given up whole: a refused table leaves the ones after it rowless, and the
         // registry goes at once with what it was lent.
@@ -975,6 +981,12 @@ impl Registry {
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(super) fn drains_within_frames(&self) -> usize {
         self.drains_within_frames
+    }
+
+    /// How often what a face's peer is owed was settled outside the dispatch of a record.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    pub(super) fn settles(&self) -> usize {
+        self.settles
     }
 
     /// One more lent Push handed to the subscribers' plane alone, the face lookups since
@@ -1534,9 +1546,10 @@ impl Registry {
 
     /// A Response or a ResponseFinal of face `face` lent where its frame lies
     /// ([`super::lent_reply`]), handed to the face's pending gets alone, the one plane that reads
-    /// a reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]):
-    /// what follows the dispatch is put off to the end of the run of such records
-    /// ([`Self::settle`]). A face the session no longer holds hears nothing.
+    /// a reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]).
+    /// The legs and the gets' rows it writes are the session's own asks, so it stages nothing for
+    /// the face's peer and no drain follows it ([`Self::settle`]). A face the session no longer
+    /// holds hears nothing.
     #[cfg(feature = "query")]
     pub(super) fn dispatch_reply(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         self.take_lent_answer(face, record);
@@ -2041,6 +2054,10 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
+        #[cfg(all(test, feature = "std", feature = "query"))]
+        {
+            self.settles += 1;
+        }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
             #[cfg(wz_interest_answer)]
             reconcile_face(app, face);
@@ -2092,6 +2109,10 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
+        #[cfg(all(test, feature = "std", feature = "query"))]
+        {
+            self.settles += 1;
+        }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
             #[cfg(wz_interest_answer)]
             reconcile_face(app, face);

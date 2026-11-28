@@ -4774,8 +4774,7 @@ pub(crate) struct FaceDispatch<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The session's round of deliveries: told where a rejoined message lies while its records are
     /// dispatched, and, in a debug build, that what is offered waited for room (`Gated`).
     lane: PlacedRef<Round>,
-    /// Whether Pushes or replies, each handed to its one plane, were dispatched whose drains are
-    /// still owed ([`EventSink::end_records`]).
+    /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     after_pushes: bool,
 }
 
@@ -4797,7 +4796,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             return;
         }
         // A Response or a ResponseFinal is read by the pending gets alone: it is handed to them by
-        // its kind, as a Push is to the subscribers, and what follows it is put off alike.
+        // its kind, as a Push is to the subscribers, and stages nothing for the face's peer, so it
+        // owes no drain.
         #[cfg(feature = "query")]
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
@@ -4806,7 +4806,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 .registry
                 .with(|registry| registry.dispatch_reply(face, record));
             debug_assert!(dispatched.is_some(), "{UNLENT}");
-            self.after_pushes = true;
             return;
         }
         // What the Pushes before this record put off is done before it, as it was after each.
@@ -4863,7 +4862,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             return;
         }
         // A Response or a ResponseFinal is read by the pending gets alone: it is handed to them by
-        // its kind, as a Push is to the subscribers, and what follows it is put off alike.
+        // its kind, as a Push is to the subscribers, and stages nothing for the face's peer, so it
+        // owes no drain.
         #[cfg(feature = "query")]
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
@@ -4872,7 +4872,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 .registry
                 .with(|registry| registry.dispatch_reply(face, record));
             debug_assert!(dispatched.is_some(), "{UNLENT}");
-            self.after_pushes = true;
             return;
         }
         // What the Pushes before this record put off is done before it, as it was after each.
@@ -8608,6 +8607,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn drains_within_frames(&self) -> usize {
         self.core.lock().0.session.registry.drains_within_frames()
+    }
+
+    /// How often what a face's peer is owed was settled outside the dispatch of a record
+    /// (`Registry::settle`): what a test of what a reply owes counts.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    pub(crate) fn settles(&self) -> usize {
+        self.core.lock().0.session.registry.settles()
     }
 
     /// Whether the peer of every established link has been told every declaration the session
