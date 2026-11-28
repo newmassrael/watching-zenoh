@@ -89,8 +89,9 @@ pub(crate) fn reply_keyexpr_is_covered(
     wz_session_core::reply_acceptance::canon_reply_intersects(query_keyexpr, reply)
 }
 
-/// Whether a reply a get received is covered by the get's query: the requester's gate, pico's
-/// `!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr)` -> the reply dropped
+/// Whether a reply a get received is covered by the get's query, for a get whose door judges its
+/// replies (`crate::get::ReplyGate`, which keeps none for a get that takes any key): pico's
+/// `!_z_keyexpr_intersects(&pen_qry->_key, keyexpr)` -> the reply dropped
 /// (`vendor/zenoh-pico/src/session/query.c` @ `!pen_qry->_anyke && !_z_keyexpr_intersects(&pen_qry->_key, keyexpr)`), through the intersection the
 /// responder's gate
 /// takes too ([`wz_session_core::reply_acceptance::reply_keyexpr_intersects`]).
@@ -99,6 +100,6 @@ pub(crate) fn reply_keyexpr_is_covered(
 /// judge, and pico judges none there either. So it is taken as text: judging it here would walk
 /// every reply's key once more and drop a reply keyed off canon form that pico delivers.
 #[cfg(feature = "query")]
-pub(crate) fn received_reply_is_covered(query_keyexpr: &str, reply: &str, anyke: bool) -> bool {
-    anyke || wz_session_core::reply_acceptance::reply_keyexpr_intersects(query_keyexpr, reply)
+pub(crate) fn received_reply_is_covered(query_keyexpr: &str, reply: &str) -> bool {
+    wz_session_core::reply_acceptance::reply_keyexpr_intersects(query_keyexpr, reply)
 }

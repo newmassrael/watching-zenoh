@@ -638,9 +638,9 @@ impl SessionEngine for SharedSession {
         _wire: &WireKey,
         timeout_ms: u32,
         fan: Option<&crate::cancellation::CancellableFan>,
-        leg: &mut dyn FnMut() -> wz_capi_port::ReplyCallback,
+        callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(keyexpr, timeout_ms, LinkRestriction::Any, fan, leg)
+        self.liveliness_get_on_port(keyexpr, timeout_ms, LinkRestriction::Any, fan, callback)
     }
 
     // The runtime's token names in its retraction the key it was declared on, which is the key
@@ -705,7 +705,7 @@ impl SessionEngine for SharedSession {
         wire: &WireKey,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         fan: Option<&crate::cancellation::CancellableFan>,
-        leg: &mut dyn FnMut() -> wz_capi_port::ReplyCallback,
+        callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         // A closed session asks nothing; one that is open but reaches nobody issues no leg.
         if SharedSession::is_closed(self) {
@@ -714,9 +714,12 @@ impl SessionEngine for SharedSession {
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
-        // options admit it. A leg whose issue fails (a face mid-teardown, an alias the face was
-        // never told) drops its callback with its rolled-back pending entry, so it cannot hold
-        // the get open; it is not counted.
+        // options admit it, each a query of its own holding a count of the get's one callback,
+        // as does this issue until it returns, so the callback goes with the last of them and
+        // stands while the fan is read. A leg whose issue fails (a face mid-teardown, an alias the
+        // face was never told) drops its count with its rolled-back pending entry, so it cannot
+        // hold the get open; it is not counted.
+        let callback = Arc::new(callback);
         let mut issued = 0;
         self.fan_query(
             opts.allowed_destination,
@@ -724,7 +727,7 @@ impl SessionEngine for SharedSession {
             fan,
             |query_leg| {
                 let rid = query_leg
-                    .query_on_wire(keyexpr, wire, opts.clone(), self.face_reply(leg()))
+                    .query_on_wire(keyexpr, wire, opts.clone(), self.face_leg(&callback))
                     .ok()
                     .map(|handle| handle.rid());
                 issued += usize::from(rid.is_some());
@@ -742,13 +745,15 @@ impl SessionEngine for SharedSession {
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         fan: Option<&crate::cancellation::CancellableFan>,
-        leg: &mut dyn FnMut() -> wz_capi_port::ReplyCallback,
+        callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
+        // Each leg holds a count of the get's one callback, as `get_on_wire`'s does.
+        let callback = Arc::new(callback);
         // `get_on_wire`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
         // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
         // whose value is a chunk names its key literally, as the registry's own getter does, so
@@ -760,7 +765,7 @@ impl SessionEngine for SharedSession {
             fan,
             |query_leg| {
                 let rid = query_leg
-                    .query_shm(keyexpr, opts.clone(), &value, self.face_reply(leg()))
+                    .query_shm(keyexpr, opts.clone(), &value, self.face_leg(&callback))
                     .ok()
                     .map(|handle| handle.rid());
                 issued += usize::from(rid.is_some());
@@ -882,9 +887,9 @@ impl SessionEngine for SharedSession {
         timeout_ms: u32,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
-        leg: &mut dyn FnMut() -> wz_capi_port::ReplyCallback,
+        callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.liveliness_get_on_port(keyexpr, timeout_ms, links, fan, leg)
+        self.liveliness_get_on_port(keyexpr, timeout_ms, links, fan, callback)
     }
 }
 
@@ -916,7 +921,8 @@ impl SharedSession {
     }
 
     /// The registry's walk of a liveliness get, as the port answers it: refused on a closed session,
-    /// which asks nothing, and the number of legs issued on an open one.
+    /// which asks nothing, and the number of legs issued on an open one, each holding a count of the
+    /// get's one `callback`, as this walk does until it returns.
     #[cfg(feature = "liveliness-get")]
     fn liveliness_get_on_port(
         &self,
@@ -924,12 +930,13 @@ impl SharedSession {
         timeout_ms: u32,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
-        leg: &mut dyn FnMut() -> wz_capi_port::ReplyCallback,
+        callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         if self.is_closed() {
             return Err(Refusal::Closed);
         }
-        let mut leg = || self.face_reply(leg());
+        let callback = Arc::new(callback);
+        let mut leg = || self.face_leg(&callback);
         Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, links, fan, &mut leg))
     }
 }

@@ -313,21 +313,19 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 *self.0.lock().unwrap() += 1;
             }
         }
+        let end = End(ended.clone());
+        let into = replies.clone();
         let issued = listener.get_on_wire(
             "lab/q/x",
             &WireKey::aliased(43, Some("/x".to_owned())),
             &remote_get(),
             None,
-            &mut || {
-                let end = End(ended.clone());
-                let into = replies.clone();
-                ReplyCallback::shared(move |view: &dyn ReplyView| {
-                    let _held = &end;
-                    into.lock()
-                        .unwrap()
-                        .push((view.keyexpr().to_owned(), view.payload().to_vec()));
-                })
-            },
+            ReplyCallback::shared(move |view: &dyn ReplyView| {
+                let _held = &end;
+                into.lock()
+                    .unwrap()
+                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+            }),
         );
         assert_eq!(issued, Ok(1), "one leg for the one face");
         sim.turns_until("the leg to end", || *ended.lock().unwrap() == 1);
@@ -373,10 +371,14 @@ fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         let opts = remote_get();
         let mut issued = Ok(0);
         let allocations = super::redial_heap::counted(|| {
-            issued = listener.get_on_wire("lab/q/x", &WireKey::literal(), &opts, None, &mut || {
-                // SAFETY: the counter is a static, which outlives every leg.
-                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
-            });
+            issued = listener.get_on_wire(
+                "lab/q/x",
+                &WireKey::literal(),
+                &opts,
+                None,
+                // SAFETY: the counter is a static, which outlives every get.
+                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
+            );
         });
         assert_eq!(issued, Ok(1), "one leg for the one face");
         assert_eq!(
@@ -874,7 +876,7 @@ fn alive_by(engine: &IpEngine, declared: ExprId) {
         &WireKey::aliased(declared, None),
         5_000,
         None,
-        &mut || ReplyCallback::shared(|_: &dyn ReplyView| {}),
+        ReplyCallback::shared(|_: &dyn ReplyView| {}),
     );
     assert_eq!(issued, Ok(1), "one leg for the one face");
 }

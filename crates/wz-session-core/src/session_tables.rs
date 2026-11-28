@@ -3962,14 +3962,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     #[cfg(feature = "storage-profile")]
-    /// Take out the next reply the get `handle` names held back, for its caller to hand to the
-    /// get's callback once the tables are let go: what a consolidating get delivers at its end,
-    /// before [`Self::retire_get`] lets go of what is left.
-    pub fn take_held(
+    /// Copy the next reply the get `handle` names held back into `room`, its parts alone, for its
+    /// caller to hand to the get's callback once the tables are let go, the row it lay in freed:
+    /// what a consolidating get delivers at its end, before [`Self::retire_get`] lets go of what is
+    /// left. Whether one was copied.
+    pub fn take_held_into(
         &mut self,
         handle: PendingGetHandle,
-    ) -> Option<crate::reply_hold::HeldReply<PendingGetHandle, P>> {
-        self.held.take(handle)
+        room: &mut crate::reply_hold::HeldReply<PendingGetHandle, P>,
+    ) -> bool {
+        self.held.take_into(handle, room)
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.

@@ -101,8 +101,8 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
     });
 }
 
-/// A get limited to a link or addressed to one node is refused by that statement, and no leg is
-/// minted for it.
+/// A get limited to a link or addressed to one node is refused by that statement, and its
+/// callback is never called.
 #[cfg(feature = "query")]
 #[test]
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
@@ -113,7 +113,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
 
-    let mut legs = 0usize;
+    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
     for (stated, named) in [
         (
             QueryOptions::default().with_links(one_link()),
@@ -125,20 +125,20 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
         ),
     ] {
         assert_eq!(
-            engine.get_on_wire(
-                "demo/links/q",
-                &WireKey::literal(),
-                &stated,
-                None,
-                &mut || -> ReplyCallback {
-                    legs += 1;
-                    ReplyCallback::shared(|_: &dyn ReplyView| {})
-                }
-            ),
+            engine.get_on_wire("demo/links/q", &WireKey::literal(), &stated, None, {
+                let into = std::sync::Arc::clone(&called);
+                ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                })
+            }),
             Err(Refusal::NotHonoured(named))
         );
     }
-    assert_eq!(legs, 0, "no leg was minted for a get that states something");
+    assert_eq!(
+        called.load(core::sync::atomic::Ordering::SeqCst),
+        0,
+        "no reply reached a get that states something"
+    );
 }
 
 /// A liveliness token and a liveliness get limited to a link are refused by name; the token
@@ -167,7 +167,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");
 }
 
-/// A liveliness get limited to a link is refused by name, and no leg is minted for it.
+/// A liveliness get limited to a link is refused by name, and its callback is never called.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_limited_liveliness_get_is_refused_by_name() {
@@ -177,7 +177,8 @@ fn a_limited_liveliness_get_is_refused_by_name() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
 
-    let mut legs = 0usize;
+    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    let into = std::sync::Arc::clone(&called);
     assert_eq!(
         engine.liveliness_get_on_link_set(
             "demo/links/**",
@@ -185,12 +186,15 @@ fn a_limited_liveliness_get_is_refused_by_name() {
             0,
             one_link(),
             None,
-            &mut || -> ReplyCallback {
-                legs += 1;
-                ReplyCallback::shared(|_: &dyn ReplyView| {})
-            }
+            ReplyCallback::shared(move |_: &dyn ReplyView| {
+                into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            })
         ),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links))
     );
-    assert_eq!(legs, 0, "no leg was minted for a limited liveliness get");
+    assert_eq!(
+        called.load(core::sync::atomic::Ordering::SeqCst),
+        0,
+        "no reply reached a limited liveliness get"
+    );
 }

@@ -743,17 +743,16 @@ mod asked {
         opts.timeout_ms = 3_000;
         let seen = Arc::new(Mutex::new(Seen::default()));
         let into = Arc::clone(&seen);
-        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, &mut || {
-            into.lock().unwrap().open += 1;
-            let ends = Ends(Arc::clone(&into));
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                ends.0.lock().unwrap().replies.push((
-                    view.kind(),
-                    view.keyexpr().to_owned(),
-                    view.payload().to_vec(),
-                ));
-            })
+        into.lock().unwrap().open += 1;
+        let ends = Ends(into);
+        let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ends.0.lock().unwrap().replies.push((
+                view.kind(),
+                view.keyexpr().to_owned(),
+                view.payload().to_vec(),
+            ));
         });
+        let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), &opts, None, callback);
         (issued, seen)
     }
 
@@ -1109,7 +1108,7 @@ mod mapped {
             &WireKey::aliased(id, None),
             &opts,
             None,
-            &mut || ReplyCallback::shared(|_view: &dyn ReplyView| {}),
+            ReplyCallback::shared(|_view: &dyn ReplyView| {}),
         );
         assert!(issued.is_ok(), "the get was asked");
         // The query is the first datagram after the clear that is not a beacon.
