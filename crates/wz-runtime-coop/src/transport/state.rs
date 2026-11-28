@@ -12,8 +12,6 @@
 //! features of the same names, which it forwards to this crate.
 
 #[cfg(feature = "group")]
-use alloc::boxed::Box;
-#[cfg(feature = "group")]
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
@@ -39,9 +37,9 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::unicast_rx::RouterLend;
 
-#[cfg(feature = "group")]
-use super::GroupRecord;
 use super::{EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession, WalkRefusal};
+#[cfg(feature = "group")]
+use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
@@ -50,8 +48,6 @@ use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
     IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
 };
-#[cfg(feature = "group")]
-use crate::group_transport::{GroupReceive, GroupTransport};
 use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -376,16 +372,6 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
     link: CellRc<K::Link, CountOf<T>>,
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
-}
-
-/// A group's transport as a stack joined it, its two halves apart
-/// ([`TransportState::open_group`]).
-#[cfg(feature = "group")]
-pub struct GroupHalves {
-    /// The half that sends: the transport its receive was taken out of.
-    pub transport: Box<dyn GroupTransport>,
-    /// The half that receives.
-    pub receive: Box<dyn GroupReceive>,
 }
 
 impl<T: TransportFaces> TransportState<T> {
