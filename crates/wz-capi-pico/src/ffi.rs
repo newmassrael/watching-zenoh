@@ -52,8 +52,9 @@ pub(crate) struct CClosure<C> {
     pub(crate) drop: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
     /// The owner it is counted in, none while it is counted in none ([`CClosure::uncounted`],
     /// [`CClosure::count_in`]): told when its `drop(context)` has run, which takes no memory of
-    /// its own.
-    released: Option<HeldIn>,
+    /// its own. Let go of by [`release`] alone, so the drop of a closure is that one call and
+    /// holds no test of its own of whether the hold is there.
+    released: core::mem::ManuallyDrop<Option<HeldIn>>,
 }
 
 /// The owner a closure is counted in: the count of the closures it answers for, which lies in the
@@ -220,7 +221,7 @@ impl<C> CClosure<C> {
             context: SendPtr(context),
             call,
             drop,
-            released: None,
+            released: core::mem::ManuallyDrop::new(None),
         }
     }
 
@@ -250,25 +251,38 @@ impl<C> CClosure<C> {
     /// is left as it is.
     pub(crate) fn count_in(&mut self, owner: CountIn) {
         if self.released.is_none() {
-            self.released = Some(owner.hold());
+            *self.released = Some(owner.hold());
         }
     }
 }
 
 impl<C> Drop for CClosure<C> {
     fn drop(&mut self) {
-        if let Some(dropfn) = self.drop.take() {
-            // SAFETY: pico contract — drop runs once, never concurrently with
-            // call.
-            let ctx = self.context.0;
-            let _ = catch(|| unsafe {
-                dropfn(ctx);
-            });
-        }
-        // The hold is let go of after the drop above has run, and may give back the place the
-        // count lies in.
-        drop(self.released.take());
+        release(self.context, &mut self.drop, &mut self.released);
     }
+}
+
+/// Let a closure go: the program's `drop(context)`, once, and then the closure's hold of its
+/// owner, which may give the owner's place back. Nothing in it depends on the callback's type, so
+/// it is one body out of line for every closure, where each closure type's drop, inlined at each
+/// place a closure goes, held a copy of it.
+#[inline(never)]
+fn release(
+    context: SendPtr,
+    program_drop: &mut Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
+    released: &mut Option<HeldIn>,
+) {
+    if let Some(dropfn) = program_drop.take() {
+        // SAFETY: pico contract — drop runs once, never concurrently with
+        // call.
+        let ctx = context.0;
+        let _ = catch(|| unsafe {
+            dropfn(ctx);
+        });
+    }
+    // The hold is let go of after the drop above has run, and may give back the place the
+    // count lies in.
+    drop(released.take());
 }
 
 /// How many closures an owner answers for are still held: counted up as each is adopted under the
@@ -1043,5 +1057,68 @@ mod closure_tests {
             0,
             "an owner still held keeps its place"
         );
+    }
+
+    /// What the program's drop of [`watched_drop`] reads of its owner: how many closures the
+    /// owner held while the drop ran.
+    struct Watch {
+        owner: *const Owner,
+        held_at_drop: AtomicUsize,
+    }
+
+    /// A C drop that records how many closures its owner held while it ran.
+    unsafe extern "C" fn watched_drop(context: *mut core::ffi::c_void) {
+        // SAFETY: the test hands the address of its `Watch`, which outlives the closure, and the
+        // owner the watch names, which outlives it too.
+        let watch = unsafe { &*context.cast::<Watch>() };
+        // SAFETY: as above.
+        let owner = unsafe { &*watch.owner };
+        watch.held_at_drop.store(held(owner), Ordering::SeqCst);
+    }
+
+    /// A closure lets go of its hold of its owner when it goes, one the program gave no drop as
+    /// well, and only after the program's drop has run, which finds the closure still counted.
+    /// Turned red by a release that returns before the hold when there is no program drop, or
+    /// that lets the hold go before the program's drop.
+    #[test]
+    fn a_closure_lets_its_hold_go_after_its_drop_and_with_none() {
+        let owner = Owner::default();
+        let mut bare = Closure::uncounted(core::ptr::null_mut(), None, None);
+        bare.count_in(owner_of(&owner));
+        assert_eq!(held(&owner), 1);
+        drop(bare);
+        assert_eq!(held(&owner), 0, "a closure with no drop lets its hold go");
+
+        let watch = Watch {
+            owner: &owner,
+            held_at_drop: AtomicUsize::new(usize::MAX),
+        };
+        let mut watched = Closure::uncounted(
+            core::ptr::from_ref(&watch).cast_mut().cast(),
+            None,
+            Some(watched_drop),
+        );
+        watched.count_in(owner_of(&owner));
+        drop(watched);
+        assert_eq!(
+            watch.held_at_drop.load(Ordering::SeqCst),
+            1,
+            "the program's drop ran while the closure was still counted"
+        );
+        assert_eq!(held(&owner), 0, "the hold went after the drop");
+    }
+
+    /// The parts a closure hands to a row are the row's to let go of: the closure runs no drop of
+    /// its own once it has handed them out. Turned red by a release that runs for a closure whose
+    /// parts were taken.
+    #[test]
+    fn a_closure_whose_parts_are_handed_out_runs_no_drop() {
+        let dropped = AtomicUsize::new(0);
+        let (context, _, program_drop) = closure(&dropped).into_c_parts();
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "the closure ran no drop");
+        let program_drop = program_drop.expect("the drop is handed out with the parts");
+        // SAFETY: the context is the counter's address, which outlives the call.
+        unsafe { program_drop(context) };
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 }
