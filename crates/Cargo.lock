@@ -4274,6 +4274,7 @@ dependencies = [
  "tokio",
  "tokio-serial",
  "wz",
+ "wz-abi-stamp",
  "wz-auth",
  "wz-capi-dissect",
  "wz-capi-pico",

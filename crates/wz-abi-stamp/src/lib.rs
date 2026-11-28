@@ -42,6 +42,15 @@
 //! {"schema":1,"lists":{"driver_roles":["publish","subscribe"]}}
 //! ```
 //!
+//! # Reading it back
+//!
+//! [`read_facts`] reads the facts note out of an ELF file's bytes, for a Rust harness that must know
+//! what a library it links was built as: the engine a C library runs its sessions on
+//! ([`ENGINE_FACT`]), which two builds of one file name do not otherwise tell apart. It is the
+//! format's Rust reader, kept beside its writer, as `scripts/lib/elf_facts.py` is the scripts'; like
+//! that one it refuses a file it cannot read whole rather than answering that it has no note. No
+//! artifact calls it, so it adds nothing to one.
+//!
 //! # Where it exists
 //!
 //! The note is emitted on the ELF targets of `wz_cdylib_build::SONAME_TARGET_OS`. Elsewhere
@@ -322,6 +331,306 @@ macro_rules! facts {
     };
 }
 
+/// The facts list that names the engine a C library of wz runs its sessions on, one word of
+/// [`ENGINE_TOKIO`] and [`ENGINE_COOP`]: what a harness that links a program to a library of one
+/// engine reads to refuse a library of the other, which is built under the same file name.
+pub const ENGINE_FACT: &str = "engine";
+
+/// The tokio engine's word in [`ENGINE_FACT`], as `WZ_PICO_ENGINE` and
+/// `scripts/lib/wz_config.py` (`PICO_ENGINES`) name it.
+pub const ENGINE_TOKIO: &str = "tokio";
+
+/// The cooperative engine's word in [`ENGINE_FACT`], named as [`ENGINE_TOKIO`] is.
+pub const ENGINE_COOP: &str = "coop";
+
+/// Why the bytes of a file were not read back as an ELF file with a facts note [`facts!`] wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// The bytes do not begin with an ELF header of a class and a byte order the format has.
+    NotElf,
+    /// A header, a section or a note points outside the bytes or overruns what holds it, the
+    /// facts section is not a note, or it holds two facts notes.
+    Malformed,
+    /// The facts note's object is not of the form [`facts!`] writes.
+    NotFacts,
+}
+
+/// The facts note of the ELF file `elf`, read from its section headers, which a stripped file
+/// keeps: `Ok(None)` for a file with no facts section, which is a file built without the note.
+/// A file the reader cannot read whole is refused, never answered as one with no note: a damaged
+/// artifact must not pass for one that carries none.
+pub fn read_facts(elf: &[u8]) -> Result<Option<Facts<'_>>, ReadError> {
+    let file = Elf::of(elf)?;
+    let Some(section) = file.section(FACTS_SECTION)? else {
+        return Ok(None);
+    };
+    let mut found = None;
+    let mut at = 0;
+    while at < section.len() {
+        let name_size = file.u32_in(section, at)? as usize;
+        let desc_size = file.u32_in(section, at + 4)? as usize;
+        let kind = file.u32_in(section, at + 8)?;
+        // The owner and the descriptor each start on four bytes, as the format lays a note out.
+        let name_at = at + 12;
+        let name_end = name_at.checked_add(name_size).ok_or(ReadError::Malformed)?;
+        let desc_at = name_end
+            .checked_next_multiple_of(4)
+            .ok_or(ReadError::Malformed)?;
+        let desc_end = desc_at.checked_add(desc_size).ok_or(ReadError::Malformed)?;
+        let desc = section.get(desc_at..desc_end).ok_or(ReadError::Malformed)?;
+        // In bounds: the owner ends before the descriptor starts.
+        let name = &section[name_at..name_end];
+        if name == b"wz\0" && kind == NOTE_TYPE_FACTS {
+            if found.is_some() {
+                return Err(ReadError::Malformed);
+            }
+            found = Some(desc);
+        }
+        at = desc_end
+            .checked_next_multiple_of(4)
+            .ok_or(ReadError::Malformed)?;
+    }
+    let Some(desc) = found else {
+        return Ok(None);
+    };
+    // The descriptor is the object and its NUL.
+    let object = desc
+        .strip_suffix(&[0])
+        .and_then(|object| core::str::from_utf8(object).ok())
+        .ok_or(ReadError::NotFacts)?;
+    Facts::of(object).map(Some).ok_or(ReadError::NotFacts)
+}
+
+/// The named lists of a facts note, read back as [`facts!`] wrote them.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts<'a> {
+    /// The body of the `lists` object, every entry and word of it read once when it was made.
+    lists: &'a str,
+}
+
+impl<'a> Facts<'a> {
+    /// The lists of `object`, or `None` for an object not of the form [`fill_facts`] writes.
+    fn of(object: &'a str) -> Option<Self> {
+        let rest = object.strip_prefix("{\"schema\":")?;
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        if rest[..digits].parse::<u32>().ok()? != SCHEMA {
+            return None;
+        }
+        let lists = rest[digits..]
+            .strip_prefix(",\"lists\":{")?
+            .strip_suffix("}}")?;
+        lists_read_whole(lists).then_some(Facts { lists })
+    }
+
+    /// The words of the list `name`, or `None` when the note has no list of that name.
+    pub fn list(&self, name: &str) -> Option<Words<'a>> {
+        let mut rest = self.lists;
+        loop {
+            let (found, words, after) = entry(rest)?;
+            if found == name {
+                return Some(Words { rest: words });
+            }
+            rest = after.strip_prefix(',')?;
+        }
+    }
+}
+
+/// The words of one list of a facts note, in the order the note holds them.
+#[derive(Clone, Debug)]
+pub struct Words<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for Words<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let (word, rest) = quoted(self.rest)?;
+        self.rest = rest.strip_prefix(',').unwrap_or(rest);
+        Some(word)
+    }
+}
+
+/// A word in quotes at the start of `s`, and what follows its closing quote.
+fn quoted(s: &str) -> Option<(&str, &str)> {
+    let s = s.strip_prefix('"')?;
+    let end = s.find('"')?;
+    let word = &s[..end];
+    (!word.is_empty() && word.bytes().all(is_word_byte)).then_some((word, &s[end + 1..]))
+}
+
+/// The entry `"name":["word",...]` at the start of `s`: its name, the words between its brackets
+/// and what follows it. A word holds no bracket, so the first closing one ends the list.
+fn entry(s: &str) -> Option<(&str, &str, &str)> {
+    let (name, rest) = quoted(s)?;
+    let rest = rest.strip_prefix(":[")?;
+    let end = rest.find(']')?;
+    Some((name, &rest[..end], &rest[end + 1..]))
+}
+
+/// Whether `items` is empty or items `read` takes whole, each after the first behind a comma.
+fn comma_list(mut items: &str, read: impl Fn(&str) -> Option<&str>) -> bool {
+    if items.is_empty() {
+        return true;
+    }
+    loop {
+        let Some(rest) = read(items) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(rest) = rest.strip_prefix(',') else {
+            return false;
+        };
+        items = rest;
+    }
+}
+
+/// Whether the body of a `lists` object is entries of words, every one of the note's alphabet.
+fn lists_read_whole(lists: &str) -> bool {
+    comma_list(lists, |s| {
+        let (_, words, rest) = entry(s)?;
+        comma_list(words, |w| quoted(w).map(|(_, rest)| rest)).then_some(rest)
+    })
+}
+
+/// An ELF file's bytes, with the class and the byte order its header states.
+struct Elf<'a> {
+    bytes: &'a [u8],
+    /// ELF64 (`ELFCLASS64`) rather than ELF32.
+    wide: bool,
+    /// Big-endian (`ELFDATA2MSB`) rather than little-endian.
+    big: bool,
+}
+
+impl<'a> Elf<'a> {
+    /// The `sh_type` of a note section.
+    const SHT_NOTE: u32 = 7;
+    /// The `e_shstrndx` that says the index is in section 0's `sh_link`.
+    const SHN_XINDEX: usize = 0xffff;
+
+    fn of(bytes: &'a [u8]) -> Result<Self, ReadError> {
+        if bytes.get(..4) != Some(b"\x7fELF".as_slice()) {
+            return Err(ReadError::NotElf);
+        }
+        let wide = match bytes.get(4) {
+            Some(1) => false,
+            Some(2) => true,
+            _ => return Err(ReadError::NotElf),
+        };
+        let big = match bytes.get(5) {
+            Some(1) => false,
+            Some(2) => true,
+            _ => return Err(ReadError::NotElf),
+        };
+        Ok(Elf { bytes, wide, big })
+    }
+
+    /// The unsigned integer of `width` bytes at `at` in `bytes`, in the file's byte order.
+    fn uint_in(&self, bytes: &[u8], at: usize, width: usize) -> Result<u64, ReadError> {
+        let field = at
+            .checked_add(width)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or(ReadError::Malformed)?;
+        let gather = |value: u64, byte: &u8| (value << 8) | u64::from(*byte);
+        Ok(if self.big {
+            field.iter().fold(0, gather)
+        } else {
+            field.iter().rev().fold(0, gather)
+        })
+    }
+
+    fn u32_in(&self, bytes: &[u8], at: usize) -> Result<u32, ReadError> {
+        u32::try_from(self.uint_in(bytes, at, 4)?).map_err(|_| ReadError::Malformed)
+    }
+
+    /// A field of the file: two or four bytes, or an address or offset, whose width is the class's.
+    fn field(&self, at: usize, width: usize) -> Result<usize, ReadError> {
+        let value = self.uint_in(self.bytes, at, width)?;
+        usize::try_from(value).map_err(|_| ReadError::Malformed)
+    }
+
+    fn word(&self, at: usize) -> Result<usize, ReadError> {
+        self.field(at, if self.wide { 8 } else { 4 })
+    }
+
+    /// The bytes of the section whose header lies at `header`.
+    fn contents(&self, header: usize) -> Result<&'a [u8], ReadError> {
+        let (offset_at, size_at) = if self.wide {
+            (0x18, 0x20)
+        } else {
+            (0x10, 0x14)
+        };
+        let offset = self.word(header + offset_at)?;
+        let size = self.word(header + size_at)?;
+        offset
+            .checked_add(size)
+            .and_then(|end| self.bytes.get(offset..end))
+            .ok_or(ReadError::Malformed)
+    }
+
+    /// The bytes of the note section `name`, or `None` when the file has no section of that name.
+    fn section(&self, name: &str) -> Result<Option<&'a [u8]>, ReadError> {
+        let (shoff_at, entsize_at, shnum_at, shstrndx_at) = if self.wide {
+            (0x28, 0x3a, 0x3c, 0x3e)
+        } else {
+            (0x20, 0x2e, 0x30, 0x32)
+        };
+        let shoff = self.word(shoff_at)?;
+        if shoff == 0 {
+            return Ok(None);
+        }
+        let entsize = self.field(entsize_at, 2)?;
+        let least = if self.wide { 0x40 } else { 0x28 };
+        if entsize < least {
+            return Err(ReadError::Malformed);
+        }
+        let header = |index: usize| {
+            index
+                .checked_mul(entsize)
+                .and_then(|from| from.checked_add(shoff))
+                .ok_or(ReadError::Malformed)
+        };
+        // Section 0 holds the count and the string table's index when the header's fields cannot.
+        let (size_at, link_at) = if self.wide {
+            (0x20, 0x28)
+        } else {
+            (0x14, 0x18)
+        };
+        let mut count = self.field(shnum_at, 2)?;
+        if count == 0 {
+            count = self.word(header(0)? + size_at)?;
+        }
+        let mut names_index = self.field(shstrndx_at, 2)?;
+        if names_index == Self::SHN_XINDEX {
+            names_index = self.field(header(0)? + link_at, 4)?;
+        }
+        if names_index >= count {
+            return Err(ReadError::Malformed);
+        }
+        let names = self.contents(header(names_index)?)?;
+        for index in 0..count {
+            let at = header(index)?;
+            let name_at = self.field(at, 4)?;
+            let rest = names.get(name_at..).ok_or(ReadError::Malformed)?;
+            let end = rest
+                .iter()
+                .position(|&byte| byte == 0)
+                .ok_or(ReadError::Malformed)?;
+            let found = &rest[..end];
+            if found != name.as_bytes() {
+                continue;
+            }
+            if self.u32_in(self.bytes, at + 4)? != Self::SHT_NOTE {
+                return Err(ReadError::Malformed);
+            }
+            return self.contents(at).map(Some);
+        }
+        Ok(None)
+    }
+}
+
 /// The items it wraps, on the ELF targets only: the one place that list is written.
 #[doc(hidden)]
 #[macro_export]
@@ -431,5 +740,218 @@ mod tests {
     #[test]
     fn the_facts_macro_leaves_a_note_in_the_test_binary() {
         facts!(lists = [("roles", &["a", "b-c"])]);
+    }
+
+    /// A field of `width` bytes written at `at`, in byte order `big`.
+    fn put(buf: &mut [u8], at: usize, value: u64, width: usize, big: bool) {
+        let bytes = value.to_be_bytes();
+        let field = &bytes[8 - width..];
+        for (i, byte) in field.iter().enumerate() {
+            let place = if big { at + i } else { at + width - 1 - i };
+            buf[place] = *byte;
+        }
+    }
+
+    /// A note laid out as the format has it, in byte order `big`.
+    fn note_bytes(big: bool, owner: &[u8], kind: u32, desc: &[u8]) -> std::vec::Vec<u8> {
+        let mut out = std::vec![0u8; 12];
+        put(&mut out, 0, owner.len() as u64, 4, big);
+        put(&mut out, 4, desc.len() as u64, 4, big);
+        put(&mut out, 8, u64::from(kind), 4, big);
+        out.extend_from_slice(owner);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend_from_slice(desc);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    }
+
+    /// A facts note of `object`, its descriptor the object and its NUL.
+    fn facts_note(big: bool, object: &str) -> std::vec::Vec<u8> {
+        let mut desc = std::vec::Vec::from(object.as_bytes());
+        desc.push(0);
+        note_bytes(big, b"wz\0", NOTE_TYPE_FACTS, &desc)
+    }
+
+    /// The `sh_type` of a section of plain bytes.
+    const SHT_PROGBITS: u32 = 1;
+
+    /// An ELF file of class `wide` and byte order `big` holding `sections` (name, type, bytes)
+    /// after the null section, the section names last.
+    fn elf(wide: bool, big: bool, sections: &[(&str, u32, &[u8])]) -> std::vec::Vec<u8> {
+        let (header_size, entsize) = if wide { (64, 64) } else { (52, 40) };
+        let word = if wide { 8 } else { 4 };
+        let mut names = std::vec![0u8];
+        let mut name_at = std::vec::Vec::new();
+        for (name, _, _) in sections {
+            name_at.push(names.len());
+            names.extend_from_slice(name.as_bytes());
+            names.push(0);
+        }
+        let names_name = names.len();
+        names.extend_from_slice(b".shstrtab\0");
+        let mut out = std::vec![0u8; header_size];
+        let mut placed = std::vec::Vec::new();
+        for (_, _, bytes) in sections {
+            placed.push((out.len(), bytes.len()));
+            out.extend_from_slice(bytes);
+        }
+        let names_offset = out.len();
+        out.extend_from_slice(&names);
+        out.resize(out.len().next_multiple_of(8), 0);
+        let shoff = out.len();
+        let mut rows = std::vec![(0, 0, 0, 0)];
+        for (i, (_, kind, _)) in sections.iter().enumerate() {
+            rows.push((name_at[i], *kind, placed[i].0, placed[i].1));
+        }
+        rows.push((names_name, 3, names_offset, names.len()));
+        let (offset_at, size_at) = if wide { (0x18, 0x20) } else { (0x10, 0x14) };
+        for (name, kind, offset, size) in &rows {
+            let at = out.len();
+            out.resize(at + entsize, 0);
+            put(&mut out, at, *name as u64, 4, big);
+            put(&mut out, at + 4, u64::from(*kind), 4, big);
+            put(&mut out, at + offset_at, *offset as u64, word, big);
+            put(&mut out, at + size_at, *size as u64, word, big);
+        }
+        out[..4].copy_from_slice(b"\x7fELF");
+        out[4] = if wide { 2 } else { 1 };
+        out[5] = if big { 2 } else { 1 };
+        out[6] = 1;
+        let (shoff_at, entsize_at) = if wide { (0x28, 0x3a) } else { (0x20, 0x2e) };
+        put(&mut out, shoff_at, shoff as u64, word, big);
+        put(&mut out, entsize_at, entsize as u64, 2, big);
+        put(&mut out, entsize_at + 2, rows.len() as u64, 2, big);
+        put(&mut out, entsize_at + 4, (rows.len() - 1) as u64, 2, big);
+        out
+    }
+
+    /// The words of list `name` of `facts`, or `None` when it has no such list.
+    fn words_of<'a>(facts: &Facts<'a>, name: &str) -> Option<std::vec::Vec<&'a str>> {
+        facts.list(name).map(Iterator::collect)
+    }
+
+    /// The object the facts macro writes is read back, list by list, from a file of either class
+    /// and either byte order, past a note of another owner in the same section. Turned red by a
+    /// reader that reads one class's or one byte order's offsets for both, or stops at the first
+    /// note.
+    #[test]
+    fn a_facts_note_reads_back_from_either_class_and_byte_order() {
+        const LISTS: &[(&str, &[&str])] = &[
+            ("roles", &["a", "b-c"]),
+            (ENGINE_FACT, &[ENGINE_COOP]),
+            ("none", &[]),
+        ];
+        const LEN: usize = facts_len(LISTS);
+        let written = Note::<{ desc_size(LEN) }>::new_facts(LISTS);
+        for (wide, big) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut section = note_bytes(big, b"GNU\0", 3, &[1, 2, 3, 4]);
+            section.extend(facts_note(big, written.json()));
+            let file = elf(
+                wide,
+                big,
+                &[
+                    (".note.wz.abi", Elf::SHT_NOTE, b"".as_slice()),
+                    (FACTS_SECTION, Elf::SHT_NOTE, section.as_slice()),
+                ],
+            );
+            let facts = read_facts(&file)
+                .expect("a well-formed file reads")
+                .expect("the file carries the note");
+            assert_eq!(words_of(&facts, "roles"), Some(std::vec!["a", "b-c"]));
+            assert_eq!(words_of(&facts, ENGINE_FACT), Some(std::vec![ENGINE_COOP]));
+            assert_eq!(words_of(&facts, "none"), Some(std::vec![]));
+            assert_eq!(words_of(&facts, "absent"), None, "wide {wide}, big {big}");
+        }
+    }
+
+    /// CONTROL: a file with no facts section, or with no section headers at all, carries no
+    /// note, and says so rather than refusing.
+    #[test]
+    fn a_file_without_the_facts_section_has_no_facts() {
+        let file = elf(
+            true,
+            false,
+            &[(".note.wz.abi", Elf::SHT_NOTE, b"".as_slice())],
+        );
+        assert_eq!(read_facts(&file).map(|f| f.is_some()), Ok(false));
+        let mut bare = elf(true, false, &[]);
+        put(&mut bare, 0x28, 0, 8, false);
+        assert_eq!(read_facts(&bare).map(|f| f.is_some()), Ok(false));
+    }
+
+    /// What is not an ELF file, a file cut short, a facts section that is not a note, two facts
+    /// notes and a note that overruns its section are each refused, never answered as a file with
+    /// no note. Turned red by a reader that returns `None` where it could not read.
+    #[test]
+    fn a_file_the_reader_cannot_read_whole_is_refused() {
+        let note = facts_note(false, r#"{"schema":1,"lists":{"engine":["tokio"]}}"#);
+        let good = elf(
+            true,
+            false,
+            &[(FACTS_SECTION, Elf::SHT_NOTE, note.as_slice())],
+        );
+        assert!(
+            matches!(read_facts(&good), Ok(Some(_))),
+            "CONTROL: the file reads"
+        );
+
+        assert_eq!(read_facts(b"not an elf").err(), Some(ReadError::NotElf));
+        let mut class = good.clone();
+        class[4] = 3;
+        assert_eq!(read_facts(&class).err(), Some(ReadError::NotElf));
+        assert_eq!(
+            read_facts(&good[..good.len() - 48]).err(),
+            Some(ReadError::Malformed)
+        );
+        let plain = elf(
+            true,
+            false,
+            &[(FACTS_SECTION, SHT_PROGBITS, note.as_slice())],
+        );
+        assert_eq!(read_facts(&plain).err(), Some(ReadError::Malformed));
+        let mut twice = note.clone();
+        twice.extend_from_slice(&note);
+        let two = elf(
+            true,
+            false,
+            &[(FACTS_SECTION, Elf::SHT_NOTE, twice.as_slice())],
+        );
+        assert_eq!(read_facts(&two).err(), Some(ReadError::Malformed));
+        let mut overrun = note;
+        put(&mut overrun, 4, 4096, 4, false);
+        let long = elf(
+            true,
+            false,
+            &[(FACTS_SECTION, Elf::SHT_NOTE, overrun.as_slice())],
+        );
+        assert_eq!(read_facts(&long).err(), Some(ReadError::Malformed));
+    }
+
+    /// An object that is not of the facts form (the stamp's, a word out of the alphabet, a
+    /// descriptor with no NUL, another schema) is refused as such.
+    #[test]
+    fn a_note_not_of_the_facts_form_is_refused() {
+        let refused = |desc: &[u8]| {
+            let note = note_bytes(false, b"wz\0", NOTE_TYPE_FACTS, desc);
+            read_facts(&elf(
+                false,
+                false,
+                &[(FACTS_SECTION, Elf::SHT_NOTE, note.as_slice())],
+            ))
+            .err()
+        };
+        let stamp: &[u8] =
+            b"{\"schema\":1,\"family\":\"capi-pico\",\"revision\":6,\"layout\":{}}\0";
+        assert_eq!(refused(stamp), Some(ReadError::NotFacts));
+        let upper: &[u8] = b"{\"schema\":1,\"lists\":{\"engine\":[\"Coop\"]}}\0";
+        assert_eq!(refused(upper), Some(ReadError::NotFacts));
+        let unended: &[u8] = b"{\"schema\":1,\"lists\":{}}";
+        assert_eq!(refused(unended), Some(ReadError::NotFacts));
+        let later: &[u8] = b"{\"schema\":2,\"lists\":{}}\0";
+        assert_eq!(refused(later), Some(ReadError::NotFacts));
+        let unclosed: &[u8] = b"{\"schema\":1,\"lists\":{\"engine\":[\"coop\"}}\0";
+        assert_eq!(refused(unclosed), Some(ReadError::NotFacts));
+        let ok: &[u8] = b"{\"schema\":1,\"lists\":{}}\0";
+        assert_eq!(refused(ok), None, "CONTROL: an empty facts object reads");
     }
 }

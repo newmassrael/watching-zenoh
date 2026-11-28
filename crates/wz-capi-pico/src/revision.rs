@@ -80,3 +80,42 @@ wz_abi_stamp::stamp!(
         ("local_queryable", cfg!(feature = "local-queryable")),
     ],
 );
+
+// The engine this library runs its sessions on. Both engines' libraries are built under one file
+// name, so a harness that links a program to one reads this to refuse the other
+// (`wz_capi_pico_cdylib` in `wz-integration-tests`).
+wz_abi_stamp::facts!(
+    lists = [(
+        wz_abi_stamp::ENGINE_FACT,
+        &[if cfg!(feature = "engine-tokio") {
+            wz_abi_stamp::ENGINE_TOKIO
+        } else {
+            wz_abi_stamp::ENGINE_COOP
+        }]
+    )]
+);
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// The facts note names the engine of this build, read back from the test executable as the
+    /// harness reads it from the library. Turned red by a note that names the other engine, or by
+    /// a build that carries none.
+    #[test]
+    fn the_facts_note_names_the_engine_of_this_build() {
+        let exe = std::env::current_exe().expect("the test executable's path");
+        let bytes = std::fs::read(exe).expect("the test executable reads");
+        let facts = wz_abi_stamp::read_facts(&bytes)
+            .expect("the test executable is an ELF file whose notes read")
+            .expect("the test executable carries the facts note");
+        let words: Vec<&str> = facts
+            .list(wz_abi_stamp::ENGINE_FACT)
+            .expect("the note lists the engine")
+            .collect();
+        let engine = if cfg!(feature = "engine-tokio") {
+            wz_abi_stamp::ENGINE_TOKIO
+        } else {
+            wz_abi_stamp::ENGINE_COOP
+        };
+        assert_eq!(words, [engine]);
+    }
+}
