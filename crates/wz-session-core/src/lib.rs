@@ -879,6 +879,14 @@ pub mod ext_name;
 /// passive analyzer, the driving oracle — reaches one copy of it.
 pub mod ext_admit;
 
+/// The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
+/// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
+/// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
+/// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
+/// builds this crate, compiles none of them.
+#[cfg(feature = "ext-body-rules")]
+mod ext_body_rules;
+
 /// The widths of a key expression's scope and a request's id, zenoh's `ExprId`
 /// and `RequestId`. Unconditional: every build that names either holds it at
 /// the width the wire carries.

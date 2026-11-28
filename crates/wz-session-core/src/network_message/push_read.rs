@@ -967,12 +967,12 @@ mod tests {
             verdict(&first),
             Ok(ExtAdmission::UnknownMandatory { eid: 0x1f })
         );
-        // A timestamp whose zid is zero, which its reader refuses, and one whose zid is not.
-        let zero = [0x9du8, 1, 0x42, 3, 0x05, 0x01, 0x00, 0x01, 0];
-        assert_eq!(verdict(&zero), Ok(ExtAdmission::MalformedExt { eid: 0x42 }));
+        // A timestamp whose id is cut short, which its reader refuses, and one whose id is whole.
+        let cut = [0x9du8, 1, 0x42, 3, 0x05, 0x02, 0x01, 0x01, 0];
+        assert_eq!(verdict(&cut), Ok(ExtAdmission::MalformedExt { eid: 0x42 }));
         let good = [0x9du8, 1, 0x42, 3, 0x05, 0x01, 0x01, 0x01, 0];
         assert_eq!(verdict(&good), Ok(ExtAdmission::Admissible));
-        for case in [&first[..], &zero[..], &good[..]] {
+        for case in [&first[..], &cut[..], &good[..]] {
             assert_eq!(reading(case), through_the_codec(case), "{case:?}");
         }
     }

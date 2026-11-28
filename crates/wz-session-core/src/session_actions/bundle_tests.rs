@@ -1466,10 +1466,11 @@ mod lent_frame_refusal {
         fn tx_slot_abort(&self, _slot: TxSlot) {}
     }
 
+    /// What a send on a session's actions answers: `None` when it sent nothing.
+    type SendAnswer = Option<Result<(), SendWireError>>;
+
     /// A reliable plain put on `actions`.
-    fn put(
-        actions: &SessionLinkActions<PlainRuntime, StillClock>,
-    ) -> Option<Result<(), SendWireError>> {
+    fn put(actions: &SessionLinkActions<PlainRuntime, StillClock>) -> SendAnswer {
         let key = crate::named_key::NamedKey::literal("home/gap").expect("a key");
         actions.send_plain_put_qos(
             key,
@@ -1507,12 +1508,13 @@ mod lent_frame_refusal {
         );
     }
 
+    /// One send a test makes on a session's actions; `'a` lets it borrow the test's locals,
+    /// which an alias's default `'static` bound would refuse.
+    type SendOnActions<'a> =
+        dyn Fn(&SessionLinkActions<PlainRuntime, StillClock>) -> SendAnswer + 'a;
+
     /// The one frame a fresh session sends for `put`.
-    fn one_frame(
-        put: &dyn Fn(
-            &SessionLinkActions<PlainRuntime, StillClock>,
-        ) -> Option<Result<(), SendWireError>>,
-    ) -> Vec<u8> {
+    fn one_frame(put: &SendOnActions<'_>) -> Vec<u8> {
         let link = DryLink::of_width(512, true);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =

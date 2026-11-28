@@ -111,9 +111,14 @@ checkout or the cargo home the build normalization maps) is the module its path 
 and `a/b/mod.rs` are `crate::a::b`. The standard library's files
 (`/rustc/<hash>/library/<crate>/src/..`) and those of the crates it vendors are read the same way
 from their paths. A file outside every source tree is code a crate includes (the SCE output under
-`out/`): it is the module its own functions are named in, the longest module path the v0 names of
-the bodies that begin in it share, and one none of whose functions is a body of its own is the
-crate whose directory under `out/` holds it (`out/<dir>` mirrors `crates/<dir>`).
+`out/`): it is the module whose `include!` brings it in, read in the sources of the crate
+`out/<dir>` mirrors (`crates/<dir>`): an `include!` written out in its `mod` block, or a
+`macro_rules!` that declares `mod $name` and includes `stringify!($name)` or a `$file` literal,
+at each name its invocations list. A generated file whose code is inlined everywhere has no body
+of its own, so this is the only reading that places it with its module. A file no source names is
+the module its own functions are named in, the longest module path the v0 names of the bodies
+that begin in it share, and one none of whose functions is a body of its own is the crate whose
+directory under `out/` holds it.
 
 wz's third-party collections are language support as zenoh-pico's are: `heapless` (the bounded
 vector and string the no-heap build holds its tables in) is the counterpart of zenoh-pico's
@@ -348,6 +353,7 @@ OUT_TREE = "out"
 TOOLCHAIN_OWNER = "toolchain"
 # How a source file's owner was read (module doc, "Who wrote a byte").
 BY_PATH = "path"
+BY_INCLUDE = "include site"
 BY_FUNCTIONS = "functions"
 BY_OUT_TREE = "out directory"
 # The tree of the SCE submodule, which holds the runtimes the generated code calls.
@@ -1735,6 +1741,100 @@ def mapped_path(path: str, prefixes: build_normalization.Prefixes) -> str:
     return path
 
 
+# A Rust comment, or a string, byte string, raw string or character literal: what the reading of
+# an include site blanks, so a bracket or a word inside one is no code.
+_RUST_INERT = re.compile(r'//[^\n]*|/\*.*?\*/|(?<!\w)b?r(#*)".*?"\1|(?<!\w)b?"(?:[^"\\]|\\.)*"'
+                         r"|(?<!\w)b?'(?:[^'\\]|\\.)'", re.S)
+_RUST_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_RUST_MOD_OPEN = re.compile(r"\bmod\s+([A-Za-z_]\w*)\s*\{")
+_RUST_INCLUDE = re.compile(r"\binclude!\s*\(")
+_RUST_MACRO_DEF = re.compile(r"\bmacro_rules!\s*([A-Za-z_]\w*)\s*\{")
+_RUST_STRINGIFIED = re.compile(r"\bstringify!\s*\(\s*\$[A-Za-z_]\w*\s*\)")
+_RUST_METAVAR = re.compile(r"\$[A-Za-z_]\w*")
+_RUST_IDENT = re.compile(r"(?<![\w$#'])([A-Za-z_]\w*)")
+_RUST_NAMED_FILE = re.compile(r'\(\s*([A-Za-z_]\w*)\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)')
+
+
+def rust_masked(text: str) -> str:
+    """`text` with every comment and literal blanked character for character, so an
+    offset into it is an offset into `text`."""
+    return _RUST_INERT.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def rust_pairs(masked: str) -> dict[int, int]:
+    """Each opening bracket of `masked` -> the offset of the bracket that closes it."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for at, char in enumerate(masked):
+        if char in "([{":
+            stack.append(at)
+        elif char in ")]}" and stack:
+            pairs[stack.pop()] = at
+    return pairs
+
+
+def rust_included_files(text: str, out_dir: str) -> dict[str, list[str]]:
+    """Each file under `out_dir` (`out/<dir>/`) the Rust source `text` brings in by
+    `include!` -> the module path, inside `text`'s own module, that holds it. Three forms
+    are read: an `include!` written out, whose string pieces join to the file's path, in the
+    `mod name { .. }` blocks open around it; and a `macro_rules!` whose arm declares `mod $name`
+    and includes either `stringify!($name)` after the directory, each name an invocation of it
+    lists being a module and its file, or a `$file` literal, each `(name, "file")` an
+    invocation lists being one. An invocation in another source than the macro's is not read."""
+    masked = rust_masked(text)
+    pairs = rust_pairs(masked)
+    end = len(masked)
+    blocks = [(found.start(), pairs.get(found.end() - 1, end), found.group(1))
+              for found in _RUST_MOD_OPEN.finditer(masked)]
+
+    def mods_at(offset: int) -> list[str]:
+        return [name for start, stop, name in blocks if start < offset < stop]
+
+    macros = [(found.group(1), found.end() - 1, pairs.get(found.end() - 1, end))
+              for found in _RUST_MACRO_DEF.finditer(masked)]
+
+    def calls(name: str, start: int, stop: int) -> Iterator[tuple[int, int]]:
+        for call in re.finditer(rf"(?<![\w$]){re.escape(name)}!\s*[(\[{{]", masked):
+            if not start <= call.start() <= stop:
+                yield call.start(), call.end() - 1
+
+    found: dict[str, list[str]] = {}
+    for site in _RUST_INCLUDE.finditer(masked):
+        if any(start < site.start() < stop for _, start, stop in macros):
+            continue
+        opening = site.end() - 1
+        joined = "".join(_RUST_STRING.findall(text[opening:pairs.get(opening, end)]))
+        if out_dir in joined:
+            found.setdefault(joined.rsplit(out_dir, 1)[-1], mods_at(site.start()))
+    for name, start, stop in macros:
+        if "mod $" not in masked[start:stop]:
+            continue
+        include = _RUST_INCLUDE.search(masked, start, stop)
+        if include is None:
+            continue
+        opening = include.end() - 1
+        args_masked = masked[opening:pairs.get(opening, end)]
+        args = text[opening:opening + len(args_masked)]
+        stringified = _RUST_STRINGIFIED.search(args_masked)
+        if stringified is not None:
+            before = "".join(_RUST_STRING.findall(args[:stringified.start()]))
+            after = "".join(_RUST_STRING.findall(args[stringified.end():]))
+            if not before.endswith(out_dir):
+                continue
+            for at, bracket in calls(name, start, stop):
+                outer = mods_at(at)
+                for ident in _RUST_IDENT.findall(masked[bracket:pairs.get(bracket, end)]):
+                    found.setdefault(ident + after, [*outer, ident])
+        elif (_RUST_METAVAR.search(args_masked) is not None
+              and "".join(_RUST_STRING.findall(args)).endswith(out_dir)):
+            for at, bracket in calls(name, start, stop):
+                outer = mods_at(at)
+                listed = text[bracket:pairs.get(bracket, end)]
+                for module, file_ in _RUST_NAMED_FILE.findall(listed):
+                    found.setdefault(file_, [*outer, module])
+    return found
+
+
 class RustSources:
     """Who wrote a source file of the wz library, by its path: the crate whose source tree holds it,
     found by the nearest Cargo.toml above it under one of `roots` (a prefix a path can start with
@@ -1745,6 +1845,7 @@ class RustSources:
         self.roots = list(dict.fromkeys(roots))
         self.checkout = checkout
         self.manifests: dict[pathlib.Path, tuple[str, pathlib.Path, str] | None] = {}
+        self.includes: dict[tuple[str, str], dict[str, str]] = {}
 
     def hosts(self, path: str) -> Iterator[tuple[pathlib.Path, pathlib.Path]]:
         """Each file of this host `path` can stand for, with the root it is under."""
@@ -1814,6 +1915,44 @@ class RustSources:
                     return crate[0]
         return None
 
+    def includer(self, path: str) -> str | None:
+        """The module whose `include!` brings `path`, a file under `out/<dir>/`, into the crate
+        `crates/<dir>` builds (`rust_included_files`), or None when no source of that crate names
+        it."""
+        for host, _ in self.hosts(path):
+            try:
+                rel = host.relative_to(self.checkout / OUT_TREE)
+            except ValueError:
+                continue
+            if len(rel.parts) < 2:
+                continue
+            crate = self.manifest(self.checkout / "crates" / rel.parts[0])
+            if crate is None:
+                continue
+            included = self.included(crate, f"{OUT_TREE}/{rel.parts[0]}/")
+            module = included.get("/".join(rel.parts[1:]))
+            if module is not None:
+                return module
+        return None
+
+    def included(self, crate: tuple[str, pathlib.Path, str], out_dir: str) -> dict[str, str]:
+        """Each file under `out_dir` a source of `crate` includes -> the module that holds it, the
+        first source in path order winning; read once a crate."""
+        name, tree, root_file = crate
+        if (name, out_dir) not in self.includes:
+            found: dict[str, str] = {}
+            for source in sorted(tree.rglob("*.rs")):
+                text = source.read_text(encoding="utf-8", errors="replace")
+                if "include!" not in text:
+                    continue
+                modules = module_of_file(source.relative_to(tree).as_posix(), root_file)
+                if modules is None:
+                    continue
+                for included, inner in rust_included_files(text, out_dir).items():
+                    found.setdefault(included, "::".join([name, *modules, *inner]))
+            self.includes[(name, out_dir)] = found
+        return self.includes[(name, out_dir)]
+
 
 def _common_prefix(paths: list[tuple[str, ...]]) -> tuple[str, ...]:
     if not paths:
@@ -1838,13 +1977,19 @@ def source_at(spans: list[Span], starts: list[int], address: int) -> str | None:
 def wz_source_owners(spans: list[Span], bodies: Iterable[Body],
                      reader: RustSources) -> dict[str, tuple[str | None, str | None]]:
     """Each source file of the wz library -> its owner and how the owner was read (module doc,
-    "Who wrote a byte"): by its path; else by the module path the v0 names of the bodies that begin
-    in it share (a body whose names are of several modules, an alias of merged functions, says
-    nothing of its file); else by its directory under `out/`; else (None, None)."""
+    "Who wrote a byte"): by its path; else by the module whose `include!` brings it in; else by
+    the module path the v0 names of the bodies that begin in it share (a body whose names are of
+    several modules, an alias of merged functions, says nothing of its file); else by its directory
+    under `out/`; else (None, None)."""
     out: dict[str, tuple[str | None, str | None]] = {}
     for path in sorted({span.source for span in spans if span.source is not None}):
         owner = reader.owner(path)
-        out[path] = (owner, BY_PATH) if owner is not None else (None, None)
+        if owner is not None:
+            out[path] = (owner, BY_PATH)
+        elif (site := reader.includer(path)) is not None:
+            out[path] = (site, BY_INCLUDE)
+        else:
+            out[path] = (None, None)
     starts = [span.start for span in spans]
     modules: dict[str, list[tuple[str, ...]]] = {}
     for body in bodies:
@@ -2958,8 +3103,9 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         if idle:
             notes.append(f"the {side} rules that placed no byte of this case: {', '.join(idle)}")
     read_by = {how: sum(1 for _, found in counted.sources["wz"].values() if found == how)
-               for how in (BY_PATH, BY_FUNCTIONS, BY_OUT_TREE, None)}
+               for how in (BY_PATH, BY_INCLUDE, BY_FUNCTIONS, BY_OUT_TREE, None)}
     notes.append(f"the owners of the wz source files: {read_by[BY_PATH]} read from their path, "
+                 f"{read_by[BY_INCLUDE]} from the include! that brings them in, "
                  f"{read_by[BY_FUNCTIONS]} from the functions that begin in them, "
                  f"{read_by[BY_OUT_TREE]} from their directory under {OUT_TREE}/, "
                  f"{read_by[None]} not read")
@@ -4343,6 +4489,46 @@ char _z_quote(void) { return '{'; }
 """
 
 
+# The sources of the self test's crate `wz-x`: an `include!` written out in its `mod` block past
+# a brace in a comment and in a character literal, a mention of a file in a comment, and a macro
+# that pairs each module with its file.
+INCLUDING_ROOT = """//! include!("/../../out/wz-x/nothing.rs") in a comment brings nothing in.
+pub mod machine {
+    // a "}" in a comment
+    const BRACE: char = '}';
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/wz-x", "/machine_sm.rs"));
+}
+macro_rules! group {
+    ([ $( ($name:ident, $file:literal) ),+ ]) => {
+        $( pub mod $name {
+            include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/wz-x/", $file));
+        } )+
+    };
+}
+group!([(frame, "frame_body.rs")]);
+pub mod keys;
+"""
+# A macro whose arm declares `mod $name` and includes the file `stringify!($name)` names.
+INCLUDING_KEYS = """mod generated {
+    macro_rules! generated {
+        ($($name:ident),* $(,)?) => {
+            $(
+                pub(super) mod $name {
+                    include!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../out/wz-x/",
+                        stringify!($name),
+                        ".rs"
+                    ));
+                }
+            )*
+        };
+    }
+    generated!(key_shape, key_walk);
+}
+"""
+
+
 def cmd_selftest() -> int:
     ok = 0
     bad = 0
@@ -4823,6 +5009,9 @@ def cmd_selftest() -> int:
                  '[package]\nname = "hashbrown"\n')):
             manifest.parent.mkdir(parents=True, exist_ok=True)
             manifest.write_text(text, encoding="utf-8")
+        (tree / "crates" / "wz-x" / "src").mkdir(parents=True, exist_ok=True)
+        (tree / "crates" / "wz-x" / "src" / "lib.rs").write_text(INCLUDING_ROOT, encoding="utf-8")
+        (tree / "crates" / "wz-x" / "src" / "keys.rs").write_text(INCLUDING_KEYS, encoding="utf-8")
         reader = RustSources([("/wz", tree), ("/cargo", home), (str(tree), tree)], tree)
         expect("a source file is the module of the crate whose manifest is above it",
                reader.owner("/wz/crates/wz-x/src/a/b.rs") == "wz_x::a::b"
@@ -4844,14 +5033,28 @@ def cmd_selftest() -> int:
         owned = wz_source_owners(
             [Span(0x10, 0x18, "/wz/out/wz-x/gen.rs"), Span(0x20, 0x28, "/wz/out/wz-x/gen.rs"),
              Span(0x28, 0x30, "/wz/out/wz-x/other.rs"), Span(0x30, 0x38, "/wz/out/gone/two.rs"),
-             Span(0x38, 0x40, "/wz/crates/wz-x/src/a.rs"), Span(0x40, 0x48, None)],
+             Span(0x38, 0x40, "/wz/crates/wz-x/src/a.rs"), Span(0x40, 0x48, None),
+             Span(0x48, 0x50, "/wz/out/wz-x/machine_sm.rs"),
+             Span(0x50, 0x58, "/wz/out/wz-x/key_shape.rs"),
+             Span(0x58, 0x60, "/wz/out/wz-x/frame_body.rs")],
             found_bodies, reader)
         expect("an included file is the module its functions share; one with none, its out/ "
                "directory's crate; an alias body of two modules says nothing",
-               owned == {"/wz/out/wz-x/gen.rs": ("wz_x::inc", BY_FUNCTIONS),
-                         "/wz/out/wz-x/other.rs": ("wz_x", BY_OUT_TREE),
-                         "/wz/out/gone/two.rs": (None, None),
-                         "/wz/crates/wz-x/src/a.rs": ("wz_x::a", BY_PATH)})
+               {path: found for path, found in owned.items() if found[1] != BY_INCLUDE}
+               == {"/wz/out/wz-x/gen.rs": ("wz_x::inc", BY_FUNCTIONS),
+                   "/wz/out/wz-x/other.rs": ("wz_x", BY_OUT_TREE),
+                   "/wz/out/gone/two.rs": (None, None),
+                   "/wz/crates/wz-x/src/a.rs": ("wz_x::a", BY_PATH)})
+        expect("a generated file is the module whose include! brings it in, written out in its "
+               "mod block, listed to a macro that stringifies its name, or paired with its file; "
+               "a mention in a comment brings nothing in",
+               {path: found for path, found in owned.items() if found[1] == BY_INCLUDE}
+               == {"/wz/out/wz-x/machine_sm.rs": ("wz_x::machine", BY_INCLUDE),
+                   "/wz/out/wz-x/key_shape.rs": ("wz_x::keys::generated::key_shape", BY_INCLUDE),
+                   "/wz/out/wz-x/frame_body.rs": ("wz_x::frame", BY_INCLUDE)}
+               and reader.includer("/wz/out/wz-x/nothing.rs") is None
+               and reader.includer("/wz/out/wz-x/gen.rs") is None
+               and reader.includer("/wz/crates/wz-x/src/a.rs") is None)
         hashbrown_rs = "/cargo/registry/src/i/hashbrown-0.15.2/src/raw/mod.rs"
         expect("a source file is read in the checkout by its path, and one outside it is not",
                reader.checkout_file("/wz/out/wz-x/gen.rs") == "out/wz-x/gen.rs"
@@ -4876,6 +5079,13 @@ def cmd_selftest() -> int:
                    hashbrown_rs: HAND_WRITTEN,
                    "/rustc/0123/library/core/src/ptr/mod.rs": HAND_WRITTEN}
                and source_origin(None) == HAND_WRITTEN and source_origin("out") == GENERATED)
+    expect("an include! is read past the literals and comments around it, in the mod blocks open "
+           "around it",
+           rust_included_files(INCLUDING_ROOT, "out/wz-x/")
+           == {"machine_sm.rs": ["machine"], "frame_body.rs": ["frame"]}
+           and rust_included_files(INCLUDING_KEYS, "out/wz-x/")["key_walk.rs"]
+           == ["generated", "key_walk"]
+           and rust_included_files(INCLUDING_KEYS, "out/wz-y/") == {})
     expect("a zenoh-pico file is its path in the export, a file outside it the toolchain's",
            pico_source_owners([Span(0, 1, "/wz/p/src/src/api/api.c"),
                                Span(1, 2, "/usr/include/bits/x.h"), Span(2, 3, None)],
