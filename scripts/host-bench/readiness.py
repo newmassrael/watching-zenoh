@@ -15,7 +15,8 @@ the kernel's tables are read for it, a tenth of a second apart, while the proces
 ends a run that would wait for ever (scripts/pico-compare.sh bench_listening is the same read for its modes).
 What follows the bind (the declarations reaching the publisher, a group's member heard) is each client's own wait.
 
-    readiness.py --selftest      the table readers and the wait, on synthetic tables and a socket of this process
+    readiness.py --selftest      the table readers and the wait on synthetic tables and a clock of its own, and
+                                 the kernel's table read back for a listener of this process
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from pathlib import Path
 
 #: How long a server side may take to bind: a bound that ends a run that would wait for ever, and starts nothing.
 BOUND_S = 30.0
+#: The seconds between two reads of the tables while a server side is waited for.
+LOOK_S = 0.1
 #: The kernel's tables of each kind of socket.
 TABLES = {
     "tcp": ("/proc/net/tcp", "/proc/net/tcp6"),
@@ -71,18 +74,21 @@ def listed(kind: str, key: str, tables: tuple[str, ...] | None = None) -> bool:
 
 
 def await_listed(alive: Callable[[], bool], kind: str, key: str, seconds: float = BOUND_S,
-                 tables: tuple[str, ...] | None = None) -> str | None:
+                 tables: tuple[str, ...] | None = None, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> str | None:
     """Waits for the server's socket to be listed (`listed`) while `alive()` says the server runs: None once
-    it is, else why not (the server ended first, or the bound ran out)."""
-    deadline = time.monotonic() + seconds
+    it is, else why not (the server ended first, or the bound ran out). The bound is read on `clock` and the
+    tables a `LOOK_S` `sleep` apart, the host's monotonic clock unless a caller hands its own, as the selftest
+    does so that its verdicts are of its fixtures and not of the time the host took."""
+    deadline = clock() + seconds
     while True:
         if listed(kind, key, tables):
             return None
         if not alive():
             return None if listed(kind, key, tables) else f"the server ended before its {kind} socket {key} was listed"
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             return f"no {kind} socket {key} was listed in {seconds:g} s"
-        time.sleep(0.1)
+        sleep(LOOK_S)
 
 
 def selftest() -> int:
@@ -103,7 +109,8 @@ def selftest() -> int:
         udp = Path(tmp, "udp")
         udp.write_text("   sl  local_address rem_address   st tx_queue rx_queue\n"
                        "  10: 00000000:4E22 00000000:0000 07 00000000:00000000\n", encoding="ascii")
-        check("udp: a socket bound to the port is listed, whatever its state", listed("udp", "20002", (str(udp),)), True)
+        check("udp: a socket bound to the port is listed, whatever its state", listed("udp", "20002", (str(udp),)),
+              True)
         check("udp: a port no socket holds is not", listed("udp", "20003", (str(udp),)), False)
         unix = Path(tmp, "unix")
         unix.write_text("Num       RefCount Protocol Flags    Type St Inode Path\n"
@@ -111,11 +118,33 @@ def selftest() -> int:
                         "0000000000000000: 00000003 00000000 00000000 0001 03 102 @wz-perf-1-2\n", encoding="ascii")
         check("unix: a listening stream of the name is listed", listed("unix", "wz-perf-1-1", (str(unix),)), True)
         check("unix: a connected stream of the name is not", listed("unix", "wz-perf-1-2", (str(unix),)), False)
-        check("await_listed: a server that ended unbound is gone",
-              await_listed(lambda: False, "udp", "20003", 5.0, (str(udp),)),
-              "the server ended before its udp socket 20003 was listed")
+        # The wait's clock moves only when the wait sleeps, so each verdict is of the tables and the looks.
+        elapsed = [0.0]
+
+        def clock() -> float:
+            return elapsed[0]
+
+        def sleep(seconds: float) -> None:
+            elapsed[0] += seconds
+
+        check("await_listed: a server that ended unbound is gone, with no look waited",
+              (await_listed(lambda: False, "udp", "20003", 5.0, (str(udp),), clock=clock, sleep=sleep), elapsed[0]),
+              ("the server ended before its udp socket 20003 was listed", 0.0))
+        elapsed[0] = 0.0
         check("await_listed: a server unbound past its bound is not ready",
-              await_listed(lambda: True, "udp", "20003", 0.2, (str(udp),)), "no udp socket 20003 was listed in 0.2 s")
+              await_listed(lambda: True, "udp", "20003", 2 * LOOK_S, (str(udp),), clock=clock, sleep=sleep),
+              f"no udp socket 20003 was listed in {2 * LOOK_S:g} s")
+        late = Path(tmp, "late")
+        late.write_text(tcp.read_text(encoding="ascii").splitlines(keepends=True)[0], encoding="ascii")
+
+        def bind_while_waited(seconds: float) -> None:
+            sleep(seconds)
+            late.write_text(tcp.read_text(encoding="ascii"), encoding="ascii")
+
+        elapsed[0] = 0.0
+        check("await_listed: a server that binds while waited for is ready at the next look",
+              (await_listed(lambda: True, "tcp", "20000", 5.0, (str(late),), clock=clock, sleep=bind_while_waited),
+               elapsed[0]), (None, LOOK_S))
     check("endpoint_fact: a tcp endpoint is its port", endpoint_fact("tcp/127.0.0.1:20000"), ("tcp", "20000"))
     check("endpoint_fact: a group is a udp socket on its port", endpoint_fact("udp/224.0.0.224:20001#iface=lo"),
           ("udp", "20001"))

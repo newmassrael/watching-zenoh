@@ -7,6 +7,7 @@
 path	kind	sources	reason
 scripts/host-bench/parity.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/host-bench/perf_matrix.py	pending	clock,random,process	census 2026-11-28: reached before the gate
+scripts/host-bench/readiness.py	system	socket	its subject is the kernel's socket tables: the selftest reads a listener of its own back from /proc/net/tcp; the wait runs on a clock it hands
 scripts/lib/admin_node_verdict.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/armed_oracle_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/armed_skip_guard.py	pending	process	census 2026-11-28: reached before the gate
