@@ -199,7 +199,7 @@ formatting machinery of refusals written as text (`core::fmt`, 9,393).
 | each catalog message's key expression | `Catalog`'s `key_expr: String` | the door's `Held::keys: Vec<CString>` (`wz-capi-pico/src/message_catalog.rs`), a second copy made for C |
 | a refusal | the reader's typed cause | the same cause written to a `String` with `format!` and handed to the door (`write_refusal(refusal, &why.to_string())`) |
 | a replay publisher's ring and a subscriber's round | `wz-session-core` (`replay-cache`) | the door's `replay_publisher::Shared` and `replay_subscriber::State`, with `on_query` (5,787) and `on_reply_drop` (2,855) bodies of their own |
-| the host's entropy | `wz_runtime_posix::windows::WindowsEntropy` (`BCryptGenRandom`) | the `getrandom` crate, in the doors (`wz-capi-pico/src/os/windows.rs`, `scout.rs`) and in the SCE runtime, which is why the library's build script writes import libraries for `bcrypt` and `advapi32` |
+| the host's entropy | `wz_runtime_posix::windows::WindowsEntropy` (`ProcessPrng`) | none in the cooperative library: `random_fill` (`wz-capi-pico/src/os/windows.rs`) calls the same `ProcessPrng`; the `getrandom` crate stays in the graph (the SCE runtime's session id with `std`, `scout.rs` under the tokio engine) and is called by neither, so the import libraries the build script writes for `bcrypt` and `advapi32` serve the link alone and the DLL imports no `bcrypt.dll` (`win-perf.md` R3) |
 
 ### 4.3 The largest three
 

@@ -138,8 +138,8 @@ step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
 | S5 | The putting thread and the read task: a publisher's own datagram is read under the session's hold, and a put that finds it held spins (`live_to_publish`, `coop-engine-cpu-cost.md` row 7); the publisher's +4 to +6 us of user time a put that S1 to S2b do not explain | `crates/wz-capi-coop/src/engine.rs` | **measure** (M2) first | design, after M2 |
 | S6 | The longest round trips: W's `rtt_max_us` 2.9 to 4.4 ms on tcp against 0.64; a wait that ended by its timeout, a `WaitOnAddress` sleep or the read task off its CPU | the read task's waits | the p99 rows' intervals | **measure** (M2) first |
 | R1 | The resident set's parts on Windows | none: a reading | | M3 |
-| R2 | The run's code in one place on Windows: the executed functions given to `lld-link` as `/ORDER:@file` (the DLL is linked by `rust-lld` as `lld-link`, `crates/.cargo/capi-nostd.toml`), Windows' form of `base-rss.md` L1 | the DLL's link | from the touched pages of the whole text to those of the run's span, at most the whole of the +376 to +436 (**measure**, M3) | design, after M3 |
-| R3 | No `bcrypt.dll`: the entropy source over `ProcessPrng` or over `RtlGenRandom` (`SystemFunction036`, which the DLL already imports), and getrandom 0.2's import of `bcrypt` out of the Windows graph | `WindowsEntropy`, the graph of `wz-capi-pico-lib` | the module's resident pages, if M3 finds it in W's process alone | design, after M3 |
+| R2 | The run's code in one place on Windows: the executed functions given to `lld-link` as `/ORDER:@file` (the DLL is linked by `rust-lld` as `lld-link`, `crates/.cargo/capi-nostd.toml`), Windows' form of `base-rss.md` L1 | the DLL's link | from the touched pages of the whole text to those of the run's span, at most the whole of the +376 to +436 (**measure**, M3) | design, after M3; the Linux list places too little of a Windows build (section 8.4) |
+| R3 | No `bcrypt.dll`: the entropy source over `ProcessPrng` or over `RtlGenRandom` (`SystemFunction036`, which the DLL already imports), and getrandom 0.2's import of `bcrypt` out of the Windows graph | `WindowsEntropy`, the graph of `wz-capi-pico-lib` | the module's resident pages, if M3 finds it in W's process alone | made (section 8.3) |
 | R4 | `base-rss.md` L3, L4 and L7 as written | | as there | there |
 
 **S1 alone.** It is the step no measurement needs: a non-blocking socket answers `WSAEWOULDBLOCK`
@@ -300,3 +300,86 @@ The rows to read: the private working set (the arena, the heap, the stacks), the
 `wz_capi_pico.dll` against `zenohpico.dll` (R2), and whether `bcrypt.dll` is in W's list and not in
 P's (R3). VMMap's command line is Sysinternals' own; where the host has no VMMap, the module lists and
 the probes' peak working set lines are the reading.
+
+## 8. S2c, S4 and R3, made on the branch `win-perf-impl-1128`
+
+Made from the code and not built or run by the lane that made them: each names the cells that
+read it. S3 is not made here (the branch `win-s3` stops it on the code); S5 is the lane
+`win-groups-alone`'s (a group's datagram sent with the session let go of), beside the tcp put
+sent so that `win-p99.md` section 4.2 made; S6 is `win-p99.md` sections 4.5 and 4.6, which find no
+wait of wz to take away; R1 is a reading; R4 is `base-rss.md`'s.
+
+### 8.1 S2c: a group's receive timeout armed again past a tick only
+
+- **What.** `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`, every
+  host) armed `SO_RCVTIMEO` again at each change of the whole milliseconds left of the read's
+  deadline. It now keeps the armed timeout while it is longer than the time left by at most
+  `RECEIVE_TIMEOUT_SLACK_MS` (1 ms, the finest tick either host runs a receive timeout on), and arms
+  it again for a wait longer than the armed one (which would end with time left) or shorter by
+  more (`arms_again`). A quiet socket's wait so ends at most a tick past the deadline, which the
+  rounding up to whole milliseconds already allowed.
+- **Expected.** At 5,000 datagrams a second the `setsockopt` goes from about one in five datagrams
+  to about one in ten: some 0.1 to 0.16 us a datagram at section 2's 1.0 to 1.6 us a call, on the
+  multicast subscriber's `multicast/off/thr/{8,64,1024}/cpu_ns_per_msg` and the multicast
+  `pong_cpu_ns_per_rtt` rows. Linux makes the same call fewer times: its receive's Ir moves by a few
+  instructions a datagram either way (a comparison more at each wait, the call's user-mode wrapper
+  half as often), and the kernel's half of the call it saves is not counted in Ir (section 2).
+- **Measure.** M0 on the multicast cells (section 7), and M1 on `multicast/off/thr/8`: the
+  `setsockopt` events of the subscriber's process over its datagrams, about 0.1.
+- **Tests** (`multicast.rs`, run on Linux):
+  `a_receive_timeout_is_armed_again_only_where_the_time_left_needs_it` (red with `arms_again` as
+  an inequality of the two) and `a_receive_half_arms_its_timeout_again_only_where_the_time_left_needs_it`
+  (red with `await_member` comparing `self.armed_ms != Some(ms)`).
+
+### 8.2 S4: the counter's frequency read once
+
+- **What.** `wz_host_sync::monotonic_ns` on Windows (`crates/wz-host-sync/src/windows.rs`) asked
+  `QueryPerformanceFrequency` at each reading and divided twice; `WindowsClock::now_us`
+  (`crates/wz-runtime-posix/src/windows/mod.rs`) did the same in a body of its own. The frequency
+  is now kept at the first reading (`counter::kept_scale`), as a word that at the 10 MHz of current
+  Windows holds the 100 ns of a tick, so a reading is `QueryPerformanceCounter` and one
+  multiplication (`counter::Scale`); any other frequency keeps the two divisions, exact as before.
+  `WindowsClock::now_us` is `monotonic_ns() / 1_000` (a division by a constant, which the compiler
+  makes a multiplication), so the engine's clock and the locks' are one body; `wz-runtime-posix`
+  takes `wz-host-sync` on Windows for it.
+- **Expected.** A call and two 64-bit divisions less a reading, some 10 to 20 ns (an estimate), on
+  every CPU row by as many readings as a message makes (M1b): the tcp `pong_cpu_ns_per_rtt` and
+  `cpu_ns_per_msg` rows, the multicast ones. No Linux build compiles any of it: `counter.rs` is
+  compiled on Windows and in the crate's tests.
+- **Measure.** M1b for the readings a message makes, then M0 on the tcp cells.
+- **Tests** (`crates/wz-host-sync/src/counter.rs`, run on Linux):
+  `a_frequency_that_divides_a_second_scales_a_reading_by_one_multiplication` (red with `Scale::of`
+  keeping every frequency), `the_frequency_is_asked_for_at_the_first_reading_alone` (red with no
+  store in `first_scale`, or one that keeps a frequency of none), and the conversion against the
+  128-bit quotient at every frequency of the earlier test, now through `Scale`.
+
+### 8.3 R3: no `bcrypt.dll`
+
+- **What.** `WindowsEntropy` called `BCryptGenRandom`, and `random_fill`
+  (`crates/wz-capi-pico/src/os/windows.rs`, pico's `z_random_*`) the `getrandom` crate, which calls
+  it too: the DLL imported `bcrypt.dll`, which zenoh-pico's process does not load. Both now call
+  `ProcessPrng` (`bcryptprimitives.dll`), the process's generator, which `BCryptGenRandom` and
+  zenoh-pico's `RtlGenRandom` draw from themselves. `getrandom` stays in the graph (the SCE
+  runtime's session id under `std`, the tokio engine's scout) and no cooperative build calls it, so
+  the import libraries `wz-capi-pico-lib/build.rs` writes serve the link and import nothing.
+- **The gate.** `SYSTEM_IMPORTS` (`scripts/lib/pico_windows_package.py`) names
+  `bcryptprimitives.dll` in place of `bcrypt.dll`, so a package whose DLL still imports
+  `bcrypt.dll` is refused when it is built; its selftest holds that refusal.
+- **Expected.** W's process maps one system DLL less: the `*/rss_kib` rows of tcp, udp and
+  multicast by that module's resident pages (**measure**, M3's module list: `bcrypt.dll` in neither
+  arm's), and the release DLL's text by `getrandom`'s body, a few hundred bytes
+  (`deploy/pico_host_ceiling.json`, `pico-release-windows-{x64,x86}`).
+
+### 8.4 R2 needs a list of the Windows build's own names
+
+The order file of `docs/win-budget/rss.md` section 5.4 places a function of the Windows DLL when a
+line of the committed list, made from a Linux trace, matches its name with the hashes left free.
+266 of the list's 739 lines are instances of a generic over a POSIX type of the host
+(`PosixUdpSocket`, `PosixClock`, `PosixTcpDial`, ...), among them the engine's read and the
+session's transport: on Windows the same functions are instances over `WindowsUdpSocket`,
+`WindowsClock` and `WindowsTcpDial`, whose names differ in the types and not only in the hashes,
+so those lines place nothing there, and the run's hottest code keeps the linker's order. R2 is so
+not wired into the package here: its list has to name the Windows build's functions, either from a
+trace of the Windows run itself or by matching a Linux line to the Windows name with the host's
+types read as their Windows twins, and either is read against M3 before the package's two links
+are made.

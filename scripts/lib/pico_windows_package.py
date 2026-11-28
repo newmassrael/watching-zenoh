@@ -307,14 +307,17 @@ SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
-# runtime's heap by the API set the system exports it through, `getrandom`'s two through the import
-# libraries the library's build writes, wz-capi-pico-lib/build.rs). Visual Studio's C runtime
+# runtime's heap by the API set the system exports it through, `advapi32` by the import library
+# the library's build writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
+# process's generator's (`ProcessPrng` in `bcryptprimitives.dll`, which `RtlGenRandom` draws from
+# too), so `bcrypt.dll`, which a call of `getrandom`'s `BCryptGenRandom` would load into the
+# process, is a finding. Visual Studio's C runtime
 # (`VCRUNTIME140.dll`, `MSVCP140.dll`, their debug forms) is not one: the library defines what the
 # compiler's code calls of it (`wz-msvc-runtime`), so it builds without Visual Studio and loads on a
 # machine without its redistributable.
 SYSTEM_IMPORTS = frozenset({
     "kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-    "advapi32.dll", "bcrypt.dll", "ws2_32.dll", "iphlpapi.dll",
+    "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
 # the heap, the stack probe, the floating-point marker, the entry, the frame handler and x86's
@@ -2488,7 +2491,7 @@ def selftest() -> int:
         return bytes(image.ljust(stored_at, b"\0") + body)
 
     system = ["KERNEL32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-              "bcrypt.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
+              "bcryptprimitives.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
     clean = pe_with_tables(system, ["z_open", "z_close"])
     expect("a DLL's imports are read from its import directory, and its exports from its export one",
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
@@ -2497,6 +2500,9 @@ def selftest() -> int:
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
+    bcrypt = library_findings(pe_with_tables(system + ["bcrypt.dll"], ["z_open"]))
+    expect("a DLL that imports bcrypt.dll, a module the process's generator does not need, is a finding",
+           len(bcrypt) == 1 and bcrypt[0].startswith("imports bcrypt.dll"))
     vcruntime = library_findings(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
     expect("a DLL that imports Visual Studio's C runtime is a finding that names it",
            len(vcruntime) == 1 and vcruntime[0].startswith("imports VCRUNTIME140.dll"))
