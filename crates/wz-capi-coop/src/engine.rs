@@ -12169,9 +12169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         self.plane
             .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));
-        // The asker's end of the issue says that the get may have ended (`Self::end_asker`).
+        // The session's own leg is the get's last and holds its asker's own leg (`Self::hold_leg`),
+        // so its Final owed now may end the get, which the delivery after the issue hands out.
         if own.release().is_some() {
             registry.end_local_leg(rid);
+            self.note_ended_gets(core);
         }
         self.plane.take_asked()
     }
