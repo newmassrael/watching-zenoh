@@ -1479,9 +1479,9 @@ impl Registry {
     /// registered after the peer's interest is owed, and the retraction of an aggregate
     /// declaration the last matching subscription stood for. An observer that held the peer's
     /// side beside the table staged both as it was told; the table that serves one peer or many
-    /// leaves each peer to read the table's epoch, and nothing else reads it. Only a build that
-    /// answers its peers' Interests keeps any to reconcile.
-    #[cfg(wz_interest_answer)]
+    /// leaves each peer to read the table's epoch, and nothing else reads it. Only a build whose
+    /// session core keeps its peers' Interests (`interest-future`) has any to reconcile.
+    #[cfg(wz_interest_future)]
     fn reconcile_subscribers(&mut self, face: HeldFace) {
         // Handed out to be written, as `Self::split` hands a face's tables out.
         self.writing();
@@ -1499,7 +1499,7 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        #[cfg(wz_interest_answer)]
+        #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         if let Some(Split { app, face, .. }) = self.split(self.place(face)) {
             app.flush_pending_replies(&mut face.peer, &mut face.gets, actions);
@@ -2062,7 +2062,7 @@ impl Registry {
             self.settles += 1;
         }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
-            #[cfg(wz_interest_answer)]
+            #[cfg(wz_interest_future)]
             reconcile_face(app, face);
             app.flush_pending_replies(&mut face.peer, &mut face.gets, actions);
             // No `Final` is owed here: only a Request's dispatch owes one
@@ -2096,7 +2096,7 @@ impl Registry {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
         self.dispatch_event_to(face, event, planes);
-        #[cfg(wz_interest_answer)]
+        #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         if let Some(Split { app, face, .. }) = self.split(self.place(face)) {
             app.flush_pending(&mut face.peer, &mut face.gets, actions);
@@ -2117,7 +2117,7 @@ impl Registry {
             self.settles += 1;
         }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
-            #[cfg(wz_interest_answer)]
+            #[cfg(wz_interest_future)]
             reconcile_face(app, face);
             app.flush_pending(&mut face.peer, &mut face.gets, actions);
         }
@@ -2338,8 +2338,9 @@ impl Registry {
 
 /// Stage for `face`'s peer what the application did to its subscriptions since the peer last looked
 /// ([`Registry::reconcile_subscribers`]): one body for every caller, not one for each that inlines
-/// it. Only a build that answers its peers' Interests keeps any to reconcile.
-#[cfg(wz_interest_answer)]
+/// it. Only a build whose session core keeps its peers' Interests (`interest-future`) has any to
+/// reconcile.
+#[cfg(wz_interest_future)]
 #[inline(never)]
 fn reconcile_face(app: &App, face: &mut FaceTables) {
     face.peer.subscribers.reconcile(&app.tables);
@@ -2929,7 +2930,7 @@ mod tests {
     /// dial face and on a face that takes a lent set as it comes (a group's): the interest's row
     /// holds its key, so the answer staged for it names what it asked. A side whose rows were lent
     /// after it was handed the key arena keeps it.
-    #[cfg(all(wz_interest_answer, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_interest_future, any(feature = "listen", feature = "group")))]
     #[test]
     fn a_faces_peer_interest_keeps_its_key_in_the_sessions_key_arena() {
         use wz_session_core::key_arena::block_bytes;

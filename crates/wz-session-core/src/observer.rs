@@ -2105,7 +2105,7 @@ mod tests {
 #[cfg(all(
     test,
     feature = "declare-subscriber",
-    feature = "interest-answer",
+    feature = "interest-future",
     feature = "alloc"
 ))]
 mod sub_interest_reply_tests {

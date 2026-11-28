@@ -359,7 +359,7 @@ impl PeerTables<Lent> {
         if let Some(space) = pools.aliases.hand_out() {
             self.subscribers.keep_alias_rows_in(space);
         }
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         self.subscribers.keep_interest_rows_in(&mut pools.interests);
         if let Some(space) = pools.subscribers.hand_out() {
             self.remote_subscribers.keep_rows_in(space);
@@ -445,13 +445,13 @@ impl PeerTables<crate::bounded::OnUse> {
 /// the code that sizes and lends them is not in its text.
 pub const SHARES_ROWS: bool = cfg!(feature = "peer-row-pools");
 
-/// Whether this build's pools keep the rows of a peer's subscriber interests (`interest-answer`,
-/// beside `declare-subscriber` and `peer-row-pools`): a build that answers no peer's Interest keeps
+/// Whether this build's pools keep the rows of a peer's subscriber interests (`interest-future`,
+/// beside `declare-subscriber` and `peer-row-pools`): a build that keeps no peer's Interest keeps
 /// none and [`PeerPools::lent`] lends them no span, so an engine that lays its arena out by this
 /// constant lays out no area of them.
 pub const KEEPS_INTEREST_ROWS: bool = cfg!(all(
     feature = "declare-subscriber",
-    feature = "interest-answer",
+    feature = "interest-future",
     feature = "peer-row-pools"
 ));
 
@@ -466,7 +466,7 @@ pub struct PeerPoolRows {
     /// and of the queryables each this many, as a repeat is an id its kind's table holds.
     pub remote_decls: usize,
     /// The peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`); none in a build
-    /// without `interest-answer`.
+    /// without `interest-future`.
     pub interests: usize,
     /// Whether the faces of the session share the rows, a pool of each kind for a session of many
     /// faces, or one face has them, a span of each of its tables' own for a session of one.
@@ -536,12 +536,12 @@ impl PeerPoolRows {
         }
     }
 
-    /// The bytes the interests' rows take in an arena: none without `interest-answer` or
+    /// The bytes the interests' rows take in an arena: none without `interest-future` or
     /// `peer-row-pools`. `None` past the most rows a pool or a span names, or the address space.
     pub const fn interest_bytes(&self) -> Option<usize> {
         #[cfg(all(
             feature = "declare-subscriber",
-            feature = "interest-answer",
+            feature = "interest-future",
             feature = "peer-row-pools"
         ))]
         {
@@ -553,7 +553,7 @@ impl PeerPoolRows {
         }
         #[cfg(not(all(
             feature = "declare-subscriber",
-            feature = "interest-answer",
+            feature = "interest-future",
             feature = "peer-row-pools"
         )))]
         {
@@ -634,7 +634,7 @@ pub(crate) struct PeerSpaces {
     sub_repeats: RowSpace<RepeatKind>,
     #[cfg(feature = "alloc")]
     queryable_repeats: RowSpace<RepeatKind>,
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     interests: crate::pubsub::InterestSpace,
 }
 
@@ -654,9 +654,9 @@ impl PeerSpaces {
             PeerSlot::QueryableRepeats => self.queryable_repeats.as_kind(),
             #[cfg(not(feature = "alloc"))]
             PeerSlot::SubRepeats | PeerSlot::QueryableRepeats => RowSpace::none(),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             PeerSlot::Interests => self.interests.as_kind(),
-            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
+            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
             PeerSlot::Interests => RowSpace::none(),
         }
     }
@@ -696,7 +696,7 @@ pub struct PeerPools {
     queryable_repeats: RowSource<RepeatKind>,
     #[cfg(all(
         feature = "declare-subscriber",
-        feature = "interest-answer",
+        feature = "interest-future",
         feature = "peer-row-pools"
     ))]
     interests: crate::pubsub::InterestRows,
@@ -717,7 +717,7 @@ pub struct PeerPoolCounts {
     pub sub_repeats: crate::row_pool::RowCounts,
     /// The repeats of the peers' queryables; nothing without `alloc`.
     pub queryable_repeats: crate::row_pool::RowCounts,
-    /// The peers' subscriber interests; nothing without `interest-answer`.
+    /// The peers' subscriber interests; nothing without `interest-future`.
     pub interests: crate::row_pool::RowCounts,
 }
 
@@ -761,7 +761,7 @@ impl PeerPools {
             sub_repeats: lend.next(decls),
             #[cfg(feature = "alloc")]
             queryable_repeats: lend.next(decls),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             interests: crate::pubsub::InterestRows::lent(&mut lend, rows.interests),
         };
         lend.finish()?;
@@ -785,7 +785,7 @@ impl PeerPools {
             sub_repeats: self.sub_repeats.space(),
             #[cfg(feature = "alloc")]
             queryable_repeats: self.queryable_repeats.space(),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             interests: self.interests.space(),
         };
         const {
@@ -846,9 +846,9 @@ impl PeerPools {
             queryable_repeats: self.queryable_repeats.counts()?,
             #[cfg(not(feature = "alloc"))]
             queryable_repeats: crate::row_pool::RowCounts::default(),
-            #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             interests: self.interests.counts()?,
-            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
+            #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
             interests: crate::row_pool::RowCounts::default(),
         })
     }
@@ -909,7 +909,7 @@ impl<P: Storage> PeerTables<P> {
         );
         self.subscribers
             .limit_aliases_to(limits.max_peer_keyexpr_aliases_held());
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         self.subscribers
             .limit_interests_to(limits.max_inbound_sub_interests_held());
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -1313,12 +1313,17 @@ mod lent_tests {
             feature = "declare-subscriber",
             feature = "interest-answer"
         ));
+        // The interests' key handle is kept only where their rows are (`interest-future`).
+        let kept = cfg!(all(
+            feature = "declare-subscriber",
+            feature = "interest-future"
+        ));
         let seqs = 3 + usize::from(interests) + usize::from(cfg!(feature = "liveliness-token"));
         assert_eq!(ONE_PEER.seq_lines().len(), seqs);
         let keys = if cfg!(feature = "storage-profile") {
-            4 + usize::from(interests)
+            4 + usize::from(kept)
         } else {
-            usize::from(interests)
+            usize::from(kept)
         };
         assert_eq!(ONE_PEER.key_lines().len(), keys);
 
@@ -1680,7 +1685,7 @@ mod lent_tests {
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
-        feature = "interest-answer"
+        feature = "interest-future"
     ))]
     #[test]
     fn a_lent_peers_interest_keeps_its_key_in_the_key_arena() {
@@ -2036,7 +2041,7 @@ mod lent_tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber",
-        feature = "interest-answer",
+        feature = "interest-future",
         feature = "peer-row-pools"
     ))]
     #[test]
@@ -2111,7 +2116,7 @@ mod lent_tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber",
-        feature = "interest-answer",
+        feature = "interest-future",
         feature = "peer-row-pools"
     ))]
     #[test]
@@ -2199,7 +2204,7 @@ mod lent_tests {
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
-        feature = "interest-answer",
+        feature = "interest-future",
         feature = "peer-row-pools",
         not(feature = "pool-monitor")
     ))]

@@ -431,6 +431,11 @@ POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
 # declaration, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, a link drops a
 # peer's Interest unread even where the session core answers a group's, so none of it is linked.
 LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
+# The cooperative engine's reconcile of a face's kept Interests with what the application declared
+# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), out of line by
+# `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
+# now and nothing of its Interest is kept, so none of it is linked.
+KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -440,6 +445,8 @@ CONTROL_PENDING: dict[str, str] = {
                  "pools: the first such case requires the counting body",
     LINK_INTEREST_ANSWER: "no case builds the pico library with `interest-answer`: the first such "
                           "case requires the links' settle",
+    KEPT_INTEREST_RECONCILE: "no case builds the pico library with `interest-future`: the first "
+                             "such case requires the reconcile of the kept Interests",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -1308,9 +1315,10 @@ CASES: tuple[Case, ...] = (
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
          # Without `interest-answer`: a link answers no peer's Interest while the group's members
-         # are answered, so the links' settle is not linked.
+         # are answered, so the links' settle is not linked. Without `interest-future`: a
+         # member's Interest is answered and not kept, so no reconcile of kept Interests is.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER,
+                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE,
                  *COOP_REMOVED),
          # The release profile states its sessions' limits through the key (`config-limits`):
          # the control that holds the client cases' absence of its reader to a symbol that exists.
