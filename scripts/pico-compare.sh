@@ -1446,7 +1446,8 @@ subprofile() {
 #
 # subprofile-c [size] [count] [rate]: subprofile's legs and reading, run on the zenoh-c family: count_sub and
 # paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
-# and against wz-capi-c for configs/zenoh-c_defconfig, both built by parity_build_c as `parity c` builds its arms.
+# and against wz-capi-c for configs/zenoh-c_defconfig in the arm of the original's headers, both built by
+# parity_build_c as `parity c` builds its arms.
 # So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
 # apply: the preset states its library. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
@@ -2097,11 +2098,27 @@ $built"
 
 # zenoh-c: the original is upstream's default build from the pinned source (install-zenoh-c-arm.sh nounstable: cmake
 # Release, ZENOHC_BUILD_WITH_UNSTABLE_API and ZENOHC_BUILD_WITH_SHARED_MEMORY at their default FALSE, upstream's
-# own pinned toolchain), wz is wz-capi-c built for configs/zenoh-c_defconfig. The programs are upstream's examples
-# of the pinned source, compiled against the original's headers.
+# own pinned toolchain), wz is wz-capi-c built for configs/zenoh-c_defconfig in the layout arm of the original's
+# headers (parity_c_cargo_words). The programs are upstream's examples of the pinned source, compiled against the
+# original's headers.
+#
+# parity_c_cargo_words <preset words> <zenoh_configure.h>: the cargo words of wz-capi-c for programs compiled against
+# that header: the preset's (parity_preset_args zenoh-c) and the arm the header's layout switches select
+# (wz_config.py --drop-in-features c, the rule Layer C1cc builds its oracle's library by). The defconfig states
+# capabilities, and an arm is none: without it the library is the unstable arm, whose option structs are larger
+# than the ones a program of the default header allocates, so z_publisher_options_default writes past the
+# program's struct. Refuses, saying why, a header absent or one the rule cannot read.
+parity_c_cargo_words() {
+    local arm
+    [ -f "$2" ] || { echo "no $2 to read the programs' layout arm from"; return 1; }
+    arm="$(python3 -I scripts/lib/wz_config.py --drop-in-features c "$2" 2>&1)" \
+        || { echo "the layout arm of $2 did not derive: $arm"; return 1; }
+    printf '%s\n' "$1${arm:+ $arm}"
+}
+
 parity_build_c() {
     local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
-    local args env_lines drop_in example variant name
+    local args env_lines example variant name
     local -a build_env=()
     if [ ! -f "$ref/examples/z_ping.c" ]; then
         WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
@@ -2110,10 +2127,9 @@ parity_build_c() {
     WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c-arm.sh nounstable "$prefix" >"$dir/build-zenoh-c.log" 2>&1 \
         || parity_fail "zenoh-c's default arm did not build (see $dir/build-zenoh-c.log)"
     args="$(parity_preset_args zenoh-c)" || exit 2
+    args="$(parity_c_cargo_words "$args" "$prefix/include/zenoh_configure.h")" || parity_fail "$args"
     env_lines="$(parity_preset_env zenoh-c)" || exit 2
     [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
-    drop_in="$(python3 -I scripts/lib/wz_config.py --drop-in-features c "$prefix/include/zenoh_configure.h" 2>&1)" \
-        || drop_in="not derived: $drop_in"
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     (cd crates && env "${build_env[@]}" cargo build --profile "$wz_profile" -p wz-capi-c $args) >"$dir/build-wz.log" 2>&1 \
         || parity_fail "wz-capi-c did not build for the preset (see $dir/build-wz.log)"
@@ -2145,8 +2161,7 @@ parity_build_c() {
     PARITY_SIZE_W="$dir/lib-W/libwz_capi_c.so"
     PARITY_NOTES="original=zenoh-c nounstable arm built from $ref ($(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' "$ref/rust-toolchain.toml" | head -1) toolchain)
 wz_cargo_args=-p wz-capi-c $args
-wz_build_env=${build_env[*]}
-wz_drop_in_args_for_the_original_header=$drop_in"
+wz_build_env=${build_env[*]}"
 }
 
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
@@ -2787,6 +2802,18 @@ time.sleep(30)' "$port" &
         "Error: Access to performance monitoring is limited. rc=1"
     held="$(PATH="$dir/bin:$PATH" subprofile_refusal callgrind "$dir/probe-callgrind"; echo "rc=$?")"
     selftest_check "subprofile_refusal: a tool that runs is no refusal" "$held" "rc=0"
+    printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
+    selftest_check "parity_c_cargo_words: a header without the unstable API adds its arm to the preset's words" \
+        "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
+        "--no-default-features --features peer --features wz-capi-c/zenoh-c-no-unstable-api"
+    printf '%s\n' '#define Z_FEATURE_UNSTABLE_API' >"$dir/zenoh_configure.h"
+    selftest_check "parity_c_cargo_words: a header of the unstable arm leaves the preset's words as they are" \
+        "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
+        "--no-default-features --features peer"
+    held="$(parity_c_cargo_words "--no-default-features" "$dir/absent.h")"
+    held="$held rc=$?"
+    selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
+        "no $dir/absent.h to read the programs' layout arm from rc=1"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
