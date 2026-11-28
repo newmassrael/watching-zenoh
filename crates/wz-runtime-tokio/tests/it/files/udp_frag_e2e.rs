@@ -61,6 +61,9 @@ use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
+/// How long a wait for a delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/udp-frag";
 
 /// An oversize unicast `Session::publish` over UDP fragments on TX — capped by
@@ -197,19 +200,21 @@ async fn wz_to_wz_over_udp_fragments_and_reassembles_oversize_put() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        // Let both drives reach steady state, then publish once.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("oversize udp publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
     };
 
     tokio::select! {

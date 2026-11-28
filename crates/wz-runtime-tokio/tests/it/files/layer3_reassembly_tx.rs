@@ -67,11 +67,10 @@ const MID_CHAIN_BUDGET: usize = 2;
 /// reassembly slot so the slot decides neither answer.
 const SMALL_RX_BOUND: usize = 100;
 const LARGE_RX_BOUND: usize = 4096;
-/// How many 30 ms polls a scenario waits for a delivery that is on its way: the wait ends the
-/// moment it arrives, so the budget is paid only by a delivery that never does. A budget of about
-/// 3 s made a test fail on a build host that was busy with other work (the delivery took 3.5 s
-/// to get its turn), where nothing about the crate was wrong.
-const DELIVERY_POLLS: usize = 600;
+/// How long a scenario waits for a delivery that is on its way before it names the wait
+/// stalled: a guard against a hang, never a verdict. The wait ends the moment the delivery
+/// arrives, so only a delivery that never does pays it.
+const STALL: Duration = Duration::from_secs(20);
 
 /// An oversize unicast `Session::publish` fragments on TX and the peer's
 /// drive loop reassembles it into exactly one delivered Sample carrying the
@@ -220,19 +219,21 @@ async fn unicast_oversize_put_fragments_on_tx_and_reassembles_on_rx() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        // Let both drives reach the steady state, then publish once.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("oversize publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..DELIVERY_POLLS {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the delivery budget");
     };
 
     tokio::select! {
@@ -434,19 +435,20 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
             n: usize,
             what: &str,
         ) -> usize {
-            for _ in 0..DELIVERY_POLLS {
-                if fired.load(Ordering::SeqCst) >= n {
-                    return frags.load(Ordering::SeqCst);
-                }
+            let stall = tokio::time::Instant::now() + STALL;
+            while fired.load(Ordering::SeqCst) < n {
+                assert!(
+                    tokio::time::Instant::now() < stall,
+                    "stalled waiting for {what} ({} fragments seen)",
+                    frags.load(Ordering::SeqCst)
+                );
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
-            panic!(
-                "{what} never delivered ({} fragments seen)",
-                frags.load(Ordering::SeqCst)
-            );
+            frags.load(Ordering::SeqCst)
         }
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this, so
+        // nothing is waited for before the first arm.
 
         // ── Arm A: budget 0, exhausted before the first fragment.
         actions.set_fragment_tx_budget(0);
@@ -788,7 +790,8 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
     let (small_probe, large_probe) = (small_got.clone(), large_got.clone());
     let (oversize_len, barrier_len) = (oversize.len(), barrier.len());
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this, so
+        // nothing is waited for before the first publish.
         // Small to large: within the large node's bound.
         small_session
             .publish(KEYEXPR, &oversize, PublishOptions::put())
@@ -800,13 +803,14 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
         large_session
             .publish(KEYEXPR, &barrier, PublishOptions::put())
             .expect("the large node sends the unfragmented barrier");
-        for _ in 0..DELIVERY_POLLS {
-            if !large_probe.lock().unwrap().is_empty() && !small_probe.lock().unwrap().is_empty() {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while large_probe.lock().unwrap().is_empty() || small_probe.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for both nodes' deliveries"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("a delivery did not arrive within the delivery budget");
     };
 
     tokio::select! {
