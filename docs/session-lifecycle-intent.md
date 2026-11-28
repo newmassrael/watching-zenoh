@@ -1879,9 +1879,20 @@ only under the key of the node the command was sealed for, a commander's `Sequen
 `"last"` only with a reply it opened, `LifecycleQueries` answers every command whose signature
 verified with a sealed reply (`application/cbor`) and every one refused before it with the plain
 document, and the heap node's sealed commands are made only with the key of its zid (its TLS
-identity's), so one without it verifies none. What remains is the fixed profile: a signer over the
-identity key by the PSA Crypto API, a `SealHost` for `FixedSeal`, and `claim_bound` in place of
-`claim` at its entry points, so its replies are sealed as the heap node's are.
+identity's), so one without it verifies none.
+
+D21 is built on the fixed profile too (2026-11-28): `wz_tls_mbedtls::es256::PsaSigner` signs with
+the key of the node's TLS identity through the PSA Crypto API's message signature
+(`wz_tls_identity_es256_sign`; a generated identity signs with its own PSA key, a parsed one with a
+volatile copy made for the call), `FixedSeal<E, K, N>` is a `SealHost` whose `start` takes the
+key and refuses one of another zid (`SealStartRefused::WrongNode`), and `InBandVerbs` reads every
+attachment with `claim_bound`: a command whose signature verified is answered with its document
+sealed in `SEALED_REPLY` (the longest verb document, 1024 bytes, and `REPLY_OVERHEAD`), encoded
+`application/cbor`, and one refused before it with the plain document. `claim` and `Claimed` are
+gone. The Zephyr admin image and the declared host node start their `FixedSeal` with a
+`PsaSigner` over the identity their secure channel proves, so a build that verifies sealed
+commands cannot be built without the key of its zid, and one whose key is not a P-256 key stops at
+start.
 
 D25 is built (2026-11-28): `InBandVerbs<N>` is the one in-band entry of the verbs on the fixed
 profile, holding the node, the name of its own queryable and the verifier that reads every

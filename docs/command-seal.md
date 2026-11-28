@@ -214,7 +214,15 @@ the build `vendored` makes states them in `crates/wz-tls-mbedtls/config/wz_tls_c
 and a Zephyr image states them in its own configuration (`CONFIG_PSA_WANT_ALG_ECDSA`,
 `CONFIG_PSA_WANT_ECC_SECP_R1_256`, `CONFIG_PSA_WANT_ALG_SHA_256`,
 `CONFIG_PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY`). The echo is drawn from the same library's generator
-(`es256::random_echo`, `psa_generate_random`). The codec crate stays free of any TLS library.
+(`es256::random_echo`, `psa_generate_random`). It seals its replies with the key of its TLS
+identity, `wz_tls_mbedtls::es256::PsaSigner` over the C entry points
+`wz_tls_identity_es256_point` (the point, the last 65 bytes of the key's SubjectPublicKeyInfo, so
+its zid is the zid the identity proves on a link) and `wz_tls_identity_es256_sign`
+(`psa_sign_message` with `PSA_ALG_ECDSA(PSA_ALG_SHA_256)`): a generated identity signs with its
+own PSA key, whose policy is ECDSA over any hash, and a parsed one with a volatile copy of its key
+whose policy is this signature alone (`mbedtls_pk_import_into_psa`), destroyed before the call
+returns. A key that is not P-256 signs nothing, and a node with one does not start verifying. The
+codec crate stays free of any TLS library.
 
 Not measured: what one verification costs in time and stack on a given MCU is that image's
 measurement to make.
@@ -224,7 +232,7 @@ measurement to make.
 D16's monitor judges (subject, verb, object, context). A sealed command adds one subject,
 `Commander::Sealed(&Zid)`, beside the commander a channel proves. The order on the node, for a
 lifecycle query that carries a sealed command, is written once for both profiles
-(`crates/wz-session-core/src/sealed_command.rs`, `claim`):
+(`crates/wz-session-core/src/sealed_command.rs`, `claim_bound`):
 
 1. `verify_sealed(bytes, own_zid, &es256)`. A refusal refuses the request; the node does not
    fall back to the channel's commander, because a sealed command that fails is a claim that
@@ -248,9 +256,10 @@ A query that carries no attachment keeps today's subject, the channel's commande
 carries an attachment on a node given no verifier, or built without `sealed-commands`, is
 refused as `NotVerified`. The window lives with the node: on the heap profile a
 `SealedCommands<E, S>` in the node's `LifecycleQueries` (`with_seal`), on the fixed profile a
-`FixedSeal<E, N>` (its `N` granted commanders given to `new`, counted by `distinct_commanders`) in a static behind the runtime's critical section, handed to the verbs
-with `InBandVerbs::verify_sealed_with` and started with the node's zid and an echo once the node
-knows its zid (`FixedSeal::start`). `InBandVerbs` is the one in-band entry of the verbs, whether an
+`FixedSeal<E, K, N>` (its `N` granted commanders given to `new`, counted by
+`distinct_commanders`) in a static behind the runtime's critical section, handed to the verbs
+with `InBandVerbs::verify_sealed_with` and started with the node's zid, the key of that zid and an
+echo once the node knows its zid (`FixedSeal::start`). `InBandVerbs` is the one in-band entry of the verbs, whether an
 admin node's queryable hosts it or a client registers it as a queryable of its own (decision D25),
 so both verify; a node that binds only the open verb verifies none.
 
@@ -326,8 +335,12 @@ commands are made with it (`SealedCommands::new`, which refuses a key of another
 `WrongNode`; `lifecycle_seal_from_os_entropy` in `crates/wz-runtime-tokio/src/lifecycle_seal.rs`
 takes the key of the node's TLS identity), and `LifecycleQueries::with_seal` takes a `SealHost`,
 the verifier with its key, so a heap node with no such key verifies no sealed command and refuses
-every query that carries one as `NotVerified`. The fixed profile answers plain until it holds a
-signer over its identity key (`docs/session-lifecycle-intent.md`, 5c).
+every query that carries one as `NotVerified`. On the fixed profile the key is the node's TLS
+identity, signed with through the PSA Crypto API (`wz_tls_mbedtls::es256::PsaSigner`, below):
+`FixedSeal::start` takes it and refuses one of another zid (`SealStartRefused::WrongNode`), and
+`InBandVerbs` writes the document in its reply arena and its sealed form in one static buffer of
+`SEALED_REPLY_BYTES` (the longest verb document, 1024 bytes, and `REPLY_OVERHEAD`); a document
+too long for it is refused and counted as the reply stage's refusal, never sent plain.
 
 A commander seals with `seal` (or `crates/wz-command-seal/examples/seal_command.rs`, which reads
 a PKCS#8 PEM, takes the echo a refusal handed out as `echo=<hex>`, and prints the object in hex
@@ -346,8 +359,8 @@ The questions this section left open are ruled in `docs/session-lifecycle-intent
 - **A sealed command that fails**: refused by name, never judged as the channel's commander
   (unchanged).
 - **The reply**: every reply to a command whose signature verified is a COSE_Sign1 under the
-  node's key, bound to the commander's zid and the request's counter (D21; built on the heap
-  profile 2026-11-28, the fixed profile next). A plain reply let a router forge `"last"` and push
+  node's key, bound to the commander's zid and the request's counter (D21; built on both
+  profiles 2026-11-28). A plain reply let a router forge `"last"` and push
   a commander's counter to the top of its range.
 - **`configure`**: a sealed verb whose object is the written key and the SHA-256 of the value,
   carried as a lifecycle query with the value as its payload (D22); a secure image grants it by
