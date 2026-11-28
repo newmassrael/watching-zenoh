@@ -216,9 +216,10 @@ fn a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked() {
     SessionDrive::close(&*member);
 }
 
-/// Walking the faces of a session whose group was joined by the longest endpoint its rows hold
-/// allocates nothing: the other member's row is written in place, its endpoint whole. Turned red
-/// by a walk that builds a member's snapshot, which allocates.
+/// Walking the faces of a session whose group was joined by the longest endpoint it takes
+/// allocates nothing: the other member's row is written in place and counts the endpoint the group
+/// holds, whole. Turned red by a walk that builds a member's snapshot, which allocates, or a row
+/// that copies the group's endpoint past its bound.
 #[cfg(feature = "connectivity")]
 #[test]
 fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
@@ -242,7 +243,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
     let row = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
-    assert_eq!(row.group_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert_eq!(row.group.as_deref(), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);

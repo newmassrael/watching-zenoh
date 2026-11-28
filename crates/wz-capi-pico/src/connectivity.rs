@@ -545,7 +545,7 @@ impl GroupText {
 /// Each end is written here, once, into the string handed out, from the facts the row holds of
 /// it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
 fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t {
-    let group_endpoint = row.group_endpoint.as_deref();
+    let group_endpoint = row.group.as_deref();
     let raweth = group_endpoint.is_some_and(|endpoint| endpoint.starts_with("reth/"));
     let (mtu, is_streamed, is_reliable) = if raweth {
         (1514, false, false)
@@ -3247,10 +3247,9 @@ mod told_tests {
         let mut member = row(2, "");
         member.is_multicast = true;
         member.ends = RowEnds::Member {
-            src: RowText::of("udp/224.0.0.224:7447"),
             at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
-        member.group_endpoint = Some(wz_session_core::face::GroupRowText::of(joined));
+        member.group = Some(wz_session_core::face::GroupEndpoint::of(joined));
         let held = HeldLink(link_of_row(&member, Some(&group)));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
@@ -3284,7 +3283,7 @@ mod told_tests {
             },
             kind: None,
             mtu: 0,
-            group_endpoint: None,
+            group: None,
         }
     }
 }
