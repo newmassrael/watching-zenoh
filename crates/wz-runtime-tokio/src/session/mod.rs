@@ -3734,7 +3734,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
     }
 
     /// zenoh-pico `zp_batch_start` on a multicast transport: open the group's batch window
-    /// ([`MulticastTxProducer::batch_start`](crate::multicast_pipeline::MulticastTxProducer::batch_start)),
+    /// (`MulticastTxProducer::batch_start`),
     /// so what this session sends on the group leaves in as few datagrams as fit. The unicast
     /// twin is `Session::<_, _, Unicast>::batch_start`. Without `transport-batching`, or with no
     /// codec that sends on a group, it rejects with `SendWireError::FeatureDisabled`.

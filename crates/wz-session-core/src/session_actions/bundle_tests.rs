@@ -67,6 +67,21 @@ impl Runtime for PlainRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
+    // Tried, not waited for: a lock this thread holds already is refused as one another sender
+    // holds, so a test can send from inside a send's body.
+    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    where
+        T: Send + 'static,
+    {
+        let mut guard = match mutex.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        HOLDS.with(|holds| holds.set(holds.get().wrapping_add(1)));
+        Some(f(&mut *guard))
+    }
+
     fn new_mutex<T>(value: T) -> Self::Mutex<T>
     where
         T: Send + 'static,
@@ -4514,7 +4529,7 @@ mod group_tx_tests {
     use alloc::sync::Arc;
     use alloc::vec;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use sce_forge_runtime::codec::{CodecError, SceSink};
 
@@ -4523,17 +4538,18 @@ mod group_tx_tests {
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
-    use crate::session_init_params::TxQueueConf;
+    use crate::session_init_params::{HeldDrop, TxQueueConf};
     use crate::transport_tx::{GroupTx, GroupTxLimits, GroupTxMessage};
     use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
-    /// refuses each as a driver with no writer does.
+    /// refuses each as a driver with no writer does, and counts the fences it is asked for.
     #[derive(Default)]
     struct Socket {
         sent: std::sync::Mutex<Vec<Vec<u8>>>,
         gone: AtomicBool,
+        fences: AtomicUsize,
     }
 
     impl Socket {
@@ -4552,6 +4568,10 @@ mod group_tx_tests {
                 .expect("no test thread panicked")
                 .push(bytes.to_vec());
             LinkSendOutcome::Sent
+        }
+
+        fn tx_fence(&self) {
+            self.fences.fetch_add(1, Ordering::SeqCst);
         }
 
         fn open_blocking(&self) {}
@@ -4573,6 +4593,48 @@ mod group_tx_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
         }
+    }
+
+    /// A group's limits are read off its parameters: the frame budget its batch leaves past the
+    /// compression header, the ring its resolution names, its conduits, its compression and the
+    /// waits of its queue, and no bound on a chain. Turned red by a field of
+    /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
+    #[test]
+    fn a_groups_limits_are_read_off_its_parameters() {
+        let tx_queue = TxQueueConf {
+            wait_before_drop_us: 1_234,
+            ..TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            )
+        };
+        let params = crate::multicast_params::MulticastParams {
+            whatami: crate::WhatAmI::Peer,
+            zid: [1, 2, 3, 4].into(),
+            lease_ms: 5_000,
+            join_interval_ms: 100,
+            seq_num_res: 0x01,
+            req_id_res: 0x02,
+            batch_size: 512,
+            is_qos: true,
+            compression: true,
+            tx_queue,
+            link_rx: crate::session_init_params::LinkRxConf::default(),
+            join_rule: crate::multicast_params::GroupJoinRule::Pico,
+            max_sessions: None,
+            policy: crate::policy::SessionPolicy::defaults(),
+            limits: crate::limits::SessionLimits::BUILD,
+        };
+        let limits = GroupTxLimits::of_group(&params);
+        assert_eq!(
+            limits.frame_budget, 511,
+            "the batch less the compression header"
+        );
+        assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
+        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
+        assert!(limits.qos, "the group runs a conduit per priority");
+        assert!(limits.compresses, "the group compresses its batches");
+        assert_eq!(limits.tx_queue, tx_queue);
     }
 
     /// A group of [`limits`] numbered from 7.
@@ -4662,6 +4724,10 @@ mod group_tx_tests {
             }
         }
 
+        fn try_reserve_room(&self, _priority: Priority) -> Option<crate::link::RoomPermit> {
+            None
+        }
+
         fn open_blocking(&self) {}
 
         fn close_blocking(&self) {}
@@ -4724,5 +4790,189 @@ mod group_tx_tests {
             "one frame of SN 7 holding both"
         );
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 8);
+    }
+
+    /// A JOIN reads each channel past the frames handed over, and the link is told that what it
+    /// holds leaves before the JOIN. Turned red by an `advertise` that reads the last number minted,
+    /// reads another channel's, or asks the link for no fence.
+    #[test]
+    fn a_join_reads_past_the_frames_handed_over_and_fences_the_link() {
+        let (group, socket) = group();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
+        group.advertise(&mut on);
+        let next = on.advertise_default();
+        assert_eq!((next.next_reliable, next.next_best_effort), (8, 7));
+        assert_eq!(socket.fences.load(Ordering::SeqCst), 1);
+    }
+
+    /// A frame a batch window holds open is handed over before the JOIN reads past it, so no JOIN
+    /// advertises a number whose frame could still follow it. Turned red by an `advertise` that
+    /// reads the numbers without handing the open frame over.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_join_hands_the_open_frame_over_before_it_reads_past_it() {
+        let (group, socket) = group();
+        group.batch_start();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(socket.sent().is_empty(), "the window holds the frame");
+        let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
+        group.advertise(&mut on);
+        assert_eq!(socket.sent(), [vec![0x25, 0x07, 0xAA, 0xBB]]);
+        assert_eq!(on.advertise_default().next_reliable, 8);
+    }
+
+    /// A control message of a group that runs QoS is sent behind what the link holds, and a data
+    /// message is not. Turned red by a send that fences no control message, or fences every one.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_control_message_is_sent_behind_what_the_link_holds() {
+        let socket = Arc::new(Socket::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
+        let group = GroupTx::<PlainRuntime>::new(
+            sink,
+            7,
+            GroupTxLimits {
+                qos: true,
+                ..limits()
+            },
+        );
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.fences.load(Ordering::SeqCst),
+            0,
+            "data is no barrier"
+        );
+        let control = GroupTxMessage {
+            priority: Priority::Control,
+            ..PUT
+        };
+        assert!(matches!(
+            group.send(control, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert_eq!(socket.fences.load(Ordering::SeqCst), 1);
+    }
+
+    /// A full link promises no room, and a message sent under room its sender holds asks the link
+    /// for none and is framed. Turned red by a reservation that ignores the link's answer, or a
+    /// reserved send that asks for room and finds the link congested.
+    #[test]
+    fn a_message_sent_under_reserved_room_asks_the_link_for_none() {
+        let full = Arc::new(Full::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = full.clone();
+        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits());
+        assert!(matches!(group.try_reserve(PUT, 1), Ok(None)));
+        assert!(matches!(
+            group.send_reserved(PUT, &body),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(full
+            .asked
+            .lock()
+            .expect("no test thread panicked")
+            .is_empty());
+        assert_eq!(group.next_sn(Priority::DEFAULT, true), 8);
+    }
+
+    /// A link whose room is free until it is filled, noting the wait of each ask.
+    #[derive(Default)]
+    struct Fillable {
+        full: AtomicBool,
+        asked: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl BoxedLinkDriver for Fillable {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn wait_for_room(
+            &self,
+            _priority: Priority,
+            wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            self.asked
+                .lock()
+                .expect("no test thread panicked")
+                .push(wait.wait_us());
+            if self.full.load(Ordering::SeqCst) {
+                crate::link::RoomAnswer {
+                    room: crate::link::LinkRoom::Congested,
+                    waited_us: wait.wait_us(),
+                }
+            } else {
+                crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Free)
+            }
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    /// The group of [`limits`] under the queue profile `held_drop`, over a link that has room.
+    fn fillable_group(held_drop: HeldDrop) -> (GroupTx<PlainRuntime>, Arc<Fillable>) {
+        let link = Arc::new(Fillable::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut limits = limits();
+        limits.tx_queue.held_drop = held_drop;
+        (GroupTx::new(sink, 7, limits), link)
+    }
+
+    /// A message that may be dropped, sent while another send holds its conduit (from inside that
+    /// send's body, which runs under the lock): what each send answered.
+    fn sent_behind_a_holder(
+        group: &GroupTx<PlainRuntime>,
+        link: &Fillable,
+    ) -> (Option<PushOutcome>, Option<PushOutcome>) {
+        let droppable = GroupTxMessage {
+            droppable: true,
+            ..PUT
+        };
+        let waited = core::cell::Cell::new(None);
+        let at_once = core::cell::Cell::new(None);
+        let holding = |sink: &mut TxSink<'_>| {
+            link.full.store(true, Ordering::SeqCst);
+            waited.set(group.send(droppable, &body).ok());
+            at_once.set(group.send_at_once(droppable, &body).ok());
+            body(sink)
+        };
+        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        (waited.take(), at_once.take())
+    }
+
+    /// Under pico's profile a droppable message behind another sender is dropped at once and asks
+    /// the link nothing. Turned red by a send that waits for room behind the holder.
+    #[test]
+    fn behind_a_holder_picos_profile_drops_at_once() {
+        let (group, link) = fillable_group(HeldDrop::DropAtOnce);
+        let (waited, at_once) = sent_behind_a_holder(&group, &link);
+        assert!(matches!(waited, Some(PushOutcome::Held)));
+        assert!(matches!(at_once, Some(PushOutcome::Held)));
+        let close_us = limits().tx_queue.wait_before_close_us;
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [close_us],
+            "only the holder asked for room"
+        );
+    }
+
+    /// Under zenoh's profile a droppable message behind another sender asks the link for room
+    /// within its own wait and is a congestion drop when there is none, while a message sent at
+    /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once
+    /// send that waits.
+    #[cfg(feature = "tx-held-wait")]
+    #[test]
+    fn behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait() {
+        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
+        let (waited, at_once) = sent_behind_a_holder(&group, &link);
+        assert!(matches!(waited, Some(PushOutcome::Congested)));
+        assert!(matches!(at_once, Some(PushOutcome::Held)));
+        let conf = limits().tx_queue;
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [conf.wait_before_close_us, conf.wait_before_drop_us]
+        );
     }
 }

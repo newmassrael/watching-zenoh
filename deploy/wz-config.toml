@@ -1936,6 +1936,22 @@ abis = ["core", "pico"]
 implies = []
 help = "The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent."
 
+# A group's send socket that holds the datagram it had no room for (the group driver of
+# wz-session-mcu's feature of the same name). On in a build that names nothing and off in the
+# zenoh-pico preset: zenoh-pico's group send writes each datagram on its blocking socket and returns
+# once the socket took it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_send_n_msg_inner(`). A behaviour of a group's sends, not a
+# door, so it implies nothing and the host profiles keep it as they keep the send's. Not the zenoh-c
+# ABI's: its groups are the tokio engine's, whose group writes from a task of its own.
+[[capability]]
+id = "multicast-send-hold"
+kconfig = "WZ_CAP_MULTICAST_SEND_HOLD"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
+
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"

@@ -120,6 +120,8 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
     "dial",
     "transport-keepalive",
     "reassembly",
+    # A group's batch window is the session core's, which every build of the engine compiles.
+    "transport-batching",
 ] }
 
 # The host's own multicast sockets, without `std`: the interface table, a scouting window's sockets
@@ -148,6 +150,7 @@ default = [
     "handshake-regions",
     "multicast-locator-keys",
     "query-replies-with-final",
+    "multicast-send-hold",
     "accept-cookie",
     "face-send-places",
     "engine-rows",
@@ -343,6 +346,13 @@ multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
 # after them, as zenoh-pico's `_z_send_reply` sends each.
 query-replies-with-final = ["wz-session-core/query-replies-with-final"]
+# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
+# the group's driver and the send returns, the next send offering it first and waiting for the
+# socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
+# group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
+# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. It
+# changes nothing in a build that joins no group.
+multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that

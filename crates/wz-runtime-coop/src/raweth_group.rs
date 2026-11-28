@@ -23,13 +23,17 @@
 //! [`RethRoutes`]: wz_session_core::raweth_link::RethRoutes
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
+use core::cell::RefCell;
 use core::net::SocketAddr;
 
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
 
-use crate::group_transport::{GroupBuffer, GroupJoiner, GroupRx, GroupSend, GroupTransport};
+use crate::group_transport::{
+    GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
+};
 use crate::session_drive::{LinkOpenError, WaitOn};
 
 /// One end of a raw Ethernet medium: whole frames written to and read from one interface.
@@ -65,17 +69,28 @@ pub trait RawEthOpen {
     fn open(&self, interface: &str) -> Result<Self::Device, LinkOpenError>;
 }
 
-/// A group over raw Ethernet, as its endpoint configures it, on a device `D`.
+/// A group over raw Ethernet, as its endpoint configures it, on a device `D`. The device is
+/// shared by the half that sends and the half that receives, each borrowing it for one frame, so a
+/// send made while a datagram the receive lent is read (a reply its reader answers) reaches it.
 pub struct RawEthGroup<D> {
-    /// `None` once the group is left: it sends and reads nothing after.
-    device: Option<D>,
+    /// `None` once the group is left: it sends nothing after.
+    device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
     routes: RethRoutes,
-    /// What each frame is read into: a frame longer than it is cut, and a cut frame does not
-    /// deframe, so a lent buffer shorter than a frame drops the frames it cannot hold.
-    rx: GroupRx<Box<[u8]>>,
+    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    receive: Option<RawEthReceive<D>>,
     /// What each frame is written into before it is sent.
     tx: Box<[u8]>,
+}
+
+/// The half of a [`RawEthGroup`] that receives: the device it shares with the half that sends,
+/// and the buffer each frame is read into, a frame longer than it cut, and a cut frame does not
+/// deframe, so a lent buffer shorter than a frame drops the frames it cannot hold.
+pub struct RawEthReceive<D> {
+    /// `None` once the group is left: it reads nothing after.
+    device: Option<Rc<RefCell<D>>>,
+    endpoint: RethLocator,
+    rx: GroupRx<Box<[u8]>>,
 }
 
 impl<D: RawEthDevice> RawEthGroup<D> {
@@ -86,23 +101,54 @@ impl<D: RawEthDevice> RawEthGroup<D> {
         let rx = GroupRx::given(rx, MAX_ETH_FRAME_SIZE, |len| {
             crate::link_storage::zeroed_bytes(len).map(alloc::vec::Vec::into_boxed_slice)
         })?;
+        let device = Rc::new(RefCell::new(device));
         Some(Self {
-            device: Some(device),
+            device: Some(Rc::clone(&device)),
+            receive: Some(RawEthReceive {
+                device: Some(device),
+                endpoint: endpoint.clone(),
+                rx,
+            }),
             endpoint,
             routes: RethRoutes::default(),
-            rx,
             tx: alloc::vec![0u8; MAX_ETH_FRAME_SIZE].into_boxed_slice(),
         })
     }
 }
 
-impl<D: RawEthDevice> GroupTransport for RawEthGroup<D> {
+impl<D: RawEthDevice> RawEthReceive<D> {
+    /// Lend the next frame of a source the whitelist names, as its member's datagram, to `f`. A
+    /// frame of another protocol on the interface, or from a source the whitelist does not name, is
+    /// read past. The device is let go of before `f` runs.
+    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        let Some(device) = self.device.as_ref() else {
+            return false;
+        };
+        loop {
+            let read = device.borrow_mut().recv_frame(self.rx.as_mut_slice());
+            let Some(len) = read else {
+                return false;
+            };
+            let frame = self.rx.as_slice().get(..len).unwrap_or_default();
+            if let Some((datagram, from)) = self.endpoint.admit(frame) {
+                f(datagram, from);
+                return true;
+            }
+        }
+    }
+}
+
+// The half split out is boxed, so the device lives as long as it may.
+impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
     fn open(&mut self) -> bool {
         self.device.is_some()
     }
 
     fn close(&mut self) {
         self.device = None;
+        if let Some(receive) = self.receive.as_mut() {
+            receive.device = None;
+        }
     }
 
     fn service(&self) {}
@@ -117,7 +163,7 @@ impl<D: RawEthDevice> GroupTransport for RawEthGroup<D> {
     }
 
     fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
-        let Some(device) = self.device.as_mut() else {
+        let Some(device) = self.device.as_ref() else {
             return GroupSend::Failed;
         };
         // A datagram a full device did not take is offered again, and is routed then as if this
@@ -129,7 +175,9 @@ impl<D: RawEthDevice> GroupTransport for RawEthGroup<D> {
         let Ok(len) = frame_into(&header, datagram, &mut self.tx) else {
             return GroupSend::Failed;
         };
-        let sent = device.send_frame(self.tx.get(..len).unwrap_or_default());
+        let sent = device
+            .borrow_mut()
+            .send_frame(self.tx.get(..len).unwrap_or_default());
         if sent == GroupSend::Full {
             self.routes = before;
         }
@@ -137,35 +185,53 @@ impl<D: RawEthDevice> GroupTransport for RawEthGroup<D> {
     }
 
     fn room_wait(&self) -> Option<WaitOn> {
-        self.device.as_ref().and_then(RawEthDevice::room_wait)
+        self.device
+            .as_ref()
+            .and_then(|device| device.borrow().room_wait())
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
-        self.device.as_ref().and_then(RawEthDevice::input_wait)
+        self.receive.as_ref()?.input_wait()
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        let Some(device) = self.device.as_mut() else {
-            return false;
-        };
-        // A frame of another protocol on the interface, or from a source the whitelist does not
-        // name, is read past.
-        while let Some(len) = device.recv_frame(self.rx.as_mut_slice()) {
-            let frame = self.rx.as_slice().get(..len).unwrap_or_default();
-            if let Some((datagram, from)) = self.endpoint.admit(frame) {
-                f(datagram, from);
-                return true;
-            }
+        match self.receive.as_mut() {
+            Some(receive) => receive.receive(f),
+            None => false,
         }
-        false
+    }
+
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        self.receive.as_mut()?.rx.give_back()
+    }
+
+    fn frame_budget(&self) -> Option<u16> {
+        Some(self.endpoint.frame_budget())
+    }
+
+    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
+        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
+        Some(receive)
+    }
+}
+
+impl<D: RawEthDevice> GroupReceive for RawEthReceive<D> {
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        self.receive(f)
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.device
+            .as_ref()
+            .and_then(|device| device.borrow().input_wait())
     }
 
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         self.rx.give_back()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
-        Some(self.endpoint.frame_budget())
+    fn close(&mut self) {
+        self.device = None;
     }
 }
 
@@ -216,9 +282,12 @@ mod tests {
     #[cfg(feature = "reassembly")]
     const ENTRY_A: [u8; 6] = [0x02, 0, 0, 0, 0, 0xaa];
     const ENTRY_B: [u8; 6] = [0x02, 0, 0, 0, 0, 0xbb];
+    // The mappings name their keys literally: this crate's tests build the session core without
+    // its default features, so its matcher has no wildcards and a pattern's entry would meet no
+    // key, which would route every datagram by the first entry whatever its key.
     #[cfg(feature = "reassembly")]
     const MAPPED: &str = "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
-                          demo/b/**#02:00:00:00:00:bb#0005";
+                          demo/b/x#02:00:00:00:00:bb#0005";
 
     /// The medium the devices share: the frames written to it, the frames queued to be read, and
     /// whether it is full and takes no more.
@@ -341,7 +410,7 @@ mod tests {
         let mut group = joined(
             &medium,
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
-             demo/b/**#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
+             demo/b/x#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
         );
         assert_eq!(group.frame_budget(), Some(1514 - 20));
         let datagram = put(0x25, b"demo/b/x");
@@ -373,6 +442,45 @@ mod tests {
         group.close();
         assert_eq!(group.try_send_to_group(&datagram), GroupSend::Failed);
         assert!(!group.open(), "a group left does not open again");
+    }
+
+    /// The two halves of a group share its device: a datagram sent while the receive half lends a
+    /// frame (a reply its reader answers) leaves on the medium, and the half split out reads what
+    /// the transport no longer does. The CONTROL is the transport's own receive after the split,
+    /// which finds nothing. Turned red by a receive that holds the device while it lends, or a
+    /// split that leaves the transport receiving.
+    #[test]
+    fn a_datagram_sent_inside_the_split_receive_leaves_on_the_medium() {
+        let medium = Rc::default();
+        let mut group = joined(
+            &medium,
+            "reth/02:00:00:00:00:01#whitelist=02:00:00:00:00:03",
+        );
+        let mut half = group.split_receive().expect("the receive half");
+        assert!(group.split_receive().is_none(), "taken out once");
+        medium.borrow_mut().queued.push_back(
+            frame(
+                &RawEthHeader::new(OWN, [0x02, 0, 0, 0, 0, 0x03], DEFAULT_ETHTYPE, 0),
+                b"ask",
+            )
+            .expect("a frame"),
+        );
+        let reply = put(0x25, b"demo/a");
+        let mut answered = None;
+        assert!(half.recv_with(&mut |bytes, _| {
+            assert_eq!(bytes, b"ask");
+            answered = Some(group.try_send_to_group(&reply));
+        }));
+        assert_eq!(answered, Some(GroupSend::Sent));
+        assert_eq!(
+            medium.borrow().sent.len(),
+            1,
+            "the reply left inside the read"
+        );
+        assert!(
+            !group.recv_with(&mut |_, _| panic!("the transport receives nothing")),
+            "CONTROL: the split transport reads nothing"
+        );
     }
 
     /// The last fragment of a chain that a full device did not take goes where the chain went when

@@ -625,6 +625,13 @@ config WZ_CAP_QUERY_REPLIES_WITH_FINAL
 	  The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent.
 	  Exported by: pico.
 
+config WZ_CAP_MULTICAST_SEND_HOLD
+	bool "multicast-send-hold"
+	default y
+	help
+	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
+	  Exported by: pico.
+
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
 	default y

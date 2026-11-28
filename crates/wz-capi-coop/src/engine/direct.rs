@@ -205,7 +205,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions
 /// one peer a declaration watch is told of, and none of which names a key by the shared
 /// dictionary a reply mirrors.
 #[cfg(feature = "group")]
-impl RecordActions for super::group::GroupReplies {
+impl<W: wz_runtime_coop::session_drive::LinkWaits + 'static, C: ClockSource + 'static> RecordActions
+    for super::group::GroupReplies<W, C>
+{
     type Sink = Self;
 
     #[inline(always)]
@@ -513,12 +515,12 @@ struct GroupHandOff<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static
 }
 
 #[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::GroupHand
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::GroupHand<L::Waits, C>
     for GroupHandOff<'_, L, C>
 {
     fn hand(
         &mut self,
-        records: &mut FaceRecords<super::group::GroupReplies>,
+        records: &mut super::group::GroupRecords<L::Waits, C>,
         event: IterationEvent<'_, '_>,
     ) {
         #[cfg(feature = "threads")]
@@ -540,7 +542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::Gro
 #[cfg(feature = "group")]
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
-    pump: &'a mut super::group::GroupPump<C>,
+    pump: &'a mut super::group::GroupPump<L::Waits, C>,
 }
 
 #[cfg(feature = "group")]
@@ -1199,7 +1201,7 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The session of the group whose place the row is, from the first seat its joins owed the row
     /// (`Self::seat_group`); `None` in the row of every other place.
     #[cfg(feature = "group")]
-    group: Option<super::group::GroupPump<C>>,
+    group: Option<super::group::GroupPump<L::Waits, C>>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
@@ -1359,7 +1361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// join, in a place made for the group then. Under the session's lock, as the seat's handles
     /// are the group's face's too.
     #[cfg(feature = "group")]
-    fn seat_group(&mut self, runtime: &CoopRuntime<C>, seat: super::group::GroupSeat) {
+    fn seat_group(&mut self, runtime: &CoopRuntime<C>, seat: super::group::GroupSeat<L::Waits, C>) {
         match &mut self.group {
             Some(pump) => pump.rejoin(seat),
             None => self.group = Some(super::group::GroupPump::new(runtime.clone(), seat)),
@@ -2976,7 +2978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "group")]
     fn step_group(
         &self,
-        pump: &mut super::group::GroupPump<C>,
+        pump: &mut super::group::GroupPump<L::Waits, C>,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {

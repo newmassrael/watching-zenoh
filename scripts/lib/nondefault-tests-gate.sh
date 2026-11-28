@@ -904,13 +904,22 @@ files::decl_watch_doors::"
     # The second row adds the members' keyexprs read member by member.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|tests::group::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable,transport-stats|tests::group::"
-    # What a group's dispatch stages past the reply limit is dropped and charged to the transport's
-    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's stage's
+    # A reply a group's full socket had no room for is dropped and charged to the transport's
+    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
     # (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
     # reach, and the one test of it that `transport-stats` compiles; over the first row's build.
     # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|\
-tests::group_congested::replies_past_the_reply_limit_are_the_transports_drops"
+tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops"
+    # The same module without the group send socket's hold (`multicast-send-hold`, a default of
+    # the crate), as the zenoh-pico preset builds the engine: a put on a full socket waits inside
+    # its send until the socket takes its frame, and each reply it has no room for is a drop. The
+    # crate's other defaults are named, so the hold is the one switch the row leaves out.
+    # NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
+engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed

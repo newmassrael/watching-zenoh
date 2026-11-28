@@ -364,6 +364,14 @@ pub use wz_session_core::multicast_params::MulticastDriveConfig;
 /// partitions (the sender's count and the group's payload), and a reader
 /// between the two would see half a message.
 ///
+/// The group's own partition has one home at a time. While a link of the group
+/// runs, the link's transmit state holds it, lent at the link's making
+/// ([`MulticastTxProducer::count_into`]): the walk counts there each frame it
+/// hands the link, at the hand-over, as it counts a unicast session's, and the
+/// push each message it sends or drops; what the loop receives is counted there
+/// through this handle. The last holder of the link hands it back, and the next
+/// link of the transport goes on from it.
+///
 /// A peer that leaves hands its partition back with its link closed; it is
 /// kept here, in departure order, for the registry to mark disconnected
 /// ([`Self::take_departed`]), since upstream keeps a departed peer's counts
@@ -371,7 +379,15 @@ pub use wz_session_core::multicast_params::MulticastDriveConfig;
 #[cfg(feature = "transport-stats")]
 #[derive(Clone, Debug)]
 pub struct MulticastTransportStats {
-    inner: std::sync::Arc<std::sync::Mutex<MulticastTransportStatsInner>>,
+    inner: std::sync::Arc<MulticastTransportCounts>,
+}
+
+#[cfg(feature = "transport-stats")]
+#[derive(Debug)]
+struct MulticastTransportCounts {
+    state: std::sync::Mutex<MulticastTransportStatsInner>,
+    /// Told each time a link hands the group's partition back.
+    returned: std::sync::Condvar,
 }
 
 #[cfg(feature = "transport-stats")]
@@ -382,6 +398,8 @@ struct MulticastTransportStatsInner {
         Vec<u8>,
         wz_session_core::stats_registry::MulticastPeerMetrics,
     )>,
+    /// The link whose transmit state holds the group's partition, while one does.
+    lent: Option<std::sync::Weak<crate::multicast_pipeline::Link>>,
 }
 
 #[cfg(feature = "transport-stats")]
@@ -391,10 +409,14 @@ impl MulticastTransportStats {
     /// transport and its one link.
     pub fn new(src: &str, group: &str) -> Self {
         MulticastTransportStats {
-            inner: std::sync::Arc::new(std::sync::Mutex::new(MulticastTransportStatsInner {
-                metrics: wz_session_core::stats_registry::MulticastMetrics::new(src, group),
-                departed: Vec::new(),
-            })),
+            inner: std::sync::Arc::new(MulticastTransportCounts {
+                state: std::sync::Mutex::new(MulticastTransportStatsInner {
+                    metrics: wz_session_core::stats_registry::MulticastMetrics::new(src, group),
+                    departed: Vec::new(),
+                    lent: None,
+                }),
+                returned: std::sync::Condvar::new(),
+            }),
         }
     }
 
@@ -411,20 +433,106 @@ impl MulticastTransportStats {
         Ok(Self::new(&src, &group))
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut MulticastTransportStatsInner) -> T) -> T {
+    fn lock(&self) -> std::sync::MutexGuard<'_, MulticastTransportStatsInner> {
         // A poisoned lock means a panic mid-record; the counts are still the
         // best this transport has, so they are kept rather than lost.
-        let mut guard = match self.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        f(&mut guard)
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A copy of the transport's counts as of now: the group's partition and
-    /// the peers on the group.
+    /// Wait on `state` until a link hands the group's partition back.
+    fn wait_returned<'a>(
+        &self,
+        state: std::sync::MutexGuard<'a, MulticastTransportStatsInner>,
+    ) -> std::sync::MutexGuard<'a, MulticastTransportStatsInner> {
+        self.inner
+            .returned
+            .wait(state)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What does not touch the group's own partition: the peers and the departed.
+    fn with<T>(&self, f: impl FnOnce(&mut MulticastTransportStatsInner) -> T) -> T {
+        f(&mut self.lock())
+    }
+
+    /// `f` with the record and the link whose transmit state holds the group's partition, or
+    /// `None` while the record holds it. A link that has let go and is handing the partition
+    /// back is waited for, so its counts are read whole.
+    fn with_group<T>(
+        &self,
+        f: impl FnOnce(&mut MulticastTransportStatsInner, Option<&crate::multicast_pipeline::Link>) -> T,
+    ) -> T {
+        let mut state = self.lock();
+        loop {
+            let lent = state.lent.as_ref().map(std::sync::Weak::upgrade);
+            let link = match lent {
+                None => None,
+                Some(Some(link)) => Some(link),
+                Some(None) => {
+                    state = self.wait_returned(state);
+                    continue;
+                }
+            };
+            let out = f(&mut state, link.as_deref());
+            // The lock goes first: the link may be held by nothing else now, and its drop hands
+            // the partition back under this lock.
+            drop(state);
+            drop(link);
+            return out;
+        }
+    }
+
+    /// Count into the group's own cells, wherever its partition is.
+    fn on_group<T>(
+        &self,
+        count: impl FnOnce(&mut wz_session_core::stats_registry::GroupCells<'_>) -> T,
+    ) -> T {
+        self.with_group(|state, link| group_cells(state, link, count))
+    }
+
+    /// Lend the group's partition to the link `make` makes of it and its group link's cells:
+    /// the link's transmit state counts there until the link's last holder hands it back
+    /// ([`Self::returned`]). A link still handing it back is waited for first, so the
+    /// partition is never in two places.
+    pub(crate) fn lend(
+        &self,
+        make: impl FnOnce(
+            wz_session_core::stats_registry::TransportMetrics,
+            wz_session_core::stats_registry::LinkSlot,
+        ) -> std::sync::Arc<crate::multicast_pipeline::Link>,
+    ) -> std::sync::Arc<crate::multicast_pipeline::Link> {
+        let mut state = self.lock();
+        while state.lent.is_some() {
+            state = self.wait_returned(state);
+        }
+        let slot = state.metrics.slot();
+        let link = make(state.metrics.lend_transport(), slot);
+        state.lent = Some(std::sync::Arc::downgrade(&link));
+        link
+    }
+
+    /// The group's partition, handed back by the last holder of the link it was lent to.
+    pub(crate) fn returned(&self, transport: wz_session_core::stats_registry::TransportMetrics) {
+        let mut state = self.lock();
+        state.metrics.return_transport(transport);
+        state.lent = None;
+        drop(state);
+        self.inner.returned.notify_all();
+    }
+
+    /// A copy of the transport's counts as of now: the group's partition,
+    /// wherever it is held, and the peers on the group.
     pub fn metrics(&self) -> wz_session_core::stats_registry::MulticastMetrics {
-        self.with(|inner| inner.metrics.clone())
+        self.with_group(|state, link| {
+            let mut copy = state.metrics.clone();
+            if let Some(link) = link {
+                copy.return_transport(link.partition(|partition| partition.clone()));
+            }
+            copy
+        })
     }
 
     /// The partitions of the peers that left since the last call, by zid, in
@@ -439,46 +547,38 @@ impl MulticastTransportStats {
     }
 }
 
+/// The group's own cells, counted by `count`: in the partition `link`'s transmit state holds,
+/// or in the record's while no link holds it.
+#[cfg(feature = "transport-stats")]
+fn group_cells<T>(
+    state: &mut MulticastTransportStatsInner,
+    link: Option<&crate::multicast_pipeline::Link>,
+    count: impl FnOnce(&mut wz_session_core::stats_registry::GroupCells<'_>) -> T,
+) -> T {
+    match link {
+        Some(link) => {
+            let slot = state.metrics.slot();
+            link.partition(|partition| {
+                count(&mut wz_session_core::stats_registry::GroupCells::new(
+                    partition, slot,
+                ))
+            })
+        }
+        None => count(&mut state.metrics.cells()),
+    }
+}
+
+/// What a group's loop receives and who comes and goes. What the group sends is not reported here:
+/// the link's transmit state counts it where it is handed over, into the partition this transport
+/// lent it.
 #[cfg(feature = "transport-stats")]
 impl MulticastStatsRecorder for MulticastTransportStats {
-    fn datagram_sent(&self, bytes: usize, transport_messages: u64) {
-        self.with(|inner| inner.metrics.sent(bytes as u64, transport_messages));
-    }
-
     fn datagram_received(&self, bytes: usize) {
-        self.with(|inner| inner.metrics.received_bytes(bytes as u64));
+        self.on_group(|cells| cells.received_bytes(bytes as u64));
     }
 
     fn transport_message_received(&self) {
-        self.with(|inner| inner.metrics.received_transport_messages(1));
-    }
-
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    fn network_message_sent(&self, tally: &wz_session_core::multicast_tx::MulticastTxTally) {
-        self.with(|inner| {
-            inner
-                .metrics
-                .sent_network_message(tally.priority(), tally.class())
-        });
-    }
-
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    fn network_message_dropped(&self, tally: &wz_session_core::multicast_tx::MulticastTxTally) {
-        self.with(|inner| {
-            inner
-                .metrics
-                .dropped_network_message(tally.priority(), tally.class())
-        });
+        self.on_group(|cells| cells.received_transport_messages(1));
     }
 
     /// Classified as the unicast receive seam classifies: by the message's own
@@ -491,22 +591,22 @@ impl MulticastStatsRecorder for MulticastTransportStats {
     ) {
         let class = wz_session_core::network_message::stats_class(msg, |_| None);
         let priority = wz_session_core::network_message::network_message_priority(msg);
-        self.with(|inner| {
-            inner
-                .metrics
-                .received_network_message(zid, priority, &class)
-        });
+        self.network_record_received(zid, priority, &class);
     }
 
     /// A record the group's walk lent, classified off the record by the rules the owned message
-    /// above is classified by.
+    /// above is classified by: counted on its sender, its payload observed on the group.
     fn network_record_received(
         &self,
         zid: &[u8],
         priority: wz_session_core::qos::Priority,
         class: &wz_session_core::stats::NetworkStatsClass,
     ) {
-        self.with(|inner| inner.metrics.received_network_message(zid, priority, class));
+        self.with_group(|state, link| {
+            if state.metrics.received_from_peer(zid, priority, class) {
+                group_cells(state, link, |cells| cells.received_payload(priority, class));
+            }
+        });
     }
 
     /// A peer whose JOIN named a role this node does not recognize opens no
@@ -1142,7 +1242,7 @@ where
         &mut tx,
     )
     .await;
-    tx.finish(stats).await;
+    tx.finish().await;
     outcome
 }
 
@@ -1288,11 +1388,6 @@ where
             iter += 1;
         }
 
-        // R2937 — count what producers pushed and what the transmit task
-        // wrote since the last turn. Producers push on their own threads, so
-        // this is where their counts reach the loop's recorder.
-        tx.record(stats);
-
         // JoinEmit: multicast the self-advertising JOIN beacon when due.
         let now = clock.now_monotonic_ms();
         if now >= next_join_ms {
@@ -1300,16 +1395,15 @@ where
             // SNs (the single-conduit beacon); a qos group additionally carries
             // the per-priority `ext_qos` advertisement (C2). `advertise_default`
             // is the DEFAULT (Data) conduit either way.
-            // R2929 — from the conduits as WRITTEN, not as minted: this JOIN
-            // may pass data still queued, and a receiver re-seeds from it
+            // From the numbers the transmit state handed the lanes, fenced so the JOIN
+            // passes no frame below them: a receiver re-seeds from it
             // ([`MulticastTxPlane`]).
-            let dgram = encode_join(params, tx.on_wire());
             // Best-effort: a failed multicast send is non-fatal (the next
             // cadence retries), so unlike the scout path there is no
             // tx-failed transition to drive.
-            // R2848 — one transport message, counted once written, as the
-            // pin counts its JOIN after `link.send` returns.
-            tx.enqueue_control(dgram);
+            // R2848 — one transport message, counted where it is handed to the
+            // link, as every frame the group sends is.
+            tx.enqueue_control(|advertised| encode_join(params, advertised));
             next_join_ms = now.saturating_add(params.join_interval_ms);
             // What must leave after a JOIN (a member's answer to an interest) goes now, behind
             // it on the wire.
@@ -1448,8 +1542,7 @@ where
                 // R2929 — queued on the Control lane; the transmission side
                 // is finished before the outcome is reported, so the Close is
                 // written first.
-                let dgram = wz_session_core::handshake_encode::encode_multicast_close();
-                tx.enqueue_control(dgram);
+                tx.enqueue_control(|_| wz_session_core::handshake_encode::encode_multicast_close());
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -1528,8 +1621,6 @@ where
                 last_group_subs = subs;
             }
         }
-        // R2929 — count what the transmit task has written since the last pass.
-        tx.record(stats);
         // R2859 (§5.23 `adminspace-core`) — refresh the member view when the
         // peer table moved: an admission or a same-address zid change in the
         // RX arm, a lease evict in the sweep, a departing Close. Compared
@@ -2035,7 +2126,7 @@ where
                 return None;
             }
         };
-        let recorder = GroupFaceRecorder::open(node_stats, driver, label);
+        let recorder = GroupFaceRecorder::open(node_stats, driver, label, producer);
         // `resource-snapshot` — the recorder the loop reports into also spaces each transport
         // message on the loop's own clock, so a node's snapshot counts a group's messages as it
         // counts a unicast session's. Without the feature it is the recorder itself.
@@ -2152,6 +2243,19 @@ impl GroupFaceRecorder {
         node_stats: Option<&crate::node_stats::NodeStats>,
         link: &impl MulticastLinkDriver,
         label: &'static str,
+        producer: &MulticastTxProducer,
+    ) -> Self {
+        let opened = Self::registered(node_stats, link, label);
+        // The group's sends count into this join's transport, or into none: a re-join is a new
+        // transport, which counts from zero, and not the one the last join closed.
+        producer.count_into(opened.stats.as_ref());
+        opened
+    }
+
+    fn registered(
+        node_stats: Option<&crate::node_stats::NodeStats>,
+        link: &impl MulticastLinkDriver,
+        label: &'static str,
     ) -> Self {
         let Some(node_stats) = node_stats else {
             return Self {
@@ -2205,6 +2309,7 @@ impl GroupFaceRecorder {
         _node_stats: Option<&crate::node_stats::NodeStats>,
         _link: &impl MulticastLinkDriver,
         _label: &'static str,
+        _producer: &MulticastTxProducer,
     ) -> Self {
         GroupFaceRecorder
     }
@@ -4571,7 +4676,8 @@ mod tests {
         );
     }
 
-    /// R2929 — a transport's network messages, counted by outcome.
+    /// R2929 — the messages pushed onto a group, by what each push answered: pushed, or dropped
+    /// (no room, dropped behind another push, a body refused).
     #[cfg(feature = "codec-push")]
     #[derive(Default)]
     struct OutcomeCount {
@@ -4585,20 +4691,21 @@ mod tests {
             use std::sync::atomic::Ordering::SeqCst;
             (self.sent.load(SeqCst), self.dropped.load(SeqCst))
         }
-    }
 
-    #[cfg(feature = "codec-push")]
-    impl MulticastStatsRecorder for OutcomeCount {
-        fn network_message_sent(&self, _tally: &wz_session_core::multicast_tx::MulticastTxTally) {
-            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-
-        fn network_message_dropped(
+        fn note(
             &self,
-            _tally: &wz_session_core::multicast_tx::MulticastTxTally,
+            answer: Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused>,
         ) {
-            self.dropped
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            use std::sync::atomic::Ordering::SeqCst;
+            match answer {
+                Ok(wz_session_core::tx_deadline::PushOutcome::Pushed) => {
+                    self.sent.fetch_add(1, SeqCst);
+                }
+                Ok(_) => {
+                    self.dropped.fetch_add(1, SeqCst);
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -4662,7 +4769,6 @@ mod tests {
             .into_link();
             let producer = MulticastTxProducer::new();
             let count = std::sync::Arc::new(OutcomeCount::default());
-            let recorder = count.clone();
             let (stop, mut shutdown) = tokio::sync::watch::channel(false);
             let loop_producer = producer.clone();
             let mut task = tokio::spawn(async move {
@@ -4682,7 +4788,7 @@ mod tests {
                     |_: &[Vec<u8>]| {},
                     |_: &[String]| {},
                     Some(&mut shutdown),
-                    &*recorder,
+                    &(),
                     None,
                 )
                 .await
@@ -4706,37 +4812,17 @@ mod tests {
 
         /// Push `items` from a thread of their own, as an application's
         /// publishes are made: a push that waits for room blocks its caller.
+        /// Each push's answer is noted once it returns.
         async fn push(&self, items: Vec<MulticastTxItem>) {
             let producer = self.producer.clone();
+            let count = self.count.clone();
             tokio::task::spawn_blocking(move || {
                 for item in items {
-                    let _ = producer.push(item);
+                    count.note(producer.push(item));
                 }
             })
             .await
             .expect("pushing thread");
-        }
-
-        /// Wait until the loop has counted `n` outcomes. A loop that has
-        /// ended counts nothing more, so that is the failure, not a wait.
-        async fn counted(&self, n: usize) {
-            loop {
-                let (sent, dropped) = self.count.read();
-                if sent + dropped >= n {
-                    return;
-                }
-                if self.task.is_finished() {
-                    // Read again: the loop may have counted the last one on
-                    // its way out.
-                    let (sent, dropped) = self.count.read();
-                    assert!(
-                        sent + dropped >= n,
-                        "the loop ended after {sent} sent and {dropped} dropped of {n}"
-                    );
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
         }
 
         /// Open the link, stop the loop, and return the counts and every
@@ -4773,7 +4859,6 @@ mod tests {
                     .collect(),
             )
             .await;
-        group.counted(N).await;
         group.finish().await
     }
 
@@ -4830,7 +4915,6 @@ mod tests {
         group
             .push(vec![multicast_put_literal("k", b"v").expect("put")])
             .await;
-        group.counted(1).await;
         // Let the loop queue more JOINs behind the stalled write.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let (_, _, written) = group.finish().await;
@@ -5279,6 +5363,7 @@ mod tests {
         let producer = MulticastTxProducer::new();
         let group = "udp/224.0.0.224:7446";
         let stats = MulticastTransportStats::new("udp/10.0.0.1:7446", group);
+        producer.count_into(Some(&stats));
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let clock = TokioTime::new();
         let own = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
@@ -5387,6 +5472,93 @@ mod tests {
                 &[group_part, "message=\"put\""]
             ),
             1
+        );
+    }
+
+    /// The group's partition is lent to each link of its transport in turn and handed back by it:
+    /// a second link counts on from what the first counted, and each JOIN and frame is counted
+    /// once, where it is handed to the link. The CONTROL is the first link's reading, alone. Red if
+    /// a link does not hand its counts back (the second reading starts again from zero), or if a
+    /// datagram is counted both where it is handed over and where it is written (the bytes read
+    /// twice what the links wrote).
+    #[cfg(all(feature = "transport-stats", feature = "codec-push"))]
+    #[tokio::test]
+    async fn a_second_link_of_a_transport_counts_on_from_the_first() {
+        use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
+
+        let producer = MulticastTxProducer::new();
+        let stats = MulticastTransportStats::new("udp/10.0.0.1:7446", "udp/224.0.0.224:7446");
+        producer.count_into(Some(&stats));
+        let own = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        // (bytes, transport messages, puts) the group sent, as the registry serves them.
+        let sent_counts = |stats: &MulticastTransportStats| {
+            let metrics = stats.metrics();
+            let mut registry = StatsRegistry::new("a1b2", WhatAmI::Peer, "v1");
+            let transport = registry.open_multicast_transport(metrics.group());
+            registry.set_transport_metrics(transport, metrics.transport().clone());
+            let mut doc = String::new();
+            registry.encode_metrics(&mut doc, MetricsQuery::default());
+            let group_part = "remote_zid=\"\"";
+            (
+                sample(&doc, "zenoh_tx_per_transport_bytes_total", &[group_part]),
+                sample(
+                    &doc,
+                    "zenoh_tx_transport_message_per_transport_total",
+                    &[group_part],
+                ),
+                sample(
+                    &doc,
+                    "zenoh_tx_network_message_per_transport_total",
+                    &[group_part, "message=\"put\""],
+                ),
+            )
+        };
+        let mut links = Vec::new();
+        for _ in 0..2 {
+            let (mut link, log) = FakeDriver::with([]).into_link();
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let clock = TokioTime::new();
+            let outcome = drive_publishing(
+                drive_multicast_session_with_membership(
+                    &mut dispatcher,
+                    MulticastDriveConfig {
+                        params: &own,
+                        tick_ms: 5,
+                        max_iters: Some(8),
+                    },
+                    &mut link,
+                    &clock,
+                    |_| {},
+                    &producer,
+                    |_members: &[Vec<u8>]| {},
+                    |_subs: &[String]| {},
+                    None,
+                    &stats,
+                    None,
+                ),
+                &producer,
+                vec![multicast_put_literal("demo/out", b"sent").expect("put item")],
+            )
+            .await;
+            assert_eq!(outcome, MulticastOutcome::IterationLimit);
+            links.push((log.sent(), sent_counts(&stats)));
+        }
+        let bytes = |written: &[Vec<u8>]| written.iter().map(|d| d.len() as u64).sum::<u64>();
+        let (first_written, first) = &links[0];
+        let (second_written, both) = &links[1];
+        assert_eq!(
+            *first,
+            (bytes(first_written), first_written.len() as u64, 1),
+            "CONTROL: the first link's JOINs and put, each counted once"
+        );
+        assert_eq!(
+            *both,
+            (
+                bytes(first_written) + bytes(second_written),
+                (first_written.len() + second_written.len()) as u64,
+                2
+            ),
+            "the second link counts on from the first, each datagram once"
         );
     }
 

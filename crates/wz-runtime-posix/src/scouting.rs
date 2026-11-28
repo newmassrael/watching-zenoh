@@ -613,7 +613,7 @@ mod tests {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78));
         let locals = crate::interfaces::multicast_interface_addresses().unwrap_or_default();
         let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_478, locals.iter().copied());
-        for member in &members.members {
+        for member in members.members.iter() {
             assert_eq!(member.peer, SocketAddr::new(group, 47_478));
         }
         assert!(members.askers() <= locals.len().max(1));
