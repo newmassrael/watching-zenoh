@@ -200,9 +200,11 @@ pub(crate) fn face_liveliness_sink(
 
 /// Mints one subscriber callback per face: what this registry keeps for one C subscription, since
 /// each face's session registers a callback of its own. A port's callback
-/// ([`wz_capi_port::SubscriberSink`]) becomes one by `face_sink`.
+/// ([`wz_capi_port::SubscriberSink`]) becomes one by `face_sink`. Each is shared (`Fn + Sync`), as a
+/// C closure of this ABI is: a face's session calls it from the dispatch that matched it, with no
+/// deferred cell between its row and the call.
 pub type SubscriberSink =
-    Arc<dyn Fn() -> Box<dyn FnMut(&dyn SampleView) + Send + 'static> + Send + Sync>;
+    Arc<dyn Fn() -> Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static> + Send + Sync>;
 
 /// The port's callback `sink` as a per-face factory: each face's callback calls the one sink
 /// through a shared borrow, as a delivery of the session of `deliveries`, and the sink is let go
@@ -1172,7 +1174,7 @@ fn declare_subscriber_on(
     wire: &WireKey,
     options: SubscribeOptions,
     ends: FaceEnds,
-    mut callback: impl FnMut(&dyn SampleView) + Send + 'static,
+    callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
 ) -> Option<Subscriber<TokioRuntime>> {
     let callback = move |sample: &dyn SampleView| {
         wz_runtime_tokio::route_trace(format_args!(
@@ -1186,10 +1188,10 @@ fn declare_subscriber_on(
     };
     match on_link(session, keyexpr, wire).names_in(keyexpr) {
         (0, _) => session
-            .declare_subscriber(keyexpr.to_string(), options, callback)
+            .declare_subscriber_shared(keyexpr.to_string(), options, callback)
             .ok(),
         (mapping_id, suffix) => session
-            .declare_subscriber_aliased(mapping_id, suffix, options, callback)
+            .declare_subscriber_aliased_shared(mapping_id, suffix, options, callback)
             .ok(),
     }
 }
@@ -11865,7 +11867,7 @@ mod sink_release_tests {
             )
         };
         *slot.lock().unwrap_or_else(|held| held.into_inner()) = Some(release);
-        let mut minted = factory();
+        let minted = factory();
         let sample = SampleRef::new("wz/release", b"", SampleKind::Put, Reliability::Reliable);
         minted(&sample);
         assert!(

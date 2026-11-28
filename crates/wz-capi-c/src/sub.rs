@@ -77,23 +77,26 @@ pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
 // `call` because a running callback holds a reference.
 unsafe impl Sync for CClosure {}
 
-/// Build the wz-side subscriber callback for ONE face from a shared C closure.
+/// Build the wz-side subscriber callback for ONE face from a shared C closure: a shared
+/// callback, as the C closure of this ABI is (`Sync`), which the face's session calls from the
+/// dispatch that matched it, and which two threads may call at once.
 ///
 /// The borrowed sample is valid only for the duration of the call, which is
 /// zenoh-c's contract and why the C side must copy anything it keeps.
 pub(crate) fn make_subscriber_callback(
     closure: Arc<CClosure>,
-) -> impl FnMut(&dyn SampleView) + Send + 'static {
+) -> impl Fn(&dyn SampleView) + Send + Sync + 'static {
     // The marshal the callback hands the C side is kept from one sample to the next and
     // rewritten in place: a stream's every message would otherwise build a whole marshal
-    // (a keyexpr string, a boundary list, the views over them) and drop it again.
-    let mut kept = MarshalCache::new();
+    // (a keyexpr string, a boundary list, the views over them) and drop it again. One call at a
+    // time rewrites it; a call that overlaps another builds one of its own.
+    let kept = std::sync::Mutex::new(MarshalCache::new());
     move |view: &dyn SampleView| {
         let Some(call) = closure.call else {
             return;
         };
         let ctx = closure.context.0;
-        kept.with_view(view, |sample| {
+        let hand = |sample| {
             // SAFETY: `call` is the C callback and `sample` is valid for exactly
             // this call. A panic unwinding OUT of the C callback across this
             // `extern "C"` boundary is UB and would tear down the drive thread,
@@ -102,7 +105,14 @@ pub(crate) fn make_subscriber_callback(
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 call(sample, ctx);
             }));
-        });
+        };
+        match kept.try_lock() {
+            Ok(mut cache) => cache.with_view(view, hand),
+            // A call of the C side panicked while it held the marshal, and was caught: what the
+            // marshal holds is rewritten by the next sample all the same.
+            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner().with_view(view, hand),
+            Err(std::sync::TryLockError::WouldBlock) => MarshalCache::new().with_view(view, hand),
+        }
     }
 }
 
@@ -144,8 +154,8 @@ enum SampleTarget {
     Lane(wz_runtime_tokio::session::OffloadFeed),
 }
 
-/// The callback one face of a subscription is given.
-type FaceCallback = Box<dyn FnMut(&dyn SampleView) + Send + 'static>;
+/// The callback one face of a subscription is given: shared, as the C closure is.
+type FaceCallback = Box<dyn Fn(&dyn SampleView) + Send + Sync + 'static>;
 
 impl SampleTarget {
     /// One face's callback.
@@ -594,9 +604,13 @@ pub(crate) unsafe fn declare_subscriber_delivered(
                 if links.is_restricted() {
                     return Z_EUNAVAILABLE;
                 }
-                let id =
-                    node.forwarder()
-                        .host_subscriber_from(&ke, allowed_origin, target.callback());
+                // The node's data plane takes an exclusive callback, which a shared one is.
+                let callback = target.callback();
+                let id = node.forwarder().host_subscriber_from(
+                    &ke,
+                    allowed_origin,
+                    Box::new(move |view: &dyn SampleView| callback(view)),
+                );
                 node_subscriber_state_handle(node, id, declared)
             }
         };
@@ -830,5 +844,79 @@ mod tests {
                 "z_subscriber_options_t.allowed_origin = {c_value} -> {expected:?}",
             );
         }
+    }
+
+    use crate::abi::z_loaned_sample_t;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// How many times [`count_and_call_again`] ran.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        /// What the C callback runs once, from inside its first call.
+        static AGAIN: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    /// A C callback that counts its calls, each handed a sample, and runs [`AGAIN`] once.
+    unsafe extern "C" fn count_and_call_again(
+        sample: *const z_loaned_sample_t,
+        _context: *mut c_void,
+    ) {
+        assert!(!sample.is_null(), "every call is handed a sample");
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        let again = AGAIN.with(|again| again.borrow_mut().take());
+        if let Some(again) = again {
+            again();
+        }
+    }
+
+    /// A face's callback called again while a call of it runs (here from inside the C callback,
+    /// as a delivery a callback causes on its own thread is) hands the inner call a marshal of its
+    /// own: both calls reach the C side and the outer one returns. Red on a callback that waits for
+    /// the marshal its own call holds (the inner call never returns), or that drops a call it
+    /// cannot take the marshal for.
+    #[test]
+    fn a_call_that_overlaps_another_is_handed_a_marshal_of_its_own() {
+        let closure = Arc::new(CClosure::new(
+            std::ptr::null_mut(),
+            Some(
+                count_and_call_again as unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void),
+            ),
+            None,
+        ));
+        let callback: Arc<dyn Fn(&dyn SampleView) + Send + Sync> =
+            Arc::new(make_subscriber_callback(closure));
+        let sample = wz_session_core::sink::BorrowedSample {
+            keyexpr: "wz/overlap",
+            payload: b"x",
+            kind: wz_session_core::sample_kind::SampleKind::Put,
+            reliability: wz_session_core::reliability::Reliability::Reliable,
+        };
+        let inner = Arc::clone(&callback);
+        AGAIN.with(|again| {
+            *again.borrow_mut() = Some(Box::new(move || {
+                let nested = wz_session_core::sink::BorrowedSample {
+                    keyexpr: "wz/overlap/inner",
+                    payload: b"y",
+                    kind: wz_session_core::sample_kind::SampleKind::Put,
+                    reliability: wz_session_core::reliability::Reliability::Reliable,
+                };
+                inner(&nested);
+            }))
+        });
+        CALLS.store(0, Ordering::SeqCst);
+        callback(&sample);
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            2,
+            "the outer call and the one inside it"
+        );
+        callback(&sample);
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            3,
+            "and the kept marshal serves the next call"
+        );
     }
 }
