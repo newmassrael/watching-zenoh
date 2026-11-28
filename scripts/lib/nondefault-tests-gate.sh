@@ -2654,6 +2654,14 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # frame until it is flushed (`group_drive::stage::tests`), and the rest of the group's suite
     # runs with the window built and closed, a JOIN and a Close each flushing what it holds first.
     "wz-session-mcu|hook|codec-push,transport-batching,transport-multicast|group_drive::"
+    # The face departures held for the watchers of the session's faces (`face-departures`, off by
+    # default since a build with no watcher holds none): the dial role's lost link waiting in
+    # `Departing` until its owner tells it (`link_life::`), a group's admission counting the member
+    # rows its host keeps for departures untold (`multicast_dispatch::`), and the MCU group drive that
+    # names it (`group_drive::`). NOT YET MEASURED.
+    "wz-session-core|hook|face-departures|link_life::"
+    "wz-session-core|hook|session-multicast,face-departures|multicast_dispatch::"
+    "wz-session-mcu|hook|codec-push,transport-multicast,face-departures|group_drive::"
     # And with `transport-stats`: what the pump receives and what it and the stage send are counted
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
