@@ -28,10 +28,11 @@
 //! spends its whole bound of the clock and finds none, and what a test runs beside a blocking
 //! sender runs inside that sender's wait (`Sim::beside_withheld_room`).
 //!
-//! The network is also a platform's datagram sockets (`SimUdpSocket`), which the engine's own IP
-//! links are made over (`Sim::open_ip`) as the host's links are made over the host's: a test whose
-//! subject is what those links do (the buffers and slots the session's arena lends them) runs the
-//! links' own code here, where the world's ends would stand in for it.
+//! The network is also a platform's datagram sockets (`SimUdpSocket`) and its TCP stack
+//! (`SimTcpDial`: connections made at once to what listens, two byte queues each), which the
+//! engine's own IP links are made over (`Sim::open_ip`) as the host's links are made over the
+//! host's: a test whose subject is what those links do (the buffers and slots the session's arena
+//! lends them) runs the links' own code here, where the world's ends would stand in for it.
 
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,7 +52,9 @@ use wz_runtime_coop::session_drive::{
     Dialled, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
     SessionDatagramLink, SessionLinks, SessionRole, WaitOn,
 };
-use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::stream_link::{
+    LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
+};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
@@ -211,15 +214,67 @@ enum Claim {
     Ephemeral(IpAddr),
 }
 
+/// The addresses a claim is made among: those of the datagram ends, or those of the streams.
+#[derive(Clone, Copy)]
+enum Space {
+    Datagram,
+    Stream,
+}
+
+/// One end of a connected stream: its address and its peer's, the other end's handle, the bytes
+/// written to it and not yet read, and whether the stream has ended, after which a read past
+/// those bytes reads the end.
+struct StreamEnd {
+    local: SocketAddr,
+    peer: SocketAddr,
+    other: usize,
+    inbox: VecDeque<u8>,
+    ended: bool,
+}
+
+impl StreamEnd {
+    fn new(local: SocketAddr, peer: SocketAddr, other: usize) -> Self {
+        Self {
+            local,
+            peer,
+            other,
+            inbox: VecDeque::new(),
+            ended: false,
+        }
+    }
+
+    /// Whether a read finds something: bytes, or the end of the stream, as a host's poll finds a
+    /// socket whose peer closed it readable.
+    fn readable(&self) -> bool {
+        self.ended || !self.inbox.is_empty()
+    }
+}
+
+/// A listener: where it is bound, and the handles of the connections made to it and not yet taken.
+struct Listening {
+    at: SocketAddr,
+    backlog: VecDeque<usize>,
+}
+
+/// Why a stream of the world's network failed a call: it has ended, so it takes no more bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StreamReset;
+
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
 /// on by, what each end sent, what was sent to each address, bound or not, the peer of each end
-/// that dialled one, and the peers whose ends take no more (`Sim::withhold_room`). It holds the
-/// world's clock, which a wait for room that finds none spends.
+/// that dialled one, and the peers whose ends take no more (`Sim::withhold_room`); and its
+/// streams: the ends of each connection, the listeners, and the stream addresses held. It holds
+/// the world's clock, which a wait for room that finds none spends.
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    streams: BTreeMap<usize, StreamEnd>,
+    listeners: BTreeMap<usize, Listening>,
+    /// The stream address each listener and each dialled stream end holds, by its handle. An
+    /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
+    stream_claims: BTreeMap<usize, SocketAddr>,
     sent: BTreeMap<SocketAddr, usize>,
     addressed: BTreeMap<SocketAddr, usize>,
     peers: BTreeMap<usize, SocketAddr>,
@@ -239,11 +294,17 @@ impl NetState {
             return true;
         }
         match wait.on {
-            WaitOn::Socket(id) => self
-                .ends
-                .get(&id)
-                .and_then(|at| self.queues.get(at))
-                .is_some_and(|queue| !queue.is_empty()),
+            WaitOn::Socket(id) => {
+                self.ends
+                    .get(&id)
+                    .and_then(|at| self.queues.get(at))
+                    .is_some_and(|queue| !queue.is_empty())
+                    || self.streams.get(&id).is_some_and(StreamEnd::readable)
+                    || self
+                        .listeners
+                        .get(&id)
+                        .is_some_and(|listening| !listening.backlog.is_empty())
+            }
             _ => false,
         }
     }
@@ -255,26 +316,172 @@ impl NetState {
             if self.peers.get(&id).is_some_and(|peer| self.withheld.contains(peer)))
     }
 
-    /// The address `claim` names, registered with a handle of its own; `None` when it is held,
-    /// or when the dynamic range of its host is full.
+    /// The datagram address `claim` names, registered with a handle of its own; `None` when it
+    /// is held, or when the dynamic range of its host is full.
     fn claim(&mut self, claim: Claim) -> Option<(usize, SocketAddr)> {
-        let at = match claim {
-            Claim::At(at) => (!self.queues.contains_key(&at)).then_some(at)?,
+        let at = self.address(Space::Datagram, claim)?;
+        let id = self.handle();
+        self.queues.insert(at, VecDeque::new());
+        self.ends.insert(id, at);
+        Some((id, at))
+    }
+
+    /// The address `claim` names in `space`, if nothing there holds it; for an ephemeral claim
+    /// the next port of its host's dynamic range that nothing there holds. `None` when it is
+    /// held, or when the range is full.
+    fn address(&mut self, space: Space, claim: Claim) -> Option<SocketAddr> {
+        match claim {
+            Claim::At(at) => (!self.holds(space, at)).then_some(at),
             Claim::Ephemeral(host) => {
                 let span = u16::MAX - FIRST_EPHEMERAL_PORT;
                 (0..=span).find_map(|_| {
                     let port = self.next_port.max(FIRST_EPHEMERAL_PORT);
                     self.next_port = port.checked_add(1).unwrap_or(FIRST_EPHEMERAL_PORT);
                     let at = SocketAddr::new(host, port);
-                    (!self.queues.contains_key(&at)).then_some(at)
-                })?
+                    (!self.holds(space, at)).then_some(at)
+                })
             }
-        };
+        }
+    }
+
+    /// Whether something of `space` holds `at`: a datagram end, or a listener or dialled
+    /// stream end. The two spaces are apart, as a host's UDP and TCP ports are.
+    fn holds(&self, space: Space, at: SocketAddr) -> bool {
+        match space {
+            Space::Datagram => self.queues.contains_key(&at),
+            Space::Stream => self.stream_claims.values().any(|held| *held == at),
+        }
+    }
+
+    /// A handle no end of the network has been given.
+    fn handle(&mut self) -> usize {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
-        self.queues.insert(at, VecDeque::new());
-        self.ends.insert(id, at);
+        id
+    }
+
+    /// A listener at the stream address `claim` names, with a handle of its own; `None` when
+    /// it is held, or when the dynamic range of its host is full.
+    fn listen(&mut self, claim: Claim) -> Option<(usize, SocketAddr)> {
+        let at = self.address(Space::Stream, claim)?;
+        let id = self.handle();
+        self.stream_claims.insert(id, at);
+        self.listeners.insert(
+            id,
+            Listening {
+                at,
+                backlog: VecDeque::new(),
+            },
+        );
         Some((id, at))
+    }
+
+    /// A connection from a port of `host`'s dynamic range to the listener at `to`, made at once
+    /// and queued on the listener until it is taken, as a host's stack completes a connection
+    /// before the program accepts it: the dialled end's handle and address. Refused when nothing
+    /// listens at `to`. The connect counts as sent to `to`, made or refused.
+    fn connect(
+        &mut self,
+        host: IpAddr,
+        to: SocketAddr,
+    ) -> Result<(usize, SocketAddr), LinkOpenError> {
+        *self.addressed.entry(to).or_default() += 1;
+        let Some(listener) = self
+            .listeners
+            .iter()
+            .find_map(|(id, listening)| (listening.at == to).then_some(*id))
+        else {
+            return Err(LinkOpenError::Refused);
+        };
+        let local = self
+            .address(Space::Stream, Claim::Ephemeral(host))
+            .ok_or(LinkOpenError::Exhausted)?;
+        let (dialled, accepted) = (self.handle(), self.handle());
+        self.stream_claims.insert(dialled, local);
+        self.peers.insert(dialled, to);
+        self.streams
+            .insert(dialled, StreamEnd::new(local, to, accepted));
+        self.streams
+            .insert(accepted, StreamEnd::new(to, local, dialled));
+        if let Some(listening) = self.listeners.get_mut(&listener) {
+            listening.backlog.push_back(accepted);
+        }
+        Ok((dialled, local))
+    }
+
+    /// The connection first in line at the listener `listener`: its end's handle and its two
+    /// addresses. `None` when none waits.
+    fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
+        let id = self.listeners.get_mut(&listener)?.backlog.pop_front()?;
+        let end = self.streams.get(&id)?;
+        Some((id, end.local, end.peer))
+    }
+
+    /// Write `bytes` from the stream end `id` to the other end: how many the stream took, all of
+    /// them, or none while the room of its peer is withheld. A stream either end has ended takes
+    /// nothing more, as a connection reset fails its writes.
+    fn write(&mut self, id: usize, bytes: &[u8]) -> Result<usize, StreamReset> {
+        let (ended, other) = self
+            .streams
+            .get(&id)
+            .map(|end| (end.ended, end.other))
+            .ok_or(StreamReset)?;
+        if ended {
+            return Err(StreamReset);
+        }
+        if !self.has_room(WaitOn::Socket(id)) {
+            return Ok(0);
+        }
+        let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
+        other.inbox.extend(bytes);
+        Ok(bytes.len())
+    }
+
+    /// The bytes waiting at the stream end `id`, as many as `buf` holds, written into its front:
+    /// `Some(n)` for `n` of them, `Some(0)` once the stream has ended and none are left,
+    /// `None` while none wait.
+    fn read(&mut self, id: usize, buf: &mut [u8]) -> Option<usize> {
+        let end = self.streams.get_mut(&id)?;
+        if end.inbox.is_empty() {
+            return end.ended.then_some(0);
+        }
+        let len = end.inbox.len().min(buf.len());
+        for (into, byte) in buf.iter_mut().zip(end.inbox.drain(..len)) {
+            *into = byte;
+        }
+        Some(len)
+    }
+
+    /// End the stream of the end `id` both ways: each end reads what was written to it, then
+    /// the end, and takes no more writes.
+    fn end_stream(&mut self, id: usize) {
+        let Some(end) = self.streams.get_mut(&id) else {
+            return;
+        };
+        end.ended = true;
+        let other = end.other;
+        if let Some(other) = self.streams.get_mut(&other) {
+            other.ended = true;
+        }
+    }
+
+    /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
+    fn release_stream(&mut self, id: usize) {
+        self.end_stream(id);
+        self.streams.remove(&id);
+        self.stream_claims.remove(&id);
+        self.peers.remove(&id);
+    }
+
+    /// Let go of the listener `listener`: its address is free, and the connections it had not
+    /// taken are ended, as a host's stack resets them when their listener closes.
+    fn release_listener(&mut self, listener: usize) {
+        self.stream_claims.remove(&listener);
+        if let Some(listening) = self.listeners.remove(&listener) {
+            for waiting in listening.backlog {
+                self.release_stream(waiting);
+            }
+        }
     }
 
     /// Let go of the end `id` bound at `at`: what waits there is lost, and the address is free.
@@ -400,14 +607,22 @@ impl Net {
         self.state().addressed.get(&at).copied().unwrap_or(0)
     }
 
-    /// The datagrams waiting at the ends bound on `host`.
+    /// The datagrams waiting at the ends bound on `host`, and its stream ends with bytes not
+    /// yet read.
     fn waiting_on(&self, host: IpAddr) -> usize {
-        self.state()
+        let state = self.state();
+        let datagrams: usize = state
             .queues
             .iter()
             .filter(|(at, _)| at.ip() == host)
             .map(|(_, queue)| queue.len())
-            .sum()
+            .sum();
+        let streams = state
+            .streams
+            .values()
+            .filter(|end| end.local.ip() == host && !end.inbox.is_empty())
+            .count();
+        datagrams + streams
     }
 }
 
@@ -981,9 +1196,176 @@ impl Drop for SimUdpSocket {
     }
 }
 
-/// The engine's own IP links over the world's datagram sockets, waited on by their owner as the
-/// host's links the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, NoDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+/// The world's TCP stack on one host: the dial and the listen the engine's own IP links make their
+/// `tcp/` links with (`IpLinks`), as the host's are made with the host's. A connection is made at
+/// once to an address something listens at and refused at one nothing does; either reaches the
+/// network of the simulation on its thread.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SimTcpDial {
+    host: IpAddr,
+}
+
+impl SimTcpDial {
+    /// The stack of `host`, whose dials are made from a port of its dynamic range.
+    pub(super) const fn on(host: IpAddr) -> Self {
+        Self { host }
+    }
+}
+
+impl StreamDial for SimTcpDial {
+    type Stream = SimStream;
+
+    // The connections and their bytes are the world's: what they allocate is not the session's.
+    fn dial(&self, to: SocketAddr) -> Result<SimStream, LinkOpenError> {
+        let net = WORLD.with(World::net);
+        let (id, local) = uncounted(|| net.state().connect(self.host, to))?;
+        Ok(SimStream {
+            net,
+            id,
+            local,
+            peer: to,
+        })
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
+        fn listen(
+            &self,
+            at: SocketAddr,
+        ) -> Result<Box<dyn StreamListen<Stream = SimStream>>, LinkOpenError> {
+            let net = WORLD.with(World::net);
+            let claim = if at.port() == 0 {
+                Claim::Ephemeral(at.ip())
+            } else {
+                Claim::At(at)
+            };
+            let (id, local) = uncounted(|| net.state().listen(claim))
+                .ok_or(LinkOpenError::AddressInUse)?;
+            Ok(Box::new(SimTcpListener { net, id, local }))
+        }
+    }
+}
+
+/// A port of the world's network listened on: the connections made to it, handed to the stack as
+/// the same [`SimStream`] a dial yields.
+pub(super) struct SimTcpListener {
+    net: Net,
+    id: usize,
+    local: SocketAddr,
+}
+
+impl StreamListen for SimTcpListener {
+    type Stream = SimStream;
+
+    fn local(&self) -> SocketAddr {
+        self.local
+    }
+
+    fn accept(&self) -> Result<Option<SimStream>, LinkOpenError> {
+        Ok(self
+            .net
+            .state()
+            .accept(self.id)
+            .map(|(id, local, peer)| SimStream {
+                net: self.net.clone(),
+                id,
+                local,
+                peer,
+            }))
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // A listener is ready while a connection waits on it.
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(self.id))
+        }
+    }
+}
+
+impl Drop for SimTcpListener {
+    fn drop(&mut self) {
+        self.net.state().release_listener(self.id);
+    }
+}
+
+/// One end of a connection of the world's network. A write takes every byte at once unless the
+/// room of its peer is withheld (`Sim::withhold_room`), when it takes none, and a wait for room
+/// then spends its whole bound of the clock, as a wait on a link to a peer that reads nothing does.
+pub(super) struct SimStream {
+    net: Net,
+    id: usize,
+    local: SocketAddr,
+    peer: SocketAddr,
+}
+
+impl StreamSocket for SimStream {
+    type Error = StreamReset;
+
+    type Link<
+        B: wz_runtime_coop::link_storage::RxStore + 'static,
+        X: TxStore + 'static,
+        W: wz_runtime_coop::session_drive::InputWaiter,
+    >
+        = StreamDriver<Self, B, X, LengthPrefix, W>
+    where
+        Self: 'static;
+
+    // Every stream of the world names the handle a wait finds it ready by.
+    const NAMES_INPUT_WAIT: bool = true;
+
+    const WRITES_NOW: bool = true;
+
+    fn ends(&self) -> StreamEnds<'_> {
+        StreamEnds::Ip {
+            proto: LinkProto::Tcp,
+            local: self.local,
+            peer: self.peer,
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
+        uncounted(|| self.net.state().write(self.id, bytes))
+    }
+
+    // A wait of the world is its owner's, which turns the world; the stream's own takes no time.
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        if self.net.state().has_room(WaitOn::Socket(self.id)) {
+            return (true, 0);
+        }
+        self.net.spend_us(timeout_us);
+        (false, timeout_us)
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
+        Ok(self.net.state().read(self.id, buf))
+    }
+
+    fn shutdown(&self) {
+        self.net.state().end_stream(self.id);
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(self.id))
+        }
+
+        fn room_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(self.id))
+        }
+    }
+}
+
+impl Drop for SimStream {
+    fn drop(&mut self) {
+        self.net.state().release_stream(self.id);
+    }
+}
+
+/// The engine's own IP links over the world's datagram sockets and streams, waited on by their
+/// owner as the host's links the engine opens are (`Sim::open_ip`).
+pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
@@ -1146,7 +1528,7 @@ impl Sim {
     /// links lend the buffers and slots its arena gives them, as a session on a host does.
     pub(super) fn open_ip(&self, config: CoopConfig) -> EngineHold<IpEngine> {
         CoopEngine::open(
-            IpLinks::new(SESSION_HOST, NoDial)
+            IpLinks::new(SESSION_HOST, SimTcpDial::on(SESSION_HOST))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner(),
             self.clock(),
@@ -1907,6 +2289,195 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
         SimUdpSocket::bind(at).is_ok(),
         "a socket let go of frees its address"
     );
+}
+
+/// A stream of the world connects to the address something listens at and is refused at one
+/// nothing does; the listener is found ready by its wait while a connection waits on it and hands
+/// it over with the two ends named the other way round. Bytes cross both ways, read in as many
+/// pieces as the buffer cuts them into; once one end shuts the stream, the other reads what was
+/// written before, then the end, and neither takes another write. A port listened on is held, apart
+/// from the datagram port of its number, and freed once its listener is let go of. The CONTROLs are
+/// an accept and a read with nothing waiting. Turned red by a connection made where nothing
+/// listens, bytes that reach the wrong end or are lost at a shut, or a listener or stream its
+/// stack cannot find ready.
+#[test]
+fn a_stream_of_the_world_connects_carries_bytes_both_ways_and_reads_its_end() {
+    let _sim = Sim::new(0x5eed_57e4);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    assert_eq!(
+        tcp.dial(at).err(),
+        Some(LinkOpenError::Refused),
+        "nothing listens there yet"
+    );
+    let listener = tcp.listen(at).expect("the port is free");
+    assert_eq!(listener.local(), at);
+    assert_eq!(
+        tcp.listen(at).err(),
+        Some(LinkOpenError::AddressInUse),
+        "a port listened on is held"
+    );
+    assert!(
+        SimUdpSocket::bind(at).is_ok(),
+        "the datagram port of the same number is not the stream's"
+    );
+    let waits = SimWaits::default();
+    let mut on_listener = [LinkWait::input(
+        listener
+            .input_wait()
+            .expect("a listener of the world names its wait"),
+    )];
+    assert_eq!(
+        waits.wait_ready(&mut on_listener, 0),
+        0,
+        "CONTROL: no connection waits"
+    );
+    assert!(
+        matches!(listener.accept(), Ok(None)),
+        "CONTROL: nothing to take"
+    );
+    let dialled = tcp.dial(at).expect("something listens there");
+    assert_eq!(
+        waits.wait_ready(&mut on_listener, 0),
+        1,
+        "a connection waits on the listener"
+    );
+    let accepted = listener
+        .accept()
+        .expect("the listener is whole")
+        .expect("the connection waits");
+    assert_eq!(
+        waits.wait_ready(&mut on_listener, 0),
+        0,
+        "taken, the listener is not ready again"
+    );
+    let from = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
+    assert_eq!(
+        dialled.ends(),
+        StreamEnds::Ip {
+            proto: LinkProto::Tcp,
+            local: from,
+            peer: at,
+        }
+    );
+    assert_eq!(
+        accepted.ends(),
+        StreamEnds::Ip {
+            proto: LinkProto::Tcp,
+            local: at,
+            peer: from,
+        },
+        "the accepted end names the two the other way round"
+    );
+    let mut on_accepted = [LinkWait::input(
+        accepted
+            .input_wait()
+            .expect("a stream of the world names its wait"),
+    )];
+    let mut buf = [0u8; 3];
+    assert_eq!(
+        accepted.try_read(&mut buf),
+        Ok(None),
+        "CONTROL: nothing written yet"
+    );
+    assert_eq!(waits.wait_ready(&mut on_accepted, 0), 0);
+    assert_eq!(dialled.write(b"hello"), Ok(5));
+    assert_eq!(
+        waits.wait_ready(&mut on_accepted, 0),
+        1,
+        "bytes wait at the other end"
+    );
+    assert_eq!(accepted.try_read(&mut buf), Ok(Some(3)));
+    assert_eq!(&buf, b"hel");
+    assert_eq!(accepted.try_read(&mut buf), Ok(Some(2)));
+    assert_eq!(&buf[..2], b"lo");
+    assert_eq!(accepted.try_read(&mut buf), Ok(None), "every byte read");
+    assert_eq!(accepted.write(b"ok"), Ok(2));
+    assert_eq!(dialled.try_read(&mut buf), Ok(Some(2)));
+    assert_eq!(&buf[..2], b"ok");
+    assert_eq!(dialled.write(b"bye"), Ok(3));
+    dialled.shutdown();
+    assert_eq!(waits.wait_ready(&mut on_accepted, 0), 1, "the end is read");
+    assert_eq!(
+        accepted.try_read(&mut buf),
+        Ok(Some(3)),
+        "what was written before the shut"
+    );
+    assert_eq!(&buf, b"bye");
+    assert_eq!(accepted.try_read(&mut buf), Ok(Some(0)), "then the end");
+    assert_eq!(
+        accepted.write(b"x"),
+        Err(StreamReset),
+        "an ended stream takes no write"
+    );
+    assert_eq!(dialled.write(b"x"), Err(StreamReset));
+    drop(listener);
+    assert!(
+        tcp.listen(at).is_ok(),
+        "a listener let go of frees its port"
+    );
+}
+
+/// A connection its listener had not taken when the listener was let go of is ended, and the
+/// dialled end reads the end; an end let go of ends the stream for the other, which reads the end
+/// once it has read what came before. Turned red by a connection left open with nothing on its
+/// other side, or bytes lost when their writer goes.
+#[test]
+fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
+    let _sim = Sim::new(0x5eed_57e5);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let listener = tcp.listen(at).expect("the port is free");
+    let unheard = tcp.dial(at).expect("something listens there");
+    drop(listener);
+    let mut buf = [0u8; 4];
+    assert_eq!(
+        unheard.try_read(&mut buf),
+        Ok(Some(0)),
+        "the listener's close ended it"
+    );
+    assert_eq!(unheard.write(b"x"), Err(StreamReset));
+    let listener = tcp.listen(at).expect("the port is free again");
+    let dialled = tcp.dial(at).expect("something listens there");
+    let accepted = listener
+        .accept()
+        .expect("the listener is whole")
+        .expect("the connection waits");
+    assert_eq!(dialled.write(b"last"), Ok(4));
+    drop(dialled);
+    assert_eq!(accepted.try_read(&mut buf), Ok(Some(4)));
+    assert_eq!(&buf, b"last");
+    assert_eq!(
+        accepted.try_read(&mut buf),
+        Ok(Some(0)),
+        "the end, once read up"
+    );
+}
+
+/// A stream whose peer's room is withheld takes no byte, and its wait for room spends its whole
+/// bound of the world's clock and finds none; given back, the room is there at once. The CONTROL
+/// is the write before the room is withheld. Turned red by a stream that writes past a peer that
+/// reads nothing, or a wait for room that takes no time.
+#[test]
+fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound() {
+    let sim = Sim::new(0x5eed_57e6);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let _listener = tcp.listen(at).expect("the port is free");
+    let dialled = tcp.dial(at).expect("something listens there");
+    assert_eq!(dialled.write(b"a"), Ok(1), "CONTROL: room");
+    sim.withhold_room(at);
+    assert_eq!(dialled.write(b"b"), Ok(0), "no room, nothing taken");
+    let before = sim.clock().now_us();
+    assert_eq!(dialled.wait_writable(2_000), (false, 2_000));
+    assert_eq!(
+        sim.clock().now_us() - before,
+        2_000,
+        "the wait spent its bound"
+    );
+    sim.give_room(at);
+    assert_eq!(dialled.wait_writable(2_000), (true, 0));
+    assert_eq!(dialled.write(b"b"), Ok(1));
 }
 
 /// A session over the engine's own IP links on the world's sockets meets the stand-in as a
