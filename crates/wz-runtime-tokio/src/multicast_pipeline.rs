@@ -21,8 +21,8 @@
 //!
 //! The drive loop owns the other side, `MulticastTxPlane`: it attaches a
 //! link's pipeline to the producer when the link comes up, starts the transmit
-//! task that writes the lanes, counts what was pushed and what was written,
-//! advertises in its JOIN the numbers the transmit state handed the lanes, fenced so the JOIN
+//! task that writes the lanes, lends the pipeline's transmit state the group's
+//! registry partition when the producer counts into one, advertises in its JOIN the numbers the transmit state handed the lanes, fenced so the JOIN
 //! passes no frame below them, and detaches the pipeline when the link goes. A push while
 //! nothing is attached is dropped, as upstream drops one while the transport has no link; a
 //! group face that rejoins attaches a new pipeline to the same producer.
@@ -45,7 +45,7 @@ use wz_session_core::send_deferral::{DeferredSender, DeferredSends, SendDeferral
 use wz_session_core::sn::{self, MulticastTxConduits};
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
 
-use crate::multicast_glue::{MulticastDatagramSender, MulticastLinkDriver, MulticastStatsRecorder};
+use crate::multicast_glue::{MulticastDatagramSender, MulticastLinkDriver};
 use crate::runtime_impl::TokioRuntime;
 
 /// R3264 — the lanes a group's pipeline is built over: the datagram queue,
@@ -121,19 +121,6 @@ impl MulticastTxReservation {
     }
 }
 
-/// What each push did, for the plane to count: the stats recorder is the loop's, borrowed, and
-/// cannot be reached from a producer's thread.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-type Pushed = tokio::sync::mpsc::UnboundedSender<(
-    wz_session_core::multicast_tx::MulticastTxTally,
-    wz_session_core::tx_deadline::PushOutcome,
-)>;
-
 /// What a send through the group's transmit state answers.
 #[cfg(any(
     feature = "codec-push",
@@ -148,7 +135,7 @@ type SendAnswer = Result<
 
 /// One attached link's pipeline, as producers push onto it: the group's transmit state over the
 /// link's lanes.
-struct Link {
+pub(crate) struct Link {
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
@@ -163,15 +150,12 @@ struct Link {
     /// over the link's send half (`GroupWriteDriver`): what a push frames, numbers and hands to
     /// the lanes on the thread that pushes.
     tx: GroupTx<TokioRuntime>,
-    /// What each push did, for the plane to count. `None` on a [`MulticastTxTap`], where
-    /// nothing counts.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pushed: Option<Pushed>,
+    /// The transport whose registry partition the transmit state counts into while this link
+    /// runs, lent by it when the link was made and handed back when the link is dropped, once the
+    /// last push that holds it has counted. `None` on a group whose producer counts into none
+    /// ([`MulticastTxProducer::count_into`]) and on a [`MulticastTxTap`].
+    #[cfg(feature = "transport-stats")]
+    counts: Option<crate::multicast_glue::MulticastTransportStats>,
     /// §5.21 routing-namespace — the group's egress prefix, taken from the
     /// dispatcher when the link was attached (`MulticastDispatcher::set_namespace`
     /// is called before bring-up), so egress and every per-peer ingress still
@@ -198,6 +182,11 @@ struct Shared {
     /// ([`MulticastTxProducer::install_send_deferral`]): the producer's, not the link's, so what
     /// was deferred while the group had no link is pushed onto the link it has at the flush.
     deferred: DeferredSends<TokioRuntime, MulticastTxItem>,
+    /// The transport whose registry partition each link attached from now on counts into
+    /// ([`MulticastTxProducer::count_into`]): the producer's, not the link's, so a link made
+    /// after a rejoin counts into the transport its holder named, as the one before it did.
+    #[cfg(feature = "transport-stats")]
+    counts: RwLock<Option<crate::multicast_glue::MulticastTransportStats>>,
 }
 
 /// What a group's loop runs right after it queues a JOIN, on the loop's own thread
@@ -254,8 +243,34 @@ impl MulticastTxProducer {
                 #[cfg(feature = "transport-batching")]
                 window_open: std::sync::atomic::AtomicBool::new(false),
                 deferred: DeferredSends::new(),
+                #[cfg(feature = "transport-stats")]
+                counts: RwLock::new(None),
             }),
         }
+    }
+
+    /// Count the group's sends from the next link attached on into `counts`, the transport the
+    /// group's holder registers, or into no registry partition for `None`: the link's transmit
+    /// state is lent the transport's partition while the link runs, and counts there each frame
+    /// it hands the link, as a unicast session counts its own, and each message pushed or dropped.
+    /// A link attached already counts on where it counted.
+    #[cfg(feature = "transport-stats")]
+    pub fn count_into(&self, counts: Option<&crate::multicast_glue::MulticastTransportStats>) {
+        *self
+            .shared
+            .counts
+            .write()
+            .expect("multicast producer poisoned") = counts.cloned();
+    }
+
+    /// The transport the next link attached counts into ([`Self::count_into`]).
+    #[cfg(feature = "transport-stats")]
+    fn counts(&self) -> Option<crate::multicast_glue::MulticastTransportStats> {
+        self.shared
+            .counts
+            .read()
+            .expect("multicast producer poisoned")
+            .clone()
     }
 
     /// Open the batch window (zenoh-pico `zp_batch_start` on a multicast transport): from now on
@@ -619,23 +634,33 @@ impl DeferredSender for Shared {
 
 impl Link {
     /// The pipeline of a group of `params` over `lanes`: its transmit state numbered from 0 and
-    /// framed by the group's limits (`GroupTxLimits::of_group`), sending through the lanes.
+    /// framed by the group's limits (`GroupTxLimits::of_group`), sending through the lanes, and
+    /// counting into the partition `counts` lent it, whose group link's cells are its slot.
     fn over(
         lanes: crate::writer_queue::OutboundTx,
         params: &MulticastParams,
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        pushed: Option<Pushed>,
+        #[cfg(feature = "transport-stats")] counts: Option<(
+            crate::multicast_glue::MulticastTransportStats,
+            wz_session_core::stats_registry::TransportMetrics,
+            wz_session_core::stats_registry::LinkSlot,
+        )>,
         #[cfg(feature = "routing-namespace")] namespace: Option<
             wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
         >,
     ) -> Self {
         let sink: Arc<dyn wz_session_core::link::BoxedLinkDriver + Send + Sync> =
             Arc::new(GroupWriteDriver::new(lanes.clone(), params));
+        let limits = GroupTxLimits::of_group(params);
+        #[cfg(feature = "transport-stats")]
+        let (tx, counts) = match counts {
+            Some((counts, partition, slot)) => (
+                GroupTx::with_partition(sink, 0, limits, partition, slot),
+                Some(counts),
+            ),
+            None => (GroupTx::new(sink, 0, limits), None),
+        };
+        #[cfg(not(feature = "transport-stats"))]
+        let tx = GroupTx::new(sink, 0, limits);
         Self {
             #[cfg(any(
                 feature = "codec-push",
@@ -645,17 +670,22 @@ impl Link {
             ))]
             params: params.clone(),
             lanes,
-            tx: GroupTx::new(sink, 0, GroupTxLimits::of_group(params)),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            pushed,
+            tx,
+            #[cfg(feature = "transport-stats")]
+            counts,
             #[cfg(feature = "routing-namespace")]
             namespace,
         }
+    }
+
+    /// The group's registry partition as this link's transmit state holds it, lent to `f`
+    /// (`GroupTx::partition`).
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn partition<U>(
+        &self,
+        f: impl FnOnce(&mut wz_session_core::stats_registry::TransportMetrics) -> U,
+    ) -> U {
+        self.tx.partition(|metrics, _| f(metrics))
     }
 
     /// Queue a transport message (a JOIN or a Close) on the Control lane, without asking for room:
@@ -674,8 +704,33 @@ impl Link {
     ) {
         self.tx.advertise(advertised);
         let datagram = encode(advertised);
-        // A closed queue is a finished link: the datagram is lost with it.
-        let _ = self.lanes.send(Priority::Control, datagram);
+        #[cfg(feature = "transport-stats")]
+        let len = datagram.len();
+        // A closed queue is a finished link: the datagram is lost with it. Counted as handed over,
+        // as the walk counts each frame it hands the lanes.
+        let _handed = self.lanes.send(Priority::Control, datagram);
+        #[cfg(feature = "transport-stats")]
+        self.tx.count_control(
+            len,
+            match _handed {
+                Ok(()) => wz_session_core::link::LinkSendOutcome::Sent,
+                Err(_) => wz_session_core::link::LinkSendOutcome::Dropped(
+                    wz_session_core::link::LinkDropCause::WriterGone,
+                ),
+            },
+        );
+    }
+}
+
+/// The last holder of a link that counted into a transport's partition hands the partition back
+/// to it, with every frame and push of the link counted: the next link of the transport goes on
+/// from these counts, and the transport's readers read them once no link holds them.
+#[cfg(feature = "transport-stats")]
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(counts) = self.counts.take() {
+            counts.returned(self.tx.take_partition());
+        }
     }
 }
 
@@ -756,16 +811,50 @@ impl Link {
         ) -> SendAnswer,
     ) -> wz_session_core::tx_deadline::PushOutcome {
         use wz_session_core::multicast_tx::{
-            multicast_tx_bytes, multicast_tx_item_body, MulticastTxMeta, MulticastTxTally,
+            multicast_tx_bytes, multicast_tx_item_body, MulticastTxMeta,
         };
         let message =
             MulticastTxMeta::of_item(item, &self.params).group_message(multicast_tx_bytes(item));
         let outcome = multicast_tx_item_body(item, |body| send(&self.tx, message, body))
             .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
-        if let Some(pushed) = self.pushed.as_ref() {
-            let _ = pushed.send((MulticastTxTally::of(item), outcome));
-        }
+        #[cfg(feature = "transport-stats")]
+        self.count(
+            &wz_session_core::multicast_tx::MulticastTxTally::of(item),
+            outcome,
+        );
         outcome
+    }
+
+    /// Count a message the group was asked to send by what its send did, where its frames are
+    /// counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
+    /// group's wire counters and upstream's multicast schedule counts one
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`),
+    /// and a congestion drop otherwise in the registry: one that found no room, one dropped behind
+    /// another push (which the pico profile tells its sender of), and one whose body was refused
+    /// and left nothing on the wire.
+    #[cfg(feature = "transport-stats")]
+    fn count(
+        &self,
+        tally: &wz_session_core::multicast_tx::MulticastTxTally,
+        outcome: wz_session_core::tx_deadline::PushOutcome,
+    ) {
+        use wz_session_core::multicast_stats::MulticastStatsRecorder;
+        use wz_session_core::tx_deadline::PushOutcome;
+        let pushed = matches!(outcome, PushOutcome::Pushed);
+        if pushed {
+            self.tx.stats().network_message_sent(tally);
+        }
+        self.tx.partition(|metrics, slot| {
+            let Some(slot) = slot else {
+                return;
+            };
+            let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);
+            if pushed {
+                cells.sent_network_message(tally.priority(), tally.class());
+            } else {
+                cells.dropped_network_message(tally.priority(), tally.class());
+            }
+        });
     }
 }
 
@@ -887,48 +976,9 @@ impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
     fn close_blocking(&self) {}
 }
 
-/// What a group's writers note of each datagram they wrote: its size. The transmit task notes
-/// each one it writes and a producer each one it writes from its own thread ([`GroupInline`]),
-/// through this one function, so the plane counts the datagrams from one record however a
-/// datagram left.
-#[derive(Clone)]
-struct GroupWrites {
-    report: tokio::sync::mpsc::UnboundedSender<usize>,
-}
-
-impl GroupWrites {
-    fn written(&self, len: usize) {
-        // The plane is gone with its link: there is nobody to count for.
-        let _ = self.report.send(len);
-    }
-}
-
-/// A group link's own way to write one datagram from a producer's thread
-/// ([`MulticastLinkDriver::inline_sender`](crate::multicast_glue::MulticastLinkDriver::inline_sender)),
-/// noting each datagram it writes as the transmit task notes its own ([`GroupWrites`]). A
-/// datagram it cannot write now, or whose write fails, is left to the transmit task, which
-/// writes it, or fails it.
-struct GroupInline {
-    sink: Arc<dyn crate::writer_queue::InlineWrite>,
-    writes: GroupWrites,
-}
-
-impl crate::writer_queue::InlineWrite for GroupInline {
-    fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
-        self.sink.try_write(buf)
-    }
-
-    fn datagrams(&self) -> bool {
-        true
-    }
-
-    fn wrote(&self, _priority: Priority, len: usize) {
-        self.writes.written(len);
-    }
-}
-
-/// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes' transmit task, the
-/// counts of what producers pushed and what the task wrote, and the numbers the JOIN advertises.
+/// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes' transmit task and the
+/// numbers the JOIN advertises. What the link sends is counted where it is handed over, by the
+/// link's transmit state, into the partition the producer's transport lent it.
 ///
 /// The lanes are shaped from the group's `TxQueueConf`, per priority in units of the group
 /// batch, one lane when the group runs no QoS. A receiver re-seeds its expected SN from every
@@ -944,18 +994,6 @@ pub(crate) struct MulticastTxPlane {
     /// The attached pipeline; dropped at [`Self::finish`] so the transmit task ends once the last
     /// in-flight push lets go of its lanes.
     link: Option<Arc<Link>>,
-    /// The size of each datagram written, by the transmit task or by a producer's thread.
-    written: tokio::sync::mpsc::UnboundedReceiver<usize>,
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pushed: tokio::sync::mpsc::UnboundedReceiver<(
-        wz_session_core::multicast_tx::MulticastTxTally,
-        wz_session_core::tx_deadline::PushOutcome,
-    )>,
     /// `None` once [`Self::finish`] has joined it.
     writer: Option<tokio::task::JoinHandle<()>>,
     /// The numbers the last JOIN advertised, read off the transmit state as it was queued.
@@ -993,8 +1031,6 @@ impl MulticastTxPlane {
                 None
             }
         };
-        let (report, written) = tokio::sync::mpsc::unbounded_channel();
-        let writes = GroupWrites { report };
         let mut pacing = group_writer_pacing::<crate::datagram_pacing::OfBuild>(params);
         // A producer writes its own datagram from its own thread when the link has a way to
         // (`MulticastLinkDriver::inline_sender`) and the writer paces nothing: a paced writer's
@@ -1003,10 +1039,7 @@ impl MulticastTxPlane {
             use crate::datagram_pacing::Pacing;
             if !pacing.paces() {
                 if let Some(sink) = driver.inline_sender() {
-                    lanes.set_inline_write(Arc::new(GroupInline {
-                        sink,
-                        writes: writes.clone(),
-                    }));
+                    lanes.set_inline_write(sink);
                 }
             }
         }
@@ -1020,55 +1053,55 @@ impl MulticastTxPlane {
                 // the writer, so the producers that queued it are held only by the lane's room.
                 pacing.before(&datagram, tokio::time::sleep).await;
                 // Best-effort, as every multicast send is: a datagram the
-                // socket refuses is not counted and is not retried.
+                // socket refuses is not retried. It was counted when it was handed over.
                 datagram.begin_write();
                 let wrote = match sender.as_ref() {
                     Some(sender) => sender.send(&datagram).await.is_ok(),
                     None => false,
                 };
-                let len = datagram.len();
                 pacing.wrote();
                 if wrote {
                     queued.recycle_wire(datagram);
-                    writes.written(len);
                 } else {
                     // Dropped: a refused send has ended too (completed, failed).
                     drop(datagram);
                 }
             }
         });
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        let (pushed_tx, pushed) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(feature = "routing-namespace")]
+        let namespace = namespace.cloned();
+        // The transport the producer counts into lends this link's transmit state its partition
+        // for as long as the link lives.
+        #[cfg(feature = "transport-stats")]
+        let link = match producer.counts() {
+            Some(counts) => counts.lend(|partition, slot| {
+                Arc::new(Link::over(
+                    lanes,
+                    params,
+                    Some((counts.clone(), partition, slot)),
+                    #[cfg(feature = "routing-namespace")]
+                    namespace,
+                ))
+            }),
+            None => Arc::new(Link::over(
+                lanes,
+                params,
+                None,
+                #[cfg(feature = "routing-namespace")]
+                namespace,
+            )),
+        };
+        #[cfg(not(feature = "transport-stats"))]
         let link = Arc::new(Link::over(
             lanes,
             params,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            Some(pushed_tx),
             #[cfg(feature = "routing-namespace")]
-            namespace.cloned(),
+            namespace,
         ));
         producer.attach(link.clone());
         Self {
             producer: producer.clone(),
             link: Some(link),
-            written,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            pushed,
             writer: Some(writer),
             advertised: MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res)),
         }
@@ -1093,43 +1126,12 @@ impl MulticastTxPlane {
         }
     }
 
-    /// Count what producers pushed and what was written so far.
-    pub(crate) fn record<R: MulticastStatsRecorder + ?Sized>(&mut self, stats: &R) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        while let Ok((tally, outcome)) = self.pushed.try_recv() {
-            // A network message is counted as sent only once pushed, and as a
-            // congestion drop otherwise, as upstream's multicast schedule
-            // counts it; each datagram is one transport message, counted
-            // below once written.
-            match outcome {
-                wz_session_core::tx_deadline::PushOutcome::Pushed => {
-                    stats.network_message_sent(&tally)
-                }
-                // A push dropped behind another push is a congestion drop as well, which the
-                // pico profile tells its sender of.
-                // A message its body refused left nothing on the wire: a drop as well.
-                wz_session_core::tx_deadline::PushOutcome::Congested
-                | wz_session_core::tx_deadline::PushOutcome::Held
-                | wz_session_core::tx_deadline::PushOutcome::Refused(_) => {
-                    stats.network_message_dropped(&tally)
-                }
-            }
-        }
-        while let Ok(bytes) = self.written.try_recv() {
-            stats.datagram_sent(bytes, 1);
-        }
-    }
-
     /// End the link's pipeline: detach it so no producer pushes onto it any
-    /// more, let the transmit task write what the lanes hold, and count it. A
-    /// departing Close queued just before is therefore on the wire when the
-    /// loop returns.
-    pub(crate) async fn finish<R: MulticastStatsRecorder + ?Sized>(mut self, stats: &R) {
+    /// more, and let the transmit task write what the lanes hold. A departing
+    /// Close queued just before is therefore on the wire when the loop returns,
+    /// and the link, dropped by its last holder before the lanes close, has
+    /// handed its counts back to its transport.
+    pub(crate) async fn finish(mut self) {
         // The lanes end when the last holder lets go: this plane now, and a
         // producer that read the link before the detach once its push returns.
         if let Some(link) = self.link.take() {
@@ -1140,7 +1142,6 @@ impl MulticastTxPlane {
                 log::error!("multicast transmit task did not join cleanly: {e}");
             }
         }
-        self.record(stats);
     }
 }
 
@@ -1194,12 +1195,7 @@ impl MulticastTxTap {
         let link = Arc::new(Link::over(
             lanes,
             params,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
+            #[cfg(feature = "transport-stats")]
             None,
             #[cfg(feature = "routing-namespace")]
             None,
@@ -1285,47 +1281,6 @@ impl Drop for MulticastTxPlane {
 /// is the writer's in production; a test names the pacing it observes.
 fn group_writer_pacing<P: crate::datagram_pacing::Pacing>(params: &MulticastParams) -> P {
     P::of_snapshot(&params.policy, &params.limits)
-}
-
-#[cfg(test)]
-mod inline_write_tests {
-    use super::*;
-    use crate::writer_queue::InlineWrite;
-
-    /// A link that takes every datagram whole, at once.
-    struct TakesAll;
-
-    impl InlineWrite for TakesAll {
-        fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
-        }
-
-        fn datagrams(&self) -> bool {
-            true
-        }
-    }
-
-    /// A datagram a producer writes from its own thread is noted to the plane as the transmit
-    /// task notes each datagram it writes: its priority and its size, through the one
-    /// [`GroupWrites`] the plane reads.
-    #[test]
-    fn a_datagram_written_by_its_producer_is_noted_as_the_transmit_task_notes_one() {
-        let (lanes, _queued) = pipeline_lanes();
-        let (report, mut written) = tokio::sync::mpsc::unbounded_channel();
-        lanes.set_inline_write(Arc::new(GroupInline {
-            sink: Arc::new(TakesAll),
-            writes: GroupWrites { report },
-        }));
-
-        lanes.send(Priority::Data, vec![7u8; 5]).expect("open");
-
-        assert_eq!(
-            written.try_recv().ok(),
-            Some(5),
-            "written on the producer's thread and noted at once"
-        );
-        assert!(written.try_recv().is_err(), "once");
-    }
 }
 
 #[cfg(test)]
@@ -1856,6 +1811,7 @@ mod tests {
         producer.attach(Arc::new(Link::over(
             lanes,
             &group,
+            #[cfg(feature = "transport-stats")]
             None,
             #[cfg(feature = "routing-namespace")]
             None,
