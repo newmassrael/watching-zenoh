@@ -1,0 +1,162 @@
+# Feature parity: what wz does inside a feature the API twin shares with zenoh-pico (feature-parity)
+
+Status: the reading of section 1, the tables of sections 2 to 7, and the steps of section 8; no
+step of section 8 has landed yet (section 9). The owner's principle of 2026-11-27 is the frame:
+every behaviour zenoh-pico does not do is a switch the zenoh-pico preset turns off. D-API-1
+(`api-size.md` section 4.1) turned off, in the like-for-like twin `pico-api-coop-nostd`
+(`configs/profiles/host-peer.conf`), the behaviours wz has beside zenoh-pico's features; this note
+reads the work wz still does INSIDE the features the twin shares with zenoh-pico, feature by
+feature, largest excess first: `multicast-transport` +104 KB over zenoh-pico, `advanced` +62 KB,
+`query` +55 KB, `peer` +45 KB, `queryable` +31 KB, `multi-thread` +28 KB, `connectivity` +27 KB
+(`size_ledger_gate.py --per-feature pico-api-coop-nostd` on the integration branch of 2026-11-28).
+
+Each row is one behaviour: what zenoh-pico 1.10.2 does for it (`vendor/zenoh-pico`, file @
+needle), the wz bodies and their bytes in the listing of section 1, and the owner's ruling that keeps
+it on in the zenoh-pico preset, if one does. A behaviour zenoh-pico does not do and no ruling keeps
+is a step of section 8. A row whose work is zenoh-pico's in a larger body is form, and belongs to the
+lane named for it; this note does not repeat those lanes' steps, it names them.
+
+Nothing here was built or measured by this lane: the bytes are read from a listing main's
+verification pool kept, and each step's figure is an estimate from it.
+
+## 1. The reading
+
+The listing is the unstripped library of the twin that the capability-cost gate built, the
+integration branch's head of 2026-11-28 (`chore(config): Regenerate the outputs of integration m
+once more`, one file of the engine's registry from this lane's base):
+`crates/target/capability-cost/pico-api-coop-nostd/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`,
+`.text` and `.text.run` 694,734 bytes, 684,967 of them disassembled into instructions.
+
+`objdump -d -l --inlines --no-show-raw-insn` gives each instruction its source line and the chain
+of frames it was inlined through. Each instruction's bytes are given to the innermost frame of the
+chain that lies in a wz source file (`crates/`, the generated `out/`, `vendor/sce`), so a call into
+`core` or `alloc` that was inlined counts for the wz line that made it, and summed by file, by line
+and by the function that line lies in. A row's bytes are that sum: the bytes the behaviour's own
+lines put in the library wherever they were inlined, not the size of one symbol. A body shared by two
+behaviours is counted once, under the row its lines belong to.
+
+| family, by file | bytes |
+|---|---:|
+| the group's link: `wz-runtime-posix` `multicast.rs` 8,535, `group_locator.rs` 2,618, `host_group.rs` 1,696, the transports 440 | 13,289 |
+| the host's interface table (shared with the scouting window) | 3,231 |
+| the group's receive and members: `multicast_dispatch.rs` 9,813, `multicast_rx.rs` 2,098, `multicast_member_scope.rs` 1,446, the JOIN's decode, judge and machines 2,038, the rest 1,348 | 16,743 |
+| the group's face in the engine: `engine/group.rs` 13,773, `group_drive` 5,122, the port's group 535 | 19,430 |
+| the group's send and replies: `multicast_tx.rs` 2,704, `multicast_reply_sink.rs` 1,467 | 4,171 |
+| the advanced plane: `wz-ext-pubsub` and the doors' `advanced*.rs` (the subscriber 20,518, the cache 11,305, the publisher 4,385) | 49,127 |
+| the asking end of a query (the doors, `lent_request`, the engine's gets, the port) | 22,943 |
+| the answering end (`lent_response`, the reply stage and hold, the engine's replies) | 14,898 |
+| connectivity (the doors' `connectivity.rs` 8,683, the engine's `told.rs` 1,415) | 10,098 |
+| the host's locks (`wz-host-sync`) | 16,886 |
+
+## 2. `multicast-transport`
+
+zenoh-pico's multicast transport is the receive and its dispatch
+(`src/transport/multicast/rx.c` @ `z_result_t _z_multicast_handle_transport_message(`), the JOIN,
+keep-alive and lease tasks (`src/transport/multicast/lease.c` @ `_zp_multicast_lease_task_fn`) and
+the two sockets of a group (`src/link/transport/udp/udp_multicast_posix.c` @
+`z_result_t _z_listen_udp_multicast(`); `feat-mcast.md` section 2 pairs it with wz's bodies row by
+row and its steps F1 to F9 took out the form that had no ruling. The rows below are the behaviours.
+
+| id | behaviour inside the feature | zenoh-pico 1.10.2 | wz body and bytes (section 1) | ruling, status |
+|---|---|---|---|---|
+| M1 | two sockets a group, joined on the named interface | `src/link/transport/udp/udp_multicast_posix.c` @ `IP_ADD_MEMBERSHIP` | `multicast.rs` 8,535 (`Plan::fill_unspecified` 930, `HostGroupReceive::await_member` 726 and `receive` 628, `LinkPlan::bind_link` 578, `LinkPlan::resolve` 426), `HostGroups::join` 1,387, `UdpGroup::read` 639 | the same work; the larger part is the plan over a generic socket (`feat-mcast.md` 8.5, T-LINK) |
+| M2 | a group endpoint's `#ttl=`, `#bind=`, `#dscp=` | `src/link/multicast/udp.c` @ `UDP_CONFIG_IFACE_KEY`: `iface` and `join` alone | 0 in the twin | switched: `multicast-locator-keys` (D1), off in the preset |
+| M3 | a datagram walked, its member found by its source, a frame's sequence number judged, a chain reassembled per member | `src/transport/multicast/rx.c` @ `static z_result_t _z_multicast_handle_frame(` and `_z_find_peer_entry` | `multicast_dispatch.rs`: `PeerSlot::init_in` 2,086, `matches_src` 949, `scan_by_src` 800, `free_row` 331, `evict` 407; `multicast_rx.rs` `walk_kept` 924, `reassembling_tail` 291 | the same work in bounded rows, where zenoh-pico keeps a heap list: the C library's no-heap contract (owner; `feat-adv.md` O4) |
+| M4 | a JOIN judged, a member admitted or its terms renewed, an incompatible member dropped | `src/transport/multicast/rx.c` @ `static z_result_t _z_multicast_handle_join_inner(` | `ingest_join_qos` 308, `multicast_join.rs` 220, `join_decode.rs` 349, the JOIN codec 405, the member machine 718 | the same work |
+| M5 | a JOIN judged by either of two rules (room first, or the terms first) | one rule, the terms first (the same needle as M4) | the room-first branch of `judge_join` (two compares in `multicast_join.rs` 220) | not a switch (`feat-mcast.md` D4): the pico ABI opens every group under the terms-first rule, so the other is a value no pico build gives; under 100 bytes |
+| M6 | a member's frames on eight priority conduits (the JOIN's QoS extension) | none: its JOIN states one conduit (`src/transport/multicast/lease.c` @ `next_sn._is_qos = false;`) and its frames are judged on it (`_sn_rx_sns._val._plain`) | 0 in the twin (`multicast_dispatch.rs:784`, `transport-qos`, has no byte) | switched: `transport-qos`, off in the preset |
+| M7 | the lease's sweep, the keep-alive and the periodic JOIN | `src/transport/multicast/lease.c` @ `_zp_multicast_lease_task_fn` | `sweep_with` 396, `session_duties` 189, `GroupRun::step` 996, the stage's `write_join` 242 and `join_at_once` 392 | the same work; the JOIN ahead of the stage's first frame is zenoh-pico's JOIN at the open (`src/transport/multicast/transport.c` @ `next_sn._is_qos = false;`) |
+| M8 | a Close read as the member's departure | `src/transport/multicast/rx.c` @ `case _Z_MID_T_CLOSE: {` | `retire_member` 726 (with M12) | the same work |
+| M9 | a member's arrival and departure told to the connectivity watchers | `src/transport/multicast/rx.c` @ `_z_connectivity_peer_connected(` | `MemberRows`: `take_untold` 495, `holds_untold` 445, `keep_untold_of` 290, `first_untold` 286, `rows_held` 204 | the same events; held untold and told outside the session's lock is the read slot's form (`feat-conn-scout.md` K3, the owner's DEC2 keeps one form) |
+| M10 | the session's declarations sent to the group | every declaration is sent on the transport (`src/net/primitives.c` @ `_z_send_declare`) | `announce_to_groups`, `retract_from_groups` (`feat-mcast.md` F6), `GroupDeclare::multicast_tx_declaration` 949 | the same work |
+| M11 | a member's Interest in what is declared now answered, a JOIN pushed ahead of the answer | `src/session/interest.c` @ `// Push a join in case it's a new node` and `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {` | `answer_asks` 85, `GroupKeyexprAnswers` 1,467 (`take_declarations` 536, `asked_lent` 334) | the same work |
+| M12 | what a departed member declared retracted when it leaves | not done (`src/transport/multicast/rx.c` @ `TODO: cleanup here should also be done on mappings/subs/etc...`); the session's interests are told the connection dropped (`src/transport/multicast/lease.c` @ `_z_interest_peer_disconnected(s, &peer->common);`) | `hand_member_retractions` 769, `multicast_member_scope.rs` 1,446 | **kept by the owner's ruling (`feat-mcast.md` 4.1, D3)**: wz's write filters forget a departed member by its retraction, where zenoh-pico's forget it by the dropped connection |
+| M13 | a group send that never blocks the session on a full socket | a blocking send (`src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL)`) | 0 of the hold in the twin | switched: `multicast-send-hold` (D2), off in the preset |
+| M14 | a liveliness subscriber's and a write filter's Interests asked of the group, and ended | `src/net/filtering.c` @ `uint8_t flags = interest_flag \| _Z_INTEREST_FLAG_RESTRICTED \| _Z_INTEREST_FLAG_CURRENT;`, `src/net/liveliness.c` @ `uint8_t mode = history ?` | `GroupFace::ask_liveliness` 425, `ask_filter` 285, `end_filter` 186, `ask_keyexprs` 92 | the same work |
+| **M15** | a member's Interest in what is declared FROM NOW ON kept, and answered each time the session's declarations change | none: the Interest is answered for what is declared now and not kept (`src/session/interest.c` @ `z_result_t _z_interest_process_interest(`, which has no branch for `_Z_INTEREST_FLAG_FUTURE`); every later declaration reaches the group as M10 sends it | the group's leg of `CoopEngine::settle_faces` (`engine.rs` @ `.settle(HeldFace::new(group.at(), group.id()), group.replies());`), the peer's Interest rows and their reconcile (`pubsub.rs` `InterestSide` 1,180 and `SubscriberPeer`'s Interest half 814, `slot_observer.rs` `drain_declare_replies` 799, `Registry::reconcile_subscribers` and `reconcile_face` 195), shared with M16 | **no ruling: step FP-M1b** (section 8) |
+| **M16** | a link's peer's Interest answered, in a build that joins groups | none on unicast (`src/session/interest.c` @ `// Nothing to do on unicast`) | `settle_faces`' links 353 and M15's rows; it is the release behaviour `interest-answer` (`feat-peer.md` W4), which the twin's profile leaves off, turned on again in the twin by `wz-capi-coop`'s `group = ["interest-answer", ...]` and `wz-session-core`'s `session-multicast = [..., "interest-answer"]` | **no ruling, and against D-API-1: step FP-M1a** (section 8) |
+
+What is left of the feature's excess beside M15 and M16 is form, each with its lane:
+`Core::join_group` (F5's rest, then `peer-rows.md` R5), the second transmit pipeline
+(`feat-mcast.md` F7, the group-link-writer lane), the stage's cells (F8b), and the group's rows in
+the face table (R5).
+
+## 3. `advanced`
+
+`feat-adv.md` section 6 rules each behaviour; listing: section 1's 49,127.
+
+| id | behaviour | zenoh-pico 1.10.2 | wz bytes | ruling, status |
+|---|---|---|---|---|
+| A1 | the subscriber's sweep of sources that went quiet | a source kept until the subscriber goes | 0 in the twin | switched: `advanced-source-retention` (O2) |
+| A2 | the node clock a publication is stamped from | `z_timestamp_new`, the system clock | 0 in the twin | switched: `advanced-node-clock` (O3) |
+| A3 | the `_time` selector's grammar | `strtod`'s grammar, the same | `time_range.rs` 6,723 | not a switch (O1): the same grammar in a larger reader, form (`feat-adv.md` A17, contract C72) |
+| A4 | the plane on the session's bounded rows | the heap | the cache ring 11,305 | not a switch (O4): the no-heap contract |
+| A5 | one host of the plane for both engines | its own plane | the subscriber host 20,518 | not a switch (O5): the structure, not a behaviour |
+| A6 | source info read on receive | the same | behind `pubsub-source-info` | not a switch (O6) |
+
+No behaviour of `advanced` is left without a switch or a ruling; its excess is the form of each
+declaration (`api-size.md` 4.4, `feat-adv.md` section 9) and the doors' locks (AS-7).
+
+## 4. `query` and `queryable`
+
+`feat-query.md` section 4 rules each behaviour; listing: section 1's 22,943 and 14,898.
+
+| id | behaviour | zenoh-pico 1.10.2 | wz bytes | ruling, status |
+|---|---|---|---|---|
+| Q-1 | a get is one leg a face, each with its Final, and a face that goes ends its legs | one pending get counting its Finals (`src/net/primitives.c` @ `_remaining_finals`) | about 6,200 (`feat-query.md` O1: `hold_leg`, `end_leg_now`, `leg_callback`, `LegSink`) | no ruling: `query-face-legs`, a restructure of the get plane (`feat-query.md` O1), that lane's |
+| Q-2 | the replies of a query's callbacks held to leave with its Final | each reply sent as it is made | 0 in the twin | switched: `query-replies-with-final` (O2) |
+| Q-3 | a build that only asks owes an unanswerable Query its Final | the Query dropped unread | 5,632, in a build without `queryable` only (not the twin) | `query-final-unanswered` (O3), lands with that lane's Q6 |
+
+## 5. `peer`
+
+`feat-peer.md` section 4.1 rules each behaviour.
+
+| id | behaviour | zenoh-pico 1.10.2 | wz bytes | ruling, status |
+|---|---|---|---|---|
+| P-1 | a stateless acceptor's sealed cookie | an empty cookie | 0 in the twin | switched: `accept-cookie` (W1) |
+| P-2 | one link to a node that dials and is dialled | both kept | 0 in the twin | switched: `link-admission` (W2) |
+| P-3 | a `udp/` listener | none on POSIX | 0 in the twin | switched: `udp-listen` (W3) |
+| P-4 | a peer's Interest on a unicast face answered | none (`src/session/interest.c` @ `// Nothing to do on unicast`) | 0 by the profile, but on in the twin through `group` | switched as `interest-answer` (W4); the twin's leak is M16 |
+| P-5 | each face's own send place | one transmit lock for every peer | 0 in the twin without `threads` | switched: `face-send-places` (W6); with `threads`, see T-1 |
+| P-6 | the faces and every table's rows read from the config at the open | fixed at build (`Z_LISTEN_MAX_CONNECTION_NB`) | 10,000 to 18,000 (`feat-peer.md` W5) | no ruling: `runtime-plan` as a capability, which waits for its off form (`feat-peer.md` S3); `group` and `config-policy` keep implying it |
+
+## 6. `multi-thread`
+
+| id | behaviour | zenoh-pico 1.10.2 | wz bytes | ruling, status |
+|---|---|---|---|---|
+| T-1 | each face's own send place, taken before the session's lock, wherever a read task sends beside the program's calls | one transmit mutex a transport (`src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock`) | `wz-capi-coop/build.rs`: `threads` turns `wz_face_places` on whatever `face-send-places` says | to read: whether the read task's sends need a place apart, or one place under the session's lock is enough, as zenoh-pico's; if one is enough, `threads` stops implying it and P-5's switch decides alone (section 8, FP-T1) |
+| T-2 | the doors' typed locks taken in line | `_z_mutex_lock`, a call | `wz-host-sync` 16,886 | form: `api-size.md` AS-6, AS-7 |
+
+## 7. `connectivity`
+
+`feat-conn-scout.md` section 5 rules each behaviour; listing: section 1's 10,098.
+
+| id | behaviour | zenoh-pico 1.10.2 | wz bytes | ruling, status |
+|---|---|---|---|---|
+| C-1 | a listener's history read outside the engine's lock | the history replayed under the transport's peer mutex | the told rows (M9 and the links') | **kept by the owner's ruling (`feat-conn-scout.md` K3, DEC2)**: the off form deadlocks or inverts a lock order |
+| C-2 | the same events of a transport's arrival and departure | `src/transport/multicast/rx.c` @ `_z_connectivity_peer_connected(`, and the unicast's | the doors' `connectivity.rs` 8,683 | the same work; its form is `feat-conn-scout.md` CN1 to CN4 |
+
+## 8. Steps
+
+Each step is a switch in the form the capabilities have (`deploy/wz-config.toml` with
+`upstream_off = ["zenoh-pico"]`, `deploy/Kconfig.capabilities`, the feature lines of the
+manifests, a row of `contract-switches.md`, the release profile's line and
+`pico_windows_package.RELEASE_BEHAVIOURS` with its rows in `deploy/pico_host_ceiling.json`), with
+a test that the off build carries none of it, or the premise read false and said here.
+
+| step | change | bytes, expected (`pico-api-coop-nostd`) | receive Ir | held by |
+|---|---|---|---|---|
+| FP-M1a | M16: a link's peer's Interest is answered only where the capability `interest-answer` is on, not wherever the build joins a group: `group` stops implying `wz-capi-coop`'s `interest-answer`; the engine's answer on its links (`settle_faces`' links, a link's Interest handed to the core's answer) reads that crate's feature, where it now reads the core's statement (`wz_interest_answer`), and a link's Interest is dropped before the core's dispatch where the feature is off, as zenoh-pico drops it on unicast | -300 to -800: `settle_faces`' link loop and its two calls, less the drop's compare | a link's Interest: one compare, then dropped; a data record: none | a twin-form test that a link's Interest is not answered while a group's member's is; the off build's absence of the link loop (`nm`) |
+| FP-M1b | M15: a member's Interest is answered for what is declared now and not kept, as zenoh-pico's multicast answers it; keeping it (the future half) a capability of its own, off in the preset, on in the release | with FP-M1a, the peer's Interest rows and their reconcile leave the twin: -3,000 to -4,000 (section 2's M15 bodies) | none: the answer is a control record's | the group's tests of an Interest of each kind, current and future, in both builds |
+| FP-T1 | T-1, once read: `threads` stops implying `wz_face_places` | to be read | to be read | the engine's congestion tests in the threads form |
+
+FP-M1a is first: it holds the twin to D-API-1's profile (the twin was to carry no wz behaviour),
+touches the engine alone, and FP-M1b reads its rows only once no link keeps them. The core's
+statement `wz_interest_answer` stays the engine's reading of whether the core keeps a peer's
+Interest rows (`wz-capi-coop/build.rs`): Cargo unifies the core's features across the graph, so a
+group's `session-multicast` turns the core's on while the engine's capability is off, and the
+engine then answers its groups and drops its links' Interests.
+
+## 9. Steps landed
+
+None yet.
