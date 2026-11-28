@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn an_address_past_the_bound_opens_no_socket() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 76));
-        let locals = core::iter::repeat(Ipv4Addr::LOCALHOST).take(MAX_SCOUT_INTERFACES + 2);
+        let locals = core::iter::repeat_n(Ipv4Addr::LOCALHOST, MAX_SCOUT_INTERFACES + 2);
         let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_476, locals);
         assert_eq!(members.askers(), MAX_SCOUT_INTERFACES);
         assert_eq!(members.left_out(), 2);
