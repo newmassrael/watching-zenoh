@@ -507,7 +507,7 @@ const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// open.
 const LINK_ROWS: usize = (4 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
 /// The round's records where the arena lends them, the callbacks they owe, its keys and the round
-/// itself, where the open places them in the arena (`runtime-plan`); a region holds them otherwise:
+/// itself, where the open places them in the arena (`wz_lent`); a region holds them otherwise:
 /// the round keeps no area, since every record is read where it lies, and a round of one thread
 /// keeps its records in itself.
 #[cfg(wz_round)]
@@ -516,7 +516,7 @@ const LANE_ROWS: usize = ((RECORD_BYTES != 0) as usize + 3) * cfg!(wz_lent) as u
 #[cfg(not(wz_round))]
 const LANE_ROWS: usize = 0;
 /// The places the session lends its Router and, where its links run as tasks, its registry in for
-/// a step, where the open places them in the arena (`runtime-plan`); a region holds them otherwise.
+/// a step, where the open places them in the arena (`wz_lent`); a region holds them otherwise.
 const STEP_LEND_ROWS: usize = cfg!(wz_lent) as usize * (1 + cfg!(wz_round) as usize);
 /// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
 /// whose chains each take a buffer of their own at their first fragment.
@@ -544,7 +544,7 @@ const HANDED_ROWS: usize = 3 * cfg!(all(
     not(wz_on_use)
 )) as usize;
 /// The application's tables apart from the session's one table set: the declaration watchers,
-/// where the arena lends them (`runtime-plan`).
+/// where the arena lends them (`wz_lent`).
 const OBSERVER_ROWS: usize = cfg!(wz_lent) as usize;
 /// The faces' tables of the legs of the pending gets, of a build that asks (`query`), where the
 /// arena lends them (`wz_lent`): one that asks nothing holds no table of legs, and a region
@@ -556,11 +556,11 @@ const GET_ROWS: usize = cfg!(all(feature = "query", wz_lent)) as usize;
 /// it holds the first set, and one whose tables take their memory on use counts both.
 const FACE_ROWS: usize = cfg!(wz_lent) as usize * (1 + TAKES_FACES as usize);
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]), and their places, one
-/// for each set of face tables, where the arena lends them (`runtime-plan`); a region holds its
+/// for each set of face tables, where the arena lends them (`wz_lent`); a region holds its
 /// one set's place otherwise.
 const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// The peers' tables, and the pools their rows lie in where the faces share them with the one span
-/// naming where those rows lie, where the arena lends them (`runtime-plan`): the aliases' and the
+/// naming where those rows lie, where the arena lends them (`wz_lent`): the aliases' and the
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
@@ -574,7 +574,7 @@ const OWED_ROWS: usize = (cfg!(all(
     any(feature = "listen", feature = "group")
 )) && SHARES_ROWS) as usize;
 /// The session's declarations, the session's one table set and the key arena, where the arena
-/// lends them (`runtime-plan`; `ArenaPlan::put_entities`).
+/// lends them (`wz_lent`; `ArenaPlan::put_entities`).
 const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
@@ -640,7 +640,7 @@ const LODGING_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
 /// The Finals the queryables' plane holds and the requests a dispatch refused (`queryable`), where
-/// the arena lends them (`runtime-plan`); a region holds them otherwise.
+/// the arena lends them (`wz_lent`); a region holds them otherwise.
 const FINAL_ROWS: usize = 2 * cfg!(all(feature = "queryable", wz_lent)) as usize;
 /// The count the arena is kept by and the span the session's runtime is placed in
 /// (`ArenaPlan::holding_runtime`): none where the tables take their memory on use, which reserves

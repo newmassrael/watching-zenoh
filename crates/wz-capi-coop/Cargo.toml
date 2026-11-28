@@ -260,7 +260,6 @@ key-matching-listener = ["wz-session-core/key-matching-listener"]
 # with the `DeclareFinal` of the initial interest either way, as zenoh-pico's push to a new peer
 # does.
 listen = [
-    "runtime-plan",
     "wz-runtime-coop/listen",
     "wz-session-core/peer-row-pools",
 ]
@@ -406,7 +405,6 @@ app-transport = ["wz-runtime-coop/app-link"]
 # (`codec-push`). Off, a config that names a group is refused by name and the text has none of it.
 group = [
     "interest-answer",
-    "runtime-plan",
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
@@ -556,9 +554,12 @@ tx-lend-only = ["wz-session-core/tx-lend-only"]
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
-# zeroed beside the arena. A C ABI whose config may state a policy turns it on, and `listen` and
-# `group` do, whose faces come and go from pools the arena lends. The crate's own tests open by
-# config whatever this says; without it their registry is the region's.
+# zeroed beside the arena. A C ABI whose config may state a policy or a limit turns it on. A
+# session that takes faces beside its dial role's (`listen`, `group`) lends its tables from the
+# arena whether or not its plan is laid out here (`build.rs`, `TablePolicy`), so neither names
+# it: a build that knows each shape it opens lays every one out when it is compiled
+# (`arena::ArenaRegion`). The crate's own tests open by config whatever this says; without it and
+# without a session that takes faces, their registry is the region's.
 runtime-plan = []
 # The session's tables take their memory from the allocator at each table's first row, and a key at
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,

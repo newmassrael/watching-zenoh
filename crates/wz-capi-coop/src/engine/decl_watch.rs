@@ -1633,7 +1633,7 @@ mod tests {
 
     /// The observers go into and out of the application tables a session's arena lent, which the
     /// session's registry holds, as they do into the heap profile's. Only where the open lends the
-    /// tables from its arena (`runtime-plan`); a build that places them reads its region's.
+    /// tables from its arena (`wz_lent`); a build that places them reads its region's.
     #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
     #[test]
     fn the_observers_come_and_go_in_the_application_tables_an_arena_lent() {

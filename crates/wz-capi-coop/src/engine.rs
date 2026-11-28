@@ -953,7 +953,7 @@ struct SessionLent {
 /// The plain tables of a session's state, lent by an open's one lender
 /// (`SessionRows::lent_from`): the ends of its legs and their callbacks, and the Finals its
 /// queryables hold, where the arena lends them
-/// (`runtime-plan`; a region holds them otherwise, `StatePlaces::tables`), and the ring of the
+/// (`wz_lent`; a region holds them otherwise, `StatePlaces::tables`), and the ring of the
 /// advanced publishers' caches. None where the tables take their memory on use, whose open lends
 /// nothing.
 #[cfg(not(wz_on_use))]

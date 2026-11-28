@@ -415,8 +415,8 @@ mod counted;
 pub(crate) mod placed;
 
 /// The sets of face tables a session whose shape the build fixes holds: the dial role's face's
-/// alone, a build of that form taking no face beside it (`listen` and `group` each name
-/// `runtime-plan`). What its region keeps the sets and a place of each face's room for
+/// alone, a build of that form taking no face beside it (`listen` and `group` each lend their
+/// tables, `wz_lent`). What its region keeps the sets and a place of each face's room for
 /// (`RegistryRegion`, `StatePlaces`).
 #[cfg(not(any(wz_lent, wz_on_use)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
