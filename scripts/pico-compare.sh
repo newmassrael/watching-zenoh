@@ -396,6 +396,9 @@ case "${1:-}" in
                 build_bench "$bench" "$variant"
             done
         done
+        # The get's link (opprofile_trial), the same program for both arms: it uses no zenoh library.
+        cc -std=gnu11 -O2 "$root/scripts/host-bench/get_relay.c" -o "$out/bin/get_relay" 2>"$out/build-get_relay.log" \
+            || { echo "pico-compare: NOT-MEASURED, get_relay did not build (see $out/build-get_relay.log)"; exit 2; }
         ;;
     nodrop|profile|tids|subprofile)
         for bench in paced_pub count_sub; do
@@ -1072,6 +1075,16 @@ subprofile() {
 # form a release ships). Left under target/pico-compare/opprofile-runs/host-<time>/ (report.txt, record.txt,
 # per-op.tsv, each run's files); exit 0 when every operation of both arms was measured, 2 when one was not.
 #
+# THE GET'S LINK IS A RELAY (scripts/host-bench/get_relay.c, opprofile_relay). Each library's queryable sends a
+# get's Response and its ResponseFinal in two sends, and whether the querier's read task reads them in one turn or
+# two is how the host scheduled the two processes: two runs of one tree read the querier's get at 1.08 and 1.20 of
+# zenoh-pico, the difference all in the read task's wait and turn. So the querier connects to the relay, which
+# connects to the queryable and holds what the queryable sends while a get is outstanding, until that get's
+# ResponseFinal is among it, and writes it to the querier in one send: each get is one readable event, on both arms,
+# by the protocol and not by the clock. The report gives the relay's counts of each run (a get run where it did not
+# hold every answer to one write is NOT-MEASURED) and the querier's socket reads per get (1 through the relay), the
+# turns the line was made of, apart from its instructions. The queryable's sends and its count are unchanged.
+#
 # THE STAGES. An operation that has rows in scripts/host-bench/op_stages.tsv (the get) has its op role's line cut
 # into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
 # instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
@@ -1103,7 +1116,7 @@ opprofile_counts() {
 # <stem>.peer.callgrind (what followed it).
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" lead="$6" settle="$7" guard="$8" stem="$9"
-    local port listen peer start try tries="${PICO_CMP_OPPROF_TRIES:-3}"
+    local port listen peer start try tries="${PICO_CMP_OPPROF_TRIES:-3}" relay relay_port send_end=()
     listen=$((lead + settle + seconds + 15))
     for try in $(seq 1 "$tries"); do
         port="$(bench_port)"
@@ -1131,13 +1144,59 @@ opprofile_trial() {
             return 3
         fi
     done
+    send_end=("${SEND_END[@]}")
+    if [ "$op" = get ]; then
+        opprofile_relay "$port" "$listen" "$stem" || {
+            kill "$peer" 2>/dev/null
+            wait "$peer" 2>/dev/null
+            echo "pico-compare: op_probe not run, the get's relay did not listen (see ${stem##*/}.relay)" >"$stem.op"
+            return 3
+        }
+        relay="$OPPROF_RELAY_PID"
+        relay_port="$OPPROF_RELAY_PORT"
+        send_end=(-e "tcp/127.0.0.1:$relay_port")
+    fi
     compose "$variant" "$pub_cpus" timeout $((settle + seconds + 300)) valgrind --tool=callgrind \
         "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
-        "${SEND_END[@]}" -n "$count" -t "$seconds" -a "$start" -g $((2 * guard)) -s "$size"
+        "${send_end[@]}" -n "$count" -t "$seconds" -a "$start" -g $((2 * guard)) -s "$size"
     "${CMD[@]}" >"$stem.op" 2>&1
+    # The relay ends when the querier closes; one the querier never reached is stopped here, and says what it saw.
+    if [ "$op" = get ]; then
+        kill -TERM "$relay" 2>/dev/null
+        wait "$relay" 2>/dev/null
+    fi
     # count_sub is not counted, so it need not listen out its time; the queryable is, and does.
     [ "$op" = get ] || kill "$peer" 2>/dev/null
     wait "$peer" 2>/dev/null
+}
+
+# opprofile_relay <queryable port> <listen seconds> <stem>: get_relay between the querier and the queryable on
+# <queryable port>, listening on a port of its own, its output in <stem>.relay; its pid and port in
+# OPPROF_RELAY_PID and OPPROF_RELAY_PORT. The relay holds what the queryable sends while a get is outstanding and
+# writes it to the querier in one send once the get's ResponseFinal is among it (scripts/host-bench/get_relay.c),
+# so each get reaches the querier as one readable event on both arms, however the two processes were scheduled.
+# Fails when the relay did not say it listens within PICO_CMP_OPPROF_RELAY_TRIES (50) looks a tenth of a second
+# apart: a wait for the relay to start, which no count includes.
+OPPROF_RELAY_PID=""
+OPPROF_RELAY_PORT=""
+opprofile_relay() {
+    local port="$1" listen="$2" stem="$3" relay_port
+    relay_port="$(bench_port)"
+    while [ "$relay_port" = "$port" ]; do
+        relay_port="$(bench_port)"
+    done
+    taskset -c "$sub_cpus" timeout $((listen + 120)) "$out/bin/get_relay" -l "$relay_port" -c "$port" \
+        >"$stem.relay" 2>&1 &
+    OPPROF_RELAY_PID=$!
+    OPPROF_RELAY_PORT="$relay_port"
+    for _ in $(seq 1 "${PICO_CMP_OPPROF_RELAY_TRIES:-50}"); do
+        grep -q '^get_relay listening' "$stem.relay" 2>/dev/null && return 0
+        peer_alive "$OPPROF_RELAY_PID" || break
+        sleep 0.1
+    done
+    kill "$OPPROF_RELAY_PID" 2>/dev/null
+    wait "$OPPROF_RELAY_PID" 2>/dev/null
+    return 1
 }
 
 # opprofile_tables <ops> <lo stem> <hi stem> <lo file> <hi file>: callgrind_annotate of two counted files, left
@@ -1250,6 +1309,37 @@ opprofile_peer() {
     return 0
 }
 
+# opprofile_relay_ok <variant> <stem> <n> <done>: the relay's line of one get run, and whether it held every get's
+# answer to one write: a Request seen for each get done, as many released runs as Requests, none written early
+# because it outgrew the relay's room and no Request left untracked. A run where that does not hold read a get's
+# answer as the host scheduled it, and is not measured.
+opprofile_relay_ok() {
+    local variant="$1" stem="$2" n="$3" done="$4" requests releases overflows untracked
+    requests="$(subprofile_number "$stem.relay" requests)"
+    releases="$(subprofile_number "$stem.relay" releases)"
+    overflows="$(subprofile_number "$stem.relay" overflows)"
+    untracked="$(subprofile_number "$stem.relay" untracked)"
+    echo "  op=get arm=$variant n=$n: $(grep '^get_relay requests=' "$stem.relay" 2>/dev/null | tail -n 1)"
+    if [ -z "$requests" ] || [ "$requests" -lt "$done" ] || [ "$releases" != "$requests" ] \
+        || [ "${overflows:-1}" != 0 ] || [ "${untracked:-1}" != 0 ]; then
+        echo "  op=get arm=$variant: NOT-MEASURED, the relay of n=$n released ${releases:-?} answers in one write for ${requests:-?} Requests and $done gets (see ${stem##*/}.relay)"
+        return 1
+    fi
+    return 0
+}
+
+# opprofile_reads <variant> <lo stem> <hi stem> <base> <count> <ops>: the querier's socket reads (recv) in each run,
+# and per get, the larger run past the smaller over the gets it did past it. Through the relay a get's answer is one
+# readable event, so the figure is 1 on both arms; it is the count of the read task's turns a get costs, reported
+# apart from the instructions so that a line is read against the turns it was made of.
+opprofile_reads() {
+    local variant="$1" lo="$2" hi="$3" base="$4" count="$5" ops="$6" n_lo n_hi
+    n_lo="$(callgrind_calls "$lo.callgrind" recv)"
+    n_hi="$(callgrind_calls "$hi.callgrind" recv)"
+    { [ -n "$n_lo" ] && [ -n "$n_hi" ]; } || return 0
+    echo "  op=get arm=$variant role=op: socket reads (recv) n=$base $n_lo, n=$count $n_hi; per get $(awk -v a="$n_lo" -v b="$n_hi" -v m="$ops" 'BEGIN { printf "%.3f", (b - a) / m }')"
+}
+
 # opprofile_arm <op> <variant> <base> <count> <guard> <run>: the lines of one operation of one arm; returns 2 when
 # it was not measured.
 opprofile_arm() {
@@ -1276,8 +1366,13 @@ opprofile_arm() {
         || [ "$(subprofile_number "$hi.op" replies)" != "$done_hi" ]; }; then
         echo "  op=$op arm=$variant: a get finished without its reply; the costs below are over the gets done"
     fi
+    if [ "$op" = get ]; then
+        opprofile_relay_ok "$variant" "$lo" "$base" "$done_lo" || return 2
+        opprofile_relay_ok "$variant" "$hi" "$count" "$done_hi" || return 2
+    fi
     opprofile_role "$op" "$variant" "$lo" "$hi" $((done_hi - done_lo)) "$base" "$count" "$run" || status=2
     if [ "$op" = get ]; then
+        opprofile_reads "$variant" "$lo" "$hi" "$base" "$count" $((done_hi - done_lo))
         opprofile_peer "$variant" "$run/get-$variant-0" "$lo" "$hi" "$base" "$count" "$guard" "$run" || status=2
     fi
     return "$status"
@@ -1389,6 +1484,7 @@ opprofile() {
         echo "valgrind=$(valgrind --version 2>/dev/null)"
         echo "ops=$ops size=$size seconds=$seconds lead_s=$lead settle_s=$settle guard_ms=$guard"
         echo "transport=$bench_transport"
+        echo "get_link=get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier)"
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
         done
