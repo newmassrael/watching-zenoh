@@ -409,3 +409,63 @@ type decides (the stride, the row's `None`) as arguments, and the control's entr
 receive, the delivery and the put keep their inlining. Next, by bytes: L-LIVE (`live_on_link`'s
 lock and link hold one non-generic body around the caller's closure, `face_turn` keeping its own),
 G-KIND (the declaration's admit, put and undeclaration per kind over one body), I-SLOT, T-OWN.
+
+## 7. One body per table operation (owner, 2026-11-28: the no-heap tables' bodies)
+
+The no-heap ruling (owner, 2026-11-23) keeps the fixed-capacity tables (`SlotMap`, the key arena,
+the id maps, the pools). This section reads what each of their operations leaves in its callers and
+plans one non-generic body per operation, taking what the type decides as arguments.
+
+### 7.1 The reading
+
+Read on the unstripped libraries of the `sessions-shape-1128` build (6.2's method: `objdump -d -l
+--inlines` of `capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`),
+each inlined frame put in the `slot_map.rs` function whose lines hold it (`slot_map.rs` is the same
+on this lane's base). Every table of both cases is of the region policy (`Meta, N, Region` in every
+frame), so both of its columns are lent tables (`LentSeq`, the `LaidOut` bound).
+
+Copies / bytes / bytes beyond the largest copy:
+
+| operation (`slot_map.rs`) | client | api | hot copies |
+|---------------------------|-------:|----:|------------|
+| `SlotMap::get` | 21 / 2,406 / 2,095 | 40 / 5,749 / 5,172 | `deliver`, `put_on_links`, `decide_alone`, `keep_plan`, `lent_key` |
+| `SlotMap::get_mut` | 4 / 368 / 227 | 10 / 1,073 / 908 | `deliver` |
+| `SlotMap::vacant` (with `raw_for_insert`, `raw`) | 4 / 602 / 425 | 8 / 1,280 / 1,095 | none |
+| `SlotMap::is_full` | 3 / 179 / 94 | 8 / 575 / 491 | none |
+| `SlotMap::next_in` (`next_from`, `next_retired_from`) | 5 / 598 / 376 | 13 / 1,551 / 1,220 | `deliver`, `pin_subscribers`, `hand_row_by_row`, `face_turn` |
+| `SlotMap::entry`, `Entry::get`, `Entry::remove` | 4 / 146 / 100; 4 / 153 / 107; 3 / 418 / 239 | 8 / 306 / 259; 8 / 454 / 363; 7 / 1,055 / 861 | none |
+| `SlotMap::iter` | 6 / 892 / 517 | 23 / 2,991 / 2,372 | the api case's event dispatch (`dispatch_event_beside_subscribers`, `dispatch_event_but_samples`, `any_subscription`) |
+
+What a copy holds, read on `SlotMap::get` in `replay::told` (76 bytes): 49 bytes make the
+arguments of `find_row` (each column's `LentSeq` read with its `None`-to-dangling select, the
+handle's place and generation, the stride), 14 call it and test its answer, 13 read the row's
+`Option`. The work is out of line already; what is copied is the reading of the columns, which only
+the type's layout decides, and the row's `None`, which only the row's type decides.
+
+The key arena's families of 6.2 are I-KEY's and I-DROP's (6.4), on this base already;
+`KeyRef::as_str` stays in line (the put reads the key). The id maps (`FixedIdMap::find`, `remove`,
+`unbind`: 4, 2 and 2 copies, 134, 110 and 98 bytes beyond the largest in the client case) are below
+the rows above and wait for this section's steps to be measured.
+
+### 7.2 The structure
+
+A table whose two columns are lent tables (the lent and the region policies) hands its columns'
+places, not their contents: one non-generic body per operation reads the columns where they lie,
+with the stride and the handle as arguments, as `add_free_lent_slot` already grows them. The typed
+wrapper is the choice of the body (the column answers `as_lent_ref` / `lent_seq`, a constant
+after inlining, as `add_free_slot` chooses today), the call, and the row's `Option` read by its
+own type. A table of the fixed, growable or on-use policy keeps the slice form (`find_row`,
+`next_row`), its columns read by their own type. The work of each operation is one
+`#[inline(always)]` function inside both bodies, so no step adds a call where a sample passes: the receive, the
+delivery and the put keep the wrapper in line and call the same one body they call now.
+
+| step | operation | body | expected client | expected api | receive Ir |
+|------|-----------|------|----------------:|-------------:|-----------|
+| T-FIND | `get`, `get_mut`, `pinned` | `find_lent_row(meta, rows, stride, handle, retired_too)` | -600 to -750 | -1,250 to -1,500 | 0 to -3 a lookup: the same reads, done in the callee, with fewer arguments |
+| T-TAKE | `vacant` (and so `insert`, `insert_with`, `insert_with_row`), `is_full` | `take_lent_slot`: a free slot added when none is, then taken; `lent_is_full` | -350 to -500 | -900 to -1,200 | 0: no copy in a hot body |
+| T-WALK | `next_from`, `next_retired_from` | `next_lent_row(meta, rows, stride, cursor, state)` | -150 to -250 | -450 to -650 | 0 to -3 a step |
+| T-ENTRY | `entry` and its `Entry` | the entry keeps the row's place `find_lent_row` answered; its read is the row's `Option` alone | -200 to -300 | -600 to -900 | 0: no copy in a hot body |
+| T-ITER | `iter` | read after T-WALK is measured: a walk by cursor would add a call a row where the api case's dispatch walks the subscribers | open | open | open |
+
+Each step is measured by the main session against the same base and reverted when it does not
+shrink.
