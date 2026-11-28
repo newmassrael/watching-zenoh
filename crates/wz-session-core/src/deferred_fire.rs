@@ -101,7 +101,7 @@
 //! the full history.)
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -131,8 +131,9 @@ pub struct DeferredFireQueue<R: Runtime> {
 struct Batches {
     /// How many batches have been taken, which numbers the next.
     taken: u64,
-    /// The numbers of the batches whose jobs are running.
-    running: BTreeSet<u64>,
+    /// The numbers of the batches whose jobs are running, one per drainer running one: a list
+    /// that keeps its room, where an ordered set made and freed a node for every batch.
+    running: Vec<u64>,
 }
 
 /// A point in the order the drainers take batches: every batch taken before it is a batch that
@@ -149,7 +150,7 @@ struct RunningBatch<'a, R: Runtime> {
 impl<R: Runtime> Drop for RunningBatch<'_, R> {
     fn drop(&mut self) {
         R::with_mutex_mut(&self.queue.batches, |batches| {
-            batches.running.remove(&self.number);
+            batches.running.retain(|&running| running != self.number);
         });
     }
 }
@@ -202,7 +203,27 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// discipline by documentation; R311lm makes it structural by
     /// removing every public take that bypasses the serializer.
     pub(crate) fn take_batch(&self) -> Vec<FireJob> {
-        R::with_mutex_mut(&self.jobs, core::mem::take)
+        // An empty list is left where it is: taking it would take the room the next stage
+        // pushes into.
+        R::with_mutex_mut(&self.jobs, |jobs| {
+            if jobs.is_empty() {
+                Vec::new()
+            } else {
+                core::mem::take(jobs)
+            }
+        })
+    }
+
+    /// Hand back the storage of a batch that has been run, so the next stage pushes into it
+    /// instead of growing a list of its own: a fire is staged and drained for every frame a
+    /// subscriber receives. Kept only when nothing was staged meanwhile, which grew a list
+    /// already.
+    fn restore_storage(&self, mut ran: Vec<FireJob>) {
+        R::with_mutex_mut(&self.jobs, |jobs| {
+            if jobs.capacity() == 0 {
+                core::mem::swap(jobs, &mut ran);
+            }
+        });
     }
 
     /// THE single drain entry point: take the staged batch while holding
@@ -250,7 +271,7 @@ impl<R: Runtime> DeferredFireQueue<R> {
     {
         let mut fired = 0usize;
         loop {
-            let (batch, number, mark) = R::with_mutex_mut(serializer, |_serialized| {
+            let (mut batch, number, mark) = R::with_mutex_mut(serializer, |_serialized| {
                 let batch = self.take_batch();
                 R::with_mutex_mut(&self.batches, |batches| {
                     let mark = Mark(batches.taken);
@@ -259,7 +280,7 @@ impl<R: Runtime> DeferredFireQueue<R> {
                     }
                     let number = batches.taken;
                     batches.taken = batches.taken.saturating_add(1);
-                    batches.running.insert(number);
+                    batches.running.push(number);
                     (batch, Some(number), mark)
                 })
             });
@@ -270,10 +291,11 @@ impl<R: Runtime> DeferredFireQueue<R> {
                 queue: self,
                 number,
             };
-            for job in batch {
+            for job in batch.drain(..) {
                 job();
                 fired = fired.saturating_add(1);
             }
+            self.restore_storage(batch);
         }
     }
 
@@ -284,7 +306,7 @@ impl<R: Runtime> DeferredFireQueue<R> {
     /// it would wait for itself.
     pub fn is_settled(&self, mark: Mark) -> bool {
         R::with_mutex_mut(&self.batches, |batches| {
-            batches.running.range(..mark.0).next().is_none()
+            batches.running.iter().all(|&running| running >= mark.0)
         })
     }
 
