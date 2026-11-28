@@ -12,12 +12,17 @@
 //!
 //! This binary does not use the shared library helper that starts a small arena for the other
 //! tests: the arena under test is the one the provider starts for itself.
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): each client says how its dial
+//! ended, so the listener's count is judged once every dial has ended, never by a while in which
+//! no more came; [`STALL`] only names a wait that never ends.
 
 #![cfg(feature = "tls-mbedtls")]
 
 #[path = "../../wz-tls-mbedtls/tests/common/mod.rs"]
 mod common;
 
+use std::sync::mpsc;
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,6 +44,9 @@ fn at(port: u16) -> std::net::SocketAddr {
     std::net::SocketAddr::from((LOOPBACK, port))
 }
 const ACCEPT_MS: u64 = 5_000;
+/// How long a wait for an event of the host may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(60);
 
 /// More connections than the default store of 32 keys could hold (each is two sessions of four
 /// keys in this process, so 24 of them are 192 keys), and well within the arena.
@@ -65,6 +73,23 @@ fn dial_config(roots: &Authority) -> CapiTlsConfig {
     }
 }
 
+/// The next `len` bytes of `stream`, or what came before its peer closed it.
+fn read_exactly<S: StreamSocket>(stream: &S, len: usize) -> Vec<u8> {
+    let deadline = Instant::now() + STALL;
+    let mut buf = vec![0u8; len];
+    let mut got = 0;
+    while got < len {
+        assert!(Instant::now() < deadline, "stalled waiting for {len} bytes");
+        match stream.try_read(&mut buf[got..]) {
+            Ok(Some(0)) | Err(_) => break,
+            Ok(Some(n)) => got += n,
+            Ok(None) => stream.wait_readable(10),
+        }
+    }
+    buf.truncate(got);
+    buf
+}
+
 fn provider(config: &CapiTlsConfig) -> Provider {
     Provider::from_config(PosixTcpDial, config, ACCEPT_MS, &PosixClock)
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
@@ -84,44 +109,45 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
     // are live together: the barrier is passed once, by every client and by this thread.
     let all_live = Arc::new(Barrier::new(HELD + 1));
     let config = dial_config(&authority);
+    // Each client says how its dial ended before it does anything else.
+    let (dialled, dials) = mpsc::channel::<bool>();
     let clients: Vec<_> = (0..HELD)
         .map(|_| {
-            let (all_live, config) = (all_live.clone(), config.clone());
+            let (all_live, config, dialled) = (all_live.clone(), config.clone(), dialled.clone());
             thread::spawn(move || {
-                let stream = provider(&config).dial(at(port))?;
+                let stream = provider(&config).dial(at(port));
+                let _ = dialled.send(stream.is_ok());
+                let stream = stream?;
                 stream.write_all(b"ping").expect("the stream takes bytes");
-                let mut buf = [0u8; 4];
-                let deadline = Instant::now() + Duration::from_secs(20);
-                let mut got = 0;
-                while got < buf.len() && Instant::now() < deadline {
-                    match stream.try_read(&mut buf[got..]) {
-                        Ok(Some(0)) | Err(_) => break,
-                        Ok(Some(n)) => got += n,
-                        Ok(None) => stream.wait_readable(10),
-                    }
-                }
+                let answered = read_exactly(&stream, 4);
                 all_live.wait();
-                Ok::<_, wz_runtime_coop::session_drive::LinkOpenError>(buf[..got].to_vec())
+                Ok::<_, wz_runtime_coop::session_drive::LinkOpenError>(answered)
             })
         })
         .collect();
+    drop(dialled);
 
+    // The listener is asked until it holds every connection, or until every dial has ended and
+    // some were refused: a handshake past the key store's room is dropped, and its peer sees
+    // only a close.
     let mut held = Vec::new();
-    let started = Instant::now();
-    while held.len() < HELD && started.elapsed() < Duration::from_secs(60) {
+    let (mut ended, mut refused) = (0usize, 0usize);
+    let deadline = Instant::now() + STALL;
+    while held.len() < HELD && (ended < HELD || refused == 0) {
+        assert!(
+            Instant::now() < deadline,
+            "stalled with {} connections taken and {ended} of {HELD} dials ended",
+            held.len()
+        );
+        while let Ok(made) = dials.try_recv() {
+            ended += 1;
+            if !made {
+                refused += 1;
+            }
+        }
         match listener.accept() {
             Ok(Some(stream)) => {
-                let mut buf = [0u8; 4];
-                let mut got = 0;
-                let deadline = Instant::now() + Duration::from_secs(20);
-                while got < buf.len() && Instant::now() < deadline {
-                    match stream.try_read(&mut buf[got..]) {
-                        Ok(Some(0)) | Err(_) => break,
-                        Ok(Some(n)) => got += n,
-                        Ok(None) => stream.wait_readable(10),
-                    }
-                }
-                assert_eq!(&buf[..got], b"ping");
+                assert_eq!(read_exactly(&stream, 4), b"ping".to_vec());
                 stream.write_all(b"pong").expect("the stream takes bytes");
                 held.push(stream);
             }
@@ -130,10 +156,10 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
         }
     }
     assert_eq!(
-        held.len(),
-        HELD,
-        "the listener took {} of {HELD} connections: a handshake past the key store's room is \
-         dropped, and the peer sees only a close",
+        (held.len(), refused),
+        (HELD, 0),
+        "the listener took {} of {HELD} connections and {refused} dials were refused: a \
+         handshake past the key store's room is dropped, and the peer sees only a close",
         held.len()
     );
 
