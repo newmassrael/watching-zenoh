@@ -28,6 +28,7 @@
     Departing   - the dial role's established link ended and the session dials again, once the
                   face's departure is told to the session's watchers of its faces: its place
                   holds one departure untold at most, and the next arrival comes after it.
+                  Present only with `face-departures`.
     Closed      - the session is closed, or ended because the link is gone and none is dialled
                   again; for a taken face, the face is gone.
 
@@ -62,13 +63,10 @@
     handshake.next      - the handshake ended or ran out of time: dial the next endpoint.
     handshake.exhausted - the same with no endpoint left, and the session dials again later.
     handshake.ended     - the same with no endpoint left, and the session dials none again.
-    link.lost           - the established link ended, and the session dials again once its
-                          departure is told.
-    link.redial         - the established link ended, and the session dials again at once: a
-                          build that holds no departure for watchers of its faces raises it in
-                          place of link.lost, so it never enters Departing.
+    link.lost           - the established link ended, and the session dials again: once its
+                          departure is told with `face-departures`, at once without it.
     departure.told      - the lost link's departure is told, or was held for no watcher:
-                          dial the first endpoint.
+                          dial the first endpoint. Present only with `face-departures`.
     link.ended          - the established link ended, and the session dials none again.
     backoff.over        - the wait is over.
     dial.gone           - a taken face's dial failed: the face goes.
@@ -91,6 +89,8 @@
        name="unicast_link"
        version="1.0"
        initial="Idle">
+
+  <sce:import kind="feature-model" src="../features/wz-session-core.scxml" as="features"/>
 
   <state id="Idle">
     <transition event="link.open" target="Dialing"/>
@@ -150,10 +150,13 @@
     <onentry>
       <sce:action name="bring_up" effect="duty"/>
     </onentry>
-    <transition event="link.lost" target="Departing">
+    <!-- A gated transition placed before the ungated one on the same event wins where it holds:
+         with `face-departures` the lost link waits for its departure to be told, without it the
+         link is dialled again at once. -->
+    <transition event="link.lost" target="Departing" sce:requires="face-departures">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
-    <transition event="link.redial" target="Dialing">
+    <transition event="link.lost" target="Dialing">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.ended" target="Closed">
@@ -183,7 +186,7 @@
 
   <!-- Nothing is held here: the lost link was let go of on the way in, so a close lets go of
        nothing more. -->
-  <state id="Departing">
+  <state id="Departing" sce:requires="face-departures">
     <transition event="departure.told" target="Dialing"/>
     <transition event="link.close" target="Closed"/>
   </state>

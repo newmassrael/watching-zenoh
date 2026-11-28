@@ -3549,10 +3549,10 @@ mod tests {
             LinkInput::Established,
             LinkInput::Ended,
         ]);
-        // Where the session core holds departures, the lost link waits for its own to be told.
-        if life.phase() == LinkPhase::Departing {
-            let _ = life.input(LinkInput::DepartureTold, 0);
-        }
+        // Where departures are held the lost link waits for its own to be told; elsewhere the loss
+        // dialled again at once.
+        #[cfg(feature = "connectivity")]
+        let _ = life.input(LinkInput::DepartureTold, 0);
         for input in [LinkInput::DialRefused, LinkInput::DialRefused] {
             let _ = life.input(input, 0);
         }

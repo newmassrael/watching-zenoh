@@ -23,7 +23,7 @@
 //! | `Handshaking` | `Established` | `Up` |
 //! | `Handshaking` | `Ended`, or the deadline | end the handshake; dial the next endpoint; none left: back off or end |
 //! | `Up` | `Ended` | lose the link; once its departure is told, dial the first endpoint, or end |
-//! | `Departing` | `DepartureTold` | dial the first endpoint (`face-departures`) |
+//! | `Departing` | `DepartureTold` | dial the first endpoint (`face-departures` only) |
 //! | `Backoff` | its end | dial the first endpoint |
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
@@ -37,10 +37,10 @@
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
 //! of the last (`LinkIo::departure`). An owner that holds no departure answers at once, and a
-//! build without `face-departures` holds none: its lost link is dialled again at once
-//! (`link.redial`) and `Departing` is never entered. The cooperative engine keeps one such link for each
-//! face it holds, and carries out its effects with the face's I/O through the one carrier
-//! [`carry`], over what the owner holds of the link ([`LinkIo`]).
+//! build without `face-departures` holds none: its lost link is dialled again at once, and the
+//! machine, the phase and the input have no departure in it. The cooperative engine keeps one
+//! such link for each face it holds, and carries out its effects with the face's I/O through the
+//! one carrier [`carry`], over what the owner holds of the link ([`LinkIo`]).
 //!
 //! A face taken beside the dial role's ([`LinkRole::Taken`]) is dialled once at most and goes
 //! with its link: where the dial role's face would dial on, back off, stand by or end the
@@ -187,8 +187,8 @@ pub enum LinkInput {
     /// No other face holds the node the dial role stands by for.
     NodeFree,
     /// The departure of the dial role's lost link is told, or its owner held none: the face's
-    /// place may hold the arrival of the next link. Moves nothing in a build that holds no
-    /// departure, whose lost link never waits for one.
+    /// place may hold the arrival of the next link.
+    #[cfg(feature = "face-departures")]
     DepartureTold,
     /// The session closes.
     Close,
@@ -223,6 +223,7 @@ pub enum LinkPhase {
     /// The dial role standing by while another face holds the node its link reached.
     Held,
     /// The dial role's link was lost: the session dials again once its departure is told.
+    #[cfg(feature = "face-departures")]
     Departing,
     /// Closed, ended, or, for a taken face, gone.
     Closed,
@@ -504,6 +505,7 @@ impl UnicastLink {
                 until_us: data.until_us,
             },
             UnicastLinkState::Held => LinkPhase::Held,
+            #[cfg(feature = "face-departures")]
             UnicastLinkState::Departing => LinkPhase::Departing,
             UnicastLinkState::Closed => LinkPhase::Closed,
         }
@@ -534,9 +536,6 @@ impl UnicastLink {
             UnicastLinkState::Departing => {
                 Some(now_us.saturating_add(data.times.dial_look_ms.saturating_mul(1000)))
             }
-            // Never entered: a lost link is dialled again at once (`Self::lost`).
-            #[cfg(not(feature = "face-departures"))]
-            UnicastLinkState::Departing => None,
             UnicastLinkState::Idle
             | UnicastLinkState::Up
             | UnicastLinkState::Held
@@ -654,9 +653,6 @@ impl UnicastLink {
                     }
                     _ => None,
                 },
-                // Never entered without held departures (`Self::lost`).
-                #[cfg(not(feature = "face-departures"))]
-                UnicastLinkState::Departing => None,
                 UnicastLinkState::Backoff | UnicastLinkState::Closed => None,
             }
         };
@@ -756,15 +752,10 @@ impl UnicastLink {
         if !(self.data.redials() && self.data.endpoints > 0) {
             return UnicastLinkEvent::LinkEnded;
         }
-        #[cfg(feature = "face-departures")]
-        {
-            UnicastLinkEvent::LinkLost
-        }
+        // Without held departures `link.lost` enters `Dialing`, which dials the row readied here.
         #[cfg(not(feature = "face-departures"))]
-        {
-            self.dial_row(0);
-            UnicastLinkEvent::LinkRedial
-        }
+        self.dial_row(0);
+        UnicastLinkEvent::LinkLost
     }
 
     /// Ready the dial of `row`, which the event raised next asks for.
@@ -1573,15 +1564,23 @@ mod tests {
         }
     }
 
-    /// Without held departures a lost link is dialled again at the loss, never entering
-    /// `Departing`, and the carrier asks the owner nothing between the loss and the dial. Turned
-    /// red by a loss that waits in `Departing` in a build that holds no departure.
+    /// Without held departures a lost link is dialled again at the loss from the first endpoint,
+    /// whichever endpoint its last link was dialled to, and the carrier asks the owner nothing
+    /// between the loss and the dial. Turned red by the ungated `link.lost` transition of
+    /// `sources/session/unicast_link.scxml` leading anywhere but `Dialing`, or by `Self::lost`
+    /// not readying row 0 (the dial would name row 1, the endpoint of the lost link).
     #[cfg(not(feature = "face-departures"))]
     #[test]
     fn a_lost_link_is_dialled_again_at_once_where_no_departure_is_held() {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
-        bring_up(link, 0);
+        link.input(LinkInput::Open, 0);
+        link.input(LinkInput::DialRefused, 0);
+        link.input(LinkInput::DialMade, 0);
+        link.input(LinkInput::HandshakeBegun, 0);
+        link.input(LinkInput::Established, 0);
+        assert_eq!(link.phase(), LinkPhase::Up, "up over the second endpoint");
+        assert_eq!(link.endpoint_row(), 1);
         let lost = link.input(LinkInput::Ended, 10);
         assert!(lost.lose());
         assert_eq!(lost.dial(), Some(0));

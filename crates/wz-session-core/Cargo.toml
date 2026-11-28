@@ -165,10 +165,11 @@ publish-statements = []
 # the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
 # rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
 # members those rows turn away. Without it no departure is held, as in a build with no watcher of
-# its faces: a lost link is dialled again at once (`link.redial`), the `Departing` state is never
-# entered, and a group admits by the members that stand alone. Off by default, so a build that
-# watches no face pays nothing for it: the crates whose builds tell faces to watchers name it (the
-# cooperative engine's and the coop runtime's `connectivity`, the MCU shell's forward).
+# its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
+# `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
+# admits by the members that stand alone. Off by default, so a build that watches no face pays
+# nothing for it: the crates whose builds tell faces to watchers name it (the cooperative engine's
+# and the coop runtime's `connectivity`, the MCU shell's forward).
 face-departures = []
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not

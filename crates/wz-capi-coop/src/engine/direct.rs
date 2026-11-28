@@ -1441,31 +1441,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
             #[cfg(feature = "listen")]
             None => {
                 self.wake_for_record_dial(core);
+                #[cfg(feature = "connectivity")]
                 let input = Self::departure_of(core, self.at());
+                #[cfg(not(feature = "connectivity"))]
+                let input = LinkInput::Tick;
                 self.read_node(core, input, false)
             }
-            #[cfg(not(feature = "listen"))]
+            #[cfg(all(not(feature = "listen"), feature = "connectivity"))]
             None => Self::departure_of(core, self.at()),
+            // No departure is held, so a face with no link and no dial reads only the time.
+            #[cfg(not(any(feature = "listen", feature = "connectivity")))]
+            None => LinkInput::Tick,
         }
     }
 
     /// What the face at `at`, holding no link and no dial, reads of the departure of the link it
-    /// lost, which the dial role's face waits for before it dials again where its departures are
-    /// held for watchers; without them only the time moved.
+    /// lost, which the dial role's face waits for before it dials again.
+    #[cfg(feature = "connectivity")]
     #[inline]
     fn departure_of(core: &Core<L, C>, at: usize) -> LinkInput {
-        #[cfg(feature = "connectivity")]
-        {
-            core.transport
-                .links
-                .face(at)
-                .map_or(LinkInput::Tick, |face| face.read_departure())
-        }
-        #[cfg(not(feature = "connectivity"))]
-        {
-            let _ = (core, at);
-            LinkInput::Tick
-        }
+        core.transport
+            .links
+            .face(at)
+            .map_or(LinkInput::Tick, |face| face.read_departure())
     }
 
     /// What the node the dial role's face reached makes of `input`, read off its link (`over` once

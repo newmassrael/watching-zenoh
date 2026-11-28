@@ -5828,10 +5828,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 LinkPhase::Up => face.replay.next_turn_ms().map(|ms| ms.saturating_mul(1000)),
                 LinkPhase::Backoff { until_us } => Some(until_us),
                 LinkPhase::Idle | LinkPhase::Closed => None,
-                LinkPhase::Dialing { .. }
-                | LinkPhase::Handshaking { .. }
-                | LinkPhase::Held
-                | LinkPhase::Departing => return None,
+                // A dial, a handshake, a stand-by, or a lost link's departure untold where the
+                // session core holds one: a wildcard, as that variant follows the session core's
+                // `face-departures`, which no `cfg` of this crate reads.
+                _ => return None,
             };
             if let Some(at_us) = at_us {
                 due_us = due_us.min(at_us);
