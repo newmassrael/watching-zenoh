@@ -3538,6 +3538,8 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
                 facts: _,
                 #[cfg(feature = "connectivity")]
                     told: _,
+                #[cfg(feature = "connectivity")]
+                    untold: _,
             } = face;
         };
         // SAFETY: `at` is valid for writes of a `Self`, and each field is written once through a
