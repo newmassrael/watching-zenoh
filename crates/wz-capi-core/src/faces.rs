@@ -6749,7 +6749,7 @@ impl SharedSession {
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
             period_ms,
-            tick,
+            tick.into_shared(),
         );
         self.tickers
             .lock()
@@ -8674,7 +8674,7 @@ mod matching_aggregate_tests {
         let id = Tickers::start_ticker(
             &shared,
             10,
-            Arc::new(move || {
+            wz_capi_port::Tick::shared(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 true
             }),

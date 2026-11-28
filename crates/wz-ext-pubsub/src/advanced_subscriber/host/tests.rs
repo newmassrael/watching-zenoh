@@ -129,6 +129,15 @@ impl Script {
         self.gets.lock().unwrap().len()
     }
 
+    /// Run the `n`th job started once, as an engine runs it: moved out of the table for the run,
+    /// with the table unlocked, and back after it. Whether it goes on.
+    fn tick(&self, n: usize) -> bool {
+        let (id, period, tick) = self.tickers.lock().unwrap().remove(n);
+        let goes_on = tick.call();
+        self.tickers.lock().unwrap().insert(n, (id, period, tick));
+        goes_on
+    }
+
     /// Feed a reply to leg `leg` of get `get`, if it is still there.
     fn reply(&self, get: usize, leg: usize, reply: &InboundReply) {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
@@ -717,15 +726,13 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
 
     let mut live = script.callback(0);
     live(&sample(0, 10));
-    let (_, period, periodic) = script
-        .tickers
-        .lock()
-        .unwrap()
-        .last()
-        .expect("the re-ask is started")
-        .clone();
+    let (periodic, period) = {
+        let tickers = script.tickers.lock().unwrap();
+        let last = tickers.len() - 1;
+        (last, tickers[last].1)
+    };
     assert_eq!(period, 500);
-    assert!(periodic(), "the job goes on");
+    assert!(script.tick(periodic), "the job goes on");
     assert_eq!(script.get_count(), 1);
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
     script.reply(0, 0, &reply(1, 11));
@@ -735,10 +742,10 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     // The sweep reads the engine's clock: far enough on, the quiet source is dropped, and the
     // next sample from it is a first one again. Without the sweep the source is kept, and the
     // sample past its gap is held while its cache is asked.
-    let retention = sweeps().then(|| script.tickers.lock().unwrap()[0].2.clone());
+    let retention = sweeps().then_some(0);
     script.now.store(10 * 60 * 1000, Ordering::SeqCst);
-    if let Some(retention) = &retention {
-        assert!(retention());
+    if let Some(retention) = retention {
+        assert!(script.tick(retention));
     }
     live(&sample(7, 17));
     if sweeps() {
@@ -755,10 +762,41 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
         if sweeps() { 2 } else { 1 }
     );
     // The jobs end by themselves once what they work on is gone.
-    assert!(!periodic());
-    if let Some(retention) = &retention {
-        assert!(!retention());
+    assert!(!script.tick(periodic));
+    if let Some(retention) = retention {
+        assert!(!script.tick(retention));
     }
+}
+
+/// The subscriber's jobs are handed to the engine as plain functions, one static body of each kind,
+/// over a weak count of the subscriber: no closure is made for them, and a run moves nothing out of
+/// them. Turned red by a job made as a shared closure.
+#[test]
+fn the_subscribers_jobs_are_plain_functions_over_a_count_of_it() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new().with_recovery(
+        RecoveryConfig::new()
+            .with_periodic_queries(Duration::from_millis(500))
+            .with_retention_period(Duration::from_secs(60)),
+    );
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    {
+        let tickers = script.tickers.lock().unwrap();
+        assert_eq!(tickers.len(), if sweeps() { 2 } else { 1 });
+        assert!(
+            tickers
+                .iter()
+                .all(|(_, _, tick)| matches!(tick, Tick::Raw(_))),
+            "each job is a plain function over its context"
+        );
+    }
+    let last = script.tickers.lock().unwrap().len() - 1;
+    assert!(
+        script.tick(last),
+        "the re-ask runs while the subscriber stands"
+    );
+    drop(subscriber);
+    assert!(!script.tick(last), "and ends once it is gone");
 }
 
 /// An engine named by its own type hosts the same subscriber as the port's object does: the same

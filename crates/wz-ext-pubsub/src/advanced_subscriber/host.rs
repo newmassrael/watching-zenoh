@@ -50,7 +50,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::{
     EngineHolder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine, SubId,
-    SubscriberSink, Ticker, WireKey,
+    SubscriberSink, Tick, Ticker, WireKey,
 };
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -156,6 +156,9 @@ struct Shared<E: EngineHolder> {
     timeout_ms: u32,
     /// The bounds of a detected late publisher's history get: its depth and its age.
     late: (Option<usize>, Option<core::time::Duration>),
+    /// How long a source nobody hears from is kept, which the retention sweep reads each run.
+    #[cfg(feature = "advanced-retention")]
+    retention: core::time::Duration,
 }
 
 /// The rows of the table at `table`: its type's length, so a walk over the rows reads the storage it
@@ -201,6 +204,8 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).dest).write(dest);
             addr_of_mut!((*at).timeout_ms).write(timeout_ms);
             addr_of_mut!((*at).late).write((None, None));
+            #[cfg(feature = "advanced-retention")]
+            addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
         }
     }
 
@@ -827,11 +832,11 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // (`advanced-retention`).
         #[cfg(feature = "advanced-retention")]
         let retention = recovery
-            .map(|c| start_job(engine, &shared, c.retention_period(), sweep_tick::<E>))
+            .map(|c| start_job(engine, &shared, c.retention_period(), sweep_job::<E>))
             .transpose()?;
         let periodic = recovery
             .and_then(|c| c.periodic_queries())
-            .map(|period| start_job(engine, &shared, period, periodic_tick::<E>))
+            .map(|period| start_job(engine, &shared, period, periodic_job::<E>))
             .transpose()?;
 
         // The startup get, after the live subscription, so a live sample that arrives during it
@@ -1084,6 +1089,10 @@ unsafe fn write_shared_part<E: EngineHolder>(
         (*place.as_ptr()).late = history
             .map(|h| (h.sample_depth, h.max_age))
             .unwrap_or((None, None));
+        #[cfg(feature = "advanced-retention")]
+        if let Some(recovery) = options.recovery.as_ref() {
+            (*place.as_ptr()).retention = recovery.retention_period();
+        }
     }
 }
 
@@ -1434,44 +1443,63 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
     let _ = (state, zid, eid);
 }
 
-/// Start a job of the subscriber on its engine: every `period`, `run` with the subscriber and the
-/// period, until the subscriber is gone or closing. The one body of both of its jobs, so a build
-/// with the two carries one job closure and one ticker start.
+/// Start a job of the subscriber on its engine: every `period`, `run`, one static body of the
+/// job's kind, over a weak count of the subscriber, which the engine lets go of with the job. The
+/// job takes no memory, and its run moves nothing: the count is the job's context.
 fn start_job<E: EngineHolder>(
     engine: &E,
     shared: &Strong<Shared<E>>,
     period: core::time::Duration,
-    run: fn(&Strong<Shared<E>>, core::time::Duration),
+    run: unsafe fn(context: *mut c_void) -> bool,
 ) -> Result<Ticker<E>, HostError> {
-    let weak = Strong::downgrade(shared);
     let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-    Ticker::start_on(
-        E::clone(engine),
-        period_ms,
-        Arc::new(move || {
-            let Some(shared) = weak.upgrade() else {
-                return false;
-            };
-            if shared.is_closing() {
-                return false;
-            }
-            run(&shared, period);
-            true
-        }),
-    )
-    .map_err(HostError::of("the engine runs no periodic jobs"))
+    let context = WeakRef::into_raw(Strong::downgrade(shared));
+    // SAFETY: the context is a weak count of the subscriber, let go of once by `let_go_weak`
+    // after the job's last run; a run upgrades it, which it admits from any thread.
+    let tick = unsafe { Tick::raw(run, context, Some(let_go_weak::<E>)) };
+    Ticker::start_on(E::clone(engine), period_ms, tick)
+        .map_err(HostError::of("the engine runs no periodic jobs"))
 }
 
-/// The retention sweep's tick: the sources nobody heard from for `period` are let go of.
+/// The subscriber a job's weak count names, while it stands and is not closing: a job that finds
+/// none ends.
+///
+/// # Safety
+/// `context` is a weak count of a subscriber ([`start_job`]) not yet let go of.
+unsafe fn job_subscriber<E: EngineHolder>(context: *mut c_void) -> Option<Strong<Shared<E>>> {
+    // SAFETY: the caller's; the count is not let go of here.
+    let weak = ManuallyDrop::new(unsafe { WeakRef::<Shared<E>>::from_raw(context) });
+    weak.upgrade().filter(|shared| !shared.is_closing())
+}
+
+/// The retention sweep's run: the sources nobody heard from for the retention period are let go
+/// of.
+///
+/// # Safety
+/// As [`job_subscriber`]'s.
 #[cfg(feature = "advanced-retention")]
-fn sweep_tick<E: EngineHolder>(shared: &Strong<Shared<E>>, period: core::time::Duration) {
+unsafe fn sweep_job<E: EngineHolder>(context: *mut c_void) -> bool {
+    // SAFETY: the caller's.
+    let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
+        return false;
+    };
     let now = shared.now_ms();
+    let period = shared.retention;
     shared.lock().reclaim_expired_sources(now, period);
+    true
 }
 
-/// The periodic re-ask's tick, which reads no period: [`run_periodic_tick`].
-fn periodic_tick<E: EngineHolder>(shared: &Strong<Shared<E>>, _period: core::time::Duration) {
-    run_periodic_tick(shared);
+/// The periodic re-ask's run: [`run_periodic_tick`].
+///
+/// # Safety
+/// As [`job_subscriber`]'s.
+unsafe fn periodic_job<E: EngineHolder>(context: *mut c_void) -> bool {
+    // SAFETY: the caller's.
+    let Some(shared) = (unsafe { job_subscriber::<E>(context) }) else {
+        return false;
+    };
+    run_periodic_tick(&shared);
+    true
 }
 
 /// One periodic recovery tick: collect each source's `_sn=last+1..` request under the state lock,

@@ -257,7 +257,7 @@ impl wz_capi_port::Tickers for RouterState {
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         // At least a millisecond, so that a job cannot make the node spin. A job runs on a thread
         // of its own, so a host with no thread left to give holds no more of them.
-        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick)
+        let job = PeriodicJob::start(Duration::from_millis(period_ms.max(1)), tick.into_shared())
             .ok_or(Refusal::TableFull)?;
         let id = self.engine.local_id();
         self.engine

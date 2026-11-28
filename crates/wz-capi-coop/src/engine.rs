@@ -9103,12 +9103,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None => return,
         };
         while let Some((id, tick)) = next {
-            let goes_on = tick();
-            next = self.live().and_then(|mut core| {
-                let now_ms = core.0.clock.now_us() / 1000;
-                core.0.tickers.rearm(id, goes_on, now_ms);
-                core.0.tickers.take_next_due(started_ms)
-            });
+            let goes_on = tick.call();
+            let (done, after) = match self.live() {
+                Some(mut core) => {
+                    let now_ms = core.0.clock.now_us() / 1000;
+                    let done = core.0.tickers.rearm(id, tick, goes_on, now_ms);
+                    (done, core.0.tickers.take_next_due(started_ms))
+                }
+                // The session closed during the run: the job is its runner's to let go of.
+                None => (Some(tick), None),
+            };
+            // Let go of with no lock held: what a job holds may take the session's lock as it goes.
+            drop(done);
+            next = after;
         }
     }
 
@@ -12429,9 +12436,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
     #[cfg(feature = "ticker")]
     #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
-        if let Some(mut core) = self.live() {
-            core.0.tickers.stop(id);
-        }
+        let stopped = self.live().and_then(|mut core| core.0.tickers.stop(id));
+        // Let go of with no lock held, as a run's end lets a job go.
+        drop(stopped);
     }
 }
 
