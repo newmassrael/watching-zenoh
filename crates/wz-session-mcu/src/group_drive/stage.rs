@@ -444,8 +444,11 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         );
     }
 
-    // Written from its parts by the writer of its kind, as a link's writer writes it.
-    #[cfg(feature = "liveliness-token")]
+    // Written from its parts by the writer of its kind, as a link's writer writes it. The core
+    // states this method wherever it declares subscribers too, which `client-subscriber` brings
+    // and every group build carries: without this body there the default would build the owned
+    // `Declare` and compile its encoder a second time.
+    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     fn enqueue_declaration_reply(
         &self,
         reply: wz_session_core::multicast_tx::DeclarationReply<'_>,
@@ -927,6 +930,27 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first"]);
         assert_eq!(advertised(&stage), 1);
         assert_eq!(stage.dropped(), 0);
+    }
+
+    /// A declaration that answers a member's interest is written from its parts, and leaves the
+    /// socket as the datagram its owned `Declare` would. Turned red by a stage whose writer of a
+    /// declaration reply writes another message, or frames it otherwise, than its owned record.
+    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
+    #[test]
+    fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxReply};
+
+        let reply = DeclarationReply::Final { interest_id: 3 };
+        let owned = reply.owned().expect("a final has its owned Declare");
+        let lent_wire = wire(8);
+        let (lent, _lent_link) = joined(&lent_wire, &SessionLimits::defaults());
+        lent.enqueue_declaration_reply(reply);
+        let owned_wire = wire(8);
+        let (by_owned, _owned_link) = joined(&owned_wire, &SessionLimits::defaults());
+        by_owned.enqueue(MulticastTxReply::DeclareReply(&owned).to_item());
+        let sent = lent_wire.borrow().seen.clone();
+        assert_eq!(sent.len(), 1, "CONTROL: the reply left");
+        assert_eq!(sent, owned_wire.borrow().seen);
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver
