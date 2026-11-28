@@ -1244,7 +1244,8 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         if self.has_ended() {
             return None;
         }
-        self.members
+        self.cells()
+            .members
             .borrow()
             .iter()
             .enumerate()
@@ -1264,7 +1265,8 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         if self.has_ended() {
             return Vec::new();
         }
-        self.members
+        self.cells()
+            .members
             .borrow()
             .iter()
             .filter_map(|member| self.cells().events.label.snapshot(member))
@@ -1279,7 +1281,8 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         if self.has_ended() {
             return 0;
         }
-        self.members
+        self.cells()
+            .members
             .borrow()
             .iter()
             .filter(|member| member.whatami.is_some())
