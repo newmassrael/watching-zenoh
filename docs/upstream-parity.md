@@ -512,18 +512,44 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs and the like-for-like library of each
-       width. Rules 2 to 5: locked at WIN, or a ratchet under the open-debt item of the case.
-     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`): the release DLL
-       whole (rule 8). No win target, no debt and no condition of a release: its row only refuses
-       growth. A reading over `ratio_at_most` by more than the tolerance fails; a reading under it
-       by more passes and prints the tighter row to commit; a reading that is a WIN passes and is
-       not locked.
+     - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
+       like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
+       open-debt item of the case.
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`): the
+       release DLL whole (rule 8), and the Linux library of the crate's default, which carries
+       every extension door and is no zenoh-pico bundle, so that holding it to WIN would contradict
+       the target's own definition. No win target, no debt and no condition of a release: the row
+       only refuses growth. A reading over `ratio_at_most` by more than the tolerance fails; a
+       reading under it by more passes and prints the tighter row to commit; a reading that is a
+       WIN passes and is not locked.
      - **budget** (`pico-api-windows-<width>-with-<door>`, the 32 single-door rows of rule 9): one
-       door over the like-for-like library. No win target: each extension door is held to a size
-       budget of its own, for x64 and for x86, proposed with the reasons of what its work
-       reasonably costs, approved by the owner, then fixed by its rows. Until its budget is
-       approved, a door's row holds its current reading as a ratchet, graded as a `ratchet` row.
+       door over the like-for-like library. No win target: every extension door, at both widths,
+       is held to a size budget of its own, the bytes of text it adds over
+       `pico-api-windows-<width>` read in the same run (`door_bytes`), proposed with the reasons of
+       what its work reasonably costs and approved by the owner. The row states it (`budget`, null
+       while none is approved). Until what the door adds is within its budget, the row is a ratchet
+       at its reading that refuses growth, as a `ratchet` row, and prints the distance to the
+       budget: a row that failed from its first reading could not see growth. A reading within the
+       budget fails until the row is locked at it (`"verdict": "budget"`, the reading that reached
+       it beside), as a case that reaches WIN is locked (rule 4); a locked door fails when it adds
+       more than its budget, whatever its ratio, and when the run did not read the library without
+       it. Approved by the owner on 2026-11-28, from `docs/c-abi-migration/arch-win-ext.md` section
+       7, in bytes at x64 and x86: app-transport 24,000 and 23,000, config-policy 12,000 and 11,000,
+       config-document 22,000 and 20,000, device-requires 4,000 and 4,000, shared-key-ids 11,000
+       and 10,000, time-base 5,000 and 5,000, remote-declaration-watch 7,000 and 7,000,
+       e2e-supervision 8,000 and 8,000. The other eight doors (conformance-digest, e2e-receiver,
+       e2e-sender, e2e-sender-demux, instance-key, message-catalog, message-payload, replay-cache)
+       get budgets proposed the same way; until each is approved its rows state none. A budget
+       moves only by the owner's ruling: after the first body-by-body reading of the doors (M0 of
+       that section) the lane may correct a budget once, with that evidence, and never by
+       loosening the reasoning it was proposed with.
+
+     The size ledger's area rules follow the same principle, the same work in the area zenoh-pico
+     counts it in (owner's delegated ruling, 2026-11-28; items SS-8b, SS-9 and DS-8): the admission
+     of extensions (`ext_admit`) moves to codec, the link life family (`link_life` and its kin) to
+     transport, the program's handlers to language support, and `os::*` and the platform to driver. A case's
+     total does not move; the area rows these rules touch are read again once, in the commit that
+     moves the rules, and that re-reading is this ruling, not a ratchet loosened.
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is

@@ -89,8 +89,8 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   1. **Size:** every pico-ABI case held to WIN reads a D9 ratio at most 1.0, and the row is
      locked at WIN (`deploy/pico_host_ceiling.json`, `docs/upstream-parity.md` D9). The cases held
      to WIN are zenoh-pico's own preset feature bundle, like for like (D9 rule 10, owner
-     2026-11-28); the release DLL whole is held by a ratchet that only refuses growth, and each door
-     over the like-for-like library by a budget of its own.
+     2026-11-28); the release DLL whole and `pico-default` are held by a ratchet that only
+     refuses growth, and each door over the like-for-like library by a budget of its own.
   2. **Performance:** every cell of the host performance matrix reads WIN and its row is locked
      (`deploy/pico_perf_ceiling.json`, `scripts/host-bench/perf_matrix.py --gate`, D10).
 
