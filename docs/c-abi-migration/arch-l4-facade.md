@@ -567,6 +567,17 @@ call, in the write filter's record and after each put that makes one, and `names
 owned rest); the api case 0 to -100 where `advanced` is built (it names the capability through
 `engine-host`). Receive Ir 0; a put's 0 to -3 (the drop's test of the rest after the send).
 
+A key a refused declaration was handed went with an explicit `drop` in the tokio engine's registry
+(`wz-capi-core`), to let the lock go first. In a build that names neither capability (the zenoh-c
+ABI without its advanced plane, its shared memory on) a `WireKey` has no drop, and clippy refuses
+the call (`drop_non_drop`). The refusal is answered with `?` now: the lock is a local of the
+declaring call's body and goes first, and the key and the sink, its parameters, go after it, by the
+language's order of drops, in every build; `declared_on_wire` returns its closed-session refusal
+without the call, and the pico ABI's tokio test reads the declaration's id off a temporary key. The
+cooperative engine's drops of a key stay, since it names `key-anchors` and its key always has a
+drop. Nothing it does changes: the tests of the refusals stand as they were, and the clippy run of
+`wz-capi-c` with `--no-default-features --features zenoh-c-shared-memory` holds it.
+
 ### 4.7 F7, designed against `b5a09705b1`
 
 Read against the code, F7 is a type parameter of the cooperative engine and one associated type of
