@@ -409,3 +409,57 @@ type decides (the stride, the row's `None`) as arguments, and the control's entr
 receive, the delivery and the put keep their inlining. Next, by bytes: L-LIVE (`live_on_link`'s
 lock and link hold one non-generic body around the caller's closure, `face_turn` keeping its own),
 G-KIND (the declaration's admit, put and undeclaration per kind over one body), I-SLOT, T-OWN.
+
+### 6.6 The hold: each inlined function's copies under a ratchet
+
+The steps of 6.4 take a family out of line with one attribute, and nothing kept it there: a change
+that inlines the same work again, or a new function written into twenty callers, reached the size
+ledger only as an area grown by its sum, and only past the area's tolerance.
+`scripts/lib/inline_copies_gate.py` reads the copies themselves, so such a change is refused by
+the family's name in the commit that makes it.
+
+**What it reads.** Each case of `deploy/inline_copies.json` (the four cases of the size ledger),
+from the build that keeps its debug sections (the cost gate's case target, as in 6.2), through the
+size ledger's own reader of `.debug_info` (`read_frames`), which now names each frame's function
+by its linkage name through DW_AT_abstract_origin and DW_AT_specification and gives each frame its
+own entry. 6.2 read the text of `objdump -d -l --inlines`; the gate reads the same inline trees
+from the entries the ledger already places every byte by, so the fact has one reader, the extent of
+a copy is the ranges DWARF states for it rather than runs of instructions grouped by line, and no
+tool's text format is parsed.
+
+- A **copy** is one inlined call (one DW_TAG_inlined_subroutine entry, however many ranges).
+- Its **family** is the function's linkage name demangled, every generic argument list taken off
+  (`generic_key`) and an inherent impl's brackets dropped: `wz_session_core::slot_map::SlotMap::get`
+  is every instantiation of `SlotMap::get`; a trait impl keeps `<T as Trait>::f`.
+- Its **bytes** are its ranges less a closure its caller handed it: a closure is the code of the
+  function it is written in (6.2's rule), so its bytes are taken off every frame between it and its
+  writer in the byte's inline chain, and a closure is no family. A family counts each byte once
+  however its copies nest.
+- A function declared in the language runtime is no family: its inlined code is its caller's, as
+  in the ledger's areas.
+
+**The rule.** A family with at least 4 copies and 600 bytes (`threshold`) has a row in its case,
+`{"copies", "bytes"}`, moving down only. A family over the threshold with no row fails with
+"outline it: one body, or name it hot with the reason"; a family over its row fails, a hot one with
+the reason its row moves up only in a commit that says why the hot path needs the copies; a reading
+under its row prints the tighter row, and a row whose family fell under the threshold prints that
+it can go. `hot` names the families the receive, the delivery or the put keeps in line, each with
+its reason: the "kept" rows of 6.2 (`KeyRef::as_str` in both forms, `SlotMap::get`, `next_in`,
+`next_from`, `session_tables::text`, `write_filter_row_open`, `DirectSlot::drop_pump` and
+`let_go`). A hot name no copy of a case is read under is printed with the case. A row not hot is
+carried under `debt-pico-host-size-ceiling`. Every family 6.4 took out of line reads at or over
+the threshold in the API twin in 6.2 (the smallest, I-LOC's `split_once_byte`, 7 copies and 1,100
+bytes), so a step of 6.4 undone is refused there even where the client case holds too few copies.
+
+**Where it runs.** Layer C1cs, a leg beside the size ledger after the cost gate's builds
+(`--check`, sharded as the ledger is); Layer C0 runs `--selftest`.
+
+**Landed** (branch `inline-gate-1128`, built and run by no lane yet):
+
+| step | commit | what it did | tests that hold it | size, receive Ir |
+|------|--------|-------------|--------------------|------------------|
+| H-GATE | `2005a9a5d6` | the gate, its table with the four cases' rows null (unfilled), the C0 and C1cs legs, the frame reader's function names and entries | `--selftest`: the family names; the frame reader on a synthetic DWARF 4 unit (a linkage name through the abstract origin, a C name with none, one copy of two ranges); a handed closure taken off and an own closure kept; a runtime function no family; nested copies counted once; an unnamed call apart; the grade (new family, over its row, hot over its row, hot with no row, unfilled, under its row, a row that can go); the hot names read under no family; the table's shape; the committed table | 0 and 0: no library code changes |
+
+The rows are set from a measurement, never by hand: until the gate's `--measure` is run on the
+merged build and its rows committed, the C1cs leg fails each case with the rows it reads. That run is also where the hot names are read against the build's names, and a hot
+name printed as read under no family is corrected in the same commit.
