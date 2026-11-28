@@ -362,7 +362,6 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
         kind: None,
         mtu: 0,
         group_endpoint: None,
-        lost_after: 0,
     };
     let went = row.clone();
     let mut place = Untold::new();

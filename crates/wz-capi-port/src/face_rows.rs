@@ -91,8 +91,7 @@ unsafe fn tell_raw<T: RowWatcher>(raw: *const c_void, kind: FaceEventKind, row: 
 /// snapshot, from its first row on, and handed on at its last. What an engine that tells rows
 /// answers a watch of snapshots with; what a row does not hold reads as not known in the snapshot
 /// ([`LinkSnapshot::of_row`]). A row met with no face begun, whose face's first row was not
-/// seen, is let go of, and so is its face. Rows lost after a row ([`FaceLinkRow::lost_after`])
-/// are not told: a watcher of snapshots, as zenoh's, has no event that says it missed one.
+/// seen, is let go of, and so is its face.
 ///
 /// The gathering lies in `place`, which its holder lent ([`Lent`]) and gets back with the
 /// last count of the watch.
