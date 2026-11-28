@@ -354,11 +354,11 @@ impl OwnedEncoding {
 }
 
 /// `encoding` held by value: its constant when it has one, else kept in a slot of the pool of
-/// encodings. What a publisher keeps of the encoding it was declared with. `None` when the schema
-/// is longer than the room a slot has or the pool has no slot free. Only an advanced publisher
-/// keeps a second copy of the encoding its publisher was declared with
-/// (`crate::pubsub::PublisherQos::try_clone`).
-#[cfg(any(feature = "advanced", test))]
+/// encodings, as a publisher keeps the encoding it was declared with. `None` when the schema is
+/// longer than the room a slot has or the pool has no slot free. A test's publisher QoS holds its
+/// encoding through it; a program's publisher takes the one its options move in, and nothing
+/// keeps a second copy of it.
+#[cfg(test)]
 pub(crate) fn hold(encoding: EncodingRef<'_>) -> Option<OwnedEncoding> {
     if let Some(constant) = constant_of(encoding) {
         return Some(OwnedEncoding::Constant(as_constant(constant)));
