@@ -131,6 +131,9 @@ pub(crate) struct WatchKept {
     entity: u8,
 }
 
+// The engine's release takes the closure out, so the place ends nothing of the part.
+impl crate::object_slot::KeptPast for WatchKept {}
+
 /// A declaration watch's place: its handle's state, and what the engine's callback reads past it;
 /// the last of the handle and the closure gives the place back (`crate::object_slot::Answering`).
 pub(crate) type WatchPlace = Answering<WatchState, WatchKept>;

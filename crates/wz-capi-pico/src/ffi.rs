@@ -174,6 +174,25 @@ impl KeptIn {
     pub(crate) fn count(&self) -> CountIn {
         self.0
     }
+
+    /// The place this keep is counted in, the keep left counted: what lets it go is kept apart
+    /// from this value, by one pointer ([`Self::adopt`] takes it back), as a hold's is
+    /// ([`HeldIn::into_place`]).
+    pub(crate) fn into_place(self) -> core::ptr::NonNull<core::ffi::c_void> {
+        let place = self.0.place;
+        core::mem::forget(self);
+        place
+    }
+
+    /// A keep of `count` parted from its value by [`Self::into_place`], taken back to be let go
+    /// of.
+    ///
+    /// # Safety
+    /// `count` is the count a keep parted by [`Self::into_place`] was counted in, and that keep
+    /// is taken back once, here.
+    pub(crate) unsafe fn adopt(count: CountIn) -> Self {
+        Self(count)
+    }
 }
 
 /// One held open in an owner's count ([`CountIn::hold`]): dropped, it tells the count, and the
