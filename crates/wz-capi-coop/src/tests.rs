@@ -646,6 +646,7 @@ struct StandInSession<C: ClockSource + 'static> {
     local: CoopLocalSet<C>,
     _runtime: CoopRuntime<C>,
     zid: u8,
+    /// What reached the stand-in, which its commands add to and whoever holds the stand-in reads.
     seen: Arc<Mutex<Seen>>,
     /// The stand-in's tables, which a command adds a queryable or a token to.
     #[cfg(any(feature = "liveliness", feature = "query"))]

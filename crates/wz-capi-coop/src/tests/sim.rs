@@ -989,7 +989,6 @@ impl Sim {
             .net
             .bind::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
-        let seen = Arc::new(Mutex::new(Seen::default()));
         let session = StandInSession::start(
             sink,
             pump,
@@ -999,10 +998,12 @@ impl Sim {
                 role: SessionRole::Acceptor,
                 catch_all,
             },
-            seen.clone(),
+            Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
             self.clock.clone(),
         );
+        // The stand-in's record outlives its session, which a close ends.
+        let seen = session.seen.clone();
         let inner = Rc::new(StandInInner {
             session: RefCell::new(Some(session)),
             seen,
