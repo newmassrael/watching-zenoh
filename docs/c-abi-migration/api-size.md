@@ -106,17 +106,16 @@ ratchet moves with the ruling that moved the rules (D9), not with a change of co
 
 ## 4. Steps by feature, largest first
 
-### 4.1 D-API-1, the owner's: which behaviours the like-for-like twin carries
+### 4.1 D-API-1: which behaviours the like-for-like twin carries (ruled 2026-11-28)
 
 `pico-api-coop-nostd` reads its features from `configs/profiles/host-peer.conf`
-(`pico_windows_package.LIKE_PROFILE`). That profile turns on every behaviour of the second group of
-section 2, which `configs/zenoh-pico_defconfig` turns off, and says why: the release library
-ships them, and "the comparison with zenoh-pico like for like is made on the zenoh-pico preset,
-which leaves them off". The ruling of 2026-11-28 (`size-steps.md`, head) makes the twin a win
-target on zenoh-pico's preset bundle. The two do not agree on the twin: built from `host-peer` it
-carries +48,884 (2026-11-27, two behaviours more since) that no zenoh-pico build has.
+(`pico_windows_package.LIKE_PROFILE`). Until this ruling that profile turned on every behaviour of
+the second group of section 2, which `configs/zenoh-pico_defconfig` turns off, because the release
+library ships them; the ruling of 2026-11-28 (`size-steps.md`, head) makes the twin a win target on
+zenoh-pico's preset bundle. The two did not agree: built from `host-peer` the twin carried +48,884
+(2026-11-27, two behaviours more since) that no zenoh-pico build has.
 
-Two forms, for the owner:
+The two forms put to the owner:
 
 - (a) the twin is the preset with the four zenoh-pico switches the Windows package turns on (peer,
   advanced, unstable API, connectivity), each wz behaviour off as in the preset; each behaviour
@@ -126,7 +125,35 @@ Two forms, for the owner:
 - (b) the twin stays the release's behaviours, and its win target is read as twin less the
   behaviours' rows.
 
-This lane takes neither: it changes what a gate grades and what the Windows like-for-like DLL is.
+**Ruling: form (a)** (delegated to main by the owner, 2026-11-28). Basis: the owner's ruling of
+the same day that the win target is the zenoh-pico preset bundle and that a release DLL row is a
+ratchet only (`docs/upstream-parity.md` D9 rule 10). Under (b) the twin's WIN would be read from a
+library that does work zenoh-pico does not and then corrected by subtraction, so the row the gate
+grades would not be the comparison the target names; under (a) the row graded is the comparison
+itself, and each behaviour's cost is a row of its own that says where it is. The owner's ruling of
+2026-11-27 that the release profiles keep wz's behaviours on stands for the release
+(`host-peer-ext`); `host-peer` is no release profile but the twin, and stops keeping them.
+
+What the ruling changes (landed as D-API-1, section 6):
+
+| place | before | after |
+|---|---|---|
+| `configs/profiles/host-peer.conf` | the release profile without its doors: the four switches and the twenty behaviours | the four switches alone over the zenoh-pico defconfig |
+| `pico_windows_package.py` | `RELEASE_DOORS`; `FEATURE_CASES` the twin and each door over it | `RELEASE_BEHAVIOURS` (the twenty), `HELD_APART` (doors, then behaviours); `FEATURE_CASES` adds `pico-api-windows-WIDTH-with-BEHAVIOUR`; `CASE_TARGETS` a ratchet for each behaviour; `door_findings` holds the release to the twin and exactly `HELD_APART`; a behaviour's reading states no `door_bytes` |
+| `deploy/pico_host_ceiling.json` | 36 Windows rows of the twin and the doors | and 40 rows of the behaviours, each unfilled (`{"target": "ratchet", "ratio_at_most": null}`) until the first `--size-features` reading prints it |
+| `capability_cost_gate.py` `pico-api-coop-nostd` | the twin with the behaviours | the twin without them; it forbids `COOKIE_MAC` (no `accept-cookie`, so no cookie MAC is linked, as `pico-peer` holds) |
+
+What it moves, expected and not read: the twin falls by about the behaviours' sum of section 2,
+48,884 on Linux by the per-feature report of 2026-11-27 (sessions about -10,600, doors about -6,300,
+transport about -10,600, driver about -15,300, codec about -2,800, language about -3,200), with
+`ext-body-rules` and `multicast-send-hold` besides, which that chain did not step, and about as much
+on Windows; so the twin's ceiling row and its
+size-ledger rows print tighter rows to commit, and an area that crosses to WIN (language, from
+59,961 against 59,485) fails until its row is locked. The release DLL's rows do not move. Each door's
+row is read over the smaller twin: its ratio falls by the same bytes, and what the door adds is
+read again. The 40 behaviour rows fail the Windows package job's `--size-features` step until a
+reading fills them: the job prints each row to paste. The `pico-api-coop-nostd` budget of
+1,056,200 bytes is far above the new reading and is set again from it (`budget_for`).
 
 ### 4.2 `multicast-transport` (+136,032)
 
@@ -199,5 +226,7 @@ its line tables, before the strip (`objdump -d -l --inlines` of the unstripped
 |---|---|---|---|---|---|
 | **AS-3** one reply drain for every face kind | `5b77de5866` | `registry::FaceReplies` names the three sinks a face's staged replies leave through; `registry::reply_sink` hands a link's actions and a group's replies to the registry's drains as one object (`&dyn FaceReplies`) where the build has groups, and the link's own sink where links are the only kind. Every caller of `Registry::flush_pending_replies`, `settle`, `dispatch` and `dispatch_to` (the direct read, the round's dispatch, a group's dispatch, `settle_faces`) passes it, so the session core's `flush_pending_replies`, `drain_declare_replies` and `drain_query_replies` are compiled once | API twin -1,300 to -2,000 (sessions, transport, language: the second copies of `drain_declare_replies` 650, 218, 266 and of `drain_query_replies` 217, and of the registry's own drains); client 0 (no group: the same sink type as before, borrowed once more, which the forwarding impls inline) | 0: a run of Pushes stages no reply and sends none; a reply's send in a build with groups is one call through the object | no branch is new: the type of the sink is the build's. The reply paths of both kinds run in `tests::group::asked` (a member's query answered, its Final after the reply), `tests::direct_receive` (a query handed to two queryables, its Final after both) and `tests::group::a_members_subscriber_is_announced_on_the_group_and_retracted_from_it` |
 | **AS-4** one wait for an undeclared row | `9d1a8b6625` | `CoopEngine::wait_until_let_go` takes the table read as `&dyn Fn(&CoopTables) -> bool` and reads `releases().settled()` itself, which each of its four callers passed as the same closure; three copies (one a kind of row) become one | API twin -400 to -600 (the copies read 501 in sessions and 393 in driver over three bodies) | 0: an undeclaration's wait is never on the read | `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (the wait's loop), `a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself` (the delivering thread), `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it`, `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it`, `tests::get::a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer` |
+| **D-API-1** the twin is the preset; each behaviour a row over it | `d6f32d1e0e` | section 4.1's table: `host-peer` is the four switches over the zenoh-pico defconfig; `RELEASE_BEHAVIOURS` and `HELD_APART` in `pico_windows_package.py`, 40 behaviour cases each held to a ratchet, `door_findings` over both lists, a behaviour's reading with no `door_bytes`; 40 unfilled rows in `deploy/pico_host_ceiling.json`; the Linux twin forbids `COOKIE_MAC` | twin (Linux and Windows) about -48,900 and the two behaviours not stepped; the client, the peer and the release DLL 0 | 0: no code changes, and `scripts/pico-compare.sh` builds the library from `host-peer-ext`, which keeps every behaviour | `pico_windows_package.py --selftest`: the targets arm (a behaviour a ratchet, the ratchet count `CEILING_CASES` and two widths of behaviours), the disjoint-lists arm, the unfilled behaviour row arm (well formed, its first reading prints a ratchet row with no `door_bytes`), the build order arm (doors then behaviours), the `door_findings` arms (a removed behaviour names `RELEASE_BEHAVIOURS`, a removed door `RELEASE_DOORS`), and, with kconfiglib, the arm that resolves both profiles: the twin has none of `HELD_APART` and the release is the twin and exactly them (red if a line of `host-peer.conf` turns a behaviour on, or `host-peer-ext.conf` gains a feature with no list); `capability_cost_gate.py --selftest` (every row of `CASE_TARGETS` in the table, well formed) and `--check pico-api-coop-nostd` (the `COOKIE_MAC` forbid) |
+| per-feature step names | `2bb747ff01` | `size_ledger_gate.py --per-feature` named a step's directory by joining every feature, which passed `NAME_MAX` past about eighteen features (`[Errno 36]` on the twin's chain); a step's id is now `step_id`: the base case, the count of its features and the first twelve hexadecimal digits of the SHA-256 of their list, and the list is kept in the directory's `features.txt` | none: a reading's name only | none | `size_ledger_gate.py --selftest`, the arm "a step of forty features is named under NAME_MAX": red if `step_id` joins the features again (the length check) or drops their order or count |
 
-Next, in order: AS-5 (4.3), AS-6 (4.6), then D-API-1 once ruled.
+Next, in order: AS-5 (4.3), AS-6 (4.6).

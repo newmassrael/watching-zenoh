@@ -119,8 +119,9 @@ names nothing and off in the zenoh-pico preset, as the send's behaviours (`tx-pr
 the wire: the pico preset's contract is zenoh-pico's own, so its peer behaves as zenoh-pico's does.
 The host profiles over the pico base that ship a library (`host-peer-ext`, its like-for-like
 `host-peer`, and `host-peer-raweth`) keep each one as they had it, as they keep the send's: a
-behaviour is no door, so `host-peer` holds the same ones as `host-peer-ext`, and
-`pico-api-coop-nostd`, built from `host-peer`, keeps their bytes. The case that loses them is
+behaviour is no door, so `host-peer` held the same ones as `host-peer-ext`, and
+`pico-api-coop-nostd`, built from `host-peer`, kept their bytes until D-API-1 (`api-size.md`
+section 4.1, 2026-11-28), which turned them off in the twin and holds each apart by a row. The case that loses them is
 `pico-peer-coop` (`os-host,link-udp,peer` and nothing else), the peer of zenoh-pico's own switches.
 
 | | capability | the cooperative engine's feature | off: what the peer does instead | needs first | bytes off `pico-peer-coop`, expected |

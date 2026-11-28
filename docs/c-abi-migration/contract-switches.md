@@ -119,7 +119,9 @@ exist yet. They are the first rows to rule.
   features from `host-peer` (`scripts/lib/capability_cost_gate.py`, `features_from`), so the
   -2,100 and -2,500 that `feat-adv.md` section 7 estimates for O2 and O3 on that case do not fall
   there while the profiles keep both; they fall on the zenoh-pico preset, where the like-for-like
-  comparison is read.
+  comparison is read. Since D-API-1 (`api-size.md` section 4.1, 2026-11-28) `host-peer` is that
+  preset with the release's four switches and keeps neither, so they fall on `pico-api-coop-nostd`
+  too; `host-peer-ext` keeps both, as the 2026-11-27 ruling has it.
 - `crates/wz-capi-pico/Cargo.toml` said of `transport-link-quic` that quic is a zenoh-pico link
   that zenoh-pico dials only. At the pin zenoh-pico has no quic scheme on either side
   (`grep -rni quic src include CMakeLists.txt` finds only a collections README heading);
