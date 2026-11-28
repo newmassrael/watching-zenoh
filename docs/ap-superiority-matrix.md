@@ -36,7 +36,7 @@ Its first argument is its role:
 | role | does | prints |
 |---|---|---|
 | `flows-sink` | subscribes to `ap/flows/**`, echoes each probe on `ap/flows-echo` | `ap msgs_per_s <rate>` every 0.5 s |
-| `flows-drive` | declares a publisher on each of `--keys` keys `ap/flows/<i>`: every hundredth published back to back, every tenth of the others each 10 ms, the rest each 100 ms, phases spread over the period; a probe each `--probe-us` on the paced keys in turn | `ap rtt_us <us>` per echoed probe |
+| `flows-drive` | declares a publisher on each of `--keys` keys `ap/flows/<i>`: every hundredth published back to back, every tenth of the others each 10 ms, the rest each 100 ms, phases spread over the period; a probe each `--probe-us` on the paced keys in turn; with `--paced-only` none back to back | `ap rtt_us <us>` per echoed probe |
 | `query-serve` | a complete queryable on `ap/query`, one reply of `--payload-size` bytes per query | nothing |
 | `query-get` | queries `ap/query` (target best matching, no consolidation) for `--warmup` s, times `--samples` queries one at a time, then completes queries for `--window` s with `--inflight` outstanding; a query is complete at the end of its replies, and one with other than one reply ends the program | `ap query_rtt_us <us>` per timed query, then `ap queries_per_s <rate>` |
 | `churn-watch` | a liveliness subscriber on `ap/churn/**` counting dropped tokens | `ap tokens_per_s <rate>` every 0.5 s |
@@ -54,10 +54,10 @@ linked routers), `bin` (a file). `ap_matrix.py cells` lists them with their kind
 |---|---|---|---|---|
 | `thr` | api p2p, api r1, router r1 | payload 8, 1024, 65536 B (the last fragmented) | `msgs_per_s` (higher), `cpu_ns_per_msg` (lower), `rss_kib` (lower) | `z_sub_thr` then `z_pub_thr`; after the warm-up, each report of the subscriber in the window (at least 5); the figure is their median. CPU over the window from `/proc/<pid>/stat`, per delivered message: the router's in the router pair, both programs' in the API pair. Peak RSS of the same processes, as the launcher each is started under reads it of the program it forked (`scripts/host-bench/fork_rss.c`; the maxrss of a child the runner reaps itself is at least the runner's own resident set) |
 | `lat` | api p2p, api r1, router r1 | payload 8, 1024 B | `rtt_p50_us`, `rtt_p99_us` (lower) | `z_pong` then `z_ping`: `--pings` round trips after its own warm-up; nearest-rank percentiles of what it printed |
-| `fanout` | router r1, api r1 | subscribers 1, 16, 128 | as `thr`, 8 B | one `z_pub_thr`, N `z_sub_thr`; the figure is the sum of the subscribers' medians |
+| `fanout` | router r1, api r1 | subscribers 1, 16, 128 | as `thr`, 8 B | one `z_pub_thr`, N `z_sub_thr`; the figure is the sum of the subscribers' medians. A stream whose side the figure does not read used at least 90 percent of its CPUs over the window (the subscribers in the router pair, the router in the API pair) is skipped with that reason, since it read the harness: at 128 the subscribers are 128 processes on the server side |
 | `multihop` | router r2 | 8 B | `msgs_per_s`, `rtt_p50_us`, `rtt_p99_us` | the publisher (pinger) on the first router, the subscriber (ponger) on the second |
 | `scaling` | router r1 | router cores 1, 2, 4, 8 | `msgs_per_s` | the router pinned to the first C CPUs of its side, C publishers and C subscribers; a host whose router side has fewer CPUs records the cell as skipped, no arm's loss |
-| `flows` | router r1 | 1,000 keys, mixed rates | `msgs_per_s`, `rtt_p99_us` | `ap_load flows-sink` then `flows-drive --keys 1000`, a probe each millisecond; after the warm-up, the median of the sink's reports in the window (at least 5) and the nearest-rank 99th percentile of the probes' round trips in it (at least 100) |
+| `flows` | router r1 | 1,000 keys, mixed rates | `msgs_per_s`, `rtt_p99_us` | two windows, each `ap_load flows-sink` then `flows-drive --keys 1000` with a probe each millisecond: the median of the sink's reports in the first (at least 5), and the nearest-rank 99th percentile of the probes' round trips in the second, driven with `--paced-only` (at least 100). Under the whole load the publisher holds back on a full queue, so a round trip there is the queue's depth over the rate (330 to 370 ms in the run of 2026-11-22), a figure of the rate already read; over the paced keys, about 18,000 puts a second, it is the router's latency under a thousand keys |
 | `query` | api p2p, api r1, router r1 | | `query_rtt_p50_us`, `query_rtt_p99_us` (lower), `queries_per_s` (higher) | `ap_load query-serve` then `query-get`: the warm-up, `--queries` round trips one at a time (every one printed, nearest-rank percentiles), then the window with 16 queries outstanding |
 | `churn` | api r1, router r1 | | `tokens_per_s` (higher) | `ap_load churn-watch` then `churn-declare` over 1,000 keys; after the warm-up, the median of the watcher's reports in the window: tokens declared, undeclared and seen dropped through the router |
 | `open` | api p2p, api r1 | | `open_us` (lower) | 20 runs of `z_put` per repetition; each open timed from its line before `zenoh::open` to its line after it, as the lines arrive; the figure is their median |
@@ -82,7 +82,10 @@ its record.
   rule, at most 10 percent foreign); it is run again up to six times, and a repetition disturbed in all
   six is run once more after the last repetition. A disturbed repetition is no repetition. Any other
   repetition wz lost fails its rows: what wz could not do once is a defect. A cell upstream lost in every
-  repetition is a `reference_lost` row.
+  repetition is a `reference_lost` row. A disturbed run says which tasks of the host that lived through it
+  last ran on the pinned CPUs and how much CPU each took (`nodrop.foreign_tasks`): the programs of the run
+  start and end inside it, so they are never among them, and a short-lived task of something else is not
+  either. A stream that ended early names the program that ended and its last line.
 - **A size** is one figure per build: the ratio is exact, WIN when wz is smaller; the table's tolerance
   covers the spread between hosts.
 - **A completeness row** reads a shortfall, a count of upstream's items wz does not meet, held toward 0.
