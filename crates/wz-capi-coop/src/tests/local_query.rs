@@ -335,7 +335,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
         &engine,
         "demo/lq/a",
         &get_for(Locality::SessionLocal),
-        Some(engine.clone()),
+        engine.clone(),
     );
     assert!(
         kept.lock().unwrap().is_some(),
