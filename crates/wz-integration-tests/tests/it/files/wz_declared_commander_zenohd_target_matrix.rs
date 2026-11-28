@@ -14,6 +14,22 @@
 //! | the Zephyr image under QEMU | `deploy/zephyr-admin-node`, `overlays/qemu_admin_fixed_tls.conf` | in band, through a router whose key the image lists | its console's `accepted` lines | Layer Qza (this file) |
 //! | the Zephyr image on the kit | the same node, `overlays/t2g_admin_fixed_tls.conf` | in band, the same way | the same lines on the kit's serial console | `scripts/kit-lane.sh passive` (this file) |
 //!
+//! The sealed scenario is [`sealed_commands`] (decisions D17 and D25): a command sealed by a key the
+//! node lists is taken after the echo of the node's start and refused when sent again, one whose
+//! signature was changed is refused by name, and one sealed by a key no list names is refused by the
+//! lists and takes no counter. Its commands travel as the attachment of a lifecycle query a wz client
+//! of the router asks, since stock zenoh's `z_get` sends none.
+//!
+//! | target | the node | the router's key | the sealing key | run by |
+//! | --- | --- | --- | --- | --- |
+//! | the host process | `slot-commander` built from its declaration | one no grant names | one its declaration grants | the `--ignored` lane (`wz_sealed_commander_zenohd_interop`, `zenohd_lane_fixed_`) |
+//! | the Zephyr image under QEMU | `deploy/zephyr-admin-node`, `overlays/qemu_admin_fixed_tls.conf` | the commander the image lists | the same key | Layer Qza (this file) |
+//! | the Zephyr image on the kit | the same node, `overlays/t2g_admin_fixed_tls.conf` | the same | the same key | `scripts/kit-lane.sh passive` (this file) |
+//!
+//! The image's commanders are compiled in, so on the image the key that seals is the one the lane
+//! made and listed, read from `WZ_ZEPHYR_PASSIVE_COMMANDER_KEY` with `openssl`, and the router holds
+//! it too: that the router's own query is refused is the host process's leg to show.
+//!
 //! The image has no pipe, so its verbs are asked the way they are used: a stock `zenohd` holding
 //! the commander's key dials the image's `tls/` listener, which proves the commander's zid on that
 //! link (decision D12), and a stock `z_get` that is a client of that router asks the verb's key under
@@ -30,8 +46,8 @@
 //! is not named fails and says what is missing: a target the matrix declares is not passed by being
 //! absent.
 //!
-//! Requires python3, the reference zenohd and its examples (`scripts/build-zenohd.sh`), and for the
-//! QEMU leg `qemu-system-arm`. Runs on the `--ignored` lane; the file's `zenohd` token keeps
+//! Requires python3, the reference zenohd and its examples (`scripts/build-zenohd.sh`), openssl for
+//! the sealed scenario, and for the QEMU leg `qemu-system-arm`. Runs on the `--ignored` lane; the file's `zenohd` token keeps
 //! Layer E's sweep off it.
 
 use std::fs::File;
@@ -44,7 +60,10 @@ use wz_runtime_tokio_test_support::free_port;
 
 use super::wz_declared_commander_zenohd_interop::{
     ask_within, dialling_router, printed_certificate, zid_by_the_tool, Client, Party,
+    STATUS_REFUSED,
 };
+use super::wz_sealed_commander_zenohd_interop::{plain, Commander, Way, REPLAY};
+use wz_command_seal::Verb as SealVerb;
 
 /// The answer to a passive `open` of a node there is room for.
 const OPENING: &str = "{\"verdict\":\"opening\"}";
@@ -364,6 +383,10 @@ struct ImageTarget {
     certificate: PathBuf,
     router: ChildGuard,
     router_out: File,
+    /// The port the router takes clients on.
+    router_port: u16,
+    /// The zid of the commander the image lists, whose key the router holds.
+    commander: String,
     /// A client of the router's `tcp/` port, which asks the verbs.
     asker: String,
     /// The emulator, for the QEMU leg: stopped when the target is dropped.
@@ -482,6 +505,8 @@ impl ImageTarget {
             certificate,
             router,
             router_out,
+            router_port: port,
+            commander: commander.zid.clone(),
             asker: format!(
                 "{{ mode: \"client\", connect: {{ endpoints: [\"tcp/127.0.0.1:{port}\"] }}, \
                  scouting: {{ multicast: {{ enabled: false }} }} }}"
@@ -597,6 +622,99 @@ fn the_named_image() -> ImageTarget {
 fn zenohd_zephyr_image_passive_intent_holds_the_session_a_stock_client_opens_and_not_a_claim_of_its_zid(
 ) {
     passive_hold(&mut the_named_image());
+}
+
+// ---- the sealed scenario on the image ----
+
+/// What the image answers a sealed command a byte of whose signature was changed
+/// (`wz_session_core::sealed_command::SealRefused`).
+const BAD_SIGNATURE: &str = "the signature of the sealed command does not verify";
+
+/// The commander the image lists, as the signer of its sealed commands: the key the lane made for
+/// the image (`WZ_ZEPHYR_PASSIVE_COMMANDER_KEY`, in the SEC1 form `openssl ecparam` writes), read
+/// in the PKCS#8 form a signer takes, converted by the tool that made it.
+fn listed_commander() -> Commander {
+    let key = named(COMMANDER_KEY, "key of the commander the image lists");
+    let converted = Command::new("openssl")
+        .args(["pkcs8", "-topk8", "-nocrypt", "-in"])
+        .arg(&key)
+        .output()
+        .unwrap_or_else(|why| panic!("openssl pkcs8 -in {key}: {why}"));
+    assert!(
+        converted.status.success(),
+        "openssl pkcs8 -in {key}: {}",
+        String::from_utf8_lossy(&converted.stderr)
+    );
+    Commander::from_pkcs8_pem(&String::from_utf8(converted.stdout).expect("a PEM is text"))
+}
+
+/// THE SEALED SCENARIO (decisions D17 and D25 on the image that ships them). A command sealed by
+/// the key the image lists is challenged for the echo of the image's start and permitted when it
+/// carries it; the same object again is a replay; an object a byte of whose signature was changed
+/// is refused by name; and an object sealed by a key no list names verifies, is fresh once it
+/// carries the echo, is refused by the lists and takes no counter. The commands travel as the
+/// attachment of a lifecycle query a wz client of the router asks, since stock zenoh's `z_get`
+/// sends none.
+async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
+    let what = target.name;
+    let way = Way {
+        port: target.router_port,
+        node: target.zid.clone(),
+        whatami: IMAGE_WHATAMI,
+        sealed_replies: false,
+    };
+
+    let (status, repeat, _) = way.after_the_echo(commander, SealVerb::Status, 1).await;
+    assert!(
+        status.starts_with("{\"verdict\":\"status\""),
+        "{what}: the listed commander's sealed status was not answered: {status}\n--- console ---\n{}",
+        target.console()
+    );
+    let again = plain(&way.ask("status", Some(&repeat)).await);
+    assert!(
+        again.contains(REPLAY) && again.contains("\"last\":2"),
+        "{what}: the same sealed object sent again was not refused as a replay of counter 2: {again}"
+    );
+
+    let mut tampered = commander.seal(SealVerb::Status, &way.node, 3, None);
+    if let Some(last) = tampered.last_mut() {
+        *last ^= 0x01;
+    }
+    let refused = plain(&way.ask("status", Some(&tampered)).await);
+    assert!(
+        refused.contains(BAD_SIGNATURE),
+        "{what}: a sealed object whose signature was changed was not refused by name: {refused}"
+    );
+
+    let stranger = Commander::new();
+    let (refused, repeat, _) = way.after_the_echo(&stranger, SealVerb::Status, 1).await;
+    assert!(
+        refused.contains(STATUS_REFUSED),
+        "{what}: a sealed status of a key no list names was not refused by the lists: {refused}"
+    );
+    let again = plain(&way.ask("status", Some(&repeat)).await);
+    assert!(
+        again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
+        "{what}: a refused sealed command took a counter: {again}"
+    );
+}
+
+// wz-proves: none -- a sealed command verified by the Zephyr image that ships the fixed-memory profile's admin node (decisions D17, D18 and D25); no catalog atom names it
+#[test]
+#[ignore = "binary-dep e2e (the Zephyr image under qemu-system-arm, or flashed to the kit by scripts/kit-lane.sh passive, + zenohd and openssl); runs via --ignored"]
+fn zenohd_zephyr_image_verifies_the_sealed_commands_of_its_listed_commander() {
+    let commander = listed_commander();
+    let mut target = the_named_image();
+    assert_eq!(
+        commander.zid, target.commander,
+        "the key the image lists seals for another zid than the one its certificate names"
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime for the commander's sessions");
+    runtime.block_on(sealed_commands(&mut target, &commander));
 }
 
 #[test]

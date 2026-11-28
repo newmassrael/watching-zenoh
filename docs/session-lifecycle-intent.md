@@ -1883,6 +1883,12 @@ identity's), so one without it verifies none. What remains is the fixed profile:
 identity key by the PSA Crypto API, a `SealHost` for `FixedSeal`, and `claim_bound` in place of
 `claim` at its entry points, so its replies are sealed as the heap node's are.
 
+D25 is built (2026-11-28): `InBandVerbs<N>` is the one in-band entry of the verbs on the fixed
+profile, holding the node, the name of its own queryable and the verifier that reads every
+attachment (none given, or a build without `sealed-commands`, refuses it by name), and the
+Zephyr admin image verifies with a window of `distinct_commanders` slots from its lists and an
+echo from the TLS library's generator; the sealed scenario joins D18's matrix.
+
 Order of work: D19 and D20 (one change of `wz-command-seal` and its two hosts), D24 (independent of
 the others), D25, D21 (a signer on each profile: `ring` on the heap profile, the PSA Crypto API's
 message signature with the identity key on the fixed one), then D22 and D23 together, since the

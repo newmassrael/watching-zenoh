@@ -81,7 +81,8 @@ const PEER: &str = "d4";
 /// command carries no echo of this start (`wz_session_core::sealed_command::SealRefused`).
 const ECHO_REQUIRED: &str = "the sealed command must carry this node's echo";
 /// What a node answers a sealed command whose counter it took before.
-const REPLAY: &str = "the counter of the sealed command is not above its commander's last";
+pub(super) const REPLAY: &str =
+    "the counter of the sealed command is not above its commander's last";
 /// How long the commander waits for the replies to one query.
 const QUERY_WAIT: Duration = Duration::from_secs(10);
 /// How many inbound polls the commander's open may take.
@@ -112,15 +113,15 @@ fn pkcs8_of_pem(pem: &str) -> Vec<u8> {
 }
 
 /// A commander: a P-256 key the test makes, the signer over it and the zid it names.
-struct Commander {
+pub(super) struct Commander {
     signer: RingSigner,
-    zid: String,
+    pub(super) zid: String,
 }
 
 impl Commander {
     /// A new key, held to the rule that the zid a sealed command proves is the zid the same key
     /// proves on a link (decision D1).
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let made = key_named_identity();
         let signer =
             RingSigner::from_pkcs8(&pkcs8_of_pem(&made.key_pem)).expect("a P-256 PKCS#8 key");
@@ -133,8 +134,16 @@ impl Commander {
         Self { signer, zid }
     }
 
+    /// The commander whose P-256 key is the PKCS#8 PEM `pem`: a key made elsewhere, such as the
+    /// one an image was built to list.
+    pub(super) fn from_pkcs8_pem(pem: &str) -> Self {
+        let signer = RingSigner::from_pkcs8(&pkcs8_of_pem(pem)).expect("a P-256 PKCS#8 key");
+        let zid = zid_text(&zid_of_point(&signer.point()));
+        Self { signer, zid }
+    }
+
     /// `verb` of [`PEER`] at the node `node`, under `counter`, carrying `echo`, sealed.
-    fn seal(&self, verb: Verb, node: &str, counter: u64, echo: Option<Echo>) -> Vec<u8> {
+    pub(super) fn seal(&self, verb: Verb, node: &str, counter: u64, echo: Option<Echo>) -> Vec<u8> {
         let command = wz_command_seal::Command {
             verb,
             node: zid_of(node),
@@ -165,7 +174,7 @@ impl Commander {
 }
 
 /// A reply that is not sealed, as text.
-fn plain(reply: &[u8]) -> String {
+pub(super) fn plain(reply: &[u8]) -> String {
     String::from_utf8_lossy(reply).into_owned()
 }
 
@@ -187,11 +196,11 @@ static CLIENT_SESSIONS: AtomicU8 = AtomicU8::new(0);
 /// The way to a node through the router: the port the router takes clients on, the node's zid and
 /// role as its lifecycle keys spell them, and whether it seals its replies to sealed commands
 /// (decision D21; the heap profile does, the fixed profile does not yet).
-struct Way {
-    port: u16,
-    node: String,
-    whatami: &'static str,
-    sealed_replies: bool,
+pub(super) struct Way {
+    pub(super) port: u16,
+    pub(super) node: String,
+    pub(super) whatami: &'static str,
+    pub(super) sealed_replies: bool,
 }
 
 impl Way {
@@ -206,7 +215,7 @@ impl Way {
     }
 
     /// The one reply to `verb` carrying `attachment`, or a panic that says what came instead.
-    async fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<u8> {
+    pub(super) async fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<u8> {
         let replies = self.replies(verb, attachment).await;
         match replies.as_slice() {
             [one] => one.clone(),
@@ -258,7 +267,7 @@ impl Way {
     /// `commander`'s `verb` under `counter` with no echo, which a node that holds no counter for it
     /// refuses with the echo of its start, and then under `counter + 1` carrying that echo: the
     /// reply to the repeat, the bytes it was, and the echo.
-    async fn after_the_echo(
+    pub(super) async fn after_the_echo(
         &self,
         commander: &Commander,
         verb: Verb,
