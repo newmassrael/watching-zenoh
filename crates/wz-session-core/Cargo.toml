@@ -106,6 +106,7 @@ default = [
     "declaration-sync-watch",
     "link-admission",
     "publish-statements",
+    "ext-body-rules",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -148,6 +149,15 @@ south-subregions = ["alloc", "handshake-regions"]
 # pico ABI turns it on through its capability of the same name (deploy/wz-config.toml), which the
 # zenoh-pico preset leaves off.
 handshake-regions = []
+
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
+# (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
+# stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
+# bytes, and the bytes a body's fields leave over refused. The first five are zenoh's readers'; the
+# last is wz's own. Without it a chain is read as zenoh-pico's reader reads it (`ext_admit`), the
+# refusals it does not make are not made. On by default; the pico ABI turns it on through its
+# capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
+ext-body-rules = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a

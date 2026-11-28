@@ -100,6 +100,8 @@ default = [
     "dial-address-reader",
     # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
     "handshake-regions",
+    # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
+    "ext-body-rules",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -368,6 +370,10 @@ dial-address-reader = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
+# The extension rules zenoh-pico's reader does not have (`wz-capi-pico/ext-body-rules`): this
+# engine's runtime takes the session core with its defaults, which apply them, so the feature only
+# carries the capability's name.
+ext-body-rules = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []

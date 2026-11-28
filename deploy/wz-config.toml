@@ -2018,6 +2018,23 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
+[[capability]]
+id = "ext-body-rules"
+kconfig = "WZ_CAP_EXT_BODY_RULES"
+# On in a build that names nothing and off in the zenoh-pico preset (contract switch C33): zenoh-pico
+# reads an entry of the reserved encoding as one with no body
+# (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
+# has no reader of a timestamp stack, copies a zid, a suffix and a schema as it reads them, and
+# leaves unread the bytes a body's fields do not read. It changes what a peer's message is refused
+# for and is off in that preset all the same, the preset's contract being zenoh-pico's. A
+# behaviour of the session core's receive (its feature of the same name, through wz-capi-coop's),
+# not a door; the tokio engine's runtime applies the rules whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted."
+
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
 # Every build switch of zenoh-pico (each `Z_FEATURE_*` its CMakeLists defines) and of zenoh-c

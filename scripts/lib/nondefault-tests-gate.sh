@@ -1980,6 +1980,38 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::the_reply_hold_is_raised_only_with_its_switch"
+    # The rules of an extension chain zenoh-pico's reader does not have left out (`ext-body-rules`,
+    # contract switch C33, a default of the crate), as the zenoh-pico preset builds the session
+    # core: the rows' features above. The chain is read as zenoh-pico's reader reads it, and the
+    # module's tests hold that each rule is absent (`ext_admit::tests::without_the_added_rules::`)
+    # and that the rest of the reading is the same. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |ext_admit::"
     # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
     # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
     # what the two rows differ by from the lend-only rows above. The first is the accepting
