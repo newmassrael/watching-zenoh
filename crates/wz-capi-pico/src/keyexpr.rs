@@ -922,7 +922,7 @@ impl DeclaredKeyexpr {
 
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
     /// for its loan.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         match &self.declaration {
             Some(d) => Covering::kept(d, self.literal.engine()).wire(self.literal().len(), shared),
