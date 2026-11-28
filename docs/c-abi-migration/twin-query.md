@@ -124,6 +124,49 @@ These are the next steps of the lane, each a structure of its own (the get's doo
 `_z_query`, the reply doors against `_z_send_reply`); each is read body by body before it is
 written, as the codec's half was.
 
+### 3.1 The doors' steps, and what was read and left
+
+The get's path is also the subject of lane `get-querier-1128` (`docs/c-abi-migration/get-querier.md`:
+the reply's key judged by its row alone, a fan only for a get with a token, a held reply filled where
+it lies; next, the get's row found once). This lane merged its steps Q1 to Q3 (`c7d074ecbd`)
+before touching the doors, so the steps below are written on them, and leaves the engine's half of
+the get (`get_on_wire`, the legs' walk over the faces, 5,258 bytes of the full case, inlined into
+`issue_get` in the `query` step) to that lane.
+
+Read in the step libraries:
+
+- **The reply doors judge and route three times.** `z_query_reply` (1,564), `z_query_reply_del`
+  (829) and `z_query_reply_err` (517) each find the query's marshal, refuse a closed session and,
+  the first two, read the reply's key, judge it in canon form and against the query's
+  (`keyexpr_str`, `judge_canon` twice, the intersection inlined, once as
+  `canon_reply_intersects` and once as `relate`), before `QueryMarshal::reply`. zenoh-pico's three
+  doors call one body each for a sample and for an Err (`_z_send_reply` with the kind beside the
+  payload, `_z_send_reply_err`). `flush_one` (1,035) builds the reply's metadata twice, once for
+  a Put and once for a Del, which differ only in the payload.
+- **The fan of a get is compiled once for each kind of get.** `fan_get` (the place, the
+  cancellation's registration, the legs' count, the release and the refusal's code) is generic
+  over the engine's issue, so the query's copy is inlined into `issue_get` and the liveliness
+  snapshot's into `z_liveliness_get` (+2,490 in its step, with the snapshot's walk), where P5 of
+  `docs/c-abi-architecture.md` asks one non-generic core with the varying part at its edge.
+- **The snapshot's walk repeats the query's** (`ask_snapshot_legs` against `ask_get_legs`: the
+  next face up, its wire, the key named on the link, the leg forgotten when nothing went out, the
+  fan cut short), each inlined into its door. One walk whose hold and send are the leg's own is a
+  step of the cooperative engine; not written here, it is the next of the liveliness half.
+- **`hand_lent_reply`** (3,491) is `Registry::lend_reply`, `project_reply`, the admission and the
+  call inlined. Both reads derive the face's mapping spaces (the session's own space over the
+  peer's, from the record's sender) apart, the projection only where the lent form does not hold
+  the Response. One derivation handed to both is the candidate; it changes the reply's receive,
+  which the receive Ir bound holds, and is not written without that reading.
+- **The query object** (`clone_query_marshal` 1,742): the copies of the key, the parameters, the
+  payload, the attachment and the encoding, then the keep; each refusal drops the copies made
+  before it, seven drop calls in all. The copies taken as one value with one drop is the candidate
+  (about 100 bytes).
+
+| step | change | bytes, expected | client case | receive Ir | held by |
+|---|---|---|---|---|---|
+| D1 | the three reply doors through one body (`send_reply`): the marshal, the closed session, the key's canon form and its cover judged once, an Err with no key; a Put and a Del one sample form (`PendingReply::Sample`), its kind the payload's presence, so `flush_one` builds the metadata once | `queryable` step and the full case -400 to -900 (the judgement's second copy, the marshal and the closed check twice, the Del's metadata, the doors' drops of a reply), `QueryMarshal::reply` inlined into its one caller | 0: no `queryable` | 0: the send of a reply, one call more per reply in the queryable's op | `query::tests` |
+| D2 | `fan_get` non-generic: the engine's issue a trait object (`&mut dyn FnMut`) | the liveliness get's step (`+9`, `z_liveliness_get`) and the full case -500 to -800, the fan's second copy; `query` step 0 to +60 (one caller: the fan inlined into `issue_get` as before, the issue called through its table where the compiler does not see through it) | 0: no `query` | 0 | `get::tests` |
+
 ## 4. Landed steps
 
 Nothing of them was built in the lane that wrote them; the bytes are the rows' estimates, to be
@@ -165,6 +208,33 @@ read by the per-feature reading against `cd4e64b41a`.
   whole room of a slice, a slice held to the get's length, a vector, a buffer with no window, and
   a slice one byte short, which keeps nothing); `lent_layout::tests::a_codec_writer_lays_out_through_the_layout_as_its_sink`.
 
+- **Merge of `get-querier-1128`** (`4c590212c3`, its tip `c7d074ecbd`): Q1 to Q3 taken whole
+  (`get.rs`, `liveliness.rs`, `reply_keyexpr.rs`, `reply_hold.rs`, `session_tables.rs`, the
+  cooperative engine's `hand_out_ended_gets`), so the doors' steps below are written on them; no
+  file of this lane's codec half is one of theirs.
+- **D1** (`3d00d9ffe1`). `send_reply`, out of line, is the one body of `z_query_reply`,
+  `z_query_reply_del` and `z_query_reply_err`: the marshal (`Z_ERR_INVALID` for none), the closed
+  session (`Z_ERR_SESSION_CLOSED`), and for a sample the key's canon form (`Z_ERR_NULL` for a null
+  key, the canon check's code) and its cover (`Z_ERR_KEYEXPR_NOT_MATCH`), then
+  `QueryMarshal::reply(keyexpr, reply)`; an Err reads no key. Each door consumes what it was moved
+  and calls it. `PendingReply` is `Sample { payload: Option<ByteBuf>, attachment, meta }` and
+  `Err`; the key travels beside it (`flush_one`, `emit_held`). The tests:
+  `each_reply_door_answers_through_one_body` (new: a Put and a Del under the query's key staged as
+  their kinds, a Del under `other/k` refused `Z_ERR_KEYEXPR_NOT_MATCH` and staged nothing, a null
+  key `Z_ERR_NULL`, an Err staged with a null key, a null query `Z_ERR_INVALID` with its moved
+  payload consumed; red if `send_reply` judges an Err's key, skips the cover of a sample, or
+  `flush_one` reads a Del as a Put), `a_reply_takes_the_express_bit_of_its_options_and_the_rest_of_the_queries_qos`
+  on the sample form, and as before `the_reply_entry_points_read_is_express_from_their_options`,
+  `a_reply_with_the_querys_own_key_is_judged_once`, `a_reply_outside_the_callback_is_refused`.
+- **D2** (`f610b98ec3`). `fan_get` takes the engine's issue as `&mut dyn FnMut(&str,
+  Option<&CancellableFan>, &mut dyn FnMut() -> ReplyCallback) -> Result<usize, Refusal>`; `issue_get`,
+  `z_liveliness_get` and the tests hand it `&mut` closures. The tests:
+  `a_query_and_a_snapshot_are_fanned_by_one_body` (new, with `liveliness-get`: for `Kind::Get` and
+  `Kind::LivelinessGet` the place is taken from that kind's pool and no other's, held by the leg,
+  and given back with the leg's end, the drop counted once; red if the fan takes its place from one
+  pool whatever the kind, or mints a leg that holds nothing), and
+  `a_gets_place_goes_back_with_its_last_leg` as before.
+
 ## 5. Verification (the main session's)
 
 - T1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
@@ -183,3 +253,12 @@ read by the per-feature reading against `cd4e64b41a`.
 - The per-feature reading of `pico-api-coop-nostd`: the `queryable` step's codec lower by T1, the
   `query` step's by T2; `pico-client-coop-nostd` byte for byte (neither `codec-response` nor
   `codec-request` is in it) and its receive Ir as before.
+- D1: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib query::tests::` (the
+  query module's tests, `each_reply_door_answers_through_one_body` among them) and
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`.
+- D2: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib get::tests::` (with the
+  default features, which carry `liveliness-get`, so `a_query_and_a_snapshot_are_fanned_by_one_body`
+  runs), `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib liveliness::`, and the
+  crate's clippy above; a build without `liveliness-get` is the nondefault-features gate's.
+- The per-feature reading: the `queryable` step lower by D1, the `+9` step (`liveliness-get`) lower
+  by D2, the `query` step within a few bytes of T2's; `pico-client-coop-nostd` byte for byte.
