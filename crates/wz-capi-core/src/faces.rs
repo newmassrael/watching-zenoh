@@ -74,7 +74,7 @@ use crate::deliveries::Deliveries;
 use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
 use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
-use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceDrive, FaceForwarder, FaceId};
+use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId, HeldFace};
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
 #[cfg(feature = "gossip")]
@@ -8082,7 +8082,7 @@ impl FaceHandle {
 }
 
 #[cfg(feature = "peer")]
-impl FaceDrive for FaceHandle {
+impl HeldFace for FaceHandle {
     fn forward(&self, event: IterationEvent<'_, '_>) {
         self.dispatch(event);
     }
@@ -8240,7 +8240,7 @@ impl FaceForwarder for CApiForwarder {
 
     /// The face's own session, held by its drive: each event and each wake reaches it with no
     /// lookup in the registry ([`FaceHandle`]).
-    fn face_drive(&self, id: FaceId) -> Option<Arc<dyn FaceDrive>> {
+    fn held_face(&self, id: FaceId) -> Option<Arc<dyn HeldFace>> {
         let face = self.shared.face_handle(id.0 + self.base)?;
         Some(Arc::new(face))
     }

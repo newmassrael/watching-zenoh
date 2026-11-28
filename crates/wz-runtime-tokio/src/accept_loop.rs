@@ -997,7 +997,7 @@ pub trait FaceForwarder {
     ///
     /// Asked once the face is admitted; the drive holds the answer until it ends, which is
     /// before the face is deregistered.
-    fn face_drive(&self, _id: FaceId) -> Option<Arc<dyn FaceDrive>> {
+    fn held_face(&self, _id: FaceId) -> Option<Arc<dyn HeldFace>> {
         None
     }
 
@@ -1229,9 +1229,9 @@ pub trait FaceForwarder {
     fn deregister_joined(&self, _joined_id: FaceId) {}
 }
 
-/// One held face as its drive calls it ([`FaceForwarder::face_drive`]): the forwarder's hooks
+/// One held face as its drive calls it ([`FaceForwarder::held_face`]): the forwarder's hooks
 /// of every event and every wake, with the face in hand.
-pub trait FaceDrive: Send + Sync {
+pub trait HeldFace: Send + Sync {
     /// [`FaceForwarder::forward`] of this face.
     fn forward(&self, event: IterationEvent<'_, '_>);
     /// [`FaceForwarder::ingress`] of this face.
@@ -2058,7 +2058,7 @@ where
     S: 'f,
 {
     // The face the forwarder hands over, when it does, is one handle for the three hooks.
-    let held = forwarder.face_drive(id);
+    let held = forwarder.held_face(id);
     let (on_event, on_wake, on_ingress) = (held.clone(), held.clone(), held);
     DriveClosures {
         on_event: move |event: IterationEvent<'_, '_>| match &on_event {
@@ -5596,7 +5596,7 @@ mod tests {
             by_face: AtomicUsize,
         }
         struct Face(Arc<Calls>);
-        impl FaceDrive for Face {
+        impl HeldFace for Face {
             fn forward(&self, _event: IterationEvent<'_, '_>) {
                 self.0.by_face.fetch_add(1, SeqCst);
             }
@@ -5629,9 +5629,9 @@ mod tests {
                 self.calls.by_id.fetch_add(1, SeqCst);
                 Some(9)
             }
-            fn face_drive(&self, _id: FaceId) -> Option<Arc<dyn FaceDrive>> {
+            fn held_face(&self, _id: FaceId) -> Option<Arc<dyn HeldFace>> {
                 self.hands
-                    .then(|| Arc::new(Face(Arc::clone(&self.calls))) as Arc<dyn FaceDrive>)
+                    .then(|| Arc::new(Face(Arc::clone(&self.calls))) as Arc<dyn HeldFace>)
             }
         }
         for hands in [true, false] {
