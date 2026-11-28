@@ -7724,7 +7724,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # third reads an interest keyexpr's mapping off the body header's `M` bit
     # instead of the decoded variant, which the generated decoder tags `Local`
     # unconditionally.
-    _runci_guarded_test "C1AX namespace 22" 22 \
+    # 22 -> 23: the session counts the pushes its namespace drops on ingress
+    # (`ActionTrace::namespace_dropped_pushes`), read by the bundle test
+    # `a_push_the_namespace_ingress_drops_is_counted_and_nothing_else`.
+    _runci_guarded_test "C1AX namespace 23" 23 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \

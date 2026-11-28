@@ -6,6 +6,11 @@
 //! members learn each other from their JOINs alone and a put crosses the group. The group is a
 //! real one, so the test needs a multicast route on the host, as every group test of the host's
 //! sockets does.
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): the host's group membership is the
+//! subject. Each put is made once, after the event that makes it valid was seen (the sender's
+//! write filter opened by the receiver's subscriber), and its arrival is waited for; a deadline
+//! only names a stall ([`STALL`]).
 
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
@@ -16,7 +21,7 @@ use crate::EngineHold;
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
-use wz_capi_port::{PeerLists, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, PeerLists, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::session_drive::WaitedByOwner;
 use wz_runtime_coop::stream_link::NoDial;
@@ -97,13 +102,33 @@ fn open_member_with(
         .expect("the member joins the group on the host's sockets")
 }
 
-/// Wait, for at most five seconds, until `done`: each session is stepped by a thread of its own.
+/// How long a wait for an event of the host may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(5);
+
+/// Wait until `done`, named stalled past [`STALL`]: each session is stepped by a thread of its
+/// own.
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STALL;
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(Instant::now() < deadline, "stalled waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// A write filter of `session` on `keyexpr`, which opens once a peer's subscriber to it is
+/// known to the session: the event after which a put of the session on it is sent to that peer.
+fn subscriber_filter(session: &Engine, keyexpr: &str) -> wz_capi_port::FilterId {
+    session
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            keyexpr,
+            &WireKey::literal(),
+            None,
+            false,
+        )
+        .expect("a session with ids left declares a filter")
+        .id
 }
 
 /// Two sessions of this host join one group on the host's sockets, learn each other by their
@@ -147,21 +172,26 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
             },
         )
         .expect("a session with ids left declares");
-    eventually("a put of the first to reach the second", || {
-        first
-            .publish_on_wire_all(
-                "demo/host-group/a",
-                &WireKey::literal(),
-                b"over-the-hosts-group",
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the group carries");
+    let filter = subscriber_filter(&first, "demo/host-group/a");
+    eventually("the second's subscriber to open the first's filter", || {
+        !first.write_filter_active(filter)
+    });
+    first
+        .publish_on_wire_all(
+            "demo/host-group/a",
+            &WireKey::literal(),
+            b"over-the-hosts-group",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the group carries");
+    eventually("the put of the first to reach the second", || {
         heard
             .lock()
             .unwrap()
             .iter()
             .any(|payload| payload == b"over-the-hosts-group")
     });
+    first.undeclare_write_filter(filter);
 
     SessionDrive::close(&*second);
     eventually("the first member to lose the second", || {
@@ -210,17 +240,22 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
             )
             .expect("a session with ids left declares");
     });
-    eventually("a put of the first to reach the second", || {
-        first.call(|engine| {
-            engine
-                .publish_on_wire_all(
-                    "demo/host-group/a",
-                    &WireKey::literal(),
-                    b"over-the-hosts-group",
-                    &PublishOptions::put().with_locality(Locality::Remote),
-                )
-                .expect("a put the group carries");
-        });
+    let filter = first.call(|engine| subscriber_filter(engine, "demo/host-group/a"));
+    eventually("the second's subscriber to open the first's filter", || {
+        !first.call(move |engine| engine.write_filter_active(filter))
+    });
+    first.call(move |engine| {
+        engine
+            .publish_on_wire_all(
+                "demo/host-group/a",
+                &WireKey::literal(),
+                b"over-the-hosts-group",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group carries");
+        engine.undeclare_write_filter(filter);
+    });
+    eventually("the put of the first to reach the second", || {
         heard
             .lock()
             .unwrap()
@@ -318,10 +353,14 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
     };
     let sources: [&Engine; 2] = [&client, &member];
     for from in sources {
+        let filter = subscriber_filter(from, "demo/run/x");
+        eventually("the sender to know the listener's subscriber", || {
+            !from.write_filter_active(filter)
+        });
+        from.undeclare_write_filter(filter);
         let before = heard_now();
+        put(from);
         eventually("a put heard once its sender knows the subscriber", || {
-            put(from);
-            std::thread::sleep(Duration::from_millis(10));
             heard_now() > before
         });
     }

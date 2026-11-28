@@ -92,8 +92,8 @@
 //!
 //! Mirrors `wz_priority_to_pico_zsub.rs` (in-test wz acceptor +
 //! `Session::publish` over the accepted session, `select!` drive-vs-scenario,
-//! pico CLI dial-in with accept-retry + a subscriber-declared readiness gate +
-//! a 150 ms republish cadence). The only deltas: the `with_qos` publish and the
+//! pico CLI dial-in with accept-retry + a readiness gate on the line pico
+//! prints once its subscriber is declared, then one Put). The only deltas: the `with_qos` publish and the
 //! `with priority: 1` + `with congestion: 1` + `with express: 1` assertions
 //! (R311y314: this omitted `with priority: 1`, the assertion R311y312 exists to
 //! add and the one that makes this file's claim a FULL proof of the byte).
@@ -119,6 +119,9 @@ const ITER_CAP: usize = 4096;
 const PUBLISH_KEYEXPR: &str = "demo/qos";
 const SUB_KEYEXPR: &str = "demo/**";
 const PAYLOAD: &str = "qos-metadata-hello-from-wz";
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: pubsub-qos wz->pico
 // wz-proves: pubsub-put wz->pico
@@ -228,7 +231,10 @@ async fn wz_put_congestion_express_decoded_by_pico_zsub_attachment() {
     // default `0`/`0`, so the exact lines discriminate propagated from dropped.
     let congestion_witness = "with congestion: 1";
     let express_witness = "with express: 1";
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before the Put is made (the line it prints
+    // before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     // R311y312 — priority is now `RealTime` (1) and asserted here too, so this
     // ONE test witnesses ALL THREE sub-fields of the single qos byte.
     //
@@ -253,37 +259,31 @@ async fn wz_put_congestion_express_decoded_by_pico_zsub_attachment() {
     let priority_witness = "with priority: 1";
     let qos = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, true);
     let scenario = async {
-        // Gate the delivery budget on pico's subscriber-declared witness
-        // before publishing (no-flaky; pico open latency does not eat the
-        // delivery deadline). The drive loop keeps the session alive.
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not declare its subscriber within 10s.\n\
+                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Republish the Block+express Put on a 150 ms cadence until pico prints
-        // the payload AND both `with congestion: 1` and `with express: 1`
-        // (idempotent, byte-identical — one landing after the subscription is
-        // installed suffices; not flaky-masking retry).
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // One Put: pico's subscriber is installed and the link is a stream, so it
+        // arrives, and what is waited for below is pico's lines.
+        publisher
+            .publish(
+                PUBLISH_KEYEXPR,
+                PAYLOAD.as_bytes(),
+                PublishOptions::put().with_qos(qos),
+            )
+            .expect("qos-metadata publish builds and routes through the send seam");
+        let stall = Instant::now() + STALL;
         loop {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    PAYLOAD.as_bytes(),
-                    PublishOptions::put().with_qos(qos),
-                )
-                .expect("qos-metadata publish builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(150)).await;
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(received_witness)
                 && captured.contains(PAYLOAD)
@@ -293,10 +293,9 @@ async fn wz_put_congestion_express_decoded_by_pico_zsub_attachment() {
             {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not decode wz's RealTime+Block+express Put \
-                     within 12s.\n\
+                    "stalled waiting for pico z_sub_attachment to decode wz's RealTime+Block+express Put.\n\
                      Expected '{received_witness}' + payload '{PAYLOAD}' + \
                      '{priority_witness}' + '{congestion_witness}' + '{express_witness}' \
                      (a dropped qos byte would print the defaults 'with priority: 5' + \
@@ -304,6 +303,7 @@ async fn wz_put_congestion_express_decoded_by_pico_zsub_attachment() {
                      --- captured stdout ---\n{captured}"
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

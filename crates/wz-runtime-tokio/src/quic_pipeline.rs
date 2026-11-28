@@ -217,18 +217,67 @@ use crate::stream_link::sleep_until_unix;
 /// per-link clock watcher is. Upstream puts its own on `Acceptor`, but wz's
 /// `Acceptor` is specifically the listen/accept loops and this task belongs to
 /// neither that nor the caller's path.
+///
+/// The watcher is counted on the link's [`ExpiryWatchers`] when it is armed, and tells
+/// them its end once it has closed the connection.
 #[cfg(all(feature = "transport-link-quic", feature = "transport-unicast"))]
-pub(crate) fn arm_expiry_close(connection: &Connection) {
+pub(crate) fn arm_expiry_close(connection: &Connection, watchers: &mut ExpiryWatchers) {
     let Some(deadline) = peer_chain_expiry(connection) else {
         // No chain, nothing to expire. Upstream answers `None` here too rather
         // than treating an absent chain as an immediate expiry.
         return;
     };
     let conn = connection.clone();
+    let ended = watchers.arm();
     crate::runtime_pool::WzRuntime::Net.spawn(async move {
         sleep_until_unix(deadline).await;
         conn.close(0u32.into(), b"certificate chain expired");
+        ended.send_modify(|count| *count += 1);
     });
+}
+
+/// The expiry watchers a QUIC link armed for `close_link_on_expiration`
+/// (`arm_expiry_close`): how many, and a wait for their end. Whether a link
+/// closes when its peer's chain expires is decided when it is armed, so this
+/// is what a caller reads to know that decision; the end is told by the
+/// watcher itself, after it has closed the connection. A link that armed
+/// none holds no channel.
+#[derive(Default)]
+pub struct ExpiryWatchers {
+    /// How many watchers this link armed.
+    armed: usize,
+    /// How many of them have ended, told by each watcher's task; `None` until
+    /// one is armed.
+    ended: Option<tokio::sync::watch::Sender<usize>>,
+}
+
+impl ExpiryWatchers {
+    /// How many expiry watchers this link armed: one when its locator asked to
+    /// close on the peer's chain expiring and the peer presented a chain, none
+    /// otherwise.
+    pub fn armed(&self) -> usize {
+        self.armed
+    }
+
+    /// Wait until every watcher this link armed has ended, each having closed
+    /// the connection at its chain's expiry. Returns at once when none was.
+    pub async fn ended(&self) {
+        let Some(ended) = &self.ended else {
+            return;
+        };
+        let armed = self.armed;
+        // This end holds a sender, so the channel cannot close under the wait.
+        let _ = ended.subscribe().wait_for(|count| *count >= armed).await;
+    }
+
+    /// Count one more watcher, and hand it the sender it tells its end on.
+    #[cfg(feature = "transport-unicast")]
+    fn arm(&mut self) -> tokio::sync::watch::Sender<usize> {
+        self.armed += 1;
+        self.ended
+            .get_or_insert_with(|| tokio::sync::watch::Sender::new(0))
+            .clone()
+    }
 }
 
 /// A dialed / accepted QUIC link: the endpoint + connection (kept alive for the
@@ -255,6 +304,8 @@ pub struct QuicLink {
     /// Whether the connection negotiated a mixed-reliability protocol, so its
     /// best-effort batches ride its datagrams (see the module doc).
     pub mixed_reliability: bool,
+    /// The expiry watchers armed on the connection ([`ExpiryWatchers`]).
+    pub expiry: ExpiryWatchers,
 }
 
 /// The largest best-effort batch a mixed-reliability link puts in a datagram.
@@ -1166,6 +1217,7 @@ pub(crate) async fn open_quic_stream(
         recv,
         priority_send,
         mixed_reliability: protocol.is_mixed_rel(),
+        expiry: ExpiryWatchers::default(),
     })
 }
 
@@ -1247,6 +1299,7 @@ pub async fn complete_quic_accept(incoming: Incoming, endpoint: Endpoint) -> io:
         recv,
         priority_send,
         mixed_reliability: protocol.is_mixed_rel(),
+        expiry: ExpiryWatchers::default(),
     })
 }
 
@@ -1315,6 +1368,7 @@ pub(crate) fn wire_stream_over_quic(
     endpoints: Option<wz_session_core::link::KeptLinkEnds>,
     rx_buffer_size: usize,
 ) -> (QuicReadDriver, Arc<QuicWriteDriver>, WriterHandle) {
+    // The expiry watchers hold what they need of the connection themselves.
     let QuicLink {
         endpoint,
         connection,
@@ -1322,6 +1376,7 @@ pub(crate) fn wire_stream_over_quic(
         recv,
         priority_send,
         mixed_reliability,
+        expiry: _,
     } = link;
     let (tx, rx) = crate::stream_link::stream_outbound_channel();
     let arena = link_arena(rx_buffer_size);
@@ -1394,6 +1449,27 @@ mod tests {
             frame.bytes.as_ptr(),
             at,
             "the frame IS the datagram's storage"
+        );
+    }
+
+    /// A link that armed no expiry watcher says so and has nothing to wait for; one that armed
+    /// a watcher is ended once that watcher tells its end, and not before.
+    #[cfg(feature = "transport-unicast")]
+    #[tokio::test]
+    async fn expiry_watchers_count_what_was_armed_and_end_when_each_has_told() {
+        let mut watchers = ExpiryWatchers::default();
+        assert_eq!(watchers.armed(), 0);
+        watchers.ended().await;
+        let ended = watchers.arm();
+        assert_eq!(watchers.armed(), 1);
+        assert!(
+            futures_util::FutureExt::now_or_never(watchers.ended()).is_none(),
+            "an armed watcher that has not ended is waited for"
+        );
+        ended.send_modify(|count| *count += 1);
+        assert!(
+            futures_util::FutureExt::now_or_never(watchers.ended()).is_some(),
+            "a watcher that told its end ends the wait"
         );
     }
 }

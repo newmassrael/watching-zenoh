@@ -79,12 +79,16 @@ pub struct LinkstatepeerInterest<V> {
     /// [`version`](Self::version) whichever method made it; a route cached
     /// against this table reads its freshness there.
     by_key: Versioned<HashMap<String, HashMap<Zid, V>>>,
+    /// How many `(keyexpr, peer)` registrations `by_key` holds, moved by each method that adds
+    /// or drops one, so that [`count`](Self::count) reads it instead of walking every key.
+    declarations: usize,
 }
 
 impl<V> Default for LinkstatepeerInterest<V> {
     fn default() -> Self {
         Self {
             by_key: Versioned::new(HashMap::new()),
+            declarations: 0,
         }
     }
 }
@@ -118,6 +122,9 @@ impl<V> LinkstatepeerInterest<V> {
         if peers.is_empty() {
             self.by_key.remove(keyexpr);
         }
+        if removed {
+            self.declarations -= 1;
+        }
         removed
     }
 
@@ -146,6 +153,7 @@ impl<V> LinkstatepeerInterest<V> {
             }
             !peers.is_empty()
         });
+        self.declarations -= dropped.len();
         dropped
     }
 
@@ -192,9 +200,10 @@ impl<V> LinkstatepeerInterest<V> {
     /// themselves, so they sum the per-key source counts directly instead of
     /// materialising (and immediately discarding via `.len()`) an owned
     /// `Vec<(String, Zid, V)>` of every keyexpr + zid + value clone.
-    /// Value-agnostic (no `V: Clone` bound, unlike `entries`).
+    /// Value-agnostic (no `V: Clone` bound, unlike `entries`). Kept by the writes, so a
+    /// reader pays nothing for the size of the table.
     pub fn count(&self) -> usize {
-        self.by_key.values().map(|peers| peers.len()).sum()
+        self.declarations
     }
 
     /// The distinct peers whose declaration keyexpr INTERSECTS `target`,
@@ -377,6 +386,7 @@ impl<V: PartialEq> LinkstatepeerInterest<V> {
         {
             Entry::Vacant(slot) => {
                 slot.insert(value);
+                self.declarations += 1;
                 true
             }
             Entry::Occupied(mut slot) => {
@@ -695,6 +705,37 @@ mod tests {
             1,
             "the sole survivor is demo/a:BB after AA is purged everywhere",
         );
+    }
+
+    #[test]
+    fn count_moves_on_a_new_or_gone_peer_only() {
+        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new();
+        let incomplete = QueryableInfo {
+            complete: false,
+            distance: 0,
+        };
+        let complete = QueryableInfo {
+            complete: true,
+            distance: 0,
+        };
+        assert!(qabls.register("demo/q", zid(0xAA), incomplete));
+        assert!(
+            qabls.register("demo/q", zid(0xAA), complete),
+            "a changed value is a change"
+        );
+        assert_eq!(qabls.count(), 1, "but not a second registration");
+        assert!(!qabls.register("demo/q", zid(0xAA), complete));
+        assert_eq!(qabls.count(), 1, "nor is a redundant re-declare");
+        assert!(
+            !qabls.withdraw("demo/q", &zid(0xBB)),
+            "BB never declared it"
+        );
+        assert!(!qabls.withdraw("demo/r", &zid(0xAA)), "nor AA another key");
+        assert_eq!(qabls.count(), 1, "a withdraw of nothing drops nothing");
+        assert!(qabls.remove_peer_keys(&zid(0xBB)).is_empty());
+        assert_eq!(qabls.count(), 1, "a purge of an unknown peer drops nothing");
+        assert_eq!(qabls.remove_peer_keys(&zid(0xAA)).len(), 1);
+        assert_eq!(qabls.count(), 0, "the purge dropped the one registration");
     }
 
     #[test]

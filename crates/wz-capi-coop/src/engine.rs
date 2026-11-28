@@ -1660,11 +1660,53 @@ pub(crate) struct Takes {
     /// less those given back, counted whether the session is open or closed: a hold given back to
     /// a closed session is still one given back, and one never given back stays counted.
     pub(crate) holds: core::sync::atomic::AtomicIsize,
+    /// The publishes that began to wait for an outbound slot (`CoopEngine::wait_for_slots` and
+    /// its form for a leg sent alone): what waits now is these less [`Self::slot_waits_ended`].
+    #[cfg(feature = "listen")]
+    pub(crate) slot_waits_begun: core::sync::atomic::AtomicUsize,
+    /// The publishes that stopped waiting for an outbound slot, counted once each has sent or
+    /// given up.
+    #[cfg(feature = "listen")]
+    pub(crate) slot_waits_ended: core::sync::atomic::AtomicUsize,
+    /// The waits such a publish came back from: each ended by a link's room or input, or by its
+    /// bound.
+    #[cfg(feature = "listen")]
+    pub(crate) slot_wakes: core::sync::atomic::AtomicUsize,
+    /// The waits for an outbound slot made, each counted once what it waits on is noted in
+    /// [`Self::slot_wait_on`] and [`Self::slot_wait_bound_ms`].
+    #[cfg(feature = "listen")]
+    pub(crate) slot_waits_made: core::sync::atomic::AtomicUsize,
+    /// How many links the last wait for an outbound slot waited on.
+    #[cfg(feature = "listen")]
+    pub(crate) slot_wait_on: core::sync::atomic::AtomicUsize,
+    /// The bound, in milliseconds, of the last wait for an outbound slot.
+    #[cfg(feature = "listen")]
+    pub(crate) slot_wait_bound_ms: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
+}
+
+/// A publish waiting for an outbound slot, counted from its first try that found none until it
+/// returns ([`Takes::slot_waits_begun`], [`Takes::slot_waits_ended`]).
+#[cfg(all(test, feature = "listen"))]
+struct SlotWaiting<'a>(&'a Takes);
+
+#[cfg(all(test, feature = "listen"))]
+impl<'a> SlotWaiting<'a> {
+    fn begin(takes: &'a Takes) -> Self {
+        takes.slot_waits_begun.fetch_add(1, Ordering::Relaxed);
+        Self(takes)
+    }
+}
+
+#[cfg(all(test, feature = "listen"))]
+impl Drop for SlotWaiting<'_> {
+    fn drop(&mut self) {
+        self.0.slot_waits_ended.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// A test's operation run between a link brought up and its first lap (`Takes::brought_up`).
@@ -1685,6 +1727,17 @@ impl Takes {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    /// Note the wait for an outbound slot a publish is about to make, on `links` links for at
+    /// most `ms` milliseconds.
+    #[cfg(feature = "listen")]
+    fn slot_wait(&self, links: usize, ms: u32) {
+        self.slot_wait_on.store(links, Ordering::Relaxed);
+        self.slot_wait_bound_ms
+            .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
+        // Released after the two notes, so a reader that acquires the count reads them.
+        self.slot_waits_made.fetch_add(1, Ordering::Release);
     }
 
     /// Count the wait a read is about to make.
@@ -9739,13 +9792,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         mut outcome: Result<usize, FanoutError>,
         tx: LinkTx<'_, C, SinkOf<L>>,
     ) -> Result<usize, FanoutError> {
+        #[cfg(test)]
+        let _waiting = SlotWaiting::begin(&self.takes);
         loop {
             let waited = !waits.is_empty();
             if waited {
-                self.rooms.waits().wait(
-                    &waits,
-                    u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX),
-                );
+                let ms = u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX);
+                #[cfg(test)]
+                self.takes.slot_wait(waits.len(), ms);
+                self.rooms.waits().wait(&waits, ms);
+                #[cfg(test)]
+                self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             }
             let Some(mut core) = self.live() else {
                 return outcome;
@@ -10082,6 +10139,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         place: u64,
         mut outcome: Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
+        #[cfg(test)]
+        let _waiting = SlotWaiting::begin(&self.takes);
         loop {
             let Some(core) = self.live() else {
                 return outcome;
@@ -10095,10 +10154,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(core);
             let waited = !waits.is_empty();
             if waited {
-                self.rooms.waits().wait(
-                    &waits,
-                    u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX),
-                );
+                let ms = u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX);
+                #[cfg(test)]
+                self.takes.slot_wait(waits.len(), ms);
+                self.rooms.waits().wait(&waits, ms);
+                #[cfg(test)]
+                self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             }
             let Some(core) = self.live() else {
                 return outcome;

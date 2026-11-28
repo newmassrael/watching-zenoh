@@ -651,6 +651,85 @@ mod action_trace {
         );
     }
 
+    /// The pushes the namespace ingress drops are counted, and nothing else it reads: a push
+    /// under the namespace is kept and a declaration outside it is dropped, neither counted, and
+    /// a session with no namespace drops and counts nothing. Turned red by `strip_outcome`
+    /// counting a record it keeps or a dropped one that is no push, or by the session not
+    /// adding its count to the trace.
+    #[cfg(all(
+        feature = "routing-namespace",
+        feature = "codec-push",
+        feature = "codec-declare"
+    ))]
+    #[test]
+    fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
+        use alloc::boxed::Box;
+        use alloc::vec;
+
+        use crate::driver_loop::DriverLoopOutcome;
+        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+        use crate::network_message::NetworkMessage;
+        use crate::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant as DV};
+        use crate::wireexpr_build::literal_wireexpr;
+
+        let push = |key: &str| {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal(key, b"v").expect("a push"),
+            ))
+        };
+        let declare = |key: &str| {
+            NetworkMessage::Declare(Box::new(DeclareOwned {
+                header: 0,
+                interest_id: None,
+                extensions: None,
+                body: DV::CodecZenohDeclSubscriber(
+                    wz_codecs::decl_subscriber::DeclSubscriberOwned {
+                        header: 0,
+                        id: 3,
+                        keyexpr: literal_wireexpr(key).expect("a key"),
+                        extensions: None,
+                    },
+                ),
+            }))
+        };
+        let frame = |messages| DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages,
+            has_ext: false,
+            extensions: vec![],
+        };
+        let kept = |outcome: &DriverLoopOutcome| match outcome {
+            DriverLoopOutcome::FramePayload { messages, .. } => messages.len(),
+            _ => panic!("a frame stays a frame"),
+        };
+
+        let (actions, _link) = bundle();
+        let mut bare = frame(vec![push("other/x")]);
+        actions.apply_namespace_ingress(&mut bare);
+        assert_eq!(kept(&bare), 1, "no namespace drops nothing");
+        assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
+
+        actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+        let mut outcome = frame(vec![
+            push("myns/in"),
+            push("other/out"),
+            declare("other/sub"),
+        ]);
+        actions.apply_namespace_ingress(&mut outcome);
+        assert_eq!(
+            kept(&outcome),
+            1,
+            "CONTROL: only the push under myns is kept"
+        );
+        assert_eq!(
+            actions.trace_snapshot().namespace_dropped_pushes,
+            1,
+            "the push outside the namespace, and only it, is counted"
+        );
+    }
+
     /// A snapshot is a copy taken under the lock: it keeps the counts it was taken with while
     /// the session goes on counting, and a later snapshot reads the counts of then.
     #[test]

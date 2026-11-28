@@ -3,14 +3,21 @@
 
 //! A session whose links share fewer outbound slots than they are (`TX_POOL_SLOTS`): a link whose
 //! stream has not finished a frame holds a slot, and while every slot is so held a publish to
-//! another link that may be dropped is dropped at once, and one that may not waits for a slot
-//! with nothing of the session held, woken by the slow link's room and not by a clock, and is
-//! sent, not lost, once the slow stream takes the rest.
+//! another link that may be dropped is dropped without a wait, and one that may not waits for a
+//! slot with nothing of the session held, on the slow link's room for the rest of its
+//! `wait_before_close` and not on a clock, and is sent, not lost, once the slow stream takes the
+//! rest.
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): the kernel's stream buffers are the
+//! subject, so the slow stream fills over the host's sockets. Every verdict is a state the sessions
+//! hold, never a while of the wall clock: the slot is held once the slow link owes a frame with
+//! nothing left to write it (the publisher's read task stopped), a publish waits once the engine
+//! counts its wait (`Takes::slot_waits_begun`), and a sample was never delivered once a sample
+//! sent after it on the same stream was. [`STALL`] only names a wait for the host that never ends.
 
 use crate::EngineHold;
 use core::ffi::c_int;
 use std::net::SocketAddr;
-#[cfg(feature = "threads")]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,18 +48,22 @@ use crate::{CoopConfig, CoopEngine};
 /// What one droppable publish that fills the slow stream carries: many frames, so that a few of
 /// them fill what the kernel holds for a peer that reads nothing, and one is taken in part.
 const PAYLOAD: usize = 60 * 1024;
-/// The most droppable publishes the slow stream is given to fill.
+/// The most rounds of droppable publishes the slow stream is given to fill, over every try.
 const FILL_AT_MOST: usize = 4_096;
-/// How long the slow peer's link owes a frame, its stream taking nothing more, before the stream
-/// is taken as full.
-const STILL: Duration = Duration::from_millis(300);
+/// The tries at a blocking publish that waits while the publisher's read task is stopped: a try
+/// ends early only when the kernel gave the slow stream room while the publish waited.
+#[cfg(feature = "threads")]
+const TRIES: usize = 32;
+/// How long a wait for an event of the host may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 /// How long a droppable publish waits for a stream that takes nothing: zenoh's default
 /// `wait_before_drop`, where the pico profile's waits as long as a blocking one.
 const DROP_WAIT_US: u64 = 1_000;
 /// What the slow peer's end of its stream holds for its reader. The kernel grows a loopback
 /// stream's buffers to megabytes as it fills, and moves bytes on into them after a write was
-/// refused, so a stream of the host's own sizes fills, or fails to stay full for `STILL`, by the
-/// host's settings; held to this, it is full a few publishes after the peer stops reading.
+/// refused, so a stream of the host's own sizes takes many publishes to fill; held to this, it is
+/// full a few publishes after the peer stops reading.
 const SLOW_RECEIVE_BYTES: c_int = 4096;
 
 /// The host's dial, each stream it opens holding [`SLOW_RECEIVE_BYTES`] for its reader.
@@ -99,13 +110,18 @@ fn publish(congestion: CongestionControl) -> PublishOptions<'static> {
         .with_congestion_control(congestion)
 }
 
-/// Wait, for at most ten seconds, until `done`.
+/// Wait until `done`, named stalled past [`STALL`].
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STALL;
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(Instant::now() < deadline, "stalled waiting for {what}");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Whether `heard` holds `payload`.
+fn holds(heard: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
+    heard.lock().unwrap().iter().any(|p| p == payload)
 }
 
 /// A session stepped by its read task.
@@ -118,11 +134,12 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 
 /// A listener of one outbound slot holds two faces: a good peer, which came first, and a slow one
 /// that stops reading. The slow peer's stream is filled until its link holds the slot for a frame
-/// it has not finished. Then a droppable publish is dropped on the good face at once (and on the
-/// slow face within its own `wait_before_drop`, its stream taking nothing), and a
-/// blocking one waits for the slot without holding the session (the session answers meanwhile),
-/// and once the slow peer reads again it is sent: the good peer hears it, and never the dropped
-/// one.
+/// it has not finished, and the publisher's read task is stopped there, so nothing but a publish
+/// writes what the slow link owes. Then a droppable publish is dropped on the good face without a
+/// wait, and a blocking one waits for the slot without holding the session, on the slow link's
+/// room for the rest of its `wait_before_close`, while the session answers. Once the slow peer
+/// reads again the blocking publish is sent: the good peer hears it, and never the dropped one,
+/// which was published before it on the same stream.
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
@@ -173,107 +190,155 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
     eventually("the slow peer's face", || publisher.faces_up() == 2);
     SessionDrive::stop_read_task(&*slow).expect("the slow peer's read task stops");
 
-    // The slow stream is full once its link has owed a frame for a while with nothing more of it
-    // taken: the kernel may take a little more of a stream that has just begun to back up (its
-    // buffers grow as it fills), which writes the rest and gives the slot back. So the stream is
-    // filled until the link has owed for `STILL` without a break.
-    //
-    // A stream can also fill with nothing of it owed: the publisher's read task writes the rest
-    // of the frame owed, and what room that leaves is under what the stack reports as writable,
-    // so every droppable publish after it is refused before a byte of it is written, and the
-    // stream stays so for as long as its peer reads nothing. Each round that leaves nothing owed
-    // therefore has the slow peer read one message, which gives its stream room again, and
-    // hands the stream two publishes, so a stream that took them fills by at least one a round
-    // and one that took neither is moved on by the read.
+    let takes = &publisher.takes;
     let payload = vec![0x5a; PAYLOAD];
-    let mut owing_since: Option<Instant> = None;
-    // How many rounds found the link owing, and how many had the slow peer read: a stream that
-    // never owed tells a host whose stack took every frame whole from one whose stream owed and
-    // was moved on again by the reads.
-    let (mut owed_rounds, mut nudged) = (0usize, 0usize);
-    for _ in 0..FILL_AT_MOST {
-        for _ in 0..2 {
-            let _ = publisher.publish_on_wire_all(
-                "demo/pool/fill",
-                &WireKey::literal(),
-                &payload,
-                &publish(CongestionControl::Drop),
+    // How many rounds filled the stream, how many had the slow peer read, and how many tries the
+    // kernel ended by giving the slow stream room while a publish waited.
+    let (mut rounds, mut nudged, mut lost) = (0usize, 0usize, 0usize);
+    let mut drops = Vec::new();
+    let mut held = None;
+    for attempt in 0..TRIES {
+        // The stream is filled until the slow link owes a frame, then the publisher's read task
+        // is stopped: once it is, nothing but a publish writes what the link owes, so a link that
+        // still owes then holds the slot until a publish writes the rest. A link the read task
+        // finished meanwhile has its task started again and the stream filled on.
+        //
+        // A stream can also fill with nothing of it owed: the publisher's read task writes the
+        // rest of the frame owed, and what room that leaves is under what the stack reports as
+        // writable, so every droppable publish after it is refused before a byte of it is
+        // written, and the stream stays so for as long as its peer reads nothing. Each round that
+        // leaves nothing owed therefore has the slow peer read one message, which gives its
+        // stream room again, and hands the stream two publishes, so a stream that took them fills
+        // by at least one a round and one that took neither is moved on by the read.
+        loop {
+            assert!(
+                rounds < FILL_AT_MOST,
+                "the slow peer's link never owed a frame its stream had not finished: {} faces \
+                 up, the slow peer told to read {nudged} times over {rounds} rounds",
+                publisher.faces_up()
             );
+            rounds += 1;
+            for _ in 0..2 {
+                let _ = publisher.publish_on_wire_all(
+                    "demo/pool/fill",
+                    &WireKey::literal(),
+                    &payload,
+                    &publish(CongestionControl::Drop),
+                );
+            }
+            if publisher.links_owing() == 0 {
+                SessionDrive::read(&*slow, true).expect("the slow peer's session is open");
+                nudged += 1;
+                continue;
+            }
+            SessionDrive::stop_read_task(&*publisher).expect("the publisher's read task stops");
+            if publisher.links_owing() > 0 {
+                break;
+            }
+            SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
         }
+        assert_eq!(
+            publisher.faces_up(),
+            2,
+            "both faces stand once the slow link holds the slot"
+        );
+
+        // The slot is held and nothing writes the rest of the slow link's frame, so a droppable
+        // publish finds no slot on the good face, which comes first, and drops it without a wait.
+        let dropped = format!("dropped-{attempt}").into_bytes();
+        let begun = takes.slot_waits_begun.load(Ordering::Relaxed);
+        let _ = publisher.publish_on_wire_all(
+            "demo/pool/dropped",
+            &WireKey::literal(),
+            &dropped,
+            &publish(CongestionControl::Drop),
+        );
+        assert_eq!(
+            takes.slot_waits_begun.load(Ordering::Relaxed),
+            begun,
+            "a droppable publish waits for no slot"
+        );
+        drops.push(dropped);
         if publisher.links_owing() == 0 {
-            owing_since = None;
-            SessionDrive::read(&*slow, true).expect("the slow peer's session is open");
-            nudged += 1;
+            // Its send on the slow face wrote the rest of the frame first, into room the kernel
+            // gave the stream meanwhile: the slot is back, and the stream is filled again.
+            lost += 1;
+            SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
             continue;
         }
-        owed_rounds += 1;
-        let since = *owing_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= STILL {
-            break;
+
+        // A blocking publish finds no slot on the good face either, and waits for one.
+        let kept = format!("kept-{attempt}").into_bytes();
+        let made = takes.slot_waits_made.load(Ordering::Acquire);
+        let blocking = {
+            let publisher = EngineHold::clone(&publisher);
+            let kept = kept.clone();
+            std::thread::spawn(move || {
+                publisher.publish_on_wire_all(
+                    "demo/pool/kept",
+                    &WireKey::literal(),
+                    &kept,
+                    &publish(CongestionControl::Block),
+                )
+            })
+        };
+        eventually("the blocking publish to wait for a slot, or to end", || {
+            takes.slot_waits_made.load(Ordering::Acquire) > made || blocking.is_finished()
+        });
+        assert!(
+            takes.slot_waits_made.load(Ordering::Acquire) > made,
+            "the blocking publish waits for the slot the slow link holds"
+        );
+        assert_eq!(
+            takes.slot_waits_begun.load(Ordering::Relaxed),
+            begun + 1,
+            "one publish began to wait"
+        );
+        // It waits on the slow link's room for what is left of its `wait_before_close`: only the
+        // room, or input, ends it before then, and not a clock it looks at.
+        assert!(
+            takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
+            "the blocking publish waits on the slow link"
+        );
+        let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+        assert!(
+            bound > 1_000,
+            "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
+        );
+
+        // The session answers while the publish waits.
+        let wakes = takes.slot_wakes.load(Ordering::Relaxed);
+        let up = publisher.faces_up();
+        let waiting = takes.slot_waits_begun.load(Ordering::Relaxed)
+            - takes.slot_waits_ended.load(Ordering::Relaxed);
+        if takes.slot_wakes.load(Ordering::Relaxed) != wakes {
+            // The kernel gave the slow stream room while the publish waited, and the publish
+            // woke to it: whether the session answered while the publish waited is not told by
+            // this try. The slow peer reads until the publish is sent, and the stream is filled
+            // again.
+            lost += 1;
+            SessionDrive::start_read_task(&*slow).expect("the slow peer reads");
+            let _ = blocking.join().expect("the blocking publisher");
+            SessionDrive::stop_read_task(&*slow).expect("the slow peer's read task stops");
+            SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
+            continue;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            waiting, 1,
+            "the blocking publish still waits once the session answered"
+        );
+        assert_eq!(up, 2, "the session answers while a publish waits");
+        held = Some((kept, blocking));
+        break;
     }
-    // What the publisher holds when the stream never held a frame tells a lost slow face from a
-    // stream that kept taking what it was given.
-    assert!(
-        owing_since.is_some_and(|since| since.elapsed() >= STILL),
-        "the slow peer's link never held a frame its stream had not finished for {STILL:?}: \
-         {} faces up, {} links owing, {owed_rounds} rounds owing, the slow peer told to read \
-         {nudged} times",
-        publisher.faces_up(),
-        publisher.links_owing()
-    );
-
-    let started = Instant::now();
-    let _ = publisher.publish_on_wire_all(
-        "demo/pool/dropped",
-        &WireKey::literal(),
-        b"dropped",
-        &publish(CongestionControl::Drop),
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "a droppable publish waited {:?} for a slot",
-        started.elapsed()
-    );
-
-    let takes_before = publisher.takes.core.load(Ordering::Relaxed);
-    let blocking = {
-        let publisher = EngineHold::clone(&publisher);
-        std::thread::spawn(move || {
-            publisher.publish_on_wire_all(
-                "demo/pool/kept",
-                &WireKey::literal(),
-                b"kept",
-                &publish(CongestionControl::Block),
-            )
-        })
+    let Some((kept, blocking)) = held else {
+        panic!(
+            "every one of {TRIES} tries ended with the kernel giving the slow stream room while \
+             the slot was judged ({lost} lost)"
+        );
     };
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        !blocking.is_finished(),
-        "the blocking publish waits for a slot"
-    );
-    // It waits on the slow link's room, not on a clock: in 300 ms it takes the session once, to
-    // find no slot, and the read task a handful of times; a publish that looked every few
-    // milliseconds would take it scores of times.
-    let takes = publisher.takes.core.load(Ordering::Relaxed) - takes_before;
-    assert!(
-        takes <= 15,
-        "the session was taken {takes} times while the publish waited"
-    );
-    let asked = Instant::now();
-    assert_eq!(
-        publisher.faces_up(),
-        2,
-        "the session answers while it waits"
-    );
-    assert!(
-        asked.elapsed() < Duration::from_secs(1),
-        "the waiting publish held the session for {:?}",
-        asked.elapsed()
-    );
 
+    SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
     SessionDrive::start_read_task(&*slow).expect("the slow peer reads again");
     assert_eq!(
         blocking.join().expect("the blocking publisher"),
@@ -281,20 +346,17 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         "the blocking publish is sent"
     );
     eventually("the good peer to hear the blocking publish", || {
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"kept")
+        holds(&heard, &kept)
     });
-    assert!(
-        !heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"dropped"),
-        "the droppable publish was dropped on the good face"
-    );
+    // Each droppable publish was made before the blocking one was sent, on the same stream to the
+    // good peer: had one been sent, the good peer would have heard it first.
+    for dropped in &drops {
+        assert!(
+            !holds(&heard, dropped),
+            "the droppable publish {:?} was dropped on the good face",
+            String::from_utf8_lossy(dropped)
+        );
+    }
     SessionDrive::close(&*slow);
     SessionDrive::close(&*good);
     SessionDrive::close(&*publisher);
@@ -305,7 +367,8 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
 /// the one message it is told to read when its stream filled with nothing owed, and its stream is
 /// filled, one call of the publisher's for each round and its reads between them, until its link
 /// holds the one slot for a frame it has not finished.
-/// Then a droppable publish is dropped at once; once the slow peer reads again and the
+/// Then, in the same call of the publisher's thread, a droppable publish is dropped without a
+/// wait; once the slow peer reads again and the
 /// publisher's reads finish the frame, a blocking publish is sent, and the good peer hears it and
 /// never the dropped one.
 #[cfg(not(feature = "threads"))]
@@ -390,11 +453,15 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     // writable, so every droppable publish after it is refused before a byte of it is written. A
     // round that leaves nothing owed has the slow peer read one message, as the twin's does.
     let payload: Arc<[u8]> = vec![0x5a; PAYLOAD].into();
-    let mut owing_since: Option<Instant> = None;
     let mut nudged = 0usize;
+    let mut held = None;
     for _ in 0..FILL_AT_MOST {
         let payload = Arc::clone(&payload);
-        let owing = publisher.call(move |engine| {
+        // One call of the publisher's thread, which nothing else steps the session on: a link
+        // that owes at its look still owes, holding the slot, when the droppable publish after
+        // it is made, for only a send writes the rest of its frame and the good face is sent
+        // first.
+        let judged = publisher.call(move |engine| {
             for _ in 0..2 {
                 let _ = engine.publish_on_wire_all(
                     "demo/pool/fill",
@@ -403,50 +470,44 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
                     &publish(CongestionControl::Drop),
                 );
             }
-            engine.links_owing()
-        });
-        if owing == 0 {
-            owing_since = None;
-            steps
-                .send(SlowStep::ReadOne)
-                .expect("the slow peer's thread waits in its call");
-            assert!(
-                reads.recv().expect("the slow peer's thread read"),
-                "the slow peer's session is open"
+            if engine.links_owing() == 0 {
+                return None;
+            }
+            let up = engine.faces_up();
+            let begun = engine.takes.slot_waits_begun.load(Ordering::Relaxed);
+            let _ = engine.publish_on_wire_all(
+                "demo/pool/dropped",
+                &WireKey::literal(),
+                b"dropped",
+                &publish(CongestionControl::Drop),
             );
-            nudged += 1;
-            continue;
-        }
-        let since = *owing_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= STILL {
+            Some((
+                up,
+                engine.takes.slot_waits_begun.load(Ordering::Relaxed) - begun,
+            ))
+        });
+        if let Some(judged) = judged {
+            held = Some(judged);
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let (up, owing) = publisher.call(|engine| (engine.faces_up(), engine.links_owing()));
-    // What the publisher holds when the stream never held a frame tells a lost slow face from a
-    // stream that kept taking what it was given.
-    assert!(
-        owing_since.is_some_and(|since| since.elapsed() >= STILL),
-        "the slow peer's link never held a frame its stream had not finished for {STILL:?}: \
-         {up} faces up, {owing} links owing, the slow peer told to read {nudged} times"
-    );
-    assert_eq!(up, 2, "both faces stand once the slow stream is full");
-
-    let dropped_in = publisher.call(|engine| {
-        let started = Instant::now();
-        let _ = engine.publish_on_wire_all(
-            "demo/pool/dropped",
-            &WireKey::literal(),
-            b"dropped",
-            &publish(CongestionControl::Drop),
+        steps
+            .send(SlowStep::ReadOne)
+            .expect("the slow peer's thread waits in its call");
+        assert!(
+            reads.recv().expect("the slow peer's thread read"),
+            "the slow peer's session is open"
         );
-        started.elapsed()
+        nudged += 1;
+    }
+    let (up, waited) = held.unwrap_or_else(|| {
+        panic!(
+            "the slow peer's link never owed a frame its stream had not finished: {} faces up, \
+             the slow peer told to read {nudged} times",
+            publisher.call(|engine| engine.faces_up())
+        )
     });
-    assert!(
-        dropped_in < Duration::from_secs(1),
-        "a droppable publish waited {dropped_in:?} for a slot"
-    );
+    assert_eq!(up, 2, "both faces stand once the slow stream is full");
+    assert_eq!(waited, 0, "a droppable publish waits for no slot");
 
     steps
         .send(SlowStep::Resume)
@@ -472,18 +533,12 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     });
     assert_eq!(sent, Ok(0), "the blocking publish is sent");
     eventually("the good peer to hear the blocking publish", || {
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"kept")
+        holds(&heard, b"kept")
     });
+    // The droppable publish was made before the blocking one, on the same stream to the good
+    // peer: had it been sent, the good peer would have heard it first.
     assert!(
-        !heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"dropped"),
+        !holds(&heard, b"dropped"),
         "the droppable publish was dropped on the good face"
     );
 }
