@@ -418,6 +418,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-command-seal/src/key.rs` | S6 | |
 | `crates/wz-command-seal/src/lib.rs` | S6 | |
 | `crates/wz-command-seal/src/replay.rs` | S6 | |
+| `crates/wz-command-seal/src/reply.rs` | S6 | |
 | `crates/wz-command-seal/src/ring_es256.rs` | S6 | |
 | `crates/wz-command-seal/src/tests.rs` | excluded: test | The crate's tests, by the file's name. |
 | `crates/wz-eth-lan865x/src/an1760.rs` | S9 | |

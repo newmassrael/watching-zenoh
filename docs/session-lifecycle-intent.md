@@ -1754,7 +1754,7 @@ in the words of D24, the subject `sealed:<zid>` for a sealed command.
 
 The Zephyr admin image (`deploy/zephyr-admin-node`, `fixed_admin.rs`) does not verify one yet:
 its in-band verbs are the admin node's `Verbs`, which take no verifier
-(`crates/wz-session-mcu/src/admin_fixed.rs` @ `impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for Verbs<N>`),
+(`crates/wz-session-mcu/src/admin_fixed.rs` @ `impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for InBandVerbs<N>`),
 so it needs `Verbs` to carry one as `VerbLegs` does, a change of `wz-session-mcu`. Its PSA
 configuration already states what `PsaEs256` needs (`overlays/qemu_admin_fixed_tls.conf` and
 `overlays/t2g_client_tls.conf`: `CONFIG_PSA_WANT_ALG_ECDSA`, `CONFIG_PSA_WANT_ECC_SECP_R1_256`,
