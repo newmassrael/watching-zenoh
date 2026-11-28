@@ -1772,6 +1772,36 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   The budget's margin is 2 percent over a reading of `33bd90da25`; what main's merged-in work
   adds to the D12 client is read by the first `--measure` of the merged tree.
 
+### 7.40 The reds of the on-use form's whole suite
+
+- Since `9202b73407` each on-use leg of `scripts/lib/nondefault-tests-gate.sh` runs the crate's
+  whole suite, not only the tests whose path names `on_use`. Two tests written for the forms that
+  lay their tables out at the open read the on-use form wrong; neither was a defect of the code.
+- `161463890f`: `tests::get::a_cancellable_get_allocates_nothing_and_its_fan_ends_it` and
+  `tests::get::a_get_that_accepts_any_key_allocates_nothing`
+  (`liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use`) counted the
+  session's first get. On use a table takes all its rows at its first value and keeps them
+  (`FirstUse`, 2.2), so the four allocations the red read are those the first get takes: the
+  rows of each table it is the first value of, and, for a get whose replies must match its key,
+  that key, which on use is an allocation of its own counted against the session's key budget
+  (`HeapKey`) where the lent forms take a block of the key arena. Every get after the first takes
+  none of the rows again. The tests now ask a first get before the count where the tables take
+  their memory on use (`take_the_gets_rows`, left open, its query seen by the router), then hold
+  the cancellable get to one allocation on use, its key, and none in the other forms, and the
+  any-key get, which keeps no key, to none in every form; the any-key test counts the router's
+  queries from after that first get. Red if a get takes a table's rows again after the first, or
+  keeps on the heap anything but its key.
+- `44e90f2555`: `tests::arena::a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one`
+  (`link-admission,tables-on-use`) expected the plan to lay the admission out wherever the build
+  has one. Since 7.13 an on-use session holds it in an allocation of its own and the plan lays
+  none out (`ADMISSION_ROWS` is `all(feature = "link-admission", not(wz_on_use))`); that is the
+  contract, and the test now expects the plan's row exactly there. Red if a plan on use lays the
+  admission out, or a lent form with the capability leaves it out. The on-use admission itself is
+  read from the open session by
+  `tests::admission_heap::a_listening_sessions_admission_takes_no_memory_once_it_is_open`.
+- D12 and the on-use cases: no code changed, only tests, so neither the size cases nor the
+  receive Ir of the pico-compare subprofile move.
+
 ## 8. What the main session runs
 
 - The merge of integration j and the D12 budget (`2437f25819`, `26fa754c65`), not built or run

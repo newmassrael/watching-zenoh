@@ -774,16 +774,36 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Where the tables take their memory on use, each table of the gets takes all its rows at its
+/// first value and keeps them (`wz_session_core::on_use::FirstUse`): a get asked here, left open,
+/// takes them, so the count of a get after it reads what every get takes, as a count elsewhere
+/// reads it of the first. Its query has reached the router when this returns.
+#[cfg(wz_on_use)]
+fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
+    let before = router.seen(|s| s.queries);
+    let (issued, _first) = ask(engine, "demo/g/first", &remote_get(), None, None);
+    assert_eq!(issued, Ok(1), "CONTROL: the first get is asked");
+    sim.reads_until(engine, "the first get's query to reach the router", || {
+        router.seen(|s| s.queries) == before + 1
+    });
+}
+
 /// A get whose fan is registered on a token lying in its owner's place, as a querier's is, is
 /// asked with no allocation: the fan is the token's registration and the engine tags the leg with
-/// the fan's key, keeping no undo of it. Cancelling the fan ends the leg at once, though nothing
-/// steps the session, and lets go of the token. The CONTROL is the leg open before the cancel.
-/// The world's send of the query is left out of the count (`redial_heap::uncounted`).
+/// the fan's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
+/// the key its replies must match as an allocation of its own, counted against the session's key
+/// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
+/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the fan ends
+/// the leg at once, though nothing steps the session, and lets go of the token. The CONTROL is the
+/// leg open before the cancel. The world's send of the query is left out of the count
+/// (`redial_heap::uncounted`).
 #[test]
 fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        #[cfg(wz_on_use)]
+        take_the_gets_rows(&sim, &_router, &engine);
         let token = CancellationToken::new().expect("a token place is free");
         let fan = CancellableFan::new();
         // SAFETY: the fan does not move until its drop below, and the token outlives it.
@@ -808,8 +828,9 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
         });
         assert_eq!(issued, Ok(1));
         assert_eq!(
-            allocations, 0,
-            "a cancellable get is asked with no allocation"
+            allocations,
+            u64::from(cfg!(wz_on_use)),
+            "a cancellable get is asked with no allocation but its kept key's"
         );
         assert_eq!(
             ended.load(Ordering::SeqCst),
@@ -829,12 +850,17 @@ static ANY_KEY_ENDS: AtomicUsize = AtomicUsize::new(0);
 
 /// A get that accepts replies on any key, its parameters lent, is asked with no allocation: the
 /// reply-keyexpr-any flag is written after the parameters where the query is written, so neither
-/// is copied. The CONTROL is the query reaching the router.
+/// is copied, and the get keeps no key, so where the tables take their memory on use it takes
+/// nothing either once the gets' tables have their rows (`take_the_gets_rows`). The CONTROL is the
+/// query reaching the router.
 #[test]
 fn a_get_that_accepts_any_key_allocates_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        #[cfg(wz_on_use)]
+        take_the_gets_rows(&sim, &router, &engine);
+        let before = router.seen(|s| s.queries);
         let opts = remote_get().with_parameters_lent_anyke(b"_sn=7..", true);
         let context = core::ptr::from_ref(&ANY_KEY_ENDS)
             .cast_mut()
@@ -849,7 +875,7 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
         assert_eq!(issued, Ok(1));
         assert_eq!(allocations, 0, "an any-key get is asked with no allocation");
         sim.reads_until(&engine, "the query to reach the router", || {
-            router.seen(|s| s.queries) == 1
+            router.seen(|s| s.queries) == before + 1
         });
     });
 }

@@ -250,9 +250,17 @@ def check(repo: Path, term: str, rev_range: str) -> int:
 FIXTURE_TERM = "/home/fixture-user"
 
 
+#: The fixtures' one moment, as git's raw date (seconds since the epoch, then the zone). A
+#: commit's id is a function of its tree, its parents, its people, their dates and its message,
+#: so with the content and this date fixed every fixture commit, and every range the selftest
+#: prints, is the same on each run and each machine.
+FIXTURE_DATE = "1767225600 +0000"
+
+
 def _run(repo: Path, *args: str) -> str:
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+               GIT_AUTHOR_DATE=FIXTURE_DATE, GIT_COMMITTER_DATE=FIXTURE_DATE,
                GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
     proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
                           env=env, check=True)

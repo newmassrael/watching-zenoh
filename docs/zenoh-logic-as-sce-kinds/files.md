@@ -235,6 +235,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/in_place.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_sets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/listen_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/local.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/local_query.rs` | excluded: test | Test-only file by its name. |
@@ -389,6 +390,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/group.rs` | S7 | |
 | `crates/wz-capi-port/src/held_key.rs` | S7 | |
 | `crates/wz-capi-port/src/held_slab.rs` | S7 | |
+| `crates/wz-capi-port/src/face_record.rs` | S7 | |
 | `crates/wz-capi-port/src/face_rows.rs` | S7 | |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/listeners.rs` | S7 | |
@@ -407,7 +409,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/sync.rs` | S7 | |
 | `crates/wz-capi-port/src/time_base.rs` | S7 | |
 | `crates/wz-capi-port/src/tls_material.rs` | S7 | |
-| `crates/wz-capi-port/src/told.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |
@@ -829,6 +830,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/epoch.rs` | S1 | |
 | `crates/wz-session-core/src/event_ring.rs` | S3 | |
 | `crates/wz-session-core/src/ext_admit.rs` | S1 | |
+| `crates/wz-session-core/src/ext_body_rules.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chain.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chains_cfg.rs` | S1 | |
@@ -1112,6 +1114,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-mcu/src/get_mailbox.rs` | S5 | |
 | `crates/wz-session-mcu/src/group_drive.rs` | S5 | |
 | `crates/wz-session-mcu/src/group_drive/driver.rs` | S5 | |
+| `crates/wz-session-mcu/src/group_drive/shared.rs` | S5 | |
 | `crates/wz-session-mcu/src/group_drive/stage.rs` | S5 | |
 | `crates/wz-session-mcu/src/latest.rs` | S10 | |
 | `crates/wz-session-mcu/src/lib.rs` | S5, S10 | |

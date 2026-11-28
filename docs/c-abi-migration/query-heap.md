@@ -302,9 +302,10 @@ Over multicast, opprofile's put and none and subprofile's window run are measure
 
 2.1e left three things. Over a multicast group a publisher ready by a member heard says the receiver's JOIN
 reached the publisher, not that the publisher's reached the receiver, and the group takes a member's frames
-only from a member whose JOIN it heard (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `Dropping _Z_FRAME
-from unknown peer`): the first puts of a run could be dropped by the receiver, a margin no fact covered. count_sub
-without `-a -` ended by its `-d` seconds. And parity, perf and fanin started their client sides after a settle.
+only from a member whose JOIN it heard (`vendor/zenoh-pico/src/transport/multicast/rx.c`
+@ `Dropping _Z_FRAME from unknown peer`): the first puts of a run could be dropped by the receiver, a margin no fact
+covered. count_sub without `-a -` ended by its `-d` seconds. And parity, perf and fanin started their client sides
+after a settle.
 
 **The group's other half.** count_sub on a group (`bench_endpoint_is_group` of its `-l`) says, after its ready
 line, `count_sub: heard a member of the group <ms> ms ...` once its own session lists a member (the run's port is

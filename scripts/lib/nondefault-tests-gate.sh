@@ -1051,34 +1051,37 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # `rx-lent-only` with `tx-lend-only`): the router stand-in lends its links send slots, so a
     # lend-only session answers it; 130 passed on a build host (2026-11-23).
     "wz-capi-coop|hook|wz-session-core/rx-lent-only,tx-lend-only|"
-    # The engine whose tables take their memory at their first row (`tables-on-use`): the region
-    # that holds the session's key budget, the registry counted at the open with no row taken, and a
-    # session that counts a declaration's key against its budget and receives what its subscriber is
-    # pushed (`on_use` in every module path of them). Once with the crate's defaults, whose build
-    # answers no query, so the face's Finals are counted none; once with the planes of a query and
-    # of the liveliness, whose counted tables the registry and the session's own gets make. Not
-    # measured on a build host yet.
-    "wz-capi-coop|hook|tables-on-use|on_use"
-    "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|on_use"
+    # The engine whose tables take their memory at their first row (`tables-on-use`), each build's
+    # whole suite: the form changes what every table of the session is made of, and its tests lie
+    # in the modules of those tables (the region that holds the session's key budget, the registry
+    # counted at the open with no row taken, the rows made at their first use, the lodging and the
+    # arena's places) and in `tests::on_use::`, a session that counts a declaration's key against
+    # its budget and receives what its subscriber is pushed. The suite is written for both forms
+    # (`wz_on_use` / `not(wz_on_use)` on what differs), so the whole crate is what covers the form
+    # by construction. Once with the crate's defaults, whose build answers no query, so the face's
+    # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
+    # tables the registry and the session's own gets make. Not measured on a build host yet.
+    "wz-capi-coop|hook|tables-on-use|"
+    "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
-    # faces it takes beside its dial role's: the test of that build that reads its row policy and its
-    # moment, and the on-use tests over the plan laid out from the config. Not measured on a build
-    # host yet.
-    "wz-capi-coop|hook|runtime-plan,tables-on-use|form_precedence_tests::"
-    "wz-capi-coop|hook|runtime-plan,tables-on-use|on_use"
-    # The same on-use tests in a session that takes faces beside its dial role's (`listen`, which
-    # turns `runtime-plan` on), with the liveliness that owes a departed face's tokens: the
-    # registry's faces added, removed and given back with their sets counted as each first comes,
-    # the tokens of the faces that went owed as a relation that bounds the faces admitted, the
-    # plan that lays out no row of the faces' sets, their index or the tokens owed, and each face's
-    # read slot made at its place's first face (`once_rows`). Not measured on a build host yet.
-    "wz-capi-coop|hook|liveliness,listen,tables-on-use|on_use"
+    # faces it takes beside its dial role's: its suite holds the test that reads its row policy and
+    # its moment (`form_precedence_tests::`) and the on-use tests over the plan laid out from the
+    # config. Not measured on a build host yet.
+    "wz-capi-coop|hook|runtime-plan,tables-on-use|"
+    # The same in a session that takes faces beside its dial role's (`listen`, which turns
+    # `runtime-plan` on), with the liveliness that owes a departed face's tokens: the registry's
+    # faces added, removed and given back with their sets counted as each first comes, the tokens of
+    # the faces that went owed as a relation that bounds the faces admitted, the plan that lays out
+    # no row of the faces' sets, their index or the tokens owed, each face's read slot made at its
+    # place's first face (`once_rows`), and a listener's link past its faces
+    # (`tests::on_use_listen::`). Not measured on a build host yet.
+    "wz-capi-coop|hook|liveliness,listen,tables-on-use|"
     # The same where the session's links ask its admission (`link-admission`, which turns
     # `listen` on): the admission held in an allocation of its own, apart from the arena, which the
     # crate's all-features build compiles and no other on-use leg does. Not measured on a build
     # host yet.
-    "wz-capi-coop|hook|link-admission,tables-on-use|on_use"
+    "wz-capi-coop|hook|link-admission,tables-on-use|"
     # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
     # below): the one build of a session that listens and keeps the publishes a held session
     # dropped for its other faces, whose table is then its own, counted at the open and taken as
