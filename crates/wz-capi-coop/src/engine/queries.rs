@@ -31,7 +31,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent, OwedToProjecti
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 
-use super::direct::{FaceRecords, RecordActions};
+use super::direct::{RecordActions, RecordsLent};
 use super::query::QueryableCall;
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
@@ -56,7 +56,7 @@ pub(super) trait QueryFace {
     fn release_answers(&self, raised: bool);
 }
 
-impl<A: RecordActions> QueryFace for FaceRecords<A> {
+impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
     fn face(&self) -> HeldFace {
         self.face
     }
@@ -78,11 +78,11 @@ impl<A: RecordActions> QueryFace for FaceRecords<A> {
     }
 
     fn hold_answers(&self) -> bool {
-        wz_session_core::response_sink::ResponseSink::hold_replies(self.actions.sink())
+        wz_session_core::response_sink::ResponseSink::hold_replies(self.answer.sink())
     }
 
     fn release_answers(&self, raised: bool) {
-        wz_session_core::response_sink::ResponseSink::release_replies(self.actions.sink(), raised);
+        wz_session_core::response_sink::ResponseSink::release_replies(self.answer.sink(), raised);
     }
 }
 

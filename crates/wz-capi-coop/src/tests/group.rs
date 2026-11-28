@@ -2234,6 +2234,54 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
+    /// A member's frames end their runs of Pushes as a link's frames do: what a run put off is
+    /// drained at the end of the frame it came in (`Registry::settle`), once a frame, and not
+    /// once for every datagram a step of the group read. CONTROL: every frame's sample is heard.
+    /// Turned red by a group's walk whose sink is told no frame's end, which drains a step's
+    /// Pushes once after the step.
+    #[cfg(all(feature = "query", not(wz_round)))]
+    #[test]
+    fn a_members_frame_drains_its_pushes_at_its_end() {
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/drained/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/drained/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/drained/{sn}")]),
+            );
+        }
+        let settled = session.settles();
+        SessionDrive::read(&*session, false).expect("the session reads");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample, by the one read"
+        );
+        assert!(
+            session.settles() - settled >= FRAMES as usize,
+            "each frame's Pushes drained at its end"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// A read of a member that dials nothing steps the group's row where its walk reaches it,
     /// after the look the read makes of the dial role's face for the session's bookkeeping (the
     /// face rests, the one face the read turns, in the row before the group's), and at that look's

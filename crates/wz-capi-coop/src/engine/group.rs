@@ -2154,33 +2154,60 @@ impl<T: GroupTransport> GroupRun<T> {
     }
 }
 
-/// What a group's read hands each record it read to, with the group's records: the engine's
-/// dispatch of a face's records, which knows the session's lock the group's slot does not.
+/// What a group's read notes each event of the group's session against before it is handed out,
+/// as only a group's events ask: the asks of its members, and its members.
 #[cfg(not(wz_round))]
-pub(super) trait GroupHand<W, C: ClockSource> {
-    /// Hand `event`, read on the group, out with the group's `records`.
-    fn hand(&mut self, records: &mut GroupRecords<W, C>, event: IterationEvent<'_, '_>);
-}
-
-/// The one sink a group's walk hands its events to: each noted against the group (the asks of
-/// its members, its members) and handed out with the group's records. Of the engine's hand's
-/// type, so a record crosses one dynamic call from the walk to the engine's dispatch.
-#[cfg(not(wz_round))]
-struct GroupEvents<'a, W, C: ClockSource, H> {
+pub(super) struct GroupNotes<'a, W, C: ClockSource> {
     reads: &'a GroupReads<W, C>,
-    records: &'a mut GroupRecords<W, C>,
-    hand: &'a mut H,
 }
 
 #[cfg(not(wz_round))]
-impl<W: LinkWaits + 'static, C: ClockSource + 'static, H: GroupHand<W, C>> EventSink
-    for GroupEvents<'_, W, C, H>
-{
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        let reads = self.reads;
-        answer_asks(&event, &reads.shared, &reads.tx);
-        note_members(&event, reads.shared.host());
-        self.hand.hand(&mut *self.records, event);
+impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupNotes<'_, W, C> {
+    /// Note `event` against the group: a member's ask answered ahead of the dispatch, and the
+    /// member it admits or loses noted in the group's rows.
+    pub(super) fn note(&self, event: &IterationEvent<'_, '_>) {
+        answer_asks(event, &self.reads.shared, &self.reads.tx);
+        note_members(event, self.reads.shared.host());
+    }
+}
+
+/// One step of a group's session, lent apart from what its read hands the step's records out
+/// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
+#[cfg(not(wz_round))]
+pub(super) struct GroupStep<'a, W, C: ClockSource + 'static> {
+    runtime: &'a CoopRuntime<C>,
+    clock: &'a CoopTime<C>,
+    place: &'a mut GroupPlace<SessionLink>,
+    reads: &'a GroupReads<W, C>,
+}
+
+#[cfg(not(wz_round))]
+impl<W, C: ClockSource + 'static> GroupStep<'_, W, C> {
+    /// One step of the group's session at the read's reading `now_us` of the session's clock,
+    /// reading up to `most` of the group's datagrams, each event it yields handed to `events` as
+    /// it is read, so each datagram's records are handed out before the next is received. The
+    /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
+    /// the socket then maybe holding more, and cleared where they ended on a receive that found
+    /// none. Whether the session ended at this step, its end left for the session to read.
+    pub(super) fn run(
+        self,
+        events: &mut dyn EventSink,
+        most: core::num::NonZeroUsize,
+        now_us: u64,
+    ) -> bool {
+        let Self {
+            runtime,
+            clock,
+            place,
+            reads,
+        } = self;
+        let outcome = place.step(GroupTurn::of(runtime, clock, reads, most, now_us), events);
+        let Some(outcome) = outcome else {
+            reads.shared.host().took.set(place.read_to_bound());
+            return false;
+        };
+        reads.end_with(outcome);
+        true
     }
 }
 
@@ -2290,46 +2317,40 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
         self.rx = None;
     }
 
-    /// What the group's records are handed out with, which the read ends a step's records with.
-    pub(super) fn records(&mut self) -> &mut GroupRecords<W, C> {
-        &mut self.records
-    }
-
     /// A reading of the session's clock, for a step with none at hand.
     pub(super) fn now_us(&self) -> u64 {
         self.runtime.clock().now_us()
     }
 
-    /// One step of the group's session at the read's reading `now_us` of the session's clock,
-    /// reading up to `most` of the group's datagrams: each event it yields noted against the
-    /// group (its members, the asks of its members) and then handed to `hand` with the group's
-    /// records, as it is read, so each datagram's records are handed out before the next is
-    /// received. The group's mark of input (`GroupFace::took_input`) is left where the reads
-    /// ended on `most`, the socket then maybe holding more, and cleared where they ended on a
-    /// receive that found none. Whether the session ended at this step, its end left for the
-    /// session to read.
-    pub(super) fn step<H: GroupHand<W, C>>(
+    /// The step of the group's session, the notes its events are noted against, and the records
+    /// they are handed out with, lent apart for one step: the read's sink holds the notes and the
+    /// records while the step runs (`CoopEngine::step_group`).
+    pub(super) fn lend(
         &mut self,
-        hand: &mut H,
-        most: core::num::NonZeroUsize,
-        now_us: u64,
-    ) -> bool {
-        let reads = &self.reads;
-        let mut events = GroupEvents {
+    ) -> (
+        GroupStep<'_, W, C>,
+        GroupNotes<'_, W, C>,
+        &mut GroupRecords<W, C>,
+    ) {
+        let Self {
+            runtime,
+            clock,
+            place,
             reads,
-            records: &mut self.records,
-            hand,
-        };
-        let outcome = self.place.step(
-            GroupTurn::of(&self.runtime, &self.clock, reads, most, now_us),
-            &mut events,
-        );
-        let Some(outcome) = outcome else {
-            reads.shared.host().took.set(self.place.read_to_bound());
-            return false;
-        };
-        reads.end_with(outcome);
-        true
+            records,
+            ..
+        } = self;
+        let reads = &*reads;
+        (
+            GroupStep {
+                runtime,
+                clock,
+                place,
+                reads,
+            },
+            GroupNotes { reads },
+            records,
+        )
     }
 
     /// End the group's session: its stop asked, and its last step taken, which tells the group it
