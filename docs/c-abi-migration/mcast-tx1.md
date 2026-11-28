@@ -1640,6 +1640,37 @@ Expected: no zenoh-pico preset case carries the tokio group, so 0 bytes there; t
 the same code as a method. Receive Ir none (the receive path of a group counts as before, into
 whichever holds the partition).
 
+### 20.16 The lane onto main after integration j
+
+Main landed the lane at 8794590753 in integration j (`int-j-merges.md`); the lane's later
+commits were brought onto main by a merge (fd223f83f9), not a rebase. Main's resolutions are the
+ground truth; where the lane and main met, the result reads as follows.
+
+- **Telling a member came or went** (`engine/group.rs`). Main made `MemberRows::came` and
+  `went` hand back the member and `GroupFace::tell_came` / `tell_went` its row, read as
+  `member_row` reads one; the lane holds the members and the label in the join's one value of
+  cells. Both kept: main's bodies read `self.cells().members` and `self.cells().events.label`.
+- **A group's receive buffer** (`app_link.rs`, `raweth_group.rs`). Main gives a group what
+  the session gave it (`GroupBuffer`: lent, sized or the widest) and refuses a buffer the heap
+  does not give before anything is opened; the lane splits a group's transport into the half
+  that sends and the half that receives. Both kept: the buffer is taken first
+  (`GroupRx::of_heap` for the program's transport, `GroupRx::given` for raw Ethernet, whose
+  `new` returns `None` on a refused heap), then the link or the device is opened and shared by
+  the two halves, and the receive half holds the buffer.
+- **Derived files.** The two host profiles keep the lane's `multicast-send-hold` line beside
+  main's comment on the advanced plane's behaviours. `statement_vectors.json` is main's: its
+  digests are computed by `scripts/lib/wz_config.py --emit statement-vectors`, which this lane
+  does not run, so the vectors do not yet name `multicast-send-hold`; main regenerates every
+  derived file with `wz_config.py --write` (the textually merged `items_generated.rs`,
+  `Kconfig.capabilities` and the zenoh-pico defconfig included) before `--check`.
+
+Nothing was built. The tests that hold the two resolutions are main's and the lane's own, unchanged:
+`told_tests` (the member handed back); in `app_link.rs`,
+`a_group_over_a_lent_buffer_reads_into_it_and_drops_what_it_cannot_hold` and
+`links_lent_group_buffers_give_each_group_one`; in `raweth_group.rs`,
+`a_reth_group_opens_its_interface_and_another_is_the_wrapped_joiners` and
+`a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`.
+
 ### Register: the MCU group loops take their transport by value
 
 Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
