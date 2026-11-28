@@ -1669,6 +1669,20 @@ impl Sim {
         })
     }
 
+    /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
+    pub(super) fn hand(&self, engine: EngineHold<IpEngine>) -> HandedSession {
+        HandedSession {
+            _turned: self.beside(&engine),
+            engine,
+        }
+    }
+
+    /// The session `config` opens on `host` ([`Self::open_ip_on`]), handed to the world once
+    /// open ([`Self::hand`]): its open's waits turn the sessions handed over before it.
+    pub(super) fn open_handed(&self, host: IpAddr, config: CoopConfig) -> HandedSession {
+        self.hand(self.open_ip_on(host, config))
+    }
+
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or
     /// without it.
     pub(super) fn stand_in(&self, catch_all: CatchAll) -> StandIn {
@@ -1776,6 +1790,47 @@ impl Sim {
     /// (`Self::beside_withheld_room`).
     pub(super) fn clock(&self) -> SetClock {
         self.clock.clone()
+    }
+
+    /// Turn the world until `done`, the clock standing still: how a test whose sessions are all
+    /// handed to the world waits, as a test of sessions stepped by their read tasks only looks.
+    pub(super) fn turns_until(&self, what: &str, done: impl FnMut() -> bool) {
+        self.turns(0, what, done);
+    }
+
+    /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
+    pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
+        self.turns(step_ms, what, done);
+    }
+
+    /// Turn the world until a turn moves nothing, the clock standing still: what a test of handed
+    /// sessions asserts an absence after, which was then never coming.
+    pub(super) fn turns_to_rest(&self) {
+        for _ in 0..STEPS {
+            if !turn_world() {
+                WORLD.with(World::moved);
+                return;
+            }
+        }
+        panic!(
+            "the world did not rest within {STEPS} turns (seed {:#x})",
+            self.seed
+        );
+    }
+
+    fn turns(&self, advance_ms: u64, what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..STEPS {
+            if done() {
+                return;
+            }
+            self.turn();
+            self.advance_ms(advance_ms);
+        }
+        assert!(
+            done(),
+            "{what} did not come within {STEPS} turns (seed {:#x})",
+            self.seed
+        );
     }
 
     /// Move the clock on by `ms`.
@@ -1924,6 +1979,30 @@ impl Drop for Sim {
             world.engines.take()
         });
         drop(handed);
+    }
+}
+
+/// A session over the engine's own links handed to the world for as long as it lasts
+/// ([`Sim::hand`]): each turn steps it, as a read task steps a host's session, and it is closed
+/// when let go of, as a program closes its session. The test calls it (puts, gets, declarations,
+/// dials) and never steps it, so a test whose sessions are all handed over waits with the turns
+/// ([`Sim::turns_until`]).
+pub(super) struct HandedSession {
+    engine: EngineHold<IpEngine>,
+    _turned: Beside,
+}
+
+impl core::ops::Deref for HandedSession {
+    type Target = IpEngine;
+
+    fn deref(&self) -> &IpEngine {
+        &self.engine
+    }
+}
+
+impl Drop for HandedSession {
+    fn drop(&mut self) {
+        SessionDrive::close(&*self.engine);
     }
 }
 
@@ -2680,21 +2759,12 @@ fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         let received = counting_subscriber(&engine);
-        let turns_until = |what: &str, done: &dyn Fn() -> bool| {
-            for _ in 0..STEPS {
-                if done() {
-                    return;
-                }
-                sim.turn();
-            }
-            assert!(done(), "{what} did not come within {STEPS} turns");
-        };
         let held = sim.beside(&engine);
-        turns_until("the stand-in to see the subscriber", &|| {
+        sim.turns_until("the stand-in to see the subscriber", || {
             router.seen(|s| s.declares >= 1)
         });
         router.push("demo/turned", b"v");
-        turns_until("the push", &|| received.load(Ordering::SeqCst) == 1);
+        sim.turns_until("the push", || received.load(Ordering::SeqCst) == 1);
         drop(held);
         router.push("demo/turned", b"w");
         for _ in 0..QUIET_STEPS {
@@ -2712,6 +2782,40 @@ fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
         sim.steps_until(&engine, 0, "the second push", || {
             received.load(Ordering::SeqCst) == 2
         });
+    });
+}
+
+/// A session handed to the world is stepped by its turns alone and closed when it is let go of:
+/// over two seconds of the clock, moved 10 ms a turn, it keeps its face to the stand-in, whose
+/// pushes it hears, and once let go of it is closed. The CONTROL is the session at rest before
+/// the push: it heard nothing. Turned red by a handed session the turns leave, or one let go of
+/// without its close.
+#[test]
+fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let watched = EngineHold::clone(&engine);
+        let received = counting_subscriber(&engine);
+        let handed = sim.hand(engine);
+        sim.turns_until("the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        sim.turns_to_rest();
+        assert_eq!(received.load(Ordering::SeqCst), 0, "CONTROL: nothing heard");
+        let since = sim.clock().now_us();
+        sim.turns_with_time(10, "two seconds of the clock", || {
+            sim.clock().now_us() - since >= 2_000_000
+        });
+        assert_eq!(handed.faces_up(), 1, "the face is kept by the turns' steps");
+        router.push("demo/handed", b"v");
+        sim.turns_until("the push", || received.load(Ordering::SeqCst) == 1);
+        drop(handed);
+        assert!(
+            SessionDrive::is_closed(&*watched),
+            "a session let go of is closed"
+        );
     });
 }
 
