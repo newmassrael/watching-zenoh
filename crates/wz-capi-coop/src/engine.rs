@@ -14873,18 +14873,24 @@ mod asked_tests {
     fn the_first_leg_answers_the_put() {
         let asked = Asked::new();
         assert!(asked.first(), "no leg answered yet");
-        assert!(!asked.stops());
         asked.answer_first(Answer::Through);
         asked.answer_first(Answer::NotPlain);
         assert_eq!(asked.answer.get(), Some(Answer::Through));
         assert!(!asked.first());
-        assert!(!asked.stops(), "the legs after it send");
     }
 
     /// A put its first leg held back or found not plain stops every leg after it, whatever a later
-    /// leg finds. Turned red by a leg that sends after the put was answered so.
+    /// leg finds; one no leg answered yet, or one sent, stops none. Built where a leg after the
+    /// first asks it (`Asked::stops`): not where each face's leg is sent apart and no group is
+    /// joined, whose one take is every put's first. Turned red by a leg that sends after the put
+    /// was answered so, or that sends nothing after it was sent.
+    #[cfg(any(not(wz_face_places), feature = "group"))]
     #[test]
     fn a_put_answered_unsent_stops_the_legs_after_it() {
+        let asked = Asked::new();
+        assert!(!asked.stops(), "CONTROL: no leg answered yet");
+        asked.answer_first(Answer::Through);
+        assert!(!asked.stops(), "the legs after a sent put send it");
         for answer in [Answer::HeldBack, Answer::NotPlain] {
             let asked = Asked::new();
             asked.answer_first(answer);
