@@ -74,12 +74,12 @@ Estimates are the twin's bytes; "receive" is the instruction count a delivered m
 |---|---|---|---:|---|---|
 | **W1** | M2 | the reader a parameter of the walk: `read_faces(task, most_ms)` with `task` the read task's flag, out of line where `threads` builds both readers (`cfg_attr(feature = "threads", inline(never))`); without `threads` one reader calls it, as before | -1,200 to -1,800 (sessions about -1,300, driver about -250: the slots' takes and releases of the second copy) | none: a build without `threads` has one reader and the same body; the twin's read task makes one call more a read, not a message | **landed** (section 6) |
 | **W2** | M5 | one wait for a row's release: `wait_until_let_go(&dyn Fn(&CoopTables) -> bool)` inlined (one delivery where no call runs on another thread, the probe then read by nothing), its loop one body out of line (`wait_for_let_go`), the `settled` probe the one call it always was | -300 to -600 (sessions): three bodies of 326 to one, against three probes of a few tens of bytes | none: no undeclaration is on the read | **landed** (section 6) |
-| W3 | P1, M4 | one wait for an outbound slot: `wait_for_slots` (a fan-out sent again after each wait) and `wait_alone` (one face's leg sent again with nothing of the session held) one loop over what is sent again, as data (`Again::Fan`, `Again::Alone`): the wait with nothing held, the session taken to read the clock and have the links write what they owe, the send again, the links' waits read for the next pass | -500 to -800: the loop's own lines `wait_alone` repeats inlined in `send_leg_alone` (`owing_waits` 265, `write_owed_now` 95, `fanned` 65, the wait's bound 65, of its 820; section 8.1) | none: the client builds neither `listen` nor `threads` | designed (section 8.1) |
+| W3 | P1, M4 | one wait for an outbound slot: `wait_for_slots` (a fan-out sent again after each wait) and `wait_alone` (one face's leg sent again with nothing of the session held) one loop over what is sent again, as data (`Again::Fan`, `Again::Alone`): the wait with nothing held, the session taken to read the clock and have the links write what they owe, the send again, the links' waits read for the next pass | -500 to -800: the loop's own lines `wait_alone` repeats inlined in `send_leg_alone` (`owing_waits` 265, `write_owed_now` 95, `fanned` 65, the wait's bound 65, of its 820; section 8.1) | none: the client builds neither `listen` nor `threads` | **landed** (section 6) |
 | W4 | P2 | the accept: the face table keeps the count of its held faces, written where a face is taken and removed, where `faces_full` counts the rows by a fold at each accept; the table's growth on an accept read | -500 to -800 (the fold, 761 of `accept_links`' 3,349; section 8.3); the growth not priced | none | read (section 8.3); the count's step is the next of its kind |
-| W5 | M4 | one decision of a put where the legs are sent apart: `decide_put` out of line under `wz_face_places`, inlined whole elsewhere | -2,000 to -2,500: four copies, 3,493 B in all, to one of about 950 and four calls (section 8.1) | none: a build without `wz_face_places` inlines it as before | designed (section 8.1) |
+| W5 | M4 | one decision of a put where the legs are sent apart: `decide_put` out of line under `wz_face_places`, inlined whole elsewhere | -2,000 to -2,500: four copies, 3,493 B in all, to one of about 950 and four calls (section 8.1) | none: a build without `wz_face_places` inlines it as before | **landed** (section 6) |
 | S1 | M4 | the put decided once, each face's leg the send alone: one take of the session decides the put, names its leg and reads the faces that are up; each face's leg then holds that face's send place alone and sends the leg over its wire, as `publish_alone` already sends a blocking put; the face is an index of the read set, not a leg of its own | -3,000 to -4,000 beyond W3 and W5 (section 8.1) | none on the receive; a put of a session of n faces takes the session once, not n times | designed (section 8.1); lands after W3 and W5 are measured |
-| R3b-1 | P3 | a set is its zero bytes: the lent policy's tables of no rows all zero bytes, a set made by its place written zero (nothing where the arena's memory is said zero) and its lines lent | -700 to -1,100 (section 8.2) | none | designed; its premise read first (section 8.2) |
-| R3b-2 | P3 | the sets let go of by one walk of what a face's going already does (`FaceTables::give_back`), their drop glue gone | -400 to -700 (section 8.2) | none | designed; its premise read first (section 8.2) |
+| R3b-1 | P3 | a set is its zero bytes: the lent policy's tables of no rows all zero bytes, a set made by its place written zero (nothing where the arena's memory is said zero) and its lines lent | -700 to -1,100 (section 8.2) | none | premise false today: a chain's empty head is not zero (section 8.2) |
+| R3b-2 | P3 | the sets let go of by one walk of what a face's going already does (`FaceTables::give_back`), their drop glue gone | -400 to -700 (section 8.2) | none | premise holds for the lent and region forms, not the on-use form (section 8.2); designed |
 
 What is left, and why: P3 is read by line in section 8.2 (a set's life, R3b-1 and R3b-2; the
 relations' operations, the work of shared rows without a heap) and P4 stays `peer-rows.md`'s
@@ -93,12 +93,17 @@ W5 and S1 (section 8.1), and its groups' legs the group's; M6 is the work zenoh-
 |---|---|---|---|
 | W1 | `e4c75fa416` | `CoopEngine::read_faces` (`crates/wz-capi-coop/src/engine/direct.rs`) takes its reader as a parameter (`task`), not as a const generic, and `held_elsewhere` with it; `#[cfg_attr(feature = "threads", inline(never))]` makes it one body where the read task (`read_on_task`) and a program's read (`read_direct`, the step's and `zp_read`'s) both call it. A build without `threads` has one caller and the attribute is off there, so its walk is inlined as before | no branch is new: the two branches the reader decides are held as they were. `tests::direct_receive::a_read_from_a_callback_reads_nothing` and `a_read_from_a_callback_of_the_sessions_own_put_reads_nothing` (a program's read, inside a callback and from the session's own put, reads nothing, as before); `tests::step::a_session_without_its_read_task_round_trips_by_its_steps_alone` and `a_step_is_refused_while_the_read_task_runs` (a program's step); `tests::listen_host::the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound` (the read task's quiet read after a turn: red if `read_on_task` passed `false`, as no quiet read would be entered); `tests::a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return` |
 | W2 | `283e3babb3` | `CoopEngine::wait_until_let_go` (`crates/wz-capi-coop/src/engine.rs`) takes its table probe as `&dyn Fn(&CoopTables) -> bool` and no `settled` probe (every caller passed `self.releases().settled()`, now read in the loop); it is inlined whole, one delivery where every call runs on the caller's thread (the probe then read by nothing, so a build without `threads` links no probe), and its loop is `wait_for_let_go`, one body out of line for the subscriber's, the liveliness subscriber's, the queryable's and the get's release | no branch is new. `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (red if the loop returned while the probe still finds the row); `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it` and `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it` (each kind's probe); `tests::local_query::a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_get_returns` (the delivering thread returns at once) |
+| W5 | `61ca2909e2` | `CoopEngine::decide_put` (`crates/wz-capi-coop/src/engine.rs`) is `#[cfg_attr(wz_face_places, inline(never))]` and `#[cfg_attr(not(wz_face_places), inline(always))]`: one body where each face's leg is sent apart, called by a face's leg (`put_leg`), the take of its own (`decide_alone`) and the groups' two legs (`publish_to_groups_on`, `put_plain_groups_leg`); a build without `wz_face_places` (the client, the zenoh-pico preset's peer) inlines it whole as before | no branch is new, and no test tells a body called from one inlined: these hold the decision's behaviour across the change, and the explain report holds its size. `tests::plain_put`'s `a_put_looks_its_write_filters_row_up_once` (one lookup of the filter's row a put), `a_bare_put_reads_the_send_epoch_once`, `a_put_with_options_asks_its_filter_under_its_own_take`, `the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan`; `tests::group`'s `a_bare_put_through_its_filter_reaches_the_group_the_plain_way` and `a_put_on_an_empty_key_is_refused_on_the_groups_leg` (the groups' legs' decisions) |
+| W3 | `6a8fe6d321` | `CoopEngine::wait_for_slots` (`crates/wz-capi-coop/src/engine.rs`) takes what it sends again as data, `Again` (`#[cfg(feature = "listen")]`): `Fan { put, tx }`, the fan-out from the face it stopped at under the session, and `Alone { leg, alone, place }` (`not(wz_round)`), one face's leg over the wire its held place holds; one loop serves both: the wait with nothing held, the session taken (a fan-out marked as the session's holder, as before), the clock read and the links' owed writes made, the send again (a leg alone with the session let go of, and the session taken again for the clock and the links' waits), the links' waits read for the next pass. `wait_alone` is gone, and `send_leg_alone` reads a leg's first wait (the clock and the links' waits under a take of the session) before it hands the leg to the loop, which is where `wait_alone`'s first pass read it. The order of takes, marks, waits and sends is each kind's as before | no branch is new: each arm is the body of the loop it replaces. `tests::tx_pool::a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_does_not` (`threads`, `listen`, `tx-probe`: a blocking put by options, sent alone, finds no slot, waits, counted by `Takes::slot_waits_begun` and `slot_wakes`, and is delivered after; red if the `Alone` arm returned before its send again, or sent again with no wait while a link holds the slot) and `a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot` (`threads` off: the `Fan` arm) |
 
 Expected on main's measure against `cd4e64b41a`: W1 the twin's sessions area -1,000 to -1,500 and
 driver -150 to -300 (`zext_session_step` down to its door's own part, about 500 of 2,288, the
 walk one body); W2 the twin's sessions area -300 to -600. Neither moves `pico-client-coop-nostd`
-(no `threads`: one reader, and the release wait one delivery, as before) nor its receive Ir. A
-step that does not shrink the twin is reverted, and this section says why.
+(no `threads`: one reader, and the release wait one delivery, as before) nor its receive Ir. W5:
+the twin -2,000 to -2,500 (`decide_put` one body of about 950 where four copies held 3,493);
+W3 -500 to -800 (`wait_alone`'s loop machinery). Neither moves `pico-client-coop-nostd`, which
+builds neither `listen` nor `wz_face_places`, nor its receive Ir. A step that does not shrink
+the twin is reverted, and this section says why.
 
 ## 7. Verification (the main session's)
 
@@ -115,6 +120,23 @@ This lane built and ran nothing. For W1 and W2:
 - the explain report of `pico-api-coop-nostd`: `zext_session_step` and the read task's
   `run_body` (one walk between them), `read_faces` as a body of its own, and the three
   `wait_until_let_go` copies gone for one `wait_for_let_go`; and `pico-client-coop-nostd`
+  unchanged.
+
+For W5 and W3:
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
+  (the defaults carry `threads`, `tx-probe` and `face-send-places`: `wz_face_places`, one
+  decision body, both arms of the wait); `tests::plain_put`, `tests::group` and `tests::tx_pool`
+  among them;
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen,tx-probe`
+  (no `threads`: the decision inlined, the `Fan` arm alone reached, `tx_pool`'s one-thread test),
+  with the open question above of whether a set without the defaults builds the crate;
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
+  and the same with `--no-default-features --features std,listen,tx-probe` and with
+  `--no-default-features --features std` (no `listen`: no `Again` and no loop);
+- the explain report of `pico-api-coop-nostd`: `decide_put` one body, gone from
+  `put_on_links::{closure#1}`, `decide_alone`, `publish_to_groups_on` and
+  `put_plain_groups_leg`; `wait_alone` gone from `send_leg_alone`; `pico-client-coop-nostd`
   unchanged.
 
 ## 8. The structure first: the legs, the sets and the accept, read by line
@@ -223,15 +245,39 @@ lists, which no wz case may compile (no heap): **contract** of the no-heap build
   that), the sets are let go of by `give_back` over each and kept in `ManuallyDrop` rows, so no
   drop glue of a set is compiled. The premise to read: every field of a set whose drop does more than
   `forget_peer` and `clear` do. Expected: -400 to -700. Receive: none.
+- **The two premises, read (2026-11-28).** R3b-1's is false for the form the twin and the peer
+  preset build (shared pools, `peer-row-pools`): `Lent` is `ZeroSeqs`
+  (`crates/wz-session-core/src/bounded.rs` @ `unsafe impl ZeroSeqs for Lent {}`), but each remote
+  table's rows are a chain in the session's pools whose empty head is `NIL`, `u16::MAX`
+  (`crates/wz-session-core/src/row_pool.rs` @ `const NIL: u16 = u16::MAX;`), not zero, and
+  `ZeroEmpty` is said of the region policy's remote tables alone. What would make it hold is the
+  chains' heads read as a row's index plus one, zero for none, in `row_pool`: a change of the
+  pools' representation, with its own tests, before R3b-1; neither is written here. R3b-2's holds
+  where a set's rows are the arena's (the lent and region forms): `FaceTables::give_back` runs
+  `PeerTables::forget_peer`, which clears every table and stage of the set, and each remote table's
+  drop is the same release (`crates/wz-session-core/src/declare/subscriber.rs` @
+  `impl<P: Storage> Drop for RemoteSubscriberPeer<P> {`, its queryables' and tokens' twins), so a
+  set given back holds nothing its drop would let go of. It does not hold where the tables take
+  their memory on use: a set given back keeps each table's own allocation for the next face, which
+  only its drop gives back. So R3b-2 is a let-go of the storage form's: the sets given back, then
+  forgotten, where the arena holds their rows; dropped, as now, on use. Held, when it lands, by
+  `registry::tests`' `a_dropped_registry_gives_back_the_keys_of_its_faces` and a test that the
+  pools are as full after a registry with faces is dropped as before it was made.
 - **R3b-3**: `peer-rows.md` section 7.6's R3b. Its first premise now holds on this tree
   (`FaceToken` lies in `crates/wz-session-core/src/declare/liveliness_subscriber.rs`); it is read
   again after R3b-1 and R3b-2, which leave a set as its rows' heads and its own stages.
 
 ### 8.3 The accept (W4, read)
 
-`accept_links` 3,349: `Core::take_face` 2,018 inlined (`takes_a_face` 984, `faces_full` 769, of it
-a count of the table's rows by a fold, 761; `push_face` 642; `vacant_place` 447;
-`full_for_untold` 428), `take_link` 679, `next_accepted` 384, and the face table's growth
-(`resize_with` 360 and `extend_trusted` 353 over `TablePlace`). The count by fold is a count the
-table can keep (one word, written where a face is taken and where it is removed): W4's step, -500 to
--800. Why a table bounded by the plan grows on an accept is read in the code before it is priced.
+`accept_links` 3,349: `Core::take_face` 2,018 inlined (`takes_a_face` 984, `faces_full` 769,
+`push_face` 642, `vacant_place` 447, `full_for_untold` 428), `take_link` 679, `next_accepted`
+384, and the face table's growth (`resize_with` 360 and `extend_trusted` 353 over `TablePlace`).
+The folds, 761 in all, are two walks of the face table at each accept
+(`crates/wz-capi-coop/src/engine/faces_added.rs` @ `fn takes_a_face(&mut self) -> bool {`, the faces
+in their handshake; `crates/wz-capi-coop/src/engine/told.rs` @ `pub(super) fn full_for_untold(&self) -> bool {`,
+under `connectivity`, the departures untold). Each is a count the table can keep, written where a
+face's life enters and leaves its handshake and where a departure is owed and told: W4's step,
+-500 to -800, whose risk is that every move of a life must write it (a count kept wrong admits or
+refuses a face), so its test drives a face through each of those moves and reads the count against
+the walk's. Why a table bounded by the plan grows on an accept is read in the code before it is
+priced.
