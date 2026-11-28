@@ -47,8 +47,6 @@ const ROUTER_PORT: u16 = 17471;
 const ESTABLISHED: &str = "slot-recorder: session established";
 /// How long the node may take to establish and the router to learn its declarations.
 const ESTABLISH_BUDGET: Duration = Duration::from_secs(30);
-/// How long a sample that must NOT be kept is watched for.
-const ABSENCE_WINDOW: Duration = Duration::from_secs(3);
 
 fn node_binary() -> PathBuf {
     let path = PathBuf::from(std::env::var("WZ_DECLARED_NODE_RECORDER").expect(
@@ -295,21 +293,21 @@ fn zenohd_other_key_is_not_kept_a_long_payload_is_cut_and_a_delete_empties_the_a
     fx.put_until_kept("lab/in/temp", b"warm", &hex(b"warm"));
 
     // A key the node did not subscribe to is not kept: the node's console shows no such sample.
+    // The put after it, on a key the node keeps, is the fence: zenohd routes the two in order over
+    // the node's one link, at one priority, and the node prints in order, so once the second is
+    // kept the first was kept before it or not at all.
     let (status, _) = http(fx.rest, "PUT", "lab/in/other", b"zzz");
     assert!(status < 300, "the REST plugin refused a PUT: {status}");
-    std::thread::sleep(ABSENCE_WINDOW);
-    let mut capture = fx.node_out.try_clone().expect("dup");
-    let output = read_captured(&mut capture);
-    assert!(
-        !output.contains(&hex(b"zzz")) && !output.contains("lab/in/other"),
-        "the node kept a sample of a key it did not subscribe to\n{}",
-        fx.report()
-    );
 
     // A payload over the 64 bytes the declaration asked to keep is cut there, and the node says how
     // long it was.
     let long = vec![b'a'; 100];
     let seen = fx.put_until_kept("lab/in/temp", &long, &hex(&long[..64]));
+    assert!(
+        !seen.contains(&hex(b"zzz")) && !seen.contains("lab/in/other"),
+        "the node kept a sample of a key it did not subscribe to\n{}",
+        fx.report()
+    );
     assert!(
         sample_lines(&seen)
             .iter()
