@@ -9903,6 +9903,33 @@
       "carry_forward_bullets": [
         "A listener test of the zenoh-c family failed once to bind its port under the whole-crate leg (Z_ENETWORK); the port-bind lane binds listeners to port 0 and reads the kernel's port, and the cause (a port held between pick and bind, or the open-files limit) is not yet established. The MCU image's runtime growth (24,940 to 27,136 B since 11-23) is in the mcu-executor-diet lane. The size and Ir gaps left: the API twin by area 2.35 of zenoh-pico's, the open 1.06, the get querier 1.00."
       ]
+    },
+    "Round 4764": {
+      "decision_summary": "Build rulings D25 and D21 of docs/session-lifecycle-intent.md 5c: the fixed profile has one in-band entry of the verbs, and it verifies every attachment; every reply to a sealed command whose signature verified is sealed by the node's key and bound to the request, on both profiles.",
+      "changes_bullets": [
+        "wz-session-mcu admin_fixed: Verbs<N> and VerbLegs become InBandVerbs<N>, holding the node, its queryable's name and the seal host; with no seal host, or without sealed-commands, an attachment is refused as NotVerified. distinct_commanders and distinct_commander_list move here from declared_node.",
+        "deploy/zephyr-admin-node: fixed-admin carries sealed-commands and es256; its window has one slot per distinct listed commander (D19), its echo comes from the TLS library's generator, and it seals replies with its identity key.",
+        "wz-command-seal reply.rs: seal_reply and open_reply bind a reply to [commander, counter] (RFC 8613 sections 5.4 and 7.1), refuse a key whose zid is not the node's, and Sequence moves a commander's counter past a \"last\" only with a reply it opened.",
+        "wz-session-core sealed_command: SealHost and claim_bound; a reply to a command whose signature verified is sealed (application/cbor), one refused before verification stays plain with no echo and no counter; lifecycle_query and the heap host need the key of the node's zid (lifecycle_seal_from_os_entropy refuses another's).",
+        "wz-tls-mbedtls: PsaSigner signs ES256 with the identity's key through psa_sign_message; FixedSeal<E, K, N> is a SealHost that refuses at start a key of another zid; wz-admin AdminReplyArena::serve_leg_sent lets a host send a leg's document itself.",
+        "Tests: the end-to-end commander opens every sealed reply; a key no grant names is refused with no echo and takes no counter (D19), in the interop legs and the D18 matrix; the matrix gains the sealed scenario on the admin image and waits for a router session newer than the one before.",
+        "The logic census places reply.rs under S6 and rows 98 and 100 say what D19 and D20 built."
+      ],
+      "verification_bullets": [
+        "wz-session-mcu admin_fixed (client-verbs, three verbs, sealed-commands): 9 passed; without sealed-commands: 2; admin_open_query C1m legs 6 and 10; sealed-commands,adminspace-fixed,session-slot --lib: 30.",
+        "wz-session-core with sealed-commands and the lifecycle features --lib: 2148 passed; wz-command-seal: 53; wz-admin admin_reply (alloc, adminspace-fixed): 9; wz-tls-mbedtls es256 (vendored): 3; wz-runtime-tokio lifecycle_seal (tls): 7.",
+        "clippy -D warnings, all targets: wz-session-mcu in three feature sets, wz-session-core, wz-admin, wz-tls-mbedtls, wz-command-seal, wz-runtime-tokio, wz-ap-demo; host-slot-node builds with verbs and with verbs,tls.",
+        "wz_sealed_commander_zenohd_interop --ignored on a bx host: 7 passed (4 fixed legs, 3 heap legs).",
+        "Kit (T2G, zephyr-admin-fixed-tls): the passive scenario and the sealed scenario both ok on the board. The image's stack chain, stack bound and text rows are refused, as they already were on main before this change; they are repaid in their own round.",
+        "Round-fed array on this tree: red only the six that int-1128m brought (policy_read, self_report, script_exercise, nondefault_feature_legs, released_port, layer_direction), which its session is repaying."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "The admin image's kit rows (stack chain, stack bound contract, text) to repay; D22 with D23."
+      ]
     }
   },
   "inventory_entries": {
