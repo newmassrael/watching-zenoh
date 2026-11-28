@@ -78,9 +78,9 @@ const QABL_RECEIVED: &str = ">> [Queryable ] Received Query";
 /// The querier's per-reply marker.
 const GET_RECEIVED: &str = ">> Received (";
 
-/// The wz router's line each time it holds more queryables than it has said:
-/// `... learned a queryable (N held)`.
-const ROUTER_LEARNED_QABL: &str = "router-hat: learned a queryable (";
+/// The wz router's line, said by each write of its tables that moves how many
+/// queryables it holds: `router: holds N queryable(s) node=...`.
+const ROUTER_HOLDS: &str = "router: holds ";
 
 /// How long a wait for the router may run before the test names it stalled: a
 /// guard against a hang, never a verdict.
@@ -89,10 +89,10 @@ const STALL: Duration = Duration::from_secs(10);
 /// The most queryables the wz router has said it holds.
 fn queryables_held(router_stderr: &str) -> usize {
     router_stderr
-        .match_indices(ROUTER_LEARNED_QABL)
+        .match_indices(ROUTER_HOLDS)
         .filter_map(|(at, marker)| {
             let rest = &router_stderr[at + marker.len()..];
-            rest.split_once(" held)")?.0.parse::<usize>().ok()
+            rest.split_once(" queryable(s)")?.0.parse::<usize>().ok()
         })
         .max()
         .unwrap_or(0)

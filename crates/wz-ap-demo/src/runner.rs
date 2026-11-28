@@ -7896,7 +7896,6 @@ async fn run_router_hat_until(
     let mut last_cost_ns: Option<u64> = None;
     let mut last_queries_seen = 0usize;
     let mut last_deferred_client = 0usize;
-    let mut most_queryables_held = 0usize;
     let mut announced_client_sub = false;
     let mut announced_mesh_sub = false;
     let mut announced_future_push = false;
@@ -8193,23 +8192,12 @@ async fn run_router_hat_until(
                     last_queries_seen = queries;
                     log::info!("wz-ap-demo router-hat: routed a query ({queries} request(s))");
                 }
-                // Query-plane READINESS witness (barrier for the query e2e): fires
-                // each time this router holds more queryables than it has said, with
-                // how many, so a test can gate a query ISSUER's spawn on R provably
-                // knowing every queryable it declared and not only the first —
-                // turning the one-shot-query e2e into a barrier instead of racing
-                // declare-propagation.
-                let held = forwarder.queryables_seen();
-                if held > most_queryables_held {
-                    most_queryables_held = held;
-                    log::info!("wz-ap-demo router-hat: learned a queryable ({held} held)");
-                }
                 // Data-plane READINESS witness (barrier for the pico cross-impl e2e):
                 // fires ONCE when this router has installed a client's DeclareSubscriber
                 // in client_subs, so a test can gate a PUBLISHER's spawn on R provably
                 // holding the subscription — a router-confirmed barrier instead of
                 // covering the declare-propagation race with a Put burst (the data-plane
-                // twin of the "learned a queryable" query-readiness witness above).
+                // twin of the router's own "holds N queryable(s)" line).
                 if !announced_client_sub && forwarder.client_subs_seen() > 0 {
                     announced_client_sub = true;
                     log::info!("wz-ap-demo router-hat: learned a client sub");

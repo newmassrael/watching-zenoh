@@ -3753,16 +3753,42 @@ pub mod common {
     /// the locators it advertised are logged at `debug`. `WZ_TEST_DEMO_LOG` lets an investigation raise
     /// it without editing the harness.
     pub fn demo_log_filter() -> String {
-        const FLOOR: &str = "wz_ap_demo=info";
-        match std::env::var("WZ_TEST_DEMO_LOG") {
-            Err(_) => "info".to_string(),
-            // A bare level ("debug") already covers every module. A module-scoped
-            // filter might not, and dropping `wz_ap_demo` removes the witnesses the
-            // lanes assert on — a healthy run then fails with a convincing but FALSE
-            // transport diagnosis. Append the floor so raising detail can only ADD.
-            Ok(v) if v.contains("wz_ap_demo") || !v.contains('=') => v,
-            Ok(v) => format!("{v},{FLOOR}"),
+        demo_log_filter_over(std::env::var("WZ_TEST_DEMO_LOG").ok())
+    }
+
+    /// The modules whose `info` lines the lanes wait on: the demo's witnesses, and the
+    /// router's count of the queryables it holds, which its tables say as they move it.
+    const WITNESS_MODULES: [&str; 2] = ["wz_ap_demo", "wz_runtime_tokio::router_forward"];
+
+    /// [`demo_log_filter`] for the filter an investigation `asked` for, if any. A filter
+    /// that leaves out a module of `WITNESS_MODULES` would drop the lines the lanes
+    /// assert on, and a healthy run would then fail with a convincing but false transport
+    /// diagnosis, so each module no directive covers is added at `info`: raising detail
+    /// can only add.
+    pub(crate) fn demo_log_filter_over(asked: Option<String>) -> String {
+        let Some(mut filter) = asked else {
+            return "info".to_string();
+        };
+        for module in WITNESS_MODULES {
+            if !filter.split(',').any(|directive| covers(directive, module)) {
+                filter.push_str(&format!(",{module}=info"));
+            }
         }
+        filter
+    }
+
+    /// Whether the `RUST_LOG` directive `directive` sets the level of `module`: a bare
+    /// level sets every module's, and a named one its module's and the modules under it.
+    fn covers(directive: &str, module: &str) -> bool {
+        let name = directive
+            .split_once('=')
+            .map_or(directive, |(name, _)| name)
+            .trim();
+        let bare_level = !directive.contains('=')
+            && ["off", "error", "warn", "info", "debug", "trace"]
+                .iter()
+                .any(|level| name.eq_ignore_ascii_case(level));
+        bare_level || module == name || module.starts_with(&format!("{name}::"))
     }
     /// RAII guard for a spawned `std::process::Child` that guarantees
     /// the process is killed + reaped even if the calling test panics
@@ -8314,6 +8340,7 @@ pub mod common {
 #[cfg(test)]
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
+    use super::common::demo_log_filter_over;
     use super::common::{
         cargo_tree_of_demo, configured_zid_value, demo_newest_source, face_zid_value,
         has_zid_shape, hello_zid_value, line_with, parse_build_features, parse_igmp_devices,
@@ -8324,6 +8351,30 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    /// A filter an investigation asks for keeps every module a lane waits on at `info` at least,
+    /// and lowers none it names.
+    #[test]
+    fn the_demo_log_filter_keeps_the_witness_modules_and_lowers_none() {
+        assert_eq!(demo_log_filter_over(None), "info");
+        assert_eq!(demo_log_filter_over(Some("debug".into())), "debug");
+        assert_eq!(
+            demo_log_filter_over(Some("debug,wz_session_core=trace".into())),
+            "debug,wz_session_core=trace"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_session_core=debug".into())),
+            "wz_session_core=debug,wz_ap_demo=info,wz_runtime_tokio::router_forward=info"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_ap_demo=debug,wz_runtime_tokio=debug".into())),
+            "wz_ap_demo=debug,wz_runtime_tokio=debug"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_ap_demo".into())),
+            "wz_ap_demo,wz_runtime_tokio::router_forward=info"
+        );
+    }
 
     /// The cooperative engine's pico C library has no `std` form, so it is built by the profile
     /// that does not unwind for the host's own target, and read from that one directory: never
