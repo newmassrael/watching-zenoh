@@ -7833,6 +7833,14 @@ mod stock_config_tests {
             cited.iter().any(|k| k.contains('.') || k.contains('/')),
             "every citation must be a PATH: {cited:?}"
         );
+        // A path that ends at a separator was cut by the wrap of its line: the key the operator
+        // reads is not the one the reader is asked about, so the citation keeps its path whole.
+        let cut: Vec<&String> = cited.iter().filter(|k| k.ends_with('/')).collect();
+        assert!(
+            cut.is_empty(),
+            "the usage text cites {cut:?}, a path its line wrap cut short: keep \
+             `zenoh <path>` on one line"
+        );
 
         // ── THE CLAIM ────────────────────────────────────────────────────
         // R2230 (open-debt items 579 / 582) — a honoured EXTENSION keeps the

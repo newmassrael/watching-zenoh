@@ -266,8 +266,12 @@ impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for E
     const IPV6: bool = A::IPV6 || B::IPV6;
 
     // A name is resolved by the chosen stack, so either may answer it; the chosen one that has no
-    // resolver answers none.
+    // resolver answers none. A dial's plan reads the chosen stack's answer (`resolves`).
     const RESOLVES: bool = A::RESOLVES || B::RESOLVES;
+
+    fn resolves(&self) -> bool {
+        on_side!(EitherLinks, self, links => links.resolves())
+    }
 
     // A cell of either stack's holds a link of the one chosen; the chosen value answers its own
     // (`link_cell_bytes`), so a session's cells are laid out for it alone.
@@ -475,6 +479,7 @@ mod tests {
         type Pump = Tagged;
         type Dial = Dialled<Tagged>;
         const IPV6: bool = V6;
+        const RESOLVES: bool = true;
         type Waits = Room<false>;
         fn waits(&self) -> Room<false> {
             Room
@@ -646,6 +651,37 @@ mod tests {
                 <EitherLinks<Owned<true>, Shared> as SessionLinks>::LINK_CELL_BYTES,
             ],
             [128, 128]
+        );
+    }
+
+    /// A dial of an address is planned by the network of the stack the value chose, not by the
+    /// type's: a stack with no resolver beside one that has one dials the address its endpoint
+    /// writes, where a plan read for a resolver would hand the address to a resolver that stack
+    /// has not. CONTROL: the type's constant answers for the stack that resolves. Turned red by a
+    /// dial planned by the type's constant (`crate::dial::begin`) in a build without
+    /// `dial-address-reader`, or by an either that answers `resolves` off one side.
+    #[cfg(target_has_atomic = "ptr")]
+    #[test]
+    fn a_dial_is_planned_by_the_chosen_stacks_network() {
+        type Resolving = EitherLinks<Owned<true>, Shared>;
+        assert!(
+            <Resolving as SessionLinks>::RESOLVES,
+            "CONTROL: one stack resolves"
+        );
+        assert!(Resolving::Left(Owned).resolves());
+        let chosen = Resolving::Right(Shared);
+        assert!(!chosen.resolves(), "the chosen stack has no resolver");
+        let begun =
+            crate::dial::begin::<crate::link_cells::OneTask, _>("udp/10.0.0.7:7447", &chosen);
+        assert!(
+            matches!(
+                begun,
+                Ok(crate::dial::Begun {
+                    pending: EitherDial::Right(_),
+                    ..
+                })
+            ),
+            "the address is dialled on the chosen stack"
         );
     }
 

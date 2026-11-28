@@ -1220,8 +1220,21 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
         "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
         "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
-        "which this crate's own tests run",
-        frozenset({"host-multicast", "raweth", "serial", "session-slot", "unixpipe", "ws"}),
+        "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
+        "window reads the scouting group by (`multicast::bind_scout_group`, "
+        "`scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset "
+        "leaves off, which the cooperative engine's `scout` opens and this crate's own tests run",
+        frozenset(
+            {
+                "host-multicast",
+                "raweth",
+                "scout-group-socket",
+                "serial",
+                "session-slot",
+                "unixpipe",
+                "ws",
+            }
+        ),
     ),
     "wz-tls-record": (
         "`publish = false`, and the only workspace edge that turns `fixtures` "
@@ -1689,8 +1702,19 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
     # the axis could take it for free. `raweth` gates one crate-root `pub mod raweth` behind
     # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
+    # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
+    # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
+    # submodule derivation names with `host-multicast` as its extra.
     "wz-runtime-posix": frozenset(
-        {"host-multicast", "raweth", "serial", "session-slot", "unixpipe", "ws"}
+        {
+            "host-multicast",
+            "raweth",
+            "scout-group-socket",
+            "serial",
+            "session-slot",
+            "unixpipe",
+            "ws",
+        }
     ),
     # Fixed-memory step S9c -- `wz-mcu-session-acceptor` joins. Its one row,
     # `fixed-memory`, gates `pub mod fixed` and its re-export behind

@@ -603,12 +603,11 @@ object-pool|files::ext_handles_across_threads::"
     # capability the preset leaves out (`config-limits`), so the row names it.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,config-limits|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
     # The same build without the key, as the zenoh-pico preset builds it: the insert records the key
-    # as any other and the open reads none of it (`config::tests::`), and a session of the peer
-    # build opens each table at the preset's bound (`session::opening_limits_tests::`), each test
-    # gated `not(feature = "config-limits")`. Two tests. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|without_the_limits_key"
-    # refused, the run of expiries being one of them (`config_limits::`).
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
+    # as any other and the open reads none of it, and a session of the peer build opens each table
+    # at the preset's bound, each test gated `not(feature = "config-limits")` and named by its path,
+    # since a name both share would cover whatever test next takes it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config::tests::a_build_without_the_limits_key_records_it_unread"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::opening_limits_tests::a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
@@ -1068,9 +1067,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # without these rows no host build compiles `crate::round`, the gate it holds each link
     # behind, or the round's tests (`tests::round::`). The features are those the round's tests
     # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers. The first row runs the round's tests before a push; the
-    # second the whole suite in that form, scope `lane`: its seconds are not measured on a build
-    # host yet.
+    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
+    # build without it has no read task and no round): each row compiles every test the round's
+    # form with `threads` builds. The first row runs the round's tests before a push; the second
+    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
@@ -1413,6 +1413,39 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |dial::tests::an_address_without_its_reader_is_the_resolvers_to_read"
+    # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
+    # an address dialled over the program's transport beside the host's resolving sockets is that
+    # stack's to dial, not a resolver's (`either_links::tests`). The row above, on that test.
+    "wz-runtime-coop|hook|\
+        -default,\
+        alloc,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        host-lock,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        keyexpr-wildcard-double,\
+        keyexpr-wildcard-single,\
+        listen,\
+        reassembly,\
+        resource-snapshot,\
+        rx-in-place,\
+        scouting-static,\
+        serial,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        switchboard,\
+        transport-batching,\
+        transport-keepalive,\
+        transport-qos,\
+        udp-listen,\
+        unixpipe,\
+        ws\
+        |either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network"
     # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
     # its own because the selector swaps the task pool, the join handles, the local
     # set and the timer queue for their static forms (and drops the tests that build

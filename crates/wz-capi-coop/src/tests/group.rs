@@ -531,7 +531,9 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// it, as a listener's does once a face takes a row after the group's, tries no leg on it and
 /// finds it no face awake beside another's. CONTROL: the table keeps a row past the dial role's,
 /// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
-/// false past the dial role's row), or a group's step that wakes its row.
+/// false past the dial role's row), or a group's step that wakes its row. The face table is the
+/// direct read's, so a form that keeps the round has none to read.
+#[cfg(not(wz_round))]
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
     let network = Arc::new(Network::default());
@@ -560,7 +562,9 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
 /// `DirectFaces::made_at` left out of `CoopEngine::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`DirectFaces::walked`), where a
-/// read would find no row to step and the members would never meet.
+/// read would find no row to step and the members would never meet. The marks are the direct
+/// read's, so a form that keeps the round has none to read.
+#[cfg(not(wz_round))]
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     let network = Arc::new(Network::default());
