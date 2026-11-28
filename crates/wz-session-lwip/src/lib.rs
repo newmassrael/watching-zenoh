@@ -77,6 +77,8 @@ pub use wz_session_mcu::app_layer;
 pub use wz_session_mcu::dial;
 #[cfg(feature = "adminspace-write")]
 pub use wz_session_mcu::{admin_host, connect_manager};
+// The record of a node's lifecycle decisions, for an image that sizes or measures its rings.
+pub use wz_session_mcu::decision_log;
 pub mod driver;
 // The lwIP stack's links, as the shell's `SessionLinks` seam: a socket bound on
 // a port for an acceptor, on a free port for an initiator.
