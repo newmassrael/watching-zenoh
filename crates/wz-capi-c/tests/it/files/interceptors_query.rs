@@ -44,7 +44,8 @@ use wz_capi_c::query::{
 };
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::listening::{dial_endpoints, LOOPBACK_ANY_PORT};
 
 const GOVERNED: &str = "denied/q";
 const FREE: &str = "allowed/q";
@@ -186,14 +187,12 @@ fn run(
     listener_policy: &[(&'static str, String)],
     client_policy: &[(&'static str, String)],
 ) -> Outcome {
-    let port = free_port();
-    let endpoint = format!("[\"tcp/127.0.0.1:{port}\"]");
     // SAFETY: fresh configs and sessions; every raw pointer is released after both close.
     unsafe {
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", endpoint.clone()),
+            ("listen/endpoints", LOOPBACK_ANY_PORT.to_owned()),
         ];
         entries.extend_from_slice(listener_policy);
         let listener = open_with(&entries);
@@ -203,7 +202,7 @@ fn run(
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"client\"".to_owned()),
-            ("connect/endpoints", endpoint),
+            ("connect/endpoints", dial_endpoints(&listener)),
         ];
         entries.extend_from_slice(client_policy);
         let client = open_with(&entries);
