@@ -599,6 +599,11 @@ tables-on-use = []
 time-base = []
 
 [dev-dependencies]
+# A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
+# runtime's critical sections need an implementation in the test binary: critical-section's std
+# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A build with a host lock
+# takes its sections itself and reaches none of it.
+critical-section = { version = "1", features = ["std"] }
 # The stand-in names the subscriber of each declaration it is told, in both forms its session reads
 # one in (owned and where its frame lies), so a test of the replay reads what was told in order.
 wz-codecs = { path = "../wz-codecs", default-features = false }
