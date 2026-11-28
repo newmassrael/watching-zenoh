@@ -1809,6 +1809,67 @@ that queues owned items building them itself, closes that; it moves the tokio an
 
 Nothing was built or run.
 
+### 20.19 A member's ask answered behind the JOIN it asked for
+
+**Red.** Main bisected `tests::group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`
+to this lane: `wz-capi-coop` with `tables-on-use,group,app-transport,threads` timed out waiting
+for the put by the declaration, three runs of three, on d71a0fd802 and on integration l, and passed
+on main and without `tables-on-use`.
+
+**Root.** A member that joins late asks the group for its keyexprs as it comes up, before it has
+heard a JOIN of the member it asks; a frame of a member it has not admitted is dropped
+(`MulticastDispatcher`'s `UnknownPeer`). zenoh-pico therefore pushes a JOIN before it answers an
+interest (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`),
+and `GroupKeyexprAnswers` states the same contract (answers after the JOIN the interest asked
+for). While the stage queued replies, `answer_asks` asked the next step for the JOIN and the step
+wrote it ahead of what was queued. Since 20.17 a reply is sent at once, inside the read that
+delivered the ask, and the JOIN still waited for the next step: the answer left first, the asker
+dropped it, and its one ask was spent, so the declared key never mapped and every put named by
+it was dropped. Whether the asker heard a cadence JOIN between its join and its ask decided the
+outcome, which is why one form passed and the other did not; the order itself was wrong in both.
+Which of the two forms' timing makes the on-use form lose every run was not traced further: the
+fix removes the dependence on it.
+
+**Step.**
+
+- 1a607c3463 `fix(session-mcu)`: `GroupTxStage::join_ahead` sends the group's JOIN at once
+  through the stage's driver (`HeldFrame::send_unframed`, offered with no wait and held nowhere),
+  so every answer sent at once after it, the keyexpr answers and the dispatch's, follows it; where
+  the socket still refuses a held frame, refuses the JOIN, or the link is not held open, the JOIN
+  is asked of the next step (`GroupShared::ask_join`) as before. `answer_asks` calls it before
+  any answer. The JOIN is written by `GroupTxAnswers::write_join` (window flushed, the numbers
+  `advertised` writes, the group's own parameters), which the place's beacon (`GroupRun::step`)
+  now calls too, so what a group's JOIN states is the stage's one fact; the stage keeps the
+  group's own parameters and cuts only its frames to the transport's datagram
+  (`GroupTxStage::new` takes `framing` beside `params`). The MCU pump still encodes its own
+  beacon from `advertised`, as it does for a pump with no stage.
+  Tests: `a_join_ahead_leaves_before_what_follows_and_advertises_its_number` (wz-session-mcu: the
+  JOIN leaves before a put sent after it and states the number the put took; no step owes another
+  JOIN), `a_join_ahead_that_cannot_leave_now_is_asked_of_the_step` (wz-session-mcu: a full socket
+  and a closed link leave the JOIN to the step and send nothing; CONTROL a socket with room), and
+  `group::mapped::a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked`
+  (wz-capi-coop: in the group's own record of what each member sent, in order, a JOIN of the
+  member asked lies between the late member's ask and the answer; an order, not a time). The
+  in-memory group records every datagram now, not only under `query`.
+
+**Expected.** Client cases join no group: unchanged to the byte. A group build gains
+`join_ahead`, `join_at_once` and `write_join`, and in the form that steps the group itself
+loses the beacon's inline encode to `write_join`; a task-form group build (`wz_round`) keeps the
+pump's encode beside it, a second caller of `encode_join_into_slice`, about a hundred bytes.
+Receive Ir: unchanged for every receive but an interest that asks what is declared now, which
+writes one JOIN inside the read instead of at the next step.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  tables-on-use,group,app-transport,threads tests::group::mapped`, and without `tables-on-use`.
+- Clippy of both crates with those sets.
+
+Nothing was built or run.
+
 ### Register: the MCU group loops take their transport by value
 
 Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
