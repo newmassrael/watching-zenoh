@@ -74,9 +74,10 @@
 //! Mirrors `wz_encoding_to_pico_zsub.rs` verbatim (in-test wz acceptor +
 //! `Session::publish` over the accepted session, `select!` drive-vs-scenario, pico
 //! CLI dial-in with accept-retry, a readiness gate on pico's subscriber-declared
-//! line, and a republish cadence). The delta is the sweep: every cycle republishes
-//! all 53 ids AND the 6 named constants, and the scenario completes when every
-//! (payload, MIME) pair has been observed with none disagreeing.
+//! line). The delta is the sweep: once pico prints the line it writes after
+//! `z_declare_subscriber` returns, all 53 ids AND the 6 named constants are
+//! published once, and the scenario completes when every (payload, MIME) pair has
+//! been observed with none disagreeing.
 
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -101,6 +102,9 @@ const SUB_KEYEXPR: &str = "demo/**";
 /// The predefined-id range of the zenoh encoding table. wz's `mime_for_id` is the
 /// SSOT for the mapping; this is only its extent.
 const LAST_PREDEFINED_ID: u16 = 52;
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
 
 /// The NAMED encoding constants, each paired with the MIME string it promises.
 ///
@@ -281,23 +285,24 @@ async fn wz_full_encoding_table_decoded_by_pico_zsub_attachment() {
         |event| observer.dispatch_event(event),
     );
 
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before anything is published (the line it
+    // prints before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     let scenario = async {
-        // Gate the delivery budget on pico's subscriber-declared witness before
-        // publishing (no-flaky; pico's open latency must not eat the deadline).
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not declare its subscriber within 10s.\n\
+                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
         // Expected (payload, mime) across BOTH sweeps:
@@ -334,73 +339,63 @@ async fn wz_full_encoding_table_decoded_by_pico_zsub_attachment() {
             (missing, mismatched)
         };
 
-        // Republish both sweeps on a cadence until every sample has been observed.
-        // Each Put is idempotent and byte-identical, so one landing after the
-        // subscription is installed suffices — this is a delivery gate, not a
-        // flaky-masking retry.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            for id in 0..=LAST_PREDEFINED_ID {
-                publisher
-                    .publish(
-                        PUBLISH_KEYEXPR,
-                        payload_for(id).as_bytes(),
-                        PublishOptions::put().with_encoding(EncodingHint {
-                            // The zenoh wire value IS `id << 1 | schema_bit`; no schema here.
-                            packed_id: u32::from(id) << 1,
-                            schema: None,
-                        }),
-                    )
-                    .expect("encoded publish builds and routes through the send seam");
-            }
-            for (i, (hint, _)) in NAMED_ENCODINGS.iter().enumerate() {
-                publisher
-                    .publish(
-                        PUBLISH_KEYEXPR,
-                        named_payload_for(i).as_bytes(),
-                        PublishOptions::put().with_encoding(hint.clone()),
-                    )
-                    .expect("named-constant publish builds and routes through the send seam");
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+        // Both sweeps are published once: pico's subscriber is installed and the
+        // link is a stream, so every Put reaches it, and what is waited for below is
+        // pico's lines, not another sweep.
+        for id in 0..=LAST_PREDEFINED_ID {
+            publisher
+                .publish(
+                    PUBLISH_KEYEXPR,
+                    payload_for(id).as_bytes(),
+                    PublishOptions::put().with_encoding(EncodingHint {
+                        // The zenoh wire value IS `id << 1 | schema_bit`; no schema here.
+                        packed_id: u32::from(id) << 1,
+                        schema: None,
+                    }),
+                )
+                .expect("encoded publish builds and routes through the send seam");
+        }
+        for (i, (hint, _)) in NAMED_ENCODINGS.iter().enumerate() {
+            publisher
+                .publish(
+                    PUBLISH_KEYEXPR,
+                    named_payload_for(i).as_bytes(),
+                    PublishOptions::put().with_encoding(hint.clone()),
+                )
+                .expect("named-constant publish builds and routes through the send seam");
+        }
 
+        let stall = Instant::now() + STALL;
+        loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             let (missing, mismatched) = check(&captured);
-
+            // `observed_pairs` reads whole lines only, so a pair it found is the pair pico
+            // printed, and a disagreement is final when it is first seen.
             if !mismatched.is_empty() {
-                // Before declaring a cross-impl divergence, re-read once. pico is still
-                // appending, and a claim this loud must not rest on a single short read.
-                // (`observed_pairs` already drops a torn trailing line; this is the belt to
-                // that brace, and it costs one cycle only on the failing path.)
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let captured = read_captured(&mut z_sub_stdout_reader);
-                let (_, still) = check(&captured);
-                if !still.is_empty() {
-                    // A real cross-impl fidelity divergence: the payload arrives intact but
-                    // the foreign decoder labels it a different media type.
-                    let detail = still
-                        .iter()
-                        .map(|(p, want, got)| format!("  {p}: wz says {want}, pico decoded {got}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return Err(format!(
-                        "wz and zenoh-pico DISAGREE on the encoding table for {} sample(s):\n{detail}",
-                        still.len()
-                    ));
-                }
-                continue;
+                // A real cross-impl fidelity divergence: the payload arrives intact but
+                // the foreign decoder labels it a different media type.
+                let detail = mismatched
+                    .iter()
+                    .map(|(p, want, got)| format!("  {p}: wz says {want}, pico decoded {got}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(format!(
+                    "wz and zenoh-pico DISAGREE on the encoding table for {} sample(s):\n{detail}",
+                    mismatched.len()
+                ));
             }
             if missing.is_empty() {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico did not decode {} of the {} expected samples within 20s: {missing:?}\n\
+                    "stalled: pico decoded {} of the {} expected samples; missing {missing:?}\n\
                      --- captured stdout ---\n{captured}",
-                    missing.len(),
+                    expected.len() - missing.len(),
                     expected.len(),
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 
