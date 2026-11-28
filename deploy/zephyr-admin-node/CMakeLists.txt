@@ -103,8 +103,10 @@ if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)
     wz_secure_channel()
     # The listening half of the stream calls (`bind` is named above), and the channel library's
     # ES256 and random generator, which verify the sealed commands the verbs are sent and draw the
-    # echo of each start (decisions D17 and D25).
-    list(APPEND backend_undefined listen accept wz_tls_es256_verify wz_tls_random)
+    # echo of each start (decisions D17 and D25), and its signature under the node's own key, which
+    # seals the replies to them (decision D21).
+    list(APPEND backend_undefined listen accept wz_tls_es256_verify wz_tls_random
+      wz_tls_identity_es256_point wz_tls_identity_es256_sign)
     list(APPEND backend_env
       WZ_COMMANDERS_OPEN=${CONFIG_WZ_COMMANDERS_OPEN}
       WZ_COMMANDERS_CLOSE=${CONFIG_WZ_COMMANDERS_CLOSE}
