@@ -974,6 +974,32 @@ pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = Fixed
     /// and its undeclarations are read off it when they are handed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
+    /// The rows the host keeps for members that went, counted against the cap at a new member's
+    /// admission; `None` for a host that keeps none. See [`Self::set_rows_held`].
+    #[cfg(feature = "alloc")]
+    rows_held: Option<RowsHeld>,
+}
+
+/// The rows the host of a group keeps beside the members that stand, for members that went whose
+/// departure it has not told yet: the host writes it as its rows change and the dispatcher reads
+/// it at a new member's admission, so a member that would need one of those rows is turned away
+/// as at a full table, and a row whose departure is untold is never given to another member.
+/// One clone is the host's and one the dispatcher's; `Send + Sync` as the dispatcher is.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Default)]
+pub struct RowsHeld(alloc::sync::Arc<core::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "alloc")]
+impl RowsHeld {
+    /// The host keeps `rows` rows for members that went.
+    pub fn set(&self, rows: usize) {
+        self.0.store(rows, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The rows the host keeps for members that went, as it last wrote them.
+    pub fn get(&self) -> usize {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// The predicate a host installs on a [`MulticastDispatcher`] to admit or drop each inbound
@@ -1032,6 +1058,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
                     member_tags: _,
                 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
                     departed: _,
+                #[cfg(feature = "alloc")]
+                    rows_held: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1064,6 +1092,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
+            #[cfg(feature = "alloc")]
+            addr_of_mut!((*at).rows_held).write(None);
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             addr_of_mut!((*at).member_tags).write(
                 config
@@ -1226,6 +1256,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     #[cfg(feature = "multicast-ingress-gate")]
     pub fn set_ingress_gate(&mut self, gate: Option<MulticastIngressGate>) {
         self.ingress_gate = gate;
+    }
+
+    /// Count the rows `held` says the host keeps for members that went against the cap at each
+    /// new member's admission ([`Self::turn_away_at_capacity`], [`Self::ingest_join_qos`]):
+    /// a host whose member table keeps a row until its departure is told admits no member that
+    /// table has no row for. `None`, the default, counts the members that stand alone.
+    #[cfg(feature = "alloc")]
+    pub fn set_rows_held(&mut self, held: Option<RowsHeld>) {
+        self.rows_held = held;
+    }
+
+    /// Whether the table admits one more member: the members that stand, and the rows the host
+    /// keeps for members that went, are fewer than [`Self::member_cap`].
+    fn admits_another(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        let held = self.rows_held.as_ref().map_or(0, RowsHeld::get);
+        #[cfg(not(feature = "alloc"))]
+        let held = 0;
+        self.active_peers().saturating_add(held) < self.member_cap()
     }
 
     /// Drop from one owned inbound outcome the messages the installed gate refuses, in place and
@@ -1831,7 +1880,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
             peer.whatami = baseline.whatami;
             return JoinOutcome::Refreshed;
         }
-        let row = if self.active_peers() < self.member_cap() {
+        let row = if self.admits_another() {
             self.free_row()
         } else {
             None
@@ -1902,10 +1951,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// first, so its rule leaves the cap to that call alone. A session that is not running, or a
     /// Join from a member, is not turned away here.
     pub fn turn_away_at_capacity(&mut self, src: SocketAddr) -> bool {
-        if !self.running
-            || self.find_by_src(src).is_some()
-            || self.active_peers() < self.member_cap()
-        {
+        if !self.running || self.find_by_src(src).is_some() || self.admits_another() {
             return false;
         }
         self.join_refusals = self.join_refusals.saturating_add(1);
@@ -3800,6 +3846,39 @@ mod tests {
         assert_eq!((d.active_peers(), d.join_refusals()), (2, 1));
         assert!(d.close_by_src(SRC_A));
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
+    }
+
+    /// The rows the host keeps for members that went count against the cap: a new member is
+    /// turned away, in either order of judgement, while they fill it, and admitted once the host
+    /// lets one go; a member that stands is refreshed whatever the host keeps. Turned red by an
+    /// admission that counts the members that stand alone (`admits_another` without the rows).
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_rows_a_host_keeps_for_departures_count_against_the_cap() {
+        let mut d = running_with::<4>(MulticastConfig::new(5_000).with_max_sessions(Some(2)));
+        let held = RowsHeld::default();
+        d.set_rows_held(Some(held.clone()));
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        held.set(1);
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_B, sn0(), 0),
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+            "one member and one row held fill a cap of two"
+        );
+        assert!(
+            d.turn_away_at_capacity(SRC_B),
+            "turned away before its terms"
+        );
+        assert!(
+            !d.turn_away_at_capacity(SRC_A),
+            "a member is not turned away"
+        );
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, sn0(), 1),
+            JoinOutcome::Refreshed
+        );
+        held.set(0);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 2), JoinOutcome::Admitted);
     }
 
     /// A cap of none is a cap upstream takes: no member is admitted, and each Join is counted.

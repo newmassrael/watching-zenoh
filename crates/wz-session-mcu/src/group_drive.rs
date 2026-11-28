@@ -1976,6 +1976,8 @@ struct GroupHolding {
     due: Option<GroupDue>,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_gate: Option<GroupInputGate>,
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    rows_held: Option<wz_session_core::multicast_dispatch::RowsHeld>,
     #[cfg(feature = "transport-stats")]
     stats: Option<alloc::rc::Rc<TransportStats>>,
     #[cfg(feature = "resource-snapshot")]
@@ -2019,11 +2021,15 @@ where
         due,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_gate,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        rows_held,
         #[cfg(feature = "transport-stats")]
         stats,
         #[cfg(feature = "resource-snapshot")]
         meter,
     } = holding;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    dispatcher.set_rows_held(rows_held);
     let mut pump = MulticastPump::new(
         dispatcher,
         MulticastDriveConfig {
@@ -2143,6 +2149,15 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn with_input_gate(mut self, gate: GroupInputGate) -> Self {
         self.holding.input_gate = Some(gate);
+        self
+    }
+
+    /// The session counts the rows `held` says the holder keeps for members that went against
+    /// its cap at each new member's admission (`MulticastDispatcher::set_rows_held`): the holder
+    /// keeps a clone of `held` and writes it as its rows change.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub fn with_rows_held(mut self, held: wz_session_core::multicast_dispatch::RowsHeld) -> Self {
+        self.holding.rows_held = Some(held);
         self
     }
 

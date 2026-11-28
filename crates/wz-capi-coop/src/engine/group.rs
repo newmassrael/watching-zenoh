@@ -106,6 +106,7 @@ use {
     wz_capi_port::told::{ToldBits, ToldKey, ToldPlane},
     wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
     wz_session_core::face_plane::{Untold, UntoldChange},
+    wz_session_core::multicast_dispatch::RowsHeld,
 };
 #[cfg(feature = "query")]
 use {
@@ -166,6 +167,13 @@ impl MemberRow {
         self.gone && self.told.is_empty() && self.untold.is_empty()
     }
 
+    /// Whether a gone member's row holds a change its watchers are not told yet: a row no member
+    /// that comes takes, counted against the group's admission (`RowsHeld`).
+    #[cfg(feature = "connectivity")]
+    fn holds_untold(&self) -> bool {
+        self.gone && !self.untold.is_empty()
+    }
+
     /// Whether the member stands: a tomb is a member that went.
     fn stands(&self) -> bool {
         #[cfg(feature = "connectivity")]
@@ -197,7 +205,9 @@ fn member_key(member: &MulticastMember) -> ToldKey {
 /// table: reserved when the group is joined, so a member that comes or goes allocates nothing and
 /// a reader of the session's faces reads each member in place. A member's tomb holds its row until
 /// the listeners it is owed to were told it went, or until a member the group admits finds no
-/// other row: a member that stands comes before a departure owed.
+/// other row: a member that stands comes before a departure a replaying listener is owed. A row
+/// that holds a change the watchers of the faces are not told is kept until it is told, and the
+/// group's admission counts it, so no member that comes needs it.
 struct MemberRows {
     /// The rows held, in the order their members came, and only those: a member's row is written
     /// when it comes, so a group joined writes no row.
@@ -221,21 +231,26 @@ impl MemberRows {
     }
 
     /// The row `member` is held in, a row made free for it when every row is held: the oldest
-    /// tomb is given up, and its listeners are not told that member left. What the tomb's row
-    /// holds untold moves to the member that takes the row, so the watchers of the faces lose none
-    /// of it.
+    /// tomb whose changes its watchers were all told is given up, and its replaying listeners are
+    /// not told that member left. A row that holds a change untold is not given up: the group
+    /// admits no member it would need it for (`Self::rows_held`), so a row holds one member's
+    /// changes alone and its watchers lose none of them.
     #[cfg(feature = "connectivity")]
     fn row_for(&mut self, member: MulticastMember) -> MemberRow {
-        let mut row = MemberRow::of(member);
         if self.rows.len() >= GROUP_MEMBERS {
-            if let Some(at) = self.position(|row| row.gone) {
-                if let Some(given_up) = self.rows.get(at) {
-                    row.untold = given_up.untold;
-                }
+            if let Some(at) = self.position(|row| row.gone && !row.holds_untold()) {
                 self.drop_row(at);
             }
         }
-        row
+        MemberRow::of(member)
+    }
+
+    /// The rows kept for members that went whose changes their watchers are not told yet, which
+    /// no member that comes takes: what the group's admission counts beside the members that
+    /// stand.
+    #[cfg(feature = "connectivity")]
+    fn rows_held(&self) -> usize {
+        self.rows.iter().filter(|row| row.holds_untold()).count()
     }
 
     /// The member `peer` went: hand it back, its row let go of, the ones after it moving up a
@@ -473,10 +488,19 @@ impl GroupLabel {
 struct MemberEvents {
     watchers: PlacedRef<FacePlane>,
     label: GroupLabel,
+    /// The rows the member table keeps for members that went whose changes are untold, which the
+    /// group's session counts at each admission.
+    held: RowsHeld,
 }
 
 #[cfg(feature = "connectivity")]
 impl MemberEvents {
+    /// Tell the group's session the rows `rows` keeps for members that went whose changes are
+    /// untold: written after each change of the table that moves them.
+    fn publish(&self, rows: &MemberRows) {
+        self.held.set(rows.rows_held());
+    }
+
     /// Hold untold in `row` that its member came, while anything watches.
     fn came(&self, row: &mut MemberRow) {
         if self.watchers.watched() {
@@ -1011,6 +1035,8 @@ impl<W: LinkWaits> GroupFace<W> {
         .with_tx_stage(face.tx.clone())
         .with_due(face.due.clone())
         .with_input_gate(input_gate);
+        #[cfg(feature = "connectivity")]
+        let seed = seed.with_rows_held(face.shared.events.held.clone());
         #[cfg(feature = "transport-stats")]
         let seed = seed.with_stats(Rc::clone(&face.stats));
         #[cfg(feature = "resource-snapshot")]
@@ -1066,6 +1092,8 @@ impl<W: LinkWaits> GroupFace<W> {
             params: parts.params,
             policy: parts.policy,
             due: face.due.clone(),
+            #[cfg(feature = "connectivity")]
+            rows_held: face.shared.events.held.clone(),
             #[cfg(feature = "transport-stats")]
             stats: Rc::clone(&face.stats),
             #[cfg(feature = "resource-snapshot")]
@@ -1126,6 +1154,7 @@ impl<W: LinkWaits> GroupFace<W> {
             events: MemberEvents {
                 watchers,
                 label: GroupLabel::of(&join),
+                held: RowsHeld::default(),
             },
         });
         // Bounded as the tokio engine bounds its group's pipeline: the queue's sizes, in batches
@@ -1478,7 +1507,9 @@ impl<W: LinkWaits> GroupFace<W> {
             for row in gone.rows.iter_mut().filter(|row| row.stands()) {
                 self.shared.events.went(row);
             }
-            self.shared.members.borrow_mut().keep_tombs_of(&gone);
+            let mut members = self.shared.members.borrow_mut();
+            members.keep_tombs_of(&gone);
+            self.shared.events.publish(&members);
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = gone;
@@ -1730,7 +1761,11 @@ impl<W: LinkWaits> GroupFace<W> {
     /// it is told by; `None` for one of a member no row reports.
     #[cfg(feature = "connectivity")]
     pub(super) fn take_untold(&self) -> Option<(FaceEventKind, FaceLinkRow)> {
-        let (kind, member) = self.shared.members.borrow_mut().take_untold()?;
+        let mut members = self.shared.members.borrow_mut();
+        let taken = members.take_untold();
+        self.shared.events.publish(&members);
+        drop(members);
+        let (kind, member) = taken?;
         Some((kind, self.shared.events.row_of(&member)?))
     }
 
@@ -1738,7 +1773,9 @@ impl<W: LinkWaits> GroupFace<W> {
     #[cfg(feature = "connectivity")]
     pub(super) fn keep_tombs_of(&self, ended: &Self) {
         let ended = ended.shared.members.borrow();
-        self.shared.members.borrow_mut().keep_tombs_of(&ended);
+        let mut members = self.shared.members.borrow_mut();
+        members.keep_tombs_of(&ended);
+        self.shared.events.publish(&members);
     }
 
     /// Tell the group of `entity`, which the session declared, as the group's declarations say
@@ -2014,6 +2051,10 @@ struct GroupSessionSeed<T> {
     params: MulticastParams,
     policy: SessionPolicy,
     due: GroupDue,
+    /// The rows the member table keeps for members that went, which the session counts at each
+    /// admission (`MemberEvents::publish`).
+    #[cfg(feature = "connectivity")]
+    rows_held: RowsHeld,
     #[cfg(feature = "transport-stats")]
     stats: Rc<TransportStats>,
     #[cfg(feature = "resource-snapshot")]
@@ -2166,12 +2207,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             params,
             policy,
             due,
+            #[cfg(feature = "connectivity")]
+            rows_held,
             #[cfg(feature = "transport-stats")]
             stats,
             #[cfg(feature = "resource-snapshot")]
             meter,
         } = seed;
         let dispatcher = MulticastDispatcher::new_in_place(&mut self.dispatcher, config);
+        #[cfg(feature = "connectivity")]
+        dispatcher.set_rows_held(Some(rows_held));
         let created = dispatcher.create();
         let lost_at_open = !perform_link_duties(dispatcher, &mut transport, created);
         // The group's `transport/link/rx/max_message_size`, as the AP group loop applies it.
@@ -2747,6 +2792,8 @@ fn note_members(
                 events.went(row);
             }
             let _gone = rows.remove(&lost.peer);
+            #[cfg(feature = "connectivity")]
+            events.publish(&rows);
         }
         _ => {}
     }
@@ -2932,6 +2979,42 @@ mod told_tests {
         assert!(!rows.owes(PLANE, 0, &key), "the tomb was given up");
         assert_eq!(rows.iter().count(), GROUP_MEMBERS);
         assert!(!rows.push(member(201)), "no row past members that stand");
+    }
+
+    /// A plane of the faces made in a box of its own, where it stays.
+    fn plane() -> alloc::boxed::Box<FacePlane> {
+        let mut place = alloc::boxed::Box::<FacePlane>::new_uninit();
+        // SAFETY: the box's place is valid for writes of a plane and aligned for it, and the
+        // plane stays there until the box drops it; `init_at` writes a whole plane.
+        unsafe {
+            FacePlane::init_at(core::ptr::NonNull::from(&mut *place).cast::<FacePlane>());
+            place.assume_init()
+        }
+    }
+
+    /// A gone member's row that holds a change its watchers are not told is given to no member
+    /// that comes: at full rows that member finds none, and the row is what the group's admission
+    /// counts (`rows_held`), so the group's session turns it away first. Once the change is told
+    /// the row goes and a member takes its place. Turned red by `row_for` giving up a row that
+    /// holds a change untold, or by `rows_held` counting a row that holds none.
+    #[test]
+    fn a_row_whose_departure_is_untold_is_given_to_no_member() {
+        let plane = plane();
+        let mut rows = MemberRows::new();
+        assert!(rows.push(member(0)));
+        let place = rows.place_of(&member(0).peer).expect("the member stands");
+        let went = place.member;
+        plane.went(&mut place.untold, went);
+        assert_eq!(rows.remove(&member(0).peer), Some(member(0)));
+        assert_eq!(rows.rows_held(), 1, "kept for its departure");
+        for first in 1..GROUP_MEMBERS {
+            assert!(rows.push(member(u8::try_from(first).expect("a few members"))));
+        }
+        assert_eq!(rows.rows_held(), 1, "a member that stands is no row held");
+        assert!(!rows.push(member(200)), "no row is free of a change untold");
+        assert_eq!(rows.take_untold(), Some((FaceEventKind::Down, member(0))));
+        assert_eq!(rows.rows_held(), 0, "told, the row goes");
+        assert!(rows.push(member(200)));
     }
 
     /// The tombs of a join that ended are taken over by the join that replaces it, and a listener
@@ -3463,6 +3546,8 @@ mod place_tests {
             params: params(),
             policy: SessionPolicy::defaults(),
             due: due.clone(),
+            #[cfg(feature = "connectivity")]
+            rows_held: RowsHeld::default(),
             #[cfg(feature = "transport-stats")]
             stats: Rc::new(TransportStats::default()),
             #[cfg(feature = "resource-snapshot")]
