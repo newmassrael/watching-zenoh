@@ -4463,6 +4463,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
 ]

@@ -5,7 +5,8 @@
 //! Linux process, over the system's own calls instead of a C library's.
 //!
 //! 1. [`WindowsClock`] -- a [`ClockSource`] over the performance counter
-//!    (`QueryPerformanceCounter`), which never steps back.
+//!    (`QueryPerformanceCounter`), which never steps back, as the host's locks read it
+//!    (`wz_host_sync::monotonic_ns`).
 //! 2. [`WindowsEntropy`] -- the session core's `EntropySource`, over the system's preferred
 //!    generator (`BCryptGenRandom`).
 //! 3. [`WindowsEpoch`] -- the session core's `EpochSource`, over the precise system time
@@ -60,22 +61,16 @@ pub mod ws;
 ///
 /// Zero-sized and `Copy`: the clock is the system's. The counter never steps back and is not
 /// the wall clock (see [`WindowsEpoch`]), so a date set by an administrator moves no timer of a
-/// session. Its frequency is fixed at boot and read with each reading, which costs a read of
-/// memory the system shares with the process.
+/// session. A reading is the host's monotonic clock (`wz_host_sync::monotonic_ns`), the one body
+/// the process's locks and threads read the counter through: one call a reading, the counter's
+/// frequency asked for once a process, since it is fixed at boot, and at the 10 MHz of current
+/// Windows a tick scaled by one multiplication.
 #[derive(Clone, Copy, Default)]
 pub struct WindowsClock;
 
 impl ClockSource for WindowsClock {
     fn now_us(&self) -> u64 {
-        let mut ticks = 0_i64;
-        let mut frequency = 0_i64;
-        // SAFETY: two live locals the calls write. Neither call fails on a system that runs
-        // Windows XP or later; a counter left at zero reads as time stood still.
-        unsafe {
-            windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut ticks);
-            windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency);
-        }
-        windows_arith::ticks_to_us(ticks, frequency)
+        wz_host_sync::monotonic_ns() / 1_000
     }
 }
 
