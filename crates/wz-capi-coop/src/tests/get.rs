@@ -416,6 +416,39 @@ fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
     });
 }
 
+/// A run of gets, each answered and handed out before the next is asked, is each held in the one
+/// row the face's table of legs and the session's table of gets have: the leg of an answered get
+/// left its face's table as it ended, so the delivery that hands the get out forgets no leg of it.
+/// The CONTROL is the first get, held and answered. Turned red by a leg that outlives its Final in
+/// its face's table, which refuses the next get as one past a full table.
+#[test]
+fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+        let (router, engine) = opened(
+            &sim,
+            CoopConfig {
+                limits,
+                ..sim.config()
+            },
+            Command::Answer("demo/g/**", b"r"),
+        );
+        for (at, key) in ["demo/g/a", "demo/g/b", "demo/g/c"].into_iter().enumerate() {
+            let (issued, leg) = ask(&engine, key, &remote_get(), None, None);
+            assert_eq!(issued, Ok(1), "get {at} is held in the one row");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "get {at} was answered before its end"
+            );
+        }
+        assert_eq!(router.seen(|s| s.queries), 3);
+    });
+}
+
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
 /// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
 /// halfway: it is still open.

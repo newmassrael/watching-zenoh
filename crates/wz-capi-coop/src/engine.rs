@@ -9288,7 +9288,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let retired = tables
                 .retire_get(handle)
                 .map(|removal| removal.map(CoopGet::into_callback));
-            registry.forget_get(handle);
+            // An answered get holds no leg on any face: it ended answered because its last leg
+            // ended, and every leg leaves its face's table as it ends. Only a get its deadline ended
+            // may hold legs still owed a Final.
+            if end != GetEnd::Answered {
+                registry.forget_get(handle);
+            }
             drop(core);
             current = None;
             if let Some((rid, call)) = timeout {
