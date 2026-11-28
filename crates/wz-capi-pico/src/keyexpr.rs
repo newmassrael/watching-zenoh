@@ -4176,16 +4176,19 @@ mod arena_key_tests {
             "the declaration takes the last block"
         );
         let shared = key.share().expect("a share");
-        let wire = key.wire(crate::session::EngineHold::as_ref(&engine));
-        assert_ne!(wire.mapping_id, 0, "the wire names the declaration");
-        drop(key);
-        assert!(!room_for(&engine, text.len()), "the share holds it");
-        drop(shared);
-        assert!(
-            room_for(&engine, text.len()),
-            "the last holder retracts it and its key's block goes back; the wire key held nothing"
-        );
-        drop(wire);
+        {
+            // The wire key stands across every let-go below, so whether it holds the declaration
+            // is read; a build whose wire key keeps nothing gives it no drop of its own.
+            let wire = key.wire(crate::session::EngineHold::as_ref(&engine));
+            assert_ne!(wire.mapping_id, 0, "the wire names the declaration");
+            drop(key);
+            assert!(!room_for(&engine, text.len()), "the share holds it");
+            drop(shared);
+            assert!(
+                room_for(&engine, text.len()),
+                "the last holder retracts it and its key's block goes back; the wire key held nothing"
+            );
+        }
         give_back(&engine, held);
         close(session);
     }
@@ -4227,14 +4230,14 @@ mod arena_key_tests {
         unsafe { z_keyexpr_drop(z_keyexpr_move(&mut key)) };
         assert!(!room_for(&engine, text.len()), "the copy holds it");
         // SAFETY: `copy` is a live owned key, loaned for the call on the session it names.
-        let wire = unsafe {
+        let named = unsafe {
             wire_key_of(
                 z_keyexpr_loan(&copy),
                 crate::session::EngineHold::as_ref(&engine),
             )
-        };
-        assert_eq!(wire.mapping_id, id, "named by the row's id");
-        drop(wire);
+        }
+        .mapping_id;
+        assert_eq!(named, id, "named by the row's id");
         // SAFETY: `copy` holds the owned key cloned above, moved out once here.
         unsafe { z_keyexpr_drop(z_keyexpr_move(&mut copy)) };
         assert!(
