@@ -650,7 +650,7 @@ pub unsafe extern "C" fn z_liveliness_get(
             ke,
             Some(gate),
             token.map(wz_capi_port::cancellation::TokenRef::shared),
-            |asked, fan, leg| {
+            &mut |asked, fan, leg| {
                 engine.liveliness_get_on_wire(asked, &WireKey::literal(), timeout_ms, fan, leg)
             },
         )

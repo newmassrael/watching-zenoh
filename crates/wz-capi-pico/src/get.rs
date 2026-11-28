@@ -1547,7 +1547,7 @@ pub(crate) fn issue_get(
         keyexpr,
         gate,
         token,
-        |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
+        &mut |asked, fan, leg| engine.get_on_wire(asked, &wire, &opts, fan, leg),
     )
 }
 
@@ -1583,7 +1583,8 @@ pub(crate) fn issue_get(
 /// against and the factory that mints a leg's callback: `get_on_wire` for a query,
 /// `liveliness_get_on_wire` for a liveliness snapshot. Both are asked in the one way, so the
 /// place, the cancellation, the leg's ownership and the order they are dropped in are stated
-/// once.
+/// once, and compiled once: `issue` is a trait object, the edge where the two kinds part, so a
+/// build with both links one body of the fan and not a copy for each.
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1591,7 +1592,7 @@ pub(crate) fn fan_get(
     keyexpr: &str,
     gate: Option<ReplyGate>,
     token: Option<TokenRef>,
-    issue: impl FnOnce(
+    issue: &mut dyn FnMut(
         &str,
         Option<&CancellableFan>,
         &mut dyn FnMut() -> ReplyCallback,
@@ -2719,7 +2720,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |asked, fan, leg| {
+            &mut |asked, fan, leg| {
                 assert_eq!(
                     asked, "demo/get",
                     "the get asks under the key it was handed"
@@ -2751,7 +2752,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Ok(0),
+            &mut |_, _, _| Ok(0),
         );
         assert_eq!(code, Z_OK, "a get that reached nobody is over");
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
@@ -2766,7 +2767,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Ok(0),
+            &mut |_, _, _| Ok(0),
         );
         assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(
@@ -2787,7 +2788,7 @@ mod tests {
             "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, fan, leg| {
+            &mut |_, fan, leg| {
                 assert!(fan.is_some(), "a get with a token hands its fan");
                 legs.push(leg());
                 Ok(1)
@@ -2809,7 +2810,7 @@ mod tests {
             "demo/get",
             gate(),
             Some(TokenRef::shared(token.clone())),
-            |_, _, _| panic!("a cancelled get issues no leg"),
+            &mut |_, _, _| panic!("a cancelled get issues no leg"),
         );
         assert_eq!(code, crate::result::Z_ERR_CANCELLED);
         assert_eq!(
@@ -2823,6 +2824,72 @@ mod tests {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
+    /// A query and a liveliness snapshot are fanned by the one body, each in a place of its own
+    /// kind: the place is taken from the kind's pool, held while a leg holds it, and given back
+    /// with the leg's end, the get reported over once. Turned red by a fan that takes its place
+    /// from one pool whatever the kind, or one that mints a leg without holding the place.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_query_and_a_snapshot_are_fanned_by_one_body() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        let free = |kind: Kind| {
+            let claimed: Vec<Slot<u64>> =
+                core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, kind)).collect();
+            claimed.len()
+        };
+        for (round, kind) in [Kind::Get, Kind::LivelinessGet].into_iter().enumerate() {
+            let other = if kind == Kind::Get {
+                Kind::LivelinessGet
+            } else {
+                Kind::Get
+            };
+            let (places, others) = (free(kind), free(other));
+            assert!(places > 0, "the session's limit admits {kind:?}");
+            let mut legs = Vec::new();
+            let code = fan_get(
+                &engine,
+                kind,
+                CReplyClosure::uncounted(core::ptr::null_mut(), None, Some(counted_drop)),
+                "demo/get",
+                None,
+                None,
+                &mut |_, _, leg| {
+                    legs.push(leg());
+                    Ok(1)
+                },
+            );
+            assert_eq!(code, Z_OK);
+            assert_eq!(free(kind), places - 1, "the place is of {kind:?}");
+            assert_eq!(free(other), others, "and of no other kind");
+            assert_eq!(DROPS.load(Ordering::SeqCst), round, "the leg holds it");
+            drop(legs);
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                round + 1,
+                "its end is the get's"
+            );
+            assert_eq!(free(kind), places, "and gives the place back");
+        }
+
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]
