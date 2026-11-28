@@ -123,10 +123,6 @@ pub(super) const MAX_MEMBER_KEYEXPRS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
 pub(super) const MAX_CONNECTIVITY_REPLAY_EVENTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS"), 8);
-pub(super) const MAX_FACE_WATCH_ROWS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_FACE_WATCH_ROWS"), 16);
-pub(super) const MAX_CONNECTIVITY_TOLD_ROWS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_CONNECTIVITY_TOLD_ROWS"), 8);
 pub(super) const MAX_SCOUT_INTERFACES: usize =
     limit(option_env!("WZ_LIMIT_MAX_SCOUT_INTERFACES"), 10);
 pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STATIC_CONNECT"), 8);
