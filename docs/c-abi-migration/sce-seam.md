@@ -9,7 +9,12 @@ lands, and the steps with the measures that judge them. It extends
 decisions.
 
 Read on the tree `b5a09705b1`, at the SCE pin `66e9b2b953`. SCE's own main was read at
-`16949f61f62` (64 commits past the pin) and its branches where named.
+`16949f61f62` (64 commits past the pin) and its branches where named, and read again at
+`37b0fa4c05e`, the revision the pin moves to next (branch `sce-pin-1128`): the 30 commits
+between the two are ADR 0155's (cold codecs as field tables, section 1.1), and none of the
+three branches this note names (`adr0111-amend`, `adr0111-pool`, `map-lent`) is an ancestor
+of `37b0fa4c05e`, nor is ADR 0154 on that main, so what this note says of them is still read off
+branches.
 
 ## 1. The owning track
 
@@ -25,7 +30,7 @@ followed it:
 | the C11 lane | `scripts/c11-lane.sh` (Layer Bc), `deploy/c11/footprint.tsv`, `deploy/c11/refusals.tsv` | every document under `sources/` generated as one C11 set, each unit compiled freestanding for a Cortex-M4, weighed against its recorded figure, its vectors run on the host |
 | the Rust emission | `scripts/regen-codegen.sh`, `scripts/verify-codegen.sh` (Layer B), the regen-diff lane | `out/**` committed, equal to what the pinned generator writes |
 | the promises | `docs/formal/` (`models.json`; `PicoApiService.tla` for the zenoh-pico API, and the mechanism models `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing`) | the level-1 promise of the API and the models of each mechanism moved, each with configurations that must fail |
-| the SCE side | SCE ADRs 0084, 0108, 0110, 0111, 0146 on SCE main; on SCE branches at the time of reading: the ADR 0111 amendment (`adr0111-amend`, `ac7a1567374`), its pool step (`adr0111-pool`, `7065d43285f`), a Rust map over storage its host lends (ADR 0154, `map-lent`, `621a42f2a34`) | the kinds and the boundary binding the moves wait for |
+| the SCE side | SCE ADRs 0084, 0108, 0110, 0111, 0146 on SCE main, and since `37b0fa4c05e` ADR 0155 (Proposed: a cold codec is a table of its fields read and written by one walker; generated only for a set that names its hot roots, which wz's `xtask` does not yet, `InlineDecode::None` at `xtask/src/main.rs` @ `let inline_decode`; its wz side is `docs/win-budget/codec-scale.md` steps W2 and S1); on SCE branches, still at `37b0fa4c05e`: the ADR 0111 amendment (`adr0111-amend`, `ac7a1567374`), its pool step (`adr0111-pool`, `7065d43285f`), a Rust map over storage its host lends (ADR 0154, `map-lent`, `621a42f2a34`) | the kinds and the boundary binding the moves wait for |
 
 The rule every move keeps (owner, 2026-11-27): a mechanism moved into a document comes with its
 model in `docs/formal/`, and loses neither time nor bytes, measured before and after on one
@@ -62,8 +67,11 @@ slower).
   the size ledger counts bytes by area, and puts generated code in the area of the module that
   includes it (`out/<crate>/x.rs` to the including module; `sce_rust_runtime` to transport,
   `sce_forge_runtime` to codec, `sce_portable_bytes` to language, `deploy/size_ledger.json`).
-  No report says how much of an area is generated, so a move into a document shows only as an
-  area total. The win budget's lanes read some of it by hand (`docs/win-budget/text.md` section 5.1:
+  No report said how much of an area is generated, so a move into a document showed only as an
+  area total; step S1 (section 9) adds that split to the explain report. The ledger counts text
+  symbols only: a move of code into a static table (ADR 0155) leaves the area's text and lands
+  in read-only data, which the cost gate's whole-file figure holds and no area does. The win
+  budget's lanes read some of it by hand (`docs/win-budget/text.md` section 5.1:
   the transport area's 32,570 bytes include `sce_rust_runtime` 9,221 and the machine's binding in
   `session_actions` 11,449; zenoh-pico's handshake is 1,519).
 - **A pin move judged by the preset's cells.** A pin move is judged today by Layers B, B2 and Bc
@@ -109,7 +117,7 @@ reactive class one event turn serves (`crates/wz-session-core/src/machine_class_
 |---|---|---|
 | A machine's action is `fn(&mut self)` with no argument and no result. What it sends, with what data, is read by the binding from host state: `send_init_syn`, `send_open_syn`, `release_link`, `start_lease_monitor` are bodies of `session_actions.rs`, not of the document | the decision of what goes on the wire and the data it carries are in the binding; the document holds only the order of the steps (the census's note on S1's A rows: the statecharts' behaviour is carried by host actions) | P8; census section 5 item 2 |
 | The host chooses which event a link receives: `link_life.rs` walks the endpoint rows, reads the deadline and picks `DialNext`, `DialExhausted`, `HandshakeHeld` or `LinkLost` before the machine sees anything | a decision in the seam (the S class) | P2 |
-| The machine is reached as `Engine<P>`, a generic Rust type, and its datamodel is read by the host (`data.row`, `data.deadline_us`, `data.until_us`) | no C11 core can stand behind it, and the host reads the machine's private state | P5, P8 |
+| The link machine has no datamodel and no `cond`: the walk's numbers (`LinkData`: the endpoint row, the dial's stage, the deadline, the end of a wait, whether the link has been up, the role) are the host's, and the machine is reached as `Engine<P>`, a generic Rust type | the document states the order of the steps and not the walk; no C11 core can stand behind a generic Rust type | P5, P8 |
 | Every send builds its frame in hand-written code (`open_frame_lent`, `lend_frame`, `drain_conduits`) and lends from a hand-written book (`crates/wz-runtime-coop/src/link_storage.rs` @ `pub trait TxStore {`, the census's W4) | the batch's sequence numbers and congestion policy are protocol logic outside the documents | ADR 0111 D3, D4 |
 | Completion, undeclare, cancel and close rest on an `Arc` count or a `Drop` order in the doors and the engine (section 1.2) | a lifetime that is not an event cannot be a machine's | census section 5 item 4; P11 |
 | The engine's runtime is compiled once per machine: `EngineHost`'s methods in three bodies each, 1,454 bytes of second and third copies (`docs/win-budget/text.md` X3) | a cost of the shape, not of the logic | P9 |
@@ -250,9 +258,11 @@ names it, SCE ADR 0078 section 4), on its own branch, in one commit with what it
 3. **Generator lanes.** Layer B (every document emits, every refusal in its declared words),
    Layer Bc (every C11 unit compiles freestanding; `deploy/c11/footprint.tsv` and
    `refusals.tsv` move only with the reason in the commit).
-4. **The seam's cells, before and after on one machine.** The size ledger by area on
-   `pico-client-coop-nostd` and `pico-default` (and the Windows DLL when the landing changes a
-   runtime), with step S1's generated share; the capability cost cases; allocations after open
+4. **The seam's cells, before and after on one machine.** The size ledger by area on its four
+   cases (`pico-client-coop-nostd`, `pico-client-coop-nostd-on-use`, `pico-peer-coop`,
+   `pico-api-coop-nostd`; and the Windows DLL when the landing changes a runtime), with step
+   S1's split by who wrote each byte, and the whole file the cost gate measures where the landing
+   moves code into data (ADR 0155's tables); the capability cost cases; allocations after open
    (0); the stack bound; and the instructions per message of each stage the landing reaches
    (`docs/win-budget/ir-receive.md`, `ir-send-query.md`). A cell that loses stops the move: it
    goes back to the SCE session with the measurement, and the pin stays.
@@ -271,8 +281,8 @@ landing (section 1.1's rule).
 | step | SCE needs | what moves | measured by | done when |
 |---|---|---|---|---|
 | S0 | nothing | this note: the seam's register (section 3) and its target (section 4) | none | landed |
-| S1 | nothing | the size ledger's explain report splits each area into generated bytes (a line table that names `out/**` or `vendor/sce/backends/**`) and hand-written; the baseline recorded for `pico-client-coop-nostd`, `pico-default` and the Windows DLL | the report itself; the area totals do not move | the baseline is in `docs/win-budget/size.md` beside the area readings |
-| S2 | nothing | the decisions the binding makes with kinds SCE has (K rows of the cooperative path), first the link's walk: the endpoint row, the deadline and the choice of `DialNext`, `DialExhausted`, `HandshakeHeld`, `LinkLost` move from `link_life.rs` into `unicast_link.scxml`; the host gives the input, the machine decides | transport area (S1's split: generated up, hand-written down by more); Ir of a dial and a handshake; the `link_life` and `dial_in_flight` tests; a model of the dial walk in `docs/formal/` | `link_life.rs` raises the input's event and reads no machine data |
+| S1 | nothing | the size ledger's explain report splits each area's wz bytes by who wrote their source (generated: a file under `out/`; SCE runtime: a file under `vendor/sce/`; hand-written: any other file; no source line), per area and for the library; the baseline recorded for the ledger's four cases | the report itself; the area totals do not move | the baseline is in `docs/win-budget/size.md` beside the area readings |
+| S2 | nothing (a `sce-static` datamodel; section 8 says what is to be proven first) | the decisions the binding makes with kinds SCE has, first the link's walk: the endpoint row, the dial's stage, the timeouts and the choice among the classified events move from `link_life.rs` into `unicast_link.scxml`; the host gives the input, the machine decides (section 8) | sessions area (`link_life` and the generated `unicast_link` are both `wz_session_core`'s; S1's split: generated up, hand-written down by more); the open and close row of `ir-send-query.md`; the `link_life` and `dial_in_flight` tests; a model of the walk in `docs/formal/` | `link_life.rs` raises one event per input, holds no number of the walk, and reads of the machine its state and its published row |
 | T | runtime totality in SCE | P6 for `sce-rust-runtime`, `sce-forge-runtime`, `sce-portable-bytes` on the release path: no panic reachable from input, measured as the panic sites the release library links from them; the codec's per-file panic locations (architecture section 3, L1) | the size gate's forbidden symbols; the language area | no panic path from an SCE runtime in `pico-client-coop-nostd` |
 | S3 | ADR 0111 steps 2 and 3 (lent pool, transmit side) | the transmit book (`link_storage.rs`, W4) becomes the generated pool over the region (`Pool::over`, headroom, `SlotIndex`); the session machine opens, appends and arms batches with their outcomes; the driver takes armed slots | Ir per put (`ir-send-query.md`); transport area; batches per burst (the batching cells); allocations after open 0 | no hand-written batch or lend book on the send path |
 | S4 | ADR 0111 steps 4 and 5 (a machine imports a link; the receive coupling), and the generated decode of one pass (`ir-receive.md` section 7) | the in-place receive becomes `pump_into`: a batch split into typed messages, the rx slot lent to events and outputs, the refusal record; the decode-error decisions (close, drop, ignore) move into the session machine | Ir per received message by stage (`ir-receive.md`; record decode at most 350); transport and codec areas | `rx-in-place`'s hand-written walk is gone |
@@ -288,7 +298,8 @@ made one set. A step that lands before its architecture step has nothing to move
 
 - **The first step that changes code (S2) needs no SCE change but needs the generator and a
   measurement host:** a document edit is landed with its regenerated `out/**` and the S1 split
-  around it. It is not done in this note.
+  around it. Section 8 designs it; whether a `sce-static` machine builds into the no-allocator
+  image is its first measure (section 8.7).
 - **A C build of the preset.** Whether the zenoh-pico preset is to ship also as an image built from
   the C11 emission with a C driver (no Rust toolchain) is the owner's choice; this note's seam
   allows it (section 4.7) and does not require it.
@@ -297,3 +308,187 @@ made one set. A step that lands before its architecture step has nothing to move
   measurement of each.
 - **The names of the calls in section 4.2** (`ask`, `invoked`, `ended`, ...) are this note's; the
   generated names are the ones SCE's records give when they land, and wz takes those.
+
+## 8. Step S2 in detail: the link's walk into `unicast_link.scxml`
+
+### 8.1 What is there now
+
+`sources/session/unicast_link.scxml`: seven states, 26 transitions, 20 events, eight no-argument
+duties, no datamodel and no `cond` (its header: "Classification is the host's"). The walk is
+`crates/wz-session-core/src/link_life.rs`: `LinkData` holds the endpoint count, the row
+dialled, the dial's stage (`DialStage`: owed, pending, made), the deadline of a dial and of its
+handshake, the end of a wait, whether the link has been up, the role and the four times;
+`UnicastLink::input` reads them and raises one of the 20 classified events (`dialing`, `walk`,
+`walk_on`, `lost`, `walk_from_idle`, the tables `FROM_DIALING` and `FROM_HANDSHAKING`), and
+`Effects` takes the row, the row the input found the link at, a given-up flag and a gone flag
+from the host's numbers, not from the machine. The census files this as S1 row 80, class G.
+
+### 8.2 What the document holds after it
+
+The document becomes `datamodel="sce-static"` (SCE_ACCEPTED_SUBSET.md section 2.15: typed
+variables are native fields of the generated machine, every expression a forge expression, no
+script engine). Its variables:
+
+| variable | type | initial | written by |
+|---|---|---|---|
+| `endpoints` | `uint32` | 0 | `link.configure` |
+| `taken` | `bool` | false | `link.configure` (the role) |
+| `redials` | `bool` | false | `link.configure` (`redial_ms` given) |
+| `open_timeout_ms`, `redial_ms`, `accept_timeout_ms` | `uint64` | 0 | `link.configure` |
+| `has_been_up` | `bool` | false | `link.established` |
+| `row` | `uint32`, published (`sce:direction="out"`) | 0 | the walk |
+
+The dial's stage is no variable: `Dialing` becomes a compound state of three, `Owed` (its
+initial child), `Pending` and `Made`, so a stage is where the machine is. The times enter the
+document because which one applies where (a dial answered at once counts its handshake from the
+answer, a wait to dial again from the input that ended the dials, an accepted link its own
+timeout) is the walk's rule; the host keeps only `dial_look_ms`, how often it looks at a dial
+under way, which is the driver's cadence and no rule of the walk.
+
+The deadlines are not held as instants: the machine asks for one timer per link by duty
+(`arm_timer(ms)`, `disarm_timer`), the owner keeps its due time in its wait set (section 4.3,
+`wake_at`), and a look at or past it raises `timer.due`. No machine reads a clock (section 4.2),
+and no event carries the time, so the only payload is the configuration's.
+
+### 8.3 Events
+
+The host raises one event per `LinkInput`; the 20 classified events go.
+
+| event | payload (event schema) | raised for |
+|---|---|---|
+| `link.configure` | `link_configure_schema.scxml` (new, `sources/session/`): `endpoints` `uint32`, `taken` `bool`, `redials` `bool`, the three times `uint64` | once, by `init_in` after `initialize` |
+| `link.open` | none | `Open` |
+| `link.taken` | none | `Taken` |
+| `dial.pending`, `dial.made`, `dial.refused` | none | `DialPending`, `DialMade`, `DialRefused` |
+| `handshake.begun` | none | `HandshakeBegun` |
+| `handshake.refused.endpoint`, `.task`, `.fatal` | none | `HandshakeRefused(Endpoint, Task, Fatal)`: three names, so no enum document and no schema |
+| `link.established`, `link.ended` | none | `Established`, `Ended` |
+| `node.held`, `node.free` | none | `HeldElsewhere`, `NodeFree` |
+| `timer.due` | none | a `Tick` at or past the armed timer; a `Tick` before it raises nothing |
+| `link.close` | none | `Close` |
+
+`link.ended` changes its meaning (today: the established link ended and none is dialled again);
+the other removed names are `dial.next`, `dial.exhausted`, `dial.ended`, `dial.gone`,
+`handshake.done`, `handshake.next`, `handshake.exhausted`, `handshake.ended`,
+`handshake.gone`, `handshake.held`, `held.over`, `link.lost`, `link.gone`, `backoff.over`.
+
+### 8.4 Duties
+
+| duty | argument | where | replaces in `link_life.rs` |
+|---|---|---|---|
+| `dial_endpoint` | `row` | `Dialing` on entry | `Effects::dial`'s row from `LinkData` |
+| `begin_handshake` | | `Owed` and `Pending` on `dial.made` | unchanged |
+| `give_up_dial` | `row` | `Pending` on `timer.due` | the `gave_up_dial` flag and `from` |
+| `end_handshake` | `row` | every way out of `Handshaking` but `link.established` and `link.close` | `from`, read before the input |
+| `bring_up` | | `Up` on entry | unchanged |
+| `lose_link` | | every way out of `Up` but `link.close` | unchanged |
+| `arm_timer` | `ms` | `Owed` on `dial.pending` and `dial.made` (`open_timeout_ms`), `Idle` on `link.taken` (`accept_timeout_ms`), `Backoff` on entry (`redial_ms`) | `deadline_from`, `until_us` |
+| `disarm_timer` | | `Up` and `Held` on entry | the `None` of `wake_at` in those states |
+| `face_gone` | | a taken face's way to `Closed` | `Effects::gone`, matched on three event names |
+| `end_session` | | the walk's end, a fatal refusal, an open with no endpoint | unchanged |
+| `let_go` | | `link.close` from `Dialing`, `Handshaking`, `Up` | unchanged |
+
+Eleven duties: `DutyOutbox` and `Duties` (`crates/wz-session-core/src/duty_outbox.rs`, a `u8`
+set shared by nine other hosts) widen to `u16` for every host; their constants change type, not
+value. The arguments are kept in `LinkBinding` beside the set: `dial_endpoint`'s row apart from
+the row `give_up_dial` and `end_handshake` name, since one macrostep can end the handshake of
+one row and dial the next (the transition's content runs before the target's entry, W3C SCXML
+3.13).
+
+### 8.5 The walk
+
+Written once, as an `<sce:template>` (SCE_ACCEPTED_SUBSET.md section 2.9) used at each place it
+runs, with the event, the source state and the duties of the way out as its parameters. On an
+event that ends the dial or the handshake of `row`, the first of these rows whose `cond` holds:
+
+| | cond | target | content |
+|---|---|---|---|
+| 1 | `taken` | `Closed` | the way out's duties, `face_gone` |
+| 2 | `saturatingAdd(row, 1) < endpoints` | `Dialing` | the way out's duties, `row = saturatingAdd(row, 1)` |
+| 3 | `redials && has_been_up` | `Backoff` | the way out's duties |
+| 4 | none | `Closed` | the way out's duties, `end_session` |
+
+Where it runs: `dial.refused` in `Owed` and `Pending`; `timer.due` in `Pending` (way out:
+`give_up_dial(row)`); `handshake.refused.endpoint` in `Made`; `link.ended` and `timer.due`
+in `Handshaking` (way out: `end_handshake(row)`). `handshake.refused.task` in `Made` takes rows
+1, 3 and 4 (no endpoint is dialled further), `handshake.refused.fatal` row 4 alone.
+
+The other transitions: `Idle` on `link.open` to `Closed` with `end_session` where
+`endpoints === 0`, else to `Dialing` with `row = 0`; `Idle` on `link.taken` to `Handshaking`
+with `row = 0` and `arm_timer(accept_timeout_ms)`; `Owed` on `dial.pending` to `Pending` with
+`arm_timer(open_timeout_ms)`; `Owed` on `dial.made` to `Made` with `arm_timer` and
+`begin_handshake`, `Pending` on `dial.made` to `Made` with `begin_handshake` (the dial keeps
+the timer it was given); `Made` on `handshake.begun` to `Handshaking`; `Handshaking` on
+`link.established` to `Up` with `has_been_up = true`; `Handshaking` on `node.held` to
+`Closed` with `end_handshake(row)` and `face_gone` where `taken`, else to `Held` with
+`end_handshake(row)`; `Up` on `link.ended` to `Closed` with `lose_link` and `face_gone` where
+`taken`, to `Dialing` with `lose_link` and `row = 0` where `redials && endpoints > 0`, else to
+`Closed` with `lose_link` and `end_session`; `Held` on `node.free` and `Backoff` on
+`timer.due` to `Dialing` with `row = 0`; `link.close` from every state but `Closed` as today.
+
+The document stays in the reactive class `machine_class_tests.rs` holds: a compound state, guards
+on rows, no eventless transition, no `<history>`, no `<parallel>`, one target each.
+
+### 8.6 What stays in `link_life.rs`
+
+`UnicastLink` keeps its API (`init_in`, `new`, `role`, `endpoint_row`, `phase`, `wake_at`,
+`read_link`, `input`, `Effects`, `LinkIo`, `carry`), so `wz-capi-coop` does not change.
+`input` maps a `LinkInput` to its event by one table, and a `Tick` to `timer.due` when the
+timer is due; it holds `dial_look_ms` and the timer's due time (set by `arm_timer` at the
+input's time, cleared by `disarm_timer` and when it fires). `phase` reads the machine's state
+and its published `row`, with the timer for `Handshaking`'s deadline and `Backoff`'s end;
+`wake_at` is now for `Owed` and `Made`, the sooner of the next look and the timer for
+`Pending`, the timer for `Handshaking` and `Backoff`, none elsewhere; `read_link` reads a
+handshake over at its link's end or its timer, and an up link's look is its state and its end as
+today, so the receive path does not change.
+
+### 8.7 What is to be proven first, and the fallback
+
+No document of `sources/` is `sce-static` today. SCE's Rust template emits a static datamodel
+under `no_std` (`tools/codegen/templates/rust/state_machine.rs.jinja2` at `37b0fa4c05e`,
+the `static_datamodel` and `no_std` branches), but no build of wz has compiled one, with
+`<sce:arg>` on a duty, into the no-allocator image. So the step's first commit is the document
+and its regeneration alone, built by the main session as the `pico-client-coop-nostd` case
+builds; a refusal of the generator or a build that needs an allocator stops the step here, and
+this note records which. The fallback keeps the numbers in the host and moves only the choice:
+each walk event carries its facts as a typed payload (`next_left`, `redials`, `taken`),
+read by `cond`s, the shape `scouting.scxml` already uses for `hello.received`; it is a lesser
+step, since the host still holds the walk's numbers.
+
+### 8.8 The regeneration the main session runs
+
+1. The commit edits `sources/session/unicast_link.scxml`, adds
+   `sources/session/link_configure_schema.scxml` and the walk's template beside it. The
+   schema is emitted into the machine's own file by `emit_statechart`, as
+   `hello_received_schema` is into `scouting_sm.rs`; the `xtask` list does not change.
+2. `bash scripts/regen-codegen.sh --stage1`, then `--stage2`:
+   `out/wz-session-core/unicast_link_sm.rs` is the only generated file that moves.
+3. Layer B (`scripts/verify-codegen.sh`) and the regen-diff lane.
+4. Layer Bc (`scripts/c11-lane.sh`): the `unicast_link_sm` row of `deploy/c11/footprint.tsv`
+   (`5324 1137 0 4` today) moves, committed with the reason.
+
+### 8.9 The cells, before and after on one machine
+
+| cell | where | holds when |
+|---|---|---|
+| the sessions area, with S1's split | `size_ledger_gate.py --explain` on the four cases | generated up by less than hand-written goes down; no other area moves |
+| the whole file | the cost gate's ceiling rows of the four cases | no case grows |
+| the link per face | `size_of::<UnicastLink>()` (the region's face rows) | not larger: the engine gains the variables, `LinkData` loses the walk |
+| open and close | `docs/win-budget/ir-send-query.md` (142,794.9 instructions today) | not more |
+| the receive window | `docs/win-budget/ir-receive.md` | unchanged (`read_link` of an up link is as before) |
+| allocations after open | `docs/win-budget/heap.md` | 0 |
+| the stack bound | the stack bound gate | not deeper |
+| behaviour | `link_life`'s 26 tests by their names and assertions; `wz-capi-coop`'s `dial_in_flight`, `redial_heap` and `faces` tests; `machine_class_tests::the_link_machine_is_of_the_reactive_class` | all pass unchanged |
+| the promise | `docs/formal/LinkWalk.tla` and `LinkWalk.cfg` in `models.json`, with must-fail configurations: a taken face that walks on (`LinkWalk_without_taken_rule.cfg`), a session that backs off before it was ever up (`LinkWalk_without_first_up.cfg`), a task refusal that dials the next endpoint (`LinkWalk_without_task_stop.cfg`) | each must-fail configuration fails |
+| the census | `docs/zenoh-logic-as-sce-kinds/S1.md` row 80 | reclassified in the same landing |
+
+Which way the sessions area goes is not estimated here: the host loses the walk and its
+classification, the generated machine gains its guards, assignments and a typed payload. The
+ledger decides, by the rule of section 1.1.
+
+## 9. Record of landed steps
+
+| step | commit | what it did | what holds it |
+|---|---|---|---|
+| S0 | `bae9be3a81` | this note: the register of the seam (section 3), its target (section 4), the steps (section 6) | none (a design) |
+| S1 | `5b2d0e59a7` | `scripts/lib/size_ledger_gate.py --explain`: every wz source file is read in the checkout by its path (`RustSources.checkout_file`) and named generated (under `out/`), SCE runtime (under `vendor/sce/`) or hand-written (`source_origin`); each area's wz side and the whole library say their bytes by origin, bytes of no source file apart (`origin_bytes`), printed against the previous report (`previous_origins`); each wz source file's row says its origin; report schema 6. Nothing is graded by it and no area moves | four selftest arms: the checkout path of a file and of one outside it; the origin of a file by its path's segments (`out/`, `vendor/sce/`, `output/`, `vendor/scel/`, the cargo home, the standard library); the split of each area and of the library adding up to the bytes; the printed split against a previous report, a part given as no number and a report with no split. The baseline (the split of the four cases) is the main session's `--explain` run, recorded in `docs/win-budget/size.md` |
