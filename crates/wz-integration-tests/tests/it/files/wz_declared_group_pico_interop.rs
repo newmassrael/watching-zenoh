@@ -51,7 +51,7 @@ use wz_integration_tests::common::{
 };
 
 // The node says every change of its group; the leg waits for the join.
-// barrier-producer: deploy/host-slot-node/src/bin/declared_node.rs @ "HOST-WZ-GROUP {} joins={} refused={} turned_away={} members={}" for "joins=1"
+// barrier-producer: deploy/host-slot-node/src/bin/declared_node.rs @ "HOST-WZ-GROUP {} joins={} refused={} turned_away={} chains_dropped={} members={}" for "joins=1"
 
 /// The port of the group, as the node's declaration states it.
 const PORT: u16 = 7490;
@@ -160,6 +160,18 @@ fn members(node: &File) -> Option<u32> {
         .lines()
         .filter(|line| line.starts_with("HOST-WZ-GROUP "))
         .filter_map(|line| line.rsplit_once("members=")?.1.trim().parse().ok())
+        .next_back()
+}
+
+/// The `chains_dropped=` the node last said, or none.
+fn chains_dropped(node: &File) -> Option<u32> {
+    read(node)
+        .lines()
+        .filter(|line| line.starts_with("HOST-WZ-GROUP "))
+        .filter_map(|line| {
+            let tail = line.split_once("chains_dropped=")?.1;
+            tail.split_whitespace().next()?.parse().ok()
+        })
         .next_back()
 }
 
@@ -408,10 +420,15 @@ fn the_multicast_node_reassembles_a_put_pico_cuts_into_fragments_and_drops_one_t
         "the reassembled put is not the bytes pico put\n{said}"
     );
     // A put past the reassembly slot (4,096 bytes) is dropped whole: nothing of it is kept, and the
-    // node still takes the next put, so the drop did not wedge the chain table.
+    // node still takes the next put, so the drop did not wedge the chain table. The node says each
+    // chain it gave up, and a chain given up is never kept after, so the capture read once both
+    // are said is final.
+    let before = chains_dropped(&node_out).unwrap_or(0);
     put_once(5_000, 'C');
     put_once(5_000, 'C');
-    std::thread::sleep(Duration::from_secs(3));
+    wait_until("the node giving up both chains", &node_out, |_| {
+        chains_dropped(&node_out).is_some_and(|now| now >= before + 2)
+    });
     assert!(
         !read(&node_out).contains("len=5000"),
         "a put longer than the reassembly slot was kept\n{}",

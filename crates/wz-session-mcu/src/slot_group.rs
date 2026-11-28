@@ -94,6 +94,7 @@ pub struct GroupState {
     joins: Cell<u32>,
     refused: Cell<u32>,
     turned_away: Cell<u32>,
+    chains_dropped: Cell<u32>,
 }
 
 // SAFETY: the profile's rule: one thread drives the node, and the pump task (which writes) and the
@@ -109,6 +110,7 @@ impl GroupState {
             joins: Cell::new(0),
             refused: Cell::new(0),
             turned_away: Cell::new(0),
+            chains_dropped: Cell::new(0),
         }
     }
 
@@ -134,6 +136,33 @@ impl GroupState {
     /// number above none is the table being full, which nothing else says.
     pub fn members_turned_away(&self) -> u32 {
         self.turned_away.get()
+    }
+
+    /// How many chains of a member's put the group's reassembly gave up since the node started:
+    /// dropped at ingest (one longer than the reassembly slot, out of order, refused for room) or
+    /// evicted past its deadline. A put cut into a chain that never comes whole is said nowhere
+    /// else.
+    pub fn chains_dropped(&self) -> u32 {
+        self.chains_dropped.get()
+    }
+
+    /// Take what the pump reports of the group: a member that arrived or left, and the chains its
+    /// reassembly gave up.
+    fn heard(&self, event: &IterationEvent<'_, '_>) {
+        match event {
+            IterationEvent::MulticastPeerArrived(_) => self.member_arrived(),
+            IterationEvent::MulticastPeerLost(_) => self.member_lost(),
+            IterationEvent::ReassemblyDropped(_) => self.chains_given_up(1),
+            IterationEvent::ReassemblyTimeout(chains) => {
+                self.chains_given_up(u32::try_from(*chains).unwrap_or(u32::MAX));
+            }
+            _ => {}
+        }
+    }
+
+    fn chains_given_up(&self, chains: u32) {
+        self.chains_dropped
+            .set(self.chains_dropped.get().saturating_add(chains));
     }
 
     fn member_arrived(&self) {
@@ -319,11 +348,7 @@ where
         .queries
         .set_unanswerable_final(policy.query_unanswerable_final());
     let on_event = move |event: IterationEvent<'_, '_>| {
-        match event {
-            IterationEvent::MulticastPeerArrived(_) => state.member_arrived(),
-            IterationEvent::MulticastPeerLost(_) => state.member_lost(),
-            _ => {}
-        }
+        state.heard(&event);
         // The cell lends nothing only before its install or to a dispatch from inside a
         // dispatch; the one task never makes either, and the event then has no observer.
         if let Some(mut observer) = observer.try_borrow_mut() {
@@ -774,5 +799,24 @@ mod tests {
         assert_eq!(state.members(), 1);
         assert_eq!((state.joins(), state.join_refused()), (0, 0));
         assert_eq!(state.members_turned_away(), 0);
+    }
+
+    /// Each chain the reassembly gave up is counted, dropped at ingest or evicted by its
+    /// deadline, as many as the sweep says it evicted; another event moves neither the count nor
+    /// the members, and a drop moves no member.
+    #[test]
+    fn the_state_counts_every_chain_its_reassembly_gave_up_and_nothing_else() {
+        use wz_session_core::driver_loop::ReassemblyDropReason;
+        let state = GroupState::new();
+        assert_eq!(state.chains_dropped(), 0);
+        state.heard(&IterationEvent::ReassemblyDropped(
+            ReassemblyDropReason::CapacityOverflow,
+        ));
+        assert_eq!(state.chains_dropped(), 1, "a chain longer than its slot");
+        state.heard(&IterationEvent::ReassemblyTimeout(2));
+        assert_eq!(state.chains_dropped(), 3, "two chains past their deadline");
+        state.heard(&IterationEvent::ReassemblyTimeout(0));
+        assert_eq!(state.chains_dropped(), 3, "a sweep that evicted nothing");
+        assert_eq!(state.members(), 0, "a dropped chain is no member");
     }
 }
