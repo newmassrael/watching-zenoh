@@ -137,11 +137,13 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
   checked for its shape on every tree, wherever it is graded.
-- TARGETS. Every case of this gate is held to WIN as above. The release DLL whole carries work
-  zenoh-pico does not, so it has no win target: its row is a ratchet that only refuses growth,
-  with no debt and no lock. Each door over the like-for-like library has none either: it is held
-  to a size budget of its own the owner approves, and until then its row holds its reading as a
-  ratchet (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
+- TARGETS. Every case of this gate but `pico-default` is held to WIN as above (`Case.ceiling_target`).
+  `pico-default` carries every extension door and the release DLL whole carries work zenoh-pico
+  does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
+  debt and no lock. Each door over the like-for-like library has none either: it is held to a size
+  budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
+  reading until it is within the budget and then by a lock at the budget
+  (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
 
@@ -521,6 +523,10 @@ class Case:
     # library another lane builds from a profile reads the list where that lane does and holds no
     # copy of it.
     features_from: str | None = None
+    # What the ceiling holds the case to (docs/upstream-parity.md D9 rule 10): WIN for zenoh-pico's
+    # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
+    # no switch of.
+    ceiling_target: str = TARGET_WIN
     note: str = field(default="", compare=False)
 
 
@@ -1364,6 +1370,9 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
+         # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
+         ceiling_target=TARGET_RATCHET,
          # 814 exports: `zext_session_step`, the step of a session opened without its read task,
          # which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
          # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
@@ -2853,7 +2862,7 @@ def ceiling_cases() -> dict[str, str]:
     Windows package lane builds, grades and declares the target of
     (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
     either lane is checked on every tree whichever host builds it."""
-    return ({c.id: TARGET_WIN for c in CASES if c.package == "wz-capi-pico"}
+    return ({c.id: c.ceiling_target for c in CASES if c.package == "wz-capi-pico"}
             | pico_windows_package.CASE_TARGETS)
 
 
@@ -3157,8 +3166,8 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             row = rows.get(case.id)
             if reading is not None:
                 debt = row.get("debt") if isinstance(row, dict) else None
-                measured_rows[case.id] = ceiling_row(reading,
-                                                     debt if isinstance(debt, str) else None)
+                measured_rows[case.id] = ceiling_row(reading, debt if isinstance(debt, str) else None,
+                                                     case.ceiling_target)
             if measure_only:
                 continue
             for finding in grade(case, got, stated, door):
@@ -3170,7 +3179,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
                 print(f"  capability-cost: {case.id}: the row to add: "
                       f"{format_row(case.id, measured_rows[case.id])}")
                 continue
-            if row_findings(case.id, row):
+            if row_findings(case.id, row, case.ceiling_target):
                 continue  # named by table_findings above
             ceilinged += 1
             findings, notes = grade_ceiling(case.id, row, reading, measure_command(case.id))
@@ -3937,15 +3946,59 @@ def cmd_selftest() -> int:
            and row_findings("t", {**held, "verdict": "win"}, TARGET_RATCHET) != []
            and row_findings("t", {"target": TARGET_RATCHET, "reading": set_from}, TARGET_RATCHET) != []
            and row_findings("t", {**held, "ratio_at_most": 2.6}, TARGET_RATCHET) != [])
-    # A door before its budget is approved: graded as the ratchet above, told why it is held.
+    # A door (D9 rule 10): with no budget approved, a ratchet at its reading; with one, a ratchet
+    # until what the door adds is within the budget, then locked at the budget.
+    def drd(wz: int, door_bytes: int | None) -> dict:
+        return ceiling_reading(wz, 1_000_000, "e1ab223a28aa", "cc 1", "2026-11-21", door_bytes)
+
     door = ceiling_row(set_from, None, TARGET_BUDGET)
     door_grew, _ = grade_ceiling("t", door, rd(2_584_000, 1_000_000))
-    expect("a door's row holds its reading as a ratchet until its budget is approved",
-           door == {"target": TARGET_BUDGET, "ratio_at_most": 2.52, "reading": set_from}
+    expect("a door with no budget approved holds its reading as a ratchet",
+           door == {"target": TARGET_BUDGET, "budget": None, "ratio_at_most": 2.52, "reading": set_from}
            and row_findings("t", door, TARGET_BUDGET) == []
            and row_findings("t", door, TARGET_RATCHET) != [] and row_findings("t", held, TARGET_BUDGET) != []
-           and grade_ceiling("t", door, rd(2_520_000, 1_000_000)) == ([], [])
+           and grade_ceiling("t", door, rd(2_520_000, 1_000_000))[0] == []
            and len(door_grew) == 1 and "budget of its own" in door_grew[0])
+    budgeted = ceiling_row(drd(2_520_000, 30_000), None, TARGET_BUDGET, 20_000)
+    over_found, over_said = grade_ceiling("t", budgeted, drd(2_510_000, 25_000))
+    expect("a door under its ratchet but over its budget passes and prints the distance",
+           budgeted == {"target": TARGET_BUDGET, "budget": 20_000, "ratio_at_most": 2.52,
+                        "reading": drd(2_520_000, 30_000)}
+           and row_findings("t", budgeted, TARGET_BUDGET) == []
+           and over_found == [] and len(over_said) == 1
+           and "5000 over its budget of 20000" in over_said[0])
+    reached, _ = grade_ceiling("t", budgeted, drd(2_530_000, 20_000))
+    expect("a door that reaches its budget is to be locked at it, whatever its ratio",
+           len(reached) == 1 and '"verdict": "budget"' in reached[0] and '"budget": 20000' in reached[0])
+    locked_door = ceiling_row(drd(2_530_000, 19_000), None, TARGET_BUDGET, 20_000)
+    expect("a door's reading within its budget sets the row locked at it",
+           locked_door == {"target": TARGET_BUDGET, "verdict": "budget", "budget": 20_000,
+                           "reading": drd(2_530_000, 19_000)}
+           and row_findings("t", locked_door, TARGET_BUDGET) == [])
+    held_in, held_said = grade_ceiling("t", locked_door, drd(3_000_000, 20_000))
+    broke, _ = grade_ceiling("t", locked_door, drd(2_530_000, 20_001))
+    blind, _ = grade_ceiling("t", locked_door, rd(2_530_000, 1_000_000))
+    expect("a locked door holds its budget: within it passes whatever its ratio, over it or unread fails",
+           held_in == [] and len(held_said) == 1
+           and len(broke) == 1 and "1 over its budget of 20000" in broke[0]
+           and len(blind) == 1 and "not known" in blind[0])
+    expect("each malformed door row is a finding, and so is a budget on a row of another target",
+           all(row_findings("t", r, TARGET_BUDGET) for r in (
+               {k: v for k, v in budgeted.items() if k != "budget"},  # no budget stated
+               {**budgeted, "budget": 0},  # a budget that is no byte count
+               {**budgeted, "debt": debt},  # a debt
+               {**locked_door, "budget": None},  # a lock with no approved budget
+               {**locked_door, "budget": 18_000},  # a lock on a reading over its budget
+               {**locked_door, "verdict": "win"},  # a door locked at WIN
+               {**budgeted, "reading": drd(2_520_000, 19_000)},  # a ratchet already within budget
+           ))
+           and row_findings("t", {**held, "budget": 1}, TARGET_RATCHET) != []
+           and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
+    expect("pico-default carries every door and is held to a growth-only ratchet, the other cases "
+           "of this gate to WIN",
+           all(target == (TARGET_RATCHET if case_id == "pico-default" else TARGET_WIN)
+               for case_id, target in ceiling_cases().items()
+               if case_id in {c.id for c in CASES}))
     # A ratio is read only from two libraries that hold no build path.
     clean_ref = Reference(text=1_000_000, pin="e1ab223a28aa", toolchain="cc 1", refused=())
     clean_got = Measured(text=2_520_000, symbols=[], exports=0)

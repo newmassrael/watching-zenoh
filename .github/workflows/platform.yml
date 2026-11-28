@@ -1469,8 +1469,8 @@ jobs:
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors, which zenoh-pico has no switch of, on wz's side alone. The library without its
-      # doors is held to WIN, and each door over it to a size budget of its own, its reading until
-      # the owner approves one (D9 rule 10). The release profile
+      # doors is held to WIN, and each door over it to a size budget of its own: a ratchet at its
+      # reading until what it adds is within the budget, then a lock at the budget (D9 rule 10). The release profile
       # without its doors (`configs/profiles/host-peer.conf`) and each door over it alone are built as
       # the release DLL is, in its target directory, and each is held to its row against the reading
       # the step above left, which is a same build of each while no door turns a switch of zenoh-pico's

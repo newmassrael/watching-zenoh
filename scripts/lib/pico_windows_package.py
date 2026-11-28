@@ -99,7 +99,8 @@ is built (without `std`, the `capi-nostd` profile and configuration, the same li
 of the release profile without its doors (`LIKE_PROFILE`) and each door over that library alone,
 and grades each against the reading's zenoh-pico by its row (`FEATURE_CASES`), printing each
 door's bytes over the library without it: the library without its doors is held to WIN, and each
-door to a size budget of its own, its reading until the owner approves one (`CASE_TARGETS`). It refuses a reading whose zenoh-pico is not the same
+door to a size budget of its own the owner approves, the bytes it adds over that library, by a
+ratchet at its reading until it is within the budget and then by a lock at it (`CASE_TARGETS`). It refuses a reading whose zenoh-pico is not the same
 build of a library it builds (a door that turns a switch of zenoh-pico's on), and the release's
 features that are not `LIKE_PROFILE`'s and exactly `RELEASE_DOORS` are a finding.
 
@@ -261,8 +262,9 @@ FEATURE_CASES = {
 # What each case of this lane is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28):
 # the like-for-like library is zenoh-pico's preset bundle and is held to WIN; the release DLL whole
 # does work zenoh-pico does not, so it has no win target and its row only refuses growth; each door
-# over the like-for-like library is held to a size budget of its own, which the owner approves, and
-# until then to its reading.
+# over the like-for-like library is held to a size budget of its own, the bytes it may add over that
+# library, which the owner approves: a ratchet at its reading until it reaches the budget, then
+# locked at the budget. The budget is its row's (`budget`).
 CASE_TARGETS = {
     **{case: ceiling.TARGET_RATCHET for case in CEILING_CASES},
     **{case: ceiling.TARGET_WIN if door is None else ceiling.TARGET_BUDGET
@@ -1612,8 +1614,10 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     finding. `remeasure` names the command that prints the row again."""
     row = ceiling.ceiling_rows(ceiling.load_ceiling()).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
+    budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
-    sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target)
+    sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
+                               budget if type(budget) is int else None)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
@@ -1737,8 +1741,11 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: {door} adds {wz_text - like_text:+d} bytes of text to {LIKE_PROFILE}, and "
                 f"nothing to zenoh-pico, which has no switch of it")
         if not found:
-            graded, more = ceiling_grade(case, ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date),
-                                         said, f"`pico_windows_package.py --size-features` on a reading of {arch}")
+            # A door's budget is the bytes it adds over the library without it, built in this run.
+            door_bytes = None if door is None or like_text is None else wz_text - like_text
+            point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date, door_bytes)
+            graded, more = ceiling_grade(case, point, said,
+                                         f"`pico_windows_package.py --size-features` on a reading of {arch}")
             found += graded
             notes += more
         for note in notes:
@@ -2655,20 +2662,44 @@ def selftest() -> int:
                    for case, (_, door) in FEATURE_CASES.items() if door is not None)
            and sum(target == ceiling.TARGET_BUDGET for target in CASE_TARGETS.values())
            == len(ARCHES) * len(RELEASE_DOORS))
-    # A door's row holds its reading until the owner approves its budget: at that reading it passes,
-    # grown past the tolerance it fails, and it states no debt and no lock.
+    # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
+    # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
+    # x86; the other doors have none approved yet. A budget moves only by the owner's ruling.
+    approved = {
+        "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
+        "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
+        "shared-key-ids": (11_000, 10_000), "time-base": (5_000, 5_000),
+        "remote-declaration-watch": (7_000, 7_000), "e2e-supervision": (8_000, 8_000),
+    }
+    expect("each door's committed row states the budget the owner approved for its width, or none",
+           set(approved) <= set(RELEASE_DOORS)
+           and all(committed_rows[case].get("budget")
+                   == (approved[door][list(ARCHES).index(width)] if door in approved else None)
+                   for case, (width, door) in FEATURE_CASES.items() if door is not None))
+    # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
+    # passes and prints its distance to the budget, grown past the tolerance it fails, and within
+    # its budget it is to be locked at it.
     door_case = "pico-api-windows-x86-with-time-base"
     door_row = committed_rows[door_case]
     door_then = door_row["reading"]
-    door_grown, _ = ceiling.grade_ceiling(
-        door_case, door_row,
-        ceiling.ceiling_reading(door_then["wz_text"] * 103 // 100, door_then["pico_text"],
-                                door_then["pico_pin"], door_then["toolchain"], "2026-11-28"))
-    expect("a door's row is a budget row with no debt, which passes at its reading and fails grown",
-           door_row.get("target") == ceiling.TARGET_BUDGET
-           and "debt" not in door_row and "verdict" not in door_row
-           and ceiling.grade_ceiling(door_case, door_row, door_then) == ([], [])
-           and len(door_grown) == 1 and "budget of its own" in door_grown[0])
+
+    def door_reading(wz_text: int, door_bytes: int | None) -> dict:
+        return ceiling.ceiling_reading(wz_text, door_then["pico_text"], door_then["pico_pin"],
+                                       door_then["toolchain"], "2026-11-28", door_bytes)
+
+    door_found, door_said = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 21_504))
+    door_grown, _ = ceiling.grade_ceiling(door_case, door_row,
+                                          door_reading(door_then["wz_text"] * 103 // 100, 21_504))
+    door_in, _ = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 4_900))
+    expect("a door's row is a budget row with no debt and no lock while it is over its budget",
+           door_row.get("target") == ceiling.TARGET_BUDGET and door_row.get("budget") == 5_000
+           and "debt" not in door_row and "verdict" not in door_row)
+    expect("a door under its ratchet but over its budget passes and prints the distance",
+           door_found == [] and len(door_said) == 1 and "16504 over its budget of 5000" in door_said[0])
+    expect("a door grown past its ratchet fails",
+           len(door_grown) == 1 and "budget of its own" in door_grown[0])
+    expect("a door within its budget is to be locked at it",
+           len(door_in) == 1 and '"verdict": "budget"' in door_in[0] and '"budget": 5000' in door_in[0])
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.
