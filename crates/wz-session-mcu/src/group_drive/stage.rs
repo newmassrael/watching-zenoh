@@ -29,9 +29,10 @@ use core::cell::{Cell, RefCell};
 use core::net::SocketAddr;
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_session_core::frame_encode::BodyEncoder;
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
-use wz_session_core::link::SessionRuntime;
+use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 use wz_session_core::multicast_tx::{
@@ -49,7 +50,7 @@ use {
     wz_session_core::stats::TransportStats,
 };
 
-use super::HeldFrame;
+use super::{GroupDriver, HeldFrame};
 
 /// What a group's driver waits with when the group's socket has no room for a frame: the host
 /// runs its tasks, the socket is waited on, and the wait is spent on the host's clock.
@@ -255,6 +256,39 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
     #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
         self.inner.tx.batch_stop();
+    }
+}
+
+impl<R, T, P, N> GroupTxStage<R, CellRc<GroupDriver<T, P>, N>>
+where
+    R: SessionRuntime<LinkSink = CellRc<dyn BoxedLinkDriver, N>>,
+    T: GroupTransport + 'static,
+    P: GroupTxPace + 'static,
+    N: CountKind,
+{
+    /// The group joined over `transport`: the link its session opens and its holder keeps, and the
+    /// stage of the group `params` describes over a driver that reaches the link only weakly and
+    /// waits on the socket's room with what `pace` makes of that weak handle. A transport whose
+    /// datagram carries less than the group's batch (a raw Ethernet frame) has the group's frames
+    /// and the driver's slots cut to it, while the group's JOIN still states its batch. `None`, the
+    /// transport let go of, when the heap refused the driver.
+    pub fn joined(
+        transport: T,
+        params: &MulticastParams,
+        limits: &SessionLimits,
+        pace: impl FnOnce(GroupSender<T>) -> P,
+    ) -> Option<(GroupLink<T>, Self)> {
+        let framed = params.framed_to(transport.frame_budget());
+        let framing = framed.as_ref().unwrap_or(params);
+        let link = GroupLink::new(transport);
+        let driver = GroupDriver::new(
+            link.sender(),
+            pace(link.sender()),
+            usize::from(framing.batch_size),
+        );
+        let driver = CellRc::<_, N>::try_on_heap(driver)?;
+        let stage = Self::new(driver.clone().into_sink(), driver, framing, limits);
+        Some((link, stage))
     }
 }
 
@@ -586,7 +620,6 @@ mod tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-    use wz_runtime_coop::link_cells::CellRc;
     use wz_runtime_coop::{ClockSource, CoopRuntime};
     use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::join_decode::decode_join;
@@ -604,7 +637,7 @@ mod tests {
     use wz_session_core::wire_const::T_MID_JOIN;
     use wz_session_core::WhatAmI;
 
-    use super::super::{GroupDriver, HeldFrame};
+    use super::super::HeldFrame;
     use super::{GroupLink, GroupSender, GroupTxPace, GroupTxStage};
     use crate::group_drive::MulticastPump;
 
@@ -624,13 +657,15 @@ mod tests {
     /// The payloads the tests put on the group, by which a datagram is told apart.
     const PAYLOADS: [&str; 3] = ["first", "second", "third"];
 
-    /// What the group's socket took, in order, how many more it takes before it is full, and how
-    /// many of the stack's group tables its transports hold.
+    /// What the group's socket took, in order, how many more it takes before it is full, how many
+    /// of the stack's group tables its transports hold, and the most a datagram of it carries
+    /// where that is less than the group's batch.
     #[derive(Default)]
     struct Wire {
         seen: Vec<Vec<u8>>,
         room: usize,
         tables: usize,
+        budget: Option<u16>,
     }
 
     /// A transport of the stack: it holds one of the stack's group tables until it is dropped.
@@ -683,6 +718,10 @@ mod tests {
 
         fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
             false
+        }
+
+        fn frame_budget(&self) -> Option<u16> {
+            self.0.borrow().budget
         }
     }
 
@@ -739,8 +778,8 @@ mod tests {
         }))
     }
 
-    /// The group joined on `wire`: its link, opened, which the test holds as the face does, and
-    /// the stage over a driver that holds the link weakly.
+    /// The group joined on `wire` as a holder joins it: its link, opened, which the test holds as
+    /// the face does, and the stage over a driver that holds the link weakly.
     fn joined(
         wire: &Rc<RefCell<Wire>>,
         limits: &SessionLimits,
@@ -748,16 +787,14 @@ mod tests {
         GroupTxStage<Rt, impl HeldFrame + 'static>,
         GroupLink<Socket>,
     ) {
-        let mut link = GroupLink::new(Socket::join(wire).expect("the stack's table is free"));
-        assert!(link.open());
-        let host = Host {
-            wire: Rc::clone(wire),
-            link: link.sender(),
-        };
-        let driver = CellRc::try_on_heap(GroupDriver::new(link.sender(), host, 2_048))
+        let socket = Socket::join(wire).expect("the stack's table is free");
+        let (mut link, stage) =
+            GroupTxStage::<Rt, _>::joined(socket, &params(), limits, |link| Host {
+                wire: Rc::clone(wire),
+                link,
+            })
             .expect("the heap takes the driver");
-        let stage =
-            GroupTxStage::<Rt, _>::new(driver.clone().into_sink(), driver, &params(), limits);
+        assert!(link.open());
         (stage, link)
     }
 
@@ -934,6 +971,30 @@ mod tests {
         let (stage, _link) = joined(&wire, &SessionLimits::defaults());
         assert_eq!(push_put(&stage, "second"), PushOutcome::Pushed);
         assert_eq!(taken(&wire), ["second"]);
+    }
+
+    /// A transport whose datagram carries less than the group's batch has the group's frames cut to
+    /// it: no datagram the socket takes is longer than the transport's budget, a message longer
+    /// than it included. Turned red by a stage framed by the group's batch where its transport
+    /// names less (the long message would leave whole).
+    #[test]
+    fn a_transport_that_carries_less_than_the_batch_has_its_frames_cut_to_it() {
+        const BUDGET: u16 = 128;
+        let wire = wire(64);
+        wire.borrow_mut().budget = Some(BUDGET);
+        let (stage, _link) = joined(&wire, &SessionLimits::defaults());
+        assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
+        let long = "x".repeat(4 * usize::from(BUDGET));
+        let _ = push_put(&stage, &long);
+        let sent = wire.borrow();
+        assert!(sent
+            .seen
+            .first()
+            .is_some_and(|datagram| datagram.ends_with(b"first")));
+        assert!(sent
+            .seen
+            .iter()
+            .all(|datagram| datagram.len() <= usize::from(BUDGET)));
     }
 
     /// What the group sends is counted where its receives are: each message of the session and

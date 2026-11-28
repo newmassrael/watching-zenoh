@@ -838,10 +838,6 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
             #[cfg(feature = "connectivity")]
             watchers,
         } = joining;
-        // A transport whose datagram carries less than the group's batch (a raw Ethernet frame) has
-        // the group's frames cut to it, and the group's JOIN still states its batch, as the tokio
-        // engine's group pipeline frames to its link's budget.
-        let framed = params.framed_to(transport.frame_budget());
         let room = transport.room_wait();
         let input = receive.input_wait();
         let shared = JoinCells::new(FaceCells {
@@ -860,25 +856,19 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
         let config = MulticastConfig::of_group(&params, true);
-        // Held by the face and the session, which opens it as its link; the driver the group's
-        // sends leave by reaches it weakly, so the face that lets it go frees it. The receive half
-        // is the session's alone: a receive then holds nothing a send, the session's own reply
-        // among them, reaches.
-        let link: FaceLink = GroupLink::new(transport);
-        let framing = framed.as_ref().unwrap_or(&params);
-        let driver = FaceDriver::<W>::new(
-            link.sender(),
-            DriverPace {
+        // The link is held by the face and the session, which opens it as its link; the driver the
+        // group's sends leave by reaches it weakly, so the face that lets it go frees it. The
+        // stage's frames are cut to the transport's datagram, as the tokio engine's group pipeline
+        // frames to its link's budget, and the replies it admits are bounded by the session's
+        // limits. The receive half is the session's alone: a receive then holds nothing a send, the
+        // session's own reply among them, reaches.
+        let (link, tx) =
+            GroupStage::<W, C>::joined(transport, &params, &limits, |link| DriverPace {
                 pace: Rc::clone(&pace),
                 waits,
                 room,
-                link: link.sender(),
-            },
-            usize::from(framing.batch_size),
-        );
-        let driver = CellRc::<_, super::LinkCount>::try_on_heap(driver)?;
-        // The replies it admits are bounded by the session's limits.
-        let tx = GroupStage::<W, C>::new(driver.clone().into_sink(), driver, framing, &limits);
+                link,
+            })?;
         #[cfg(wz_round)]
         let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
             inner: receive,
