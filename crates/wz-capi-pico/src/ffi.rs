@@ -264,9 +264,15 @@ impl<C> Drop for CClosure<C> {
 
 /// Let a closure go: the program's `drop(context)`, once, and then the closure's hold of its
 /// owner, which may give the owner's place back. Nothing in it depends on the callback's type, so
-/// it is one body out of line for every closure, where each closure type's drop, inlined at each
-/// place a closure goes, held a copy of it.
-#[inline(never)]
+/// a build with many closure kinds and many places a closure goes (the advanced feature's and the
+/// connectivity events') has it as one body out of line for every closure, where each closure
+/// type's drop, inlined at each place, held a copy of it. A build with a few kinds keeps it the
+/// drop's own body: there a call and its arguments at each place cost more than the copies.
+#[cfg_attr(any(feature = "advanced", feature = "connectivity"), inline(never))]
+#[cfg_attr(
+    not(any(feature = "advanced", feature = "connectivity")),
+    inline(always)
+)]
 fn release(
     context: SendPtr,
     program_drop: &mut Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
