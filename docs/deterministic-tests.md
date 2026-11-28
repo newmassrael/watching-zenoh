@@ -3,8 +3,8 @@
 Status: design note, 2026-11-27. It states the cause of the flake that started it, the census of
 where tests touch nondeterminism, the target structure, the layer rule and the gate that holds
 it, and the order of the migration. Built: the simulated world and the step tests on it, the gate
-of section 5 with its first table, and the moves of `tests::ticker`, `tests::program_clock` and
-`tests::runtime_tables` (section 8); the rest is the plan. Like the other notes under `docs/`, the atomic store does not
+of section 5 with its first table, the seeded schedule (section 3), the dial plans and the stand-in's commands in the world, and the
+moves of the modules section 8 names; the rest is the plan. Like the other notes under `docs/`, the atomic store does not
 parse it.
 
 The owner's instruction: a flake is to be made impossible by the structure of the test, not
@@ -257,11 +257,23 @@ the lane's form found next").
 `tests::sim::an_end_lends_what_it_received_where_it_lies_until_its_next_receive` holds the ends
 to the host link's lend.
 
-**Seeds.** Today the seed decides the entropy, so cookies and nonces are the seed's. The next
-step gives it the schedule: how many steps a wait makes before the world turns, which stand-in
-turns first, the order of the datagrams queued at one end, a datagram dropped. A test then runs a
-fixed list of seeds, every one a function of itself, and the failing seed is in the message. A
-seeded schedule is what reaches the interleaving of section 1 without a second thread.
+**Seeds.** The seed decides the entropy, so cookies and nonces are the seed's, and the schedule:
+how many waits pass before one turns the world (none to two, `MOST_DEFERRED_WAITS`), which
+stand-in turns first, and, on a network the test has disorder (`Sim::disorder`, asked once its
+sessions are open), the order of the datagrams queued at one end (one may overtake up to two) and
+a datagram lost (one in sixteen). A test runs the fixed list `SEEDS` through `each_seed`, every
+run a function of its seed, and the first seed it fails under is in the message.
+`tests::sim::the_seed_decides_the_schedule_and_the_same_seed_the_same_one` holds the schedule to
+the seed. A seeded schedule is what reaches the interleaving of section 1 without a second thread.
+
+**Seams of the world.** Beside the network, the waits, the clock and the stand-in: links that wrap
+the simulated ones and meet a dial plan on the session's clock (`DialLinks`, `DialPlan`: made,
+held then refused, refused or made a while later, never answered), opened by
+`Sim::open_dialling`; and the stand-in's commands, one body for the host's stand-in and the
+world's (`StandInSession` in the test root, `Command`): the world's `StandIn::send` carries out
+any of them, a close letting its end go. `Sim::rest` brings a session to rest before a test
+asserts an absence, and `Sim::reads_until` reads as a program's loop does. The world's sends and
+waits are left out of a thread's allocation count (`redial_heap::uncounted`).
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -364,8 +376,8 @@ an impl block in another file than its type, or a product item; an integration t
 
    | Module | What the world needs first |
    |---|---|
-   | `tests::redial_wait`, `tests::dial_in_flight` | the session opened over links that wrap the simulated ones (a dial refused, or answered, a while of the session's clock later), and the steps of `Sim` taking an engine of such links on its clock |
-   | `tests::queryable`, `tests::direct_receive`, `tests::get` | the host stand-in's commands on `StandIn`: a query and its replies, a batch of pushes, a declaration, a close |
+   | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
+   | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); `tests::queryable` moved |
    | `tests::listen`, `tests::one_face` | a peer that dials the session's port in the world, and ends the test holds of its own |
    | `tests::congestion` | a link whose room the test withholds and gives back |
 
