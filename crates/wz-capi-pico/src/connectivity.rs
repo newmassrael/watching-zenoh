@@ -3569,8 +3569,11 @@ mod place_tests {
 /// the listener's start left them, read as one state, and each change after it is told once; a
 /// history's callback may read the session. A test holds the hand-out as another listener's
 /// history holds it (`SessionEngine::begin_face_history`), which is how a change stays untold for
-/// as long as the test needs, and waits for a link listener declared first (and told every change)
-/// to know a change was handed out.
+/// as long as the test needs. Each verdict is read once an event proves the change it is about was
+/// handed out: a listener of the other plane, declared first and told every change, is told a
+/// change after the listener under test (an arrival is the transport then the link, a departure
+/// the link then the transport). A wait is for a state the step before brought about, guarded by
+/// [`STALL`] alone, and no verdict is whether something came before it.
 #[cfg(all(
     test,
     not(feature = "engine-tokio"),
@@ -3603,17 +3606,8 @@ mod history_tests {
             self.0.lock().expect("an unpoisoned lock").clone()
         }
 
-        fn push(&self, event: &z_loaned_transport_event_t) {
-            self.0
-                .lock()
-                .expect("an unpoisoned lock")
-                .push((event.kind, event.transport.zid.id));
-        }
-
-        fn has_departure(&self) -> bool {
-            self.events()
-                .iter()
-                .any(|(kind, _)| *kind == Z_SAMPLE_KIND_DELETE)
+        fn push(&self, kind: z_sample_kind_t, zid: [u8; 16]) {
+            self.0.lock().expect("an unpoisoned lock").push((kind, zid));
         }
     }
 
@@ -3623,25 +3617,55 @@ mod history_tests {
     ) {
         // SAFETY: the context is a `Heard` the test leaked, and the event stands for the call.
         let (heard, event) = unsafe { (&*context.cast::<Heard>(), &*event) };
-        heard.push(event);
+        heard.push(event.kind, event.transport.zid.id);
     }
 
-    /// How many links a listener heard come and go.
+    unsafe extern "C" fn heard_link(event: *mut z_loaned_link_event_t, context: *mut c_void) {
+        // SAFETY: the context is a `Heard` the test leaked, and the event stands for the call.
+        let (heard, event) = unsafe { (&*context.cast::<Heard>(), &*event) };
+        heard.push(event.kind, event.link.zid.id);
+    }
+
+    /// How many changes a listener of the other plane heard come and go: what proves a change was
+    /// handed out.
     #[derive(Default)]
-    struct Links {
+    struct Counted {
         came: AtomicUsize,
         went: AtomicUsize,
     }
 
+    impl Counted {
+        fn count(&self, kind: z_sample_kind_t) {
+            let count = if kind == Z_SAMPLE_KIND_PUT {
+                &self.came
+            } else {
+                &self.went
+            };
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn came(&self) -> usize {
+            self.came.load(Ordering::SeqCst)
+        }
+
+        fn went(&self) -> usize {
+            self.went.load(Ordering::SeqCst)
+        }
+    }
+
     unsafe extern "C" fn counted_link(event: *mut z_loaned_link_event_t, context: *mut c_void) {
-        // SAFETY: the context is a `Links` the test leaked, and the event stands for the call.
-        let (links, event) = unsafe { (&*context.cast::<Links>(), &*event) };
-        let count = if event.kind == Z_SAMPLE_KIND_PUT {
-            &links.came
-        } else {
-            &links.went
-        };
-        count.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the context is a `Counted` the test leaked, and the event stands for the call.
+        let (counted, event) = unsafe { (&*context.cast::<Counted>(), &*event) };
+        counted.count(event.kind);
+    }
+
+    unsafe extern "C" fn counted_transport(
+        event: *mut z_loaned_transport_event_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the context is a `Counted` the test leaked, and the event stands for the call.
+        let (counted, event) = unsafe { (&*context.cast::<Counted>(), &*event) };
+        counted.count(event.kind);
     }
 
     /// A value of the test's that stands for every call reaching it, as a closure's context.
@@ -3670,12 +3694,16 @@ mod history_tests {
         unsafe { z_info_zid(z_session_loan(session)) }.id
     }
 
-    /// Wait until `done`, ten seconds at most.
+    /// How long a wait for a state the step before brought about may take before the test calls
+    /// it stalled: a guard against a hang, never a verdict.
+    const STALL: Duration = Duration::from_secs(30);
+
+    /// Wait until `done`, which the step before brought about; past [`STALL`] the run stalled.
     fn until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let stalled = Instant::now() + STALL;
         while !done() {
-            assert!(Instant::now() < deadline, "{what}, within ten seconds");
-            std::thread::sleep(Duration::from_millis(5));
+            assert!(Instant::now() < stalled, "STALL: waiting for {what}");
+            std::thread::yield_now();
         }
     }
 
@@ -3710,45 +3738,74 @@ mod history_tests {
         }
     }
 
-    /// A link listener on `session` counting into `links`, with no history: told every change
+    /// A link listener on `session` counting into `counted`, with no history: told every change
     /// handed out from its declare on.
     fn count_links(
         session: &z_owned_session_t,
-        links: &'static Links,
+        counted: &'static Counted,
+    ) -> z_owned_link_events_listener_t {
+        link_listener(session, counted_link, context_of(counted), false)
+    }
+
+    /// A transport listener on `session` counting into `counted`, with no history.
+    fn count_transports(
+        session: &z_owned_session_t,
+        counted: &'static Counted,
+    ) -> z_owned_transport_events_listener_t {
+        transport_listener(
+            core::ptr::from_ref(session),
+            counted_transport,
+            context_of(counted),
+            false,
+        )
+    }
+
+    /// A link listener on `session` calling `call` with `context`, its history first when
+    /// `history` is set.
+    fn link_listener(
+        session: &z_owned_session_t,
+        call: unsafe extern "C" fn(*mut z_loaned_link_event_t, *mut c_void),
+        context: *mut c_void,
+        history: bool,
     ) -> z_owned_link_events_listener_t {
         // SAFETY: a zeroed closure is the null one, which the constructor overwrites.
         let mut closure: z_owned_closure_link_event_t = unsafe { core::mem::zeroed() };
         // SAFETY: a local closure; the context outlives the listener.
-        let made = unsafe {
-            z_closure_link_event(&mut closure, Some(counted_link), None, context_of(links))
-        };
+        let made = unsafe { z_closure_link_event(&mut closure, Some(call), None, context) };
         assert_eq!(made, Z_OK);
+        let mut options = z_link_events_listener_options_t {
+            history,
+            transport: core::ptr::null_mut(),
+        };
         let mut listener = z_owned_link_events_listener_t::null_value();
-        // SAFETY: a live session, a local handle and a local closure, consumed by the declare.
+        // SAFETY: a live session, a local handle, closure and options; the closure is consumed by
+        // the declare.
         let declared = unsafe {
             z_declare_link_events_listener(
                 z_session_loan(session),
                 &mut listener,
                 z_closure_link_event_move(&mut closure),
-                core::ptr::null_mut(),
+                &mut options,
             )
         };
         assert_eq!(declared, Z_OK);
         listener
     }
 
-    /// A transport listener on `session` with its history, calling `call` with `context`.
-    fn listen_with_history(
+    /// A transport listener on `session` calling `call` with `context`, its history first when
+    /// `history` is set.
+    fn transport_listener(
         session: *const z_owned_session_t,
         call: unsafe extern "C" fn(*mut z_loaned_transport_event_t, *mut c_void),
         context: *mut c_void,
+        history: bool,
     ) -> z_owned_transport_events_listener_t {
         // SAFETY: a zeroed closure is the null one, which the constructor overwrites.
         let mut closure: z_owned_closure_transport_event_t = unsafe { core::mem::zeroed() };
         // SAFETY: a local closure; the context outlives the listener.
         let made = unsafe { z_closure_transport_event(&mut closure, Some(call), None, context) };
         assert_eq!(made, Z_OK);
-        let options = z_transport_events_listener_options_t { history: true };
+        let options = z_transport_events_listener_options_t { history };
         let mut listener = z_owned_transport_events_listener_t::null_value();
         // SAFETY: a live session of the caller's, a local handle, closure and options; the
         // closure is consumed by the declare.
@@ -3791,29 +3848,25 @@ mod history_tests {
 
     /// An arrival held untold while a listener is declared is told it once: its history, read as
     /// the changes taken out left the faces, holds no face whose arrival is still to be told, and
-    /// the hand-out tells the arrival after. Turned red by a history read from the faces that
-    /// stand, which tells the arrival and then hears it handed out too.
+    /// the hand-out tells the arrival after. Read once the link listener declared first heard the
+    /// arrival, which it is told after the transport listener. Turned red by a history read from
+    /// the faces that stand, which tells the arrival and then hears it handed out too.
     #[test]
     fn an_arrival_held_untold_at_a_declare_is_told_once() {
         let heard: &'static Heard = leaked(Heard::default());
-        let links: &'static Links = leaked(Links::default());
+        let counted: &'static Counted = leaked(Counted::default());
         let session = listening_on_loopback();
-        let counting = count_links(&session, links);
+        let counting = count_links(&session, counted);
         let engine = engine_of(&session);
         SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
         let dialler = dialling(&session);
         until("the dialler's face to stand", || standing(&session) == 1);
-        assert_eq!(
-            links.came.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the arrival is held untold"
-        );
-        let listener = listen_with_history(addr_of!(session), heard_transport, context_of(heard));
+        assert_eq!(counted.came(), 0, "CONTROL: the arrival is held untold");
+        let listener =
+            transport_listener(addr_of!(session), heard_transport, context_of(heard), true);
         SessionEngine::end_face_history(&*engine);
         drop(engine);
-        until("the arrival to be handed out", || {
-            links.came.load(Ordering::SeqCst) == 1
-        });
+        until("the arrival to be handed out", || counted.came() == 1);
         assert_eq!(
             heard.events(),
             [(Z_SAMPLE_KIND_PUT, zid_of(&dialler))],
@@ -3823,19 +3876,20 @@ mod history_tests {
     }
 
     /// A departure held untold while a listener is declared is told it after its history told the
-    /// face came: the face was standing as the changes taken out announced it. Turned red by a
-    /// history read from the faces that stand, which no longer hold the face, so the listener is
-    /// told a face left that it was never told came.
+    /// face came: the face was standing as the changes taken out announced it. Read once the
+    /// transport listener declared first heard the departure, which it is told after the link
+    /// listener. Turned red by a history read from the faces that stand, which no longer hold the
+    /// face, so the listener is told a face left that it was never told came.
     #[test]
     fn a_departure_held_untold_at_a_declare_is_told_after_its_arrival() {
         let heard: &'static Heard = leaked(Heard::default());
-        let links: &'static Links = leaked(Links::default());
+        let counted: &'static Counted = leaked(Counted::default());
         let session = listening_on_loopback();
-        let counting = count_links(&session, links);
+        let counting = count_transports(&session, counted);
         let mut dialler = dialling(&session);
         let zid = zid_of(&dialler);
         until("the dialler's arrival to be handed out", || {
-            links.came.load(Ordering::SeqCst) == 1
+            counted.came() == 1
         });
         let engine = engine_of(&session);
         SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
@@ -3843,48 +3897,45 @@ mod history_tests {
         let closed = unsafe { z_close(z_session_loan_mut(&mut dialler), core::ptr::null()) };
         assert_eq!(closed, Z_OK);
         until("the dialler's face to go", || standing(&session) == 0);
-        assert_eq!(
-            links.went.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the departure is held untold"
-        );
-        let listener = listen_with_history(addr_of!(session), heard_transport, context_of(heard));
+        assert_eq!(counted.went(), 0, "CONTROL: the departure is held untold");
+        let listener = link_listener(&session, heard_link, context_of(heard), true);
         SessionEngine::end_face_history(&*engine);
         drop(engine);
-        until("the departure to be told", || heard.has_departure());
+        until("the departure to be handed out", || counted.went() == 1);
         assert_eq!(
             heard.events(),
             [(Z_SAMPLE_KIND_PUT, zid), (Z_SAMPLE_KIND_DELETE, zid)],
             "the face's history, then its departure"
         );
-        end(listener, counting, [dialler, session]);
+        end(counting, listener, [dialler, session]);
     }
 
-    /// A history listener that, at the first face its history tells, closes the other dialler's
-    /// session and waits until the listening session's faces show it gone.
+    /// A history link listener that, at the first link its history tells, closes the other
+    /// dialler's session and waits until the listening session's faces show it gone.
     struct ClosingTheOther {
         heard: Heard,
         listening: *const z_owned_session_t,
         /// Each dialler's zid and its session.
         diallers: [([u8; 16], *mut z_owned_session_t); 2],
-        /// The other face was gone from the faces that stand before the history went on.
+        /// The other face was gone from the faces that stand before the history went on; `false`
+        /// when the wait for it stalled.
         gone: AtomicBool,
     }
 
     unsafe extern "C" fn closing_the_other(
-        event: *mut z_loaned_transport_event_t,
+        event: *mut z_loaned_link_event_t,
         context: *mut c_void,
     ) {
         // SAFETY: the context is the test's leaked `ClosingTheOther`, whose sessions stand while
         // its listener is declared; the event stands for the call.
         let (closing, event) = unsafe { (&*context.cast::<ClosingTheOther>(), &*event) };
         let first = closing.heard.events().is_empty();
-        closing.heard.push(event);
+        closing.heard.push(event.kind, event.link.zid.id);
         if !first {
             return;
         }
         for (zid, dialler) in closing.diallers {
-            if zid != event.transport.zid.id {
+            if zid != event.link.zid.id {
                 // SAFETY: a session of the test's, open, which the test reaches only after the
                 // declare this call is made in returned.
                 let _ = unsafe { z_close(z_session_loan_mut(&mut *dialler), core::ptr::null()) };
@@ -3892,9 +3943,10 @@ mod history_tests {
         }
         // SAFETY: the listening session stands while its listener is declared.
         let listening = unsafe { &*closing.listening };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while standing(listening) > 1 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        // A panic here would be caught at the C call, so a stalled wait is reported in `gone`.
+        let stalled = Instant::now() + STALL;
+        while standing(listening) > 1 && Instant::now() < stalled {
+            std::thread::yield_now();
         }
         closing
             .gone
@@ -3903,20 +3955,19 @@ mod history_tests {
 
     /// A history is one state, the faces as the changes taken out before the listener's start left
     /// them, whatever changes while it is read: a face that goes after the history's first row is
-    /// still told in the history, and its departure after it. Turned red by a history that reads
-    /// the faces that stand row by row, which misses the face gone between two rows, and then
-    /// tells its departure to no one, its arrival never told.
+    /// still told in the history, and its departure after it. Read once the transport listener
+    /// declared first heard the departure, which it is told after the link listener. Turned red by
+    /// a history that reads the faces that stand row by row, which misses the face gone between
+    /// two rows and then tells its departure to no one, its arrival never told.
     #[test]
     fn a_history_is_one_state_whatever_changes_while_it_is_read() {
-        let links: &'static Links = leaked(Links::default());
+        let counted: &'static Counted = leaked(Counted::default());
         let session = listening_on_loopback();
-        let counting = count_links(&session, links);
+        let counting = count_transports(&session, counted);
         let mut first = dialling(&session);
         let mut second = dialling(&session);
         let zids = [zid_of(&first), zid_of(&second)];
-        until("both arrivals to be handed out", || {
-            links.came.load(Ordering::SeqCst) == 2
-        });
+        until("both arrivals to be handed out", || counted.came() == 2);
         let closing = leaked(ClosingTheOther {
             heard: Heard::default(),
             listening: addr_of!(session),
@@ -3926,13 +3977,12 @@ mod history_tests {
             ],
             gone: AtomicBool::new(false),
         });
-        let listener =
-            listen_with_history(addr_of!(session), closing_the_other, context_of(closing));
+        let listener = link_listener(&session, closing_the_other, context_of(closing), true);
         assert!(
             closing.gone.load(Ordering::SeqCst),
-            "CONTROL: the other face went while the history was read"
+            "CONTROL: the other face went while the history was read (else STALL)"
         );
-        until("the departure to be told", || closing.heard.has_departure());
+        until("the departure to be handed out", || counted.went() == 1);
         let events = closing.heard.events();
         let told_first = events.first().map(|(_, zid)| *zid);
         let other = zids
@@ -3948,7 +3998,7 @@ mod history_tests {
             ],
             "both faces in the history, then the departure"
         );
-        end(listener, counting, [first, second, session]);
+        end(counting, listener, [first, second, session]);
     }
 
     /// A history callback that reads the session's list of transports, and where it was called.
@@ -4001,8 +4051,9 @@ mod history_tests {
     /// A history callback runs on the thread that declares, before the declare returns, with no
     /// lock of the engine held, so one that reads the session's list of transports completes and
     /// reads the face its history told. The declare runs on a thread of its own so that a wait on
-    /// itself is read as a failure, not a hung run. Turned red by a history called under the
-    /// engine's lock, whose list read waits on that lock.
+    /// itself is reported, past [`STALL`], rather than hanging the run: a liveness property has
+    /// no verdict but the guard. Turned red by a history called under the engine's lock, whose
+    /// list read waits on that lock.
     #[test]
     fn a_history_callback_that_reads_the_transports_completes() {
         /// The test's session and context, reached from the declaring thread.
@@ -4011,12 +4062,12 @@ mod history_tests {
         // before it lets either go, and each is reached through its own locks.
         unsafe impl Send for Across {}
 
-        let links: &'static Links = leaked(Links::default());
+        let counted: &'static Counted = leaked(Counted::default());
         let session = listening_on_loopback();
-        let counting = count_links(&session, links);
+        let counting = count_links(&session, counted);
         let dialler = dialling(&session);
         until("the dialler's arrival to be handed out", || {
-            links.came.load(Ordering::SeqCst) == 1
+            counted.came() == 1
         });
         let reading = leaked(ReadingTheList {
             listening: addr_of!(session),
@@ -4027,7 +4078,7 @@ mod history_tests {
         std::thread::spawn(move || {
             let across = across;
             let mut listener =
-                listen_with_history(across.0, reading_the_list, across.1.cast_mut().cast());
+                transport_listener(across.0, reading_the_list, across.1.cast_mut().cast(), true);
             // SAFETY: the context stands for the test's run.
             let calls = unsafe { &*across.1 }
                 .read
@@ -4045,8 +4096,8 @@ mod history_tests {
                 .ok();
         });
         let (calls, undeclared, declaring) = answers
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a declare whose history reads the transports returns");
+            .recv_timeout(STALL)
+            .expect("STALL: a declare whose history reads the transports returns");
         assert_eq!(calls, 1, "the history was told before the declare returned");
         assert_eq!(undeclared, Z_OK);
         assert_eq!(
