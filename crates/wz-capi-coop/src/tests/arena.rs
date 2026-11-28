@@ -3838,8 +3838,9 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 
 /// An open handed a set of regions takes the region of its config's shape and reserves the plan
 /// that config lays out, and refuses a config of other limits before it dials; with the config's
-/// own rows beside the set (`runtime-plan`), that config opens by its rows. Turned red by an open
-/// by a set that reserves another region's arena, opens a config of other limits by a region, or
+/// own rows beside the set (`runtime-plan`), that config opens by its rows. A stand-in serves one
+/// session, so each open that dials has one of its own at the address. Turned red by an open by a
+/// set that reserves another region's arena, opens a config of other limits by a region, or
 /// refuses one the set does not admit where the walk is beside it.
 #[test]
 fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
@@ -3847,7 +3848,6 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
         let other_batch = if sim.config().batch_size == 512 {
             1024
         } else {
@@ -3875,11 +3875,13 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
                 },
             )
         };
+        let router = sim.stand_in(CatchAll::None);
         let engine =
             open_by(sim.config(), PlanFrom::Regions(own)).expect("the session opens by its region");
         let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
         assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
         drop(engine);
+        drop(router);
         let other = || CoopConfig {
             limits: other_than_preset(),
             ..sim.config()
@@ -3897,9 +3899,12 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
                 regions: own,
                 held: &HeldPlaces::NONE,
             };
+            let router = sim.stand_in(CatchAll::None);
             let engine = open_by(sim.config(), either).expect("the session opens by its region");
             assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
             drop(engine);
+            drop(router);
+            let _router = sim.stand_in(CatchAll::None);
             let engine = open_by(other(), either).expect("the session opens by its config's rows");
             let plan = sim_plan(&other()).expect("the other limits lay an arena out");
             assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
