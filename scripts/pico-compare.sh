@@ -1071,6 +1071,11 @@ subprofile() {
 # process, which is connected from its start to its end. Both arms are built as subprofile's are (the wz arm in the
 # form a release ships). Left under target/pico-compare/opprofile-runs/host-<time>/ (report.txt, record.txt,
 # per-op.tsv, each run's files); exit 0 when every operation of both arms was measured, 2 when one was not.
+#
+# THE STAGES. An operation that has rows in scripts/host-bench/op_stages.tsv (the get) has its op role's line cut
+# into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
+# instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
+# add up to its line. Left as stages-<op>.tsv and in report.txt.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,open,none
 
@@ -1278,6 +1283,21 @@ opprofile_arm() {
     return "$status"
 }
 
+# opprofile_stages <op> <base> <count> <run>: the op role's line of each arm cut into the stages of
+# scripts/host-bench/op_stages.tsv, read from the same callgrind files (op_stages.py), into report.txt and
+# <run>/stages-<op>.tsv. An operation with no row in the table has no stages. A stage is a reading aid beside the
+# line and not its verdict (docs/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
+# functions no row names, is reported and changes no exit status.
+opprofile_stages() {
+    local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc=0
+    grep -q "^$op"$'\t' "$table" || return 0
+    python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op "$op" --base "$base" --count "$count" \
+        --tsv "$run/stages-$op.tsv" >"$run/stages.txt" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || echo "  op=$op stages: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
+    tee -a "$run/report.txt" <"$run/stages.txt"
+    rm -f "$run/stages.txt"
+}
+
 # opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
 # its figure less the paced loop's (op=none, of the same arm), for the peer role the larger run past the idle run.
 opprofile_summary() {
@@ -1391,6 +1411,7 @@ opprofile() {
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
         done
+        opprofile_stages "$op" "$base" "$count" "$run"
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
