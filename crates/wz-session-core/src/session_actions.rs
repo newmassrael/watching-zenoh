@@ -4447,8 +4447,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "transport-tx-lend"
     ))]
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
-        #[cfg(not(feature = "tx-lend-only"))]
-        use crate::tx_buf::TxBuf;
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
             R::with_mutex_mut(self.tx.conduits.conduit(priority), |batch| {
@@ -11869,9 +11867,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session with no allocator sends a `Declare` by, since the owned
     /// `DeclareOwned` that `dispatch_declare` takes is a heap object, and the route a
     /// lend-only session sends one by, whose slot would take the owned one's bytes. The routing is
-    /// the same (`Priority::Control`, the declare QoS, the `Declare` stats label);
-    /// only the body's source differs. Always reliable, as `dispatch_declare`'s
-    /// callers pass it.
+    /// the same (`Priority::Control`, the QoS the declaration's envelope states,
+    /// [`LentDeclaration::qos`], the `Declare` stats label); only the body's source differs.
+    /// Always reliable, as `dispatch_declare`'s callers pass it.
     ///
     /// The declaration arrives as the arguments of its writer ([`LentDeclaration`]), so
     /// the encoder handed to the dispatch is one closure type for every caller: a closure
@@ -17247,7 +17245,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// into `inbound_opensyn_cookie`; this admits it only if this node
     /// minted it (the MAC) in THIS handshake (the nonce). Mismatch ->
     /// `false` -> the dispatcher drops the `OpenSynReceived` event so the FSM
-    /// stays at SentInitAck instead of advancing to SentOpenAck.
+    /// stays at SentInitAck instead of sending its OpenAck and advancing to
+    /// Established.
     ///
     /// R2782 — the peer's zid is no longer an input. R86 bound the cookie to
     /// the zid held from the InitSyn; since R2769 the zid rides INSIDE the
@@ -17324,6 +17323,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(not(feature = "accept-cookie"))]
     fn minted_cookie_echoed(&self) -> bool {
         false
+    }
+}
+
+// The declarations a session writes from their parts, held to the writer of the kind each names.
+#[cfg(all(
+    test,
+    feature = "liveliness-token",
+    any(not(feature = "alloc"), feature = "tx-lend-only")
+))]
+mod lent_declaration_tests {
+    use super::LentDeclaration;
+    use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
+
+    /// A token reply is written as the declaration of its own kind, whose envelope carries no
+    /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at
+    /// the declare QoS its envelope states. Turned red by a `TokenReply` arm that writes another
+    /// declaration or swaps its two ids, a count that is not the written length, or a `qos` that
+    /// answers the declare QoS for every kind.
+    #[test]
+    fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
+        let reply = LentDeclaration::TokenReply {
+            interest_id: 7,
+            token_id: 3,
+            keyexpr: "lv/a",
+        };
+        let declaration = crate::lent_control::token_reply_declaration(3, "lv/a", 7)
+            .expect("a short key is a declaration");
+        let mut want_bytes = [0u8; 64];
+        let mut want = SliceTxBuf::new(&mut want_bytes);
+        wz_codecs::declare::DeclareWire::encode_source(&declaration, &mut TxSink::new(&mut want))
+            .expect("the declaration is written");
+        let mut got_bytes = [0u8; 64];
+        let mut got = SliceTxBuf::new(&mut got_bytes);
+        reply
+            .write_wire(&mut TxSink::new(&mut got))
+            .expect("the reply is written");
+        assert_eq!(got.as_slice(), want.as_slice());
+        assert_eq!(reply.encoded_len(), want.as_slice().len());
+        assert_eq!(reply.qos(), crate::sample::QosLevel::DEFAULT);
+        assert_eq!(
+            LentDeclaration::FinalReply { interest_id: 7 }.qos(),
+            crate::declare_ext_qos::QOS_DECLARE
+        );
     }
 }
 
