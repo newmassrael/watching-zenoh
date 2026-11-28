@@ -3625,11 +3625,9 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let region = SimEngine::open_region(preset_rows(), held).expect("the engine's places lay out");
     let at_open =
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
+    region.admit(&config).expect("the region admits its own");
     let mut taken = ArenaPlan::vacant();
-    region
-        .rows()
-        .lay_out_on(&mut taken, &config)
-        .expect("the region admits its own");
+    region.region().lay_admitted_on(&mut taken);
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
@@ -3784,6 +3782,190 @@ fn an_open_by_a_region_else_its_config_takes_the_region_it_admits_and_lays_out_a
         let engine = open_by(other(), either).expect("the session opens by its config's rows");
         let plan = sim_plan(&other()).expect("the other limits lay an arena out");
         assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+    });
+}
+
+/// A set of regions admits a config by the first region whose shape admits it, the config's limits
+/// held to the set's once that region is found; a config no region admits is refused under what
+/// the first region refused it for, the refusal a shape kept where the build could not lay it out
+/// among them. Turned red by a set that takes a later region over the first that admits, that
+/// skips a region's refusal for a later one's, or that admits a config of other limits.
+#[test]
+fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
+
+    let client = |batch| {
+        Ok(PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            batch,
+            &SessionPolicy::defaults(),
+        ))
+    };
+    assert_eq!(
+        preset_client(1).batch_size,
+        1024,
+        "CONTROL: the preset's client advertises the first region's batch"
+    );
+    let kept = SimEngine::open_regions(
+        SessionLimits::PICO_PRESET,
+        [Err(ArenaRefused::TooLarge), client(1024), client(512)],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(kept.refused(), Some(ArenaRefused::TooLarge));
+    let kept: &OpenRegions = &kept;
+    let batch_of =
+        |set: &OpenRegions, config: &CoopConfig| set.admitted(config).map(|r| r.shape().batch);
+    assert_eq!(batch_of(kept, &preset_client(1)), Ok(1024));
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                batch_size: 512,
+                ..preset_client(caps::MAX_STATIC_CONNECT)
+            }
+        ),
+        Ok(512)
+    );
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                batch_size: 256,
+                ..preset_client(1)
+            }
+        ),
+        Err(ArenaRefused::TooLarge),
+        "refused under the first region's refusal"
+    );
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                limits: other_than_preset(),
+                ..preset_client(1)
+            }
+        ),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::LimitsDifferFromBuild,
+            why: UnlentRows::NoCeiling,
+        })
+    );
+    let laid = SimEngine::open_regions(
+        SessionLimits::PICO_PRESET,
+        [client(1024), client(512)],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(laid.refused(), None);
+    let laid: &OpenRegions = &laid;
+    assert_eq!(
+        batch_of(
+            laid,
+            &CoopConfig {
+                batch_size: 512,
+                ..preset_client(caps::MAX_STATIC_CONNECT + 1)
+            }
+        ),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::MaxStaticConnect,
+            why: UnlentRows::OverCeiling {
+                value: caps::MAX_STATIC_CONNECT + 1,
+                ceiling: caps::MAX_STATIC_CONNECT,
+            },
+        }),
+        "refused under the first region's refusal, not the second's"
+    );
+}
+
+/// Each region of a set holds what the region of its shape alone holds: the same arena, so a set
+/// lays out no row a region would not. Turned red by a set that lays a shape out under other
+/// limits or without the engine's places.
+#[test]
+fn a_set_of_regions_holds_what_each_region_alone_holds() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
+
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+        .expect("the engine's places lay out");
+    let set: &OpenRegions =
+        &SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+    assert_eq!(set.limits(), alone.limits());
+    match set.regions() {
+        [Ok(region)] => {
+            assert_eq!(region, alone.region());
+            assert_eq!(region.reserved_bytes(), alone.reserved_bytes());
+        }
+        other => panic!("one region laid out, not {other:?}"),
+    }
+}
+
+/// An open handed a set of regions takes the region of its config's shape and reserves the plan
+/// that config lays out, and refuses a config of other limits before it dials; with the config's
+/// own rows beside the set (`runtime-plan`), that config opens by its rows. Turned red by an open
+/// by a set that reserves another region's arena, opens a config of other limits by a region, or
+/// refuses one the set does not admit where the walk is beside it.
+#[test]
+fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
+    use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let other_batch = if sim.config().batch_size == 512 {
+            1024
+        } else {
+            512
+        };
+        let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
+            sim.config().limits,
+            [
+                Ok(PlanShape::of(&CoopConfig {
+                    batch_size: other_batch,
+                    ..sim.config()
+                })),
+                Ok(PlanShape::of(&sim.config())),
+            ],
+            HeldPlaces::NONE,
+        )));
+        let open_by = |config: CoopConfig, plan: PlanFrom| {
+            sim.try_open_made_in(
+                sim.entropy(),
+                move || config,
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan,
+                },
+            )
+        };
+        let engine =
+            open_by(sim.config(), PlanFrom::Regions(own)).expect("the session opens by its region");
+        let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
+        drop(engine);
+        let other = || CoopConfig {
+            limits: other_than_preset(),
+            ..sim.config()
+        };
+        assert_eq!(
+            open_by(other(), PlanFrom::Regions(own)).err(),
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::LimitsDifferFromBuild,
+                why: UnlentRows::NoCeiling,
+            }))
+        );
+        #[cfg(feature = "runtime-plan")]
+        {
+            let either = PlanFrom::RegionsElseConfig {
+                regions: own,
+                held: &HeldPlaces::NONE,
+            };
+            let engine = open_by(sim.config(), either).expect("the session opens by its region");
+            assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
+            drop(engine);
+            let engine = open_by(other(), either).expect("the session opens by its config's rows");
+            let plan = sim_plan(&other()).expect("the other limits lay an arena out");
+            assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+        }
     });
 }
 

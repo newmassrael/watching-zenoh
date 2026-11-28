@@ -55,8 +55,8 @@ use crate::arena::OpenPlan;
 use crate::arena::EnginePlace;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenStorage,
-    PlanFrom, TransportTables,
+    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
+    OpenStorage, PlanFrom, PlanShape, ShapeRegion, TransportTables,
 };
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
@@ -1012,9 +1012,7 @@ fn lend_session(
     #[cfg(not(feature = "runtime-plan"))]
     let mut plan = ArenaPlan::vacant();
     match from {
-        OpenFrom::Region(region) => region.rows().lay_out_on(&mut plan, config)?,
-        #[cfg(feature = "runtime-plan")]
-        OpenFrom::Admitted(region) => region.rows().lay_admitted_on(&mut plan),
+        OpenFrom::Region(region) => region.lay_admitted_on(&mut plan),
         #[cfg(any(feature = "runtime-plan", test))]
         OpenFrom::Config(holds) => {
             plan.count(config, resolve_limits(config))?;
@@ -5121,11 +5119,8 @@ pub(crate) struct OpenHolds<'h> {
 /// with it, which the open takes whole, or (`runtime-plan`) the config's rows and after them the
 /// places the open's holds name.
 enum OpenFrom<'h> {
-    Region(&'h OpenRegion),
-    /// A region whose admission of the config the open asked already, as it chose it over the
-    /// config's own rows (`PlanFrom::RegionElseConfig`).
-    #[cfg(feature = "runtime-plan")]
-    Admitted(&'h OpenRegion),
+    /// A region whose admission of the config the open asked as it chose it.
+    Region(&'h ShapeRegion),
     #[cfg(any(feature = "runtime-plan", test))]
     Config(OpenHolds<'h>),
 }
@@ -5135,8 +5130,6 @@ impl OpenFrom<'_> {
     fn places(&self) -> OpenPlaces {
         match self {
             Self::Region(region) => region.places(),
-            #[cfg(feature = "runtime-plan")]
-            Self::Admitted(region) => region.places(),
             #[cfg(any(feature = "runtime-plan", test))]
             Self::Config(holds) => OpenPlaces {
                 #[cfg(not(wz_on_use))]
@@ -7385,6 +7378,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         OpenRegion::laid(rows, &holds)
     }
 
+    /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
+    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region`] lays one
+    /// out with the ABI's places `held`, and the limits once. A shape refused before it came, or
+    /// one the limits or the places refuse, keeps its refusal in its place. A `const fn`, so a
+    /// build that states its regions as a constant has them laid out when it is compiled.
+    pub const fn open_regions<const N: usize>(
+        limits: SessionLimits,
+        shapes: [Result<PlanShape, ArenaRefused>; N],
+        held: HeldPlaces,
+    ) -> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
+        Self::open_regions_over::<L, N>(limits, shapes, held)
+    }
+
+    /// [`Self::open_regions`], the links' cells laid out for the links of `S`
+    /// ([`Self::open_region_over`]).
+    pub const fn open_regions_over<S: CoopLinks, const N: usize>(
+        limits: SessionLimits,
+        shapes: [Result<PlanShape, ArenaRefused>; N],
+        held: HeldPlaces,
+    ) -> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
+        let mut regions = [const { Err(ArenaRefused::TooLarge) }; N];
+        let mut at = 0;
+        while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
+            shapes.split_at_checked(at),
+            regions.split_at_mut_checked(at),
+        ) {
+            *place = match *stated {
+                Ok(shape) => match ArenaRegion::of(shape, limits) {
+                    Ok(rows) => match Self::open_region_over::<S>(rows, held) {
+                        Ok(region) => Ok(region.into_region()),
+                        Err(refused) => Err(refused),
+                    },
+                    Err(refused) => Err(refused),
+                },
+                Err(refused) => Err(refused),
+            };
+            at = at.saturating_add(1);
+        }
+        OpenRegions::laid(limits, regions)
+    }
+
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
     /// the runtime's span of `runtime` bytes where the arena holds it, the engine's own place and
@@ -7409,6 +7443,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             direct_face: Self::DIRECT_FACE_BYTES,
         }
+    }
+
+    /// The region an open takes whole once it admitted its config, laid out with the places of this
+    /// engine over the links its maker named (`Self::open_region_over`): those this open is
+    /// handed.
+    fn by_region<'r>(region: &'r ShapeRegion, #[cfg(not(wz_on_use))] links: &L) -> OpenFrom<'r> {
+        #[cfg(not(wz_on_use))]
+        debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(links));
+        debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
+        OpenFrom::Region(region)
     }
 
     /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
@@ -7538,13 +7582,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let tables = RuntimeTables::of(&config);
         let from = match plan {
             PlanFrom::Region(region) => {
-                // Laid out with the places of this engine over the links its maker named
-                // (`Self::open_region_over`): those this open is handed.
-                #[cfg(not(wz_on_use))]
-                debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(&links));
-                debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
-                OpenFrom::Region(region)
+                region.admit(&config).map_err(OpenError::Arena)?;
+                Self::by_region(
+                    region.region(),
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                )
             }
+            // The first region that admits the config, the regions asked once here.
+            PlanFrom::Regions(regions) => Self::by_region(
+                regions.admitted(&config).map_err(OpenError::Arena)?,
+                #[cfg(not(wz_on_use))]
+                &links,
+            ),
             #[cfg(any(feature = "runtime-plan", test))]
             PlanFrom::Config(held) => Self::from_config(
                 #[cfg(not(wz_on_use))]
@@ -7557,12 +7607,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // otherwise, as an open handed the config alone lays them out.
             #[cfg(feature = "runtime-plan")]
             PlanFrom::RegionElseConfig { region, held } => match region.admit(&config) {
-                Ok(()) => {
+                Ok(()) => Self::by_region(
+                    region.region(),
                     #[cfg(not(wz_on_use))]
-                    debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(&links));
-                    debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
-                    OpenFrom::Admitted(region)
-                }
+                    &links,
+                ),
+                Err(_) => Self::from_config(
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                    held,
+                    #[cfg(not(wz_on_use))]
+                    tables,
+                )?,
+            },
+            // The first region that admits the config where one does; the config's own rows
+            // otherwise.
+            #[cfg(feature = "runtime-plan")]
+            PlanFrom::RegionsElseConfig { regions, held } => match regions.admitted(&config) {
+                Ok(region) => Self::by_region(
+                    region,
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                ),
                 Err(_) => Self::from_config(
                     #[cfg(not(wz_on_use))]
                     &links,
