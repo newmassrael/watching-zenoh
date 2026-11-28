@@ -29,7 +29,9 @@
 //! A verb may also arrive as a command sealed by a listed commander's key, in the query's attachment
 //! (decision D17): it is decided for the commander whose key signed it, whatever link carried it,
 //! once [`SEAL`] verified it with the channel library's ES256 and found it fresh. Every query that
-//! reaches the verbs and carries an attachment is read by that verifier (decision D25).
+//! reaches the verbs and carries an attachment is read by that verifier (decision D25), and every
+//! reply to a command whose signature verified is sealed with the key of the node's identity, the
+//! one its secure channel proves, and bound to the command (decision D21).
 //!
 //! # What this build is
 //!
@@ -68,7 +70,7 @@ use wz_session_core::zid_hex::write_zenoh_hex;
 use wz_session_core::WhatAmI;
 use wz_session_mcu::admin_fixed::{
     distinct_commander_list, distinct_commanders, host_admin_queryable_fixed_with_open, AdminHost,
-    AdminSinks, FixedNodeIdentity, FixedNodeStatus, FixedSeal, InBandVerbs,
+    AdminSinks, FixedNodeIdentity, FixedNodeStatus, FixedSeal, InBandVerbs, SealStartRefused,
 };
 use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz_session_mcu::app_layer::{NoReplies, SlotApp, SlotDispatch};
@@ -77,7 +79,8 @@ use wz_session_mcu::run_arena::{run_bytes_needed, RunArena};
 use wz_session_mcu::slot_admin::AcceptingAdminNode;
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
-use wz_tls_mbedtls::es256::{random_echo, PsaEs256};
+use wz_tls_mbedtls::channel::Identity;
+use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
 use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener};
 
 use crate::fixed_tls::{self, Stack};
@@ -318,24 +321,36 @@ static OPEN: InBandVerbs<StoreNode<Commanders>> = InBandVerbs::new(StoreNode::ne
     },
 ));
 
-/// The verifier of the sealed commands the verbs may be asked with (decision D17): ES256 by the
-/// secure channel's library, a slot for each commander the lists name (decision D19), started with
-/// the node's zid and the echo of this start.
-static SEAL: FixedSeal<PsaEs256, SEALED_COMMANDERS> =
+/// The sealed commands the verbs may be asked with (decisions D17 and D21): ES256 by the secure
+/// channel's library, a slot for each commander the lists name (decision D19), started with the
+/// node's zid, the key of its identity, which seals the replies, and the echo of this start.
+static SEAL: FixedSeal<PsaEs256, PsaSigner<'static>, SEALED_COMMANDERS> =
     FixedSeal::new(PsaEs256, distinct_commander_list(&commander_lists!()));
 
-/// Start verifying the sealed commands sent to the node `zid` and hand the verifier to the verbs,
-/// before their queryable is registered. A commander the node holds no counter for carries the echo
-/// drawn here, from the generator the secure channel's library draws its keys from, so a command
-/// sealed before this start is not taken again (RFC 8613, appendix B.1.2); the library was started
-/// with the node's identity.
-fn start_seal(zid: DirectoryZid) -> Result<(), &'static core::ffi::CStr> {
+/// Start verifying the sealed commands sent to the node whose identity is `identity`, sealing the
+/// replies to them with its key, and hand both to the verbs before their queryable is registered. A
+/// commander the node holds no counter for carries the echo drawn here, from the generator the
+/// secure channel's library draws its keys from, so a command sealed before this start is not taken
+/// again (RFC 8613, appendix B.1.2). A node whose identity is no P-256 key verifies nothing: it
+/// could answer no command it took.
+fn start_seal(identity: &'static Identity) -> Result<(), &'static core::ffi::CStr> {
+    let key = PsaSigner::new(identity)
+        .ok_or(c"wz: FAIL - the node's key cannot seal the replies to its sealed commands")?;
     let echo = random_echo()
         .ok_or(c"wz: FAIL - the node could not draw the echo of its sealed commands")?;
-    if SEAL.start(zid, echo) && OPEN.verify_sealed_with(&SEAL) {
+    match SEAL.start(identity.zid(), key, echo) {
+        Ok(()) => {}
+        Err(SealStartRefused::WrongNode) => {
+            return Err(c"wz: FAIL - the key that seals the node's replies is not its zid's");
+        }
+        Err(SealStartRefused::Twice) => {
+            return Err(c"wz: FAIL - the verifier of the sealed commands was started twice");
+        }
+    }
+    if OPEN.verify_sealed_with(&SEAL) {
         Ok(())
     } else {
-        Err(c"wz: FAIL - the verifier of the sealed commands was started twice")
+        Err(c"wz: FAIL - the verifier of the sealed commands was handed over twice")
     }
 }
 
@@ -546,7 +561,7 @@ fn start() -> Result<Running, i32> {
     channel.certificate_pem(log_args);
     let zid: DirectoryZid = channel.zid();
     // The verbs verify a sealed command from their first query on.
-    if let Err(why) = start_seal(zid) {
+    if let Err(why) = start_seal(channel) {
         log(why);
         return Err(2);
     }

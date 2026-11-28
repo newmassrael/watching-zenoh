@@ -61,7 +61,9 @@ use crate::node_opening::open_verdict;
 use wz_session_core::lifecycle_monitor::Asker;
 use wz_session_core::sealed_command::SealRefused;
 #[cfg(feature = "lifecycle-verbs")]
-use wz_session_core::sealed_command::{claim, Claimed, SealVerifier, SealedNode};
+use wz_session_core::sealed_command::{claim_bound, BoundClaim, ReplyTo, SealHost, SealedNode};
+#[cfg(feature = "sealed-commands")]
+use wz_session_core::sealed_command::{seal, SealVerifier, REPLY_OVERHEAD};
 
 use crate::admin_status::{
     write_connect_status, ConfigView, ConnectStatusSource, DialStatus, CONNECT_STATUS_TAIL,
@@ -137,6 +139,12 @@ impl<O: NodeOpening + Sync + 'static> InBand for O {
 /// judge it as the commander of the link it came over. A query with no attachment is judged for
 /// whom the link's key proved ([`QueryView::requester`], decision D12).
 ///
+/// The verifier comes with the key of the node's zid ([`SealHost`]): every reply to a sealed
+/// command whose signature verified (a verdict, the monitor's refusal, another request, a replay,
+/// the echo) is sealed with that key and bound to the request, encoded `application/cbor`, and a
+/// command refused before its signature verified is answered with the plain document (decision
+/// D21).
+///
 /// The admin node's queryable hosts it as its [`InBand`], and it answers under the node that
 /// queryable's identity names. A client of the slot profile (`crate::slot_node`) registers it as a
 /// queryable of its own, `@/<zid>/<whatami>/session/**`, under the name it is given once the node
@@ -147,7 +155,7 @@ impl<O: NodeOpening + Sync + 'static> InBand for O {
 /// `const`, so an image declares it in a `static`.
 #[cfg(feature = "lifecycle-verbs")]
 pub struct InBandVerbs<N: ?Sized = dyn wz_session_core::lifecycle_node::LifecycleNode + Sync> {
-    seal: Cell<Option<&'static (dyn SealVerifier + Sync)>>,
+    seal: Cell<Option<&'static (dyn SealHost + Sync)>>,
     #[cfg(feature = "client-verbs")]
     alone: StandAlone,
     node: N,
@@ -180,15 +188,16 @@ impl<N: ?Sized> InBandVerbs<N> {
         &self.node
     }
 
-    /// Verify the sealed commands a query may carry with `verifier` (decision D17): such a query
-    /// is judged for the commander whose key signed it, whatever link it came over. Once, before
-    /// the queryable is registered; `false` when a verifier was given before, which stays. Until
-    /// then every query that carries an attachment is refused by name.
-    pub fn verify_sealed_with(&self, verifier: &'static (dyn SealVerifier + Sync)) -> bool {
+    /// Verify the sealed commands a query may carry with `host`'s verifier and seal the replies to
+    /// them with its key (decisions D17 and D21): such a query is judged for the commander whose
+    /// key signed it, whatever link it came over. Once, before the queryable is registered; `false`
+    /// when a host was given before, which stays. Until then every query that carries an
+    /// attachment is refused by name.
+    pub fn verify_sealed_with(&self, host: &'static (dyn SealHost + Sync)) -> bool {
         if self.seal.get().is_some() {
             return false;
         }
-        self.seal.set(Some(verifier));
+        self.seal.set(Some(host));
         true
     }
 }
@@ -206,7 +215,7 @@ impl<N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized> InBandVerbs<N> 
         zid_hex: &str,
         whatami: &str,
     ) {
-        let seal = self.seal.get().map(|seal| seal as &dyn SealVerifier);
+        let seal = self.seal.get().map(|seal| seal as &dyn SealHost);
         serve_verbs(arena, query, out, zid_hex, whatami, &self.node, seal);
     }
 }
@@ -748,7 +757,7 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
     zid_hex: &str,
     whatami: &str,
     node: &N,
-    seal: Option<&dyn SealVerifier>,
+    seal: Option<&dyn SealHost>,
 ) {
     use wz_session_core::lifecycle_node::{lifecycle_verdict, Command, Verb};
     use wz_session_core::lifecycle_wire::{CLOSE_VERB, RESET_VERB, STATUS_VERB};
@@ -825,29 +834,172 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
     // A query that carries a sealed command is the commander's whose key signed it, verified,
     // held to this key and fresh before the monitor judges it, and its counter taken only on a
     // permit (decision D17); one that fails is refused by name and never judged as the link's.
-    let claimed = claim(query.attachment(), &command, seal);
-    let _ = arena.serve_leg(
-        query,
-        out,
-        zid_hex,
-        whatami,
-        tail,
-        AdminLegEncoding::Json,
-        |body| match &claimed {
-            Claimed::Channel => {
-                lifecycle_verdict(node, command, Asker::query(requester.as_ref(), key), body);
-            }
-            Claimed::Sealed(sealed) => {
-                lifecycle_verdict(
-                    &SealedNode::new(node, sealed.admission()),
-                    command,
-                    Asker::sealed(sealed.commander(), key),
-                    body,
-                );
-            }
-            Claimed::Refused(refused) => refused.write_json(body),
-        },
+    // Whatever a command whose signature verified is answered, the answer is sealed to it
+    // (decision D21); a command refused before is answered plain, with no echo and no counter.
+    match claim_bound(
+        query.attachment(),
+        &command,
+        seal.map(|host| host.verifier()),
+    ) {
+        BoundClaim::Channel => {
+            let _ = arena.serve_leg(
+                query,
+                out,
+                zid_hex,
+                whatami,
+                tail,
+                AdminLegEncoding::Json,
+                |body| {
+                    lifecycle_verdict(node, command, Asker::query(requester.as_ref(), key), body);
+                },
+            );
+        }
+        BoundClaim::Unverified(refused) => {
+            let _ = arena.serve_leg(
+                query,
+                out,
+                zid_hex,
+                whatami,
+                tail,
+                AdminLegEncoding::Json,
+                |body| refused.write_json(body),
+            );
+        }
+        BoundClaim::Sealed(sealed) => {
+            let to = sealed.reply_to();
+            serve_sealed(
+                arena,
+                query,
+                out,
+                zid_hex,
+                whatami,
+                tail,
+                seal,
+                &to,
+                |body| {
+                    lifecycle_verdict(
+                        &SealedNode::new(node, sealed.admission()),
+                        command,
+                        Asker::sealed(sealed.commander(), key),
+                        body,
+                    );
+                },
+            );
+        }
+        BoundClaim::Refused(refused, to) => {
+            serve_sealed(
+                arena,
+                query,
+                out,
+                zid_hex,
+                whatami,
+                tail,
+                seal,
+                &to,
+                |body| {
+                    refused.write_json(body);
+                },
+            );
+        }
+    }
+}
+
+/// Serve the leg `tail` of the verbs with the document `write_body` writes, sealed by `host` to
+/// the request `to` (decision D21): the document is written in the arena and its sealed form in
+/// `SEALED_REPLY`, and the reply is that form, `application/cbor`.
+#[cfg(feature = "lifecycle-verbs")]
+#[allow(clippy::too_many_arguments)]
+fn serve_sealed<const BODY: usize>(
+    arena: &mut AdminReplyArena<BODY>,
+    query: &dyn QueryView,
+    out: &mut dyn ReplyOut,
+    zid_hex: &str,
+    whatami: &str,
+    tail: &str,
+    host: Option<&dyn SealHost>,
+    to: &ReplyTo,
+    write_body: impl FnOnce(&mut FixedText<BODY>),
+) {
+    #[cfg(feature = "sealed-commands")]
+    {
+        let _ = arena.serve_leg_sent(
+            query,
+            out,
+            zid_hex,
+            whatami,
+            tail,
+            write_body,
+            |out, key, body| send_sealed(host, to, out, key, body),
+        );
+    }
+    // A build without `sealed-commands` verifies no signature, so no command reaches here.
+    #[cfg(not(feature = "sealed-commands"))]
+    let _ = (
+        arena, query, out, zid_hex, whatami, tail, host, to, write_body,
     );
+}
+
+/// Bytes of the longest document of a verb that a fixed node seals: the status read of a peer with
+/// its machines, which the arenas the verbs are answered from hold (the kit's admin node's
+/// `AdminHost<1024>`, a client's `VERB_REPLY_BYTES`).
+#[cfg(feature = "sealed-commands")]
+pub const SEALED_DOCUMENT_BYTES: usize = 1024;
+
+/// Bytes of the buffer a fixed node writes the sealed form of a reply into: the longest document
+/// and what sealing adds to it ([`REPLY_OVERHEAD`]).
+#[cfg(feature = "sealed-commands")]
+pub const SEALED_REPLY_BYTES: usize = SEALED_DOCUMENT_BYTES + REPLY_OVERHEAD;
+
+#[cfg(all(feature = "sealed-commands", feature = "client-verbs"))]
+const _: () = assert!(VERB_REPLY_BYTES <= SEALED_DOCUMENT_BYTES);
+
+/// Where the sealed form of a reply is written: one buffer, since the program answers one query at
+/// a time and sends the reply before the next, so it is borrowed for the length of one send. A
+/// `static` of zeros, so it is in `.bss`, and only in a build that verifies sealed commands.
+#[cfg(feature = "sealed-commands")]
+static SEALED_REPLY: Mutex<RefCell<[u8; SEALED_REPLY_BYTES]>> =
+    Mutex::new(RefCell::new([0; SEALED_REPLY_BYTES]));
+
+/// Stage `body`, the document of the reply to the sealed request `to` under `key`, sealed by
+/// `host` with the key of the node's zid, encoded `application/cbor` (decision D21).
+///
+/// A document too long for [`SEALED_REPLY_BYTES`] once sealed is refused as
+/// [`ReplyError::PayloadTooLarge`](wz_session_core::query_sink::ReplyError::PayloadTooLarge), and
+/// the buffer found in use (a send inside a send, which one query at a time never makes) as
+/// [`ReplyError::StagingFull`](wz_session_core::query_sink::ReplyError::StagingFull): each is
+/// counted as a refusal of the stage. A reply the host could not seal (no host, a signer that did
+/// not sign) is not sent: a plain one would carry what only a sealed one may, and the commander
+/// takes no other.
+#[cfg(feature = "sealed-commands")]
+fn send_sealed(
+    host: Option<&dyn SealHost>,
+    to: &ReplyTo,
+    out: &mut dyn ReplyOut,
+    key: &str,
+    body: &str,
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    use wz_session_core::encoding::{packed_no_schema, ID_APPLICATION_CBOR};
+    use wz_session_core::query_sink::ReplyError;
+    if body.len().saturating_add(REPLY_OVERHEAD) > SEALED_REPLY_BYTES {
+        return Err(ReplyError::PayloadTooLarge);
+    }
+    let Some(host) = host else {
+        return Ok(());
+    };
+    wz_runtime_coop::cs::with(|cs| {
+        let Ok(mut sealed) = SEALED_REPLY.borrow(cs).try_borrow_mut() else {
+            return Err(ReplyError::StagingFull);
+        };
+        let Some(len) = host.seal_reply(to, body.as_bytes(), &mut sealed[..]) else {
+            return Ok(());
+        };
+        out.reply_keyed_encoded_parts(
+            key,
+            sealed.get(..len).unwrap_or_default(),
+            packed_no_schema(ID_APPLICATION_CBOR),
+            None,
+        )
+    })
 }
 
 /// The tail of the capability query, `@/<zid>/<whatami>/session/verbs`.
@@ -1065,59 +1217,55 @@ const fn named_in(
     false
 }
 
-/// The verifier of the sealed commands a fixed-memory node is sent (decision D17): its ES256 (the
-/// TLS library's, `wz_tls_mbedtls::es256::PsaEs256`), the `N` commanders its declaration grants
-/// a verb to, and once the node has started, its zid and the freshness of their commands, in a
-/// static behind the runtime's critical section. The commanders are the build's, so the window
-/// has a slot for each of them and for no other key (decision D19).
+/// The sealed commands of a fixed-memory node (decisions D17 and D21): its ES256 (the TLS
+/// library's, `wz_tls_mbedtls::es256::PsaEs256`), the `N` commanders its declaration grants a verb
+/// to, and once the node has started, its zid, the key of that zid that seals its replies `K`
+/// (`wz_tls_mbedtls::es256::PsaSigner` over the identity its secure channel proves) and the
+/// freshness of the commanders' commands, in a static behind the runtime's critical section. The
+/// commanders are the build's, so the window has a slot for each of them and for no other key
+/// (decision D19).
+///
+/// A node verifies nothing until it is started ([`Self::start`]), and it is started only with the
+/// key of its own zid: a commander takes a reply only under the key of the node it sealed for, so a
+/// node that verified under another key could answer no command it took.
 #[cfg(feature = "sealed-commands")]
-pub struct FixedSeal<E, const N: usize> {
+pub struct FixedSeal<E, K, const N: usize> {
     es256: E,
     commanders: [wz_session_core::lifecycle_node::Zid; N],
-    state: Mutex<RefCell<Option<SealState<N>>>>,
+    state: Mutex<RefCell<Option<SealState<K, N>>>>,
 }
 
-/// What a started [`FixedSeal`] holds: the node's zid and the freshness of its commanders.
+/// What a started [`FixedSeal`] holds: the node's zid, the key of that zid and the freshness of
+/// its commanders.
 #[cfg(feature = "sealed-commands")]
-struct SealState<const N: usize> {
+struct SealState<K, const N: usize> {
     node: wz_session_core::lifecycle_node::Zid,
-    fresh: wz_session_core::sealed_command::seal::Freshness<
-        [wz_session_core::sealed_command::seal::Slot; N],
-    >,
+    key: K,
+    fresh: seal::Freshness<[seal::Slot; N]>,
+}
+
+/// Why a [`FixedSeal`] did not start.
+#[cfg(feature = "sealed-commands")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealStartRefused {
+    /// It was started before, and stays as it was started.
+    Twice,
+    /// The key is not the key of the node's zid (the first sixteen bytes of the SHA-256 of its
+    /// SubjectPublicKeyInfo): the node would answer in a key its commanders never take.
+    WrongNode,
 }
 
 #[cfg(feature = "sealed-commands")]
-impl<E, const N: usize> FixedSeal<E, N> {
-    /// A verifier that verifies with `es256` the commands of `commanders`, the distinct zids the
-    /// declaration grants a verb to, and verifies nothing until it is started. `const`, so the
-    /// image declares it in a `static`.
+impl<E, K, const N: usize> FixedSeal<E, K, N> {
+    /// The sealed commands of `commanders`, the distinct zids the declaration grants a verb to,
+    /// verified with `es256`, and none until the node starts. `const`, so the image declares it in
+    /// a `static`.
     pub const fn new(es256: E, commanders: [wz_session_core::lifecycle_node::Zid; N]) -> Self {
         Self {
             es256,
             commanders,
             state: Mutex::new(RefCell::new(None)),
         }
-    }
-
-    /// Start verifying for the node `node` after a start of the node that remembers no counter:
-    /// a commander's first command carries `echo`, drawn from the node's entropy at this start
-    /// (RFC 8613, appendix B.1.2). Once: `false` if it was started before, which stays.
-    pub fn start(&self, node: wz_session_core::lifecycle_node::Zid, echo: [u8; 16]) -> bool {
-        use wz_session_core::sealed_command::seal::{Freshness, ReplayWindow, Slot};
-        let fresh = Freshness::started(
-            ReplayWindow::granting(self.commanders.map(Slot::granted)),
-            echo,
-        );
-        wz_runtime_coop::cs::with(|cs| {
-            let Ok(mut state) = self.state.borrow(cs).try_borrow_mut() else {
-                return false;
-            };
-            if state.is_some() {
-                return false;
-            }
-            *state = Some(SealState { node, fresh });
-            true
-        })
     }
 
     /// The last counter taken from `commander` since the start; `None` before the start, for a
@@ -1131,26 +1279,52 @@ impl<E, const N: usize> FixedSeal<E, N> {
 }
 
 #[cfg(feature = "sealed-commands")]
-impl<E: wz_session_core::sealed_command::seal::Es256, const N: usize> SealVerifier
-    for FixedSeal<E, N>
-{
-    fn verify(
+impl<E, K: seal::Es256Signer, const N: usize> FixedSeal<E, K, N> {
+    /// Start verifying for the node `node`, sealing the replies with `key`, after a start of the
+    /// node that remembers no counter: a commander's first command carries `echo`, drawn from the
+    /// node's entropy at this start (RFC 8613, appendix B.1.2). Once.
+    ///
+    /// Refused as [`SealStartRefused::WrongNode`] when `key` is not the key of `node`'s zid, and
+    /// as [`SealStartRefused::Twice`] when it was started before; a refused start changes nothing.
+    pub fn start(
         &self,
-        bytes: &[u8],
-    ) -> Result<wz_session_core::sealed_command::seal::Verified, SealRefused> {
+        node: wz_session_core::lifecycle_node::Zid,
+        key: K,
+        echo: [u8; 16],
+    ) -> Result<(), SealStartRefused> {
+        use seal::{Freshness, ReplayWindow, Slot};
+        if seal::zid_of_point(&key.point()) != node {
+            return Err(SealStartRefused::WrongNode);
+        }
+        let fresh = Freshness::started(
+            ReplayWindow::granting(self.commanders.map(Slot::granted)),
+            echo,
+        );
+        wz_runtime_coop::cs::with(|cs| {
+            let Ok(mut state) = self.state.borrow(cs).try_borrow_mut() else {
+                return Err(SealStartRefused::Twice);
+            };
+            if state.is_some() {
+                return Err(SealStartRefused::Twice);
+            }
+            *state = Some(SealState { node, key, fresh });
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "sealed-commands")]
+impl<E: seal::Es256, K, const N: usize> SealVerifier for FixedSeal<E, K, N> {
+    fn verify(&self, bytes: &[u8]) -> Result<seal::Verified, SealRefused> {
         let node = wz_runtime_coop::cs::with(|cs| {
             let state = self.state.borrow(cs).try_borrow().ok()?;
             state.as_ref().map(|state| state.node)
         })
         .ok_or(SealRefused::NotVerified)?;
-        wz_session_core::sealed_command::seal::verify_sealed(bytes, &node, &self.es256)
-            .map_err(SealRefused::from)
+        seal::verify_sealed(bytes, &node, &self.es256).map_err(SealRefused::from)
     }
 
-    fn check(
-        &self,
-        sealed: &wz_session_core::sealed_command::seal::Sealed,
-    ) -> Result<(), SealRefused> {
+    fn check(&self, sealed: &seal::Sealed) -> Result<(), SealRefused> {
         wz_runtime_coop::cs::with(|cs| {
             let state = self
                 .state
@@ -1162,10 +1336,7 @@ impl<E: wz_session_core::sealed_command::seal::Es256, const N: usize> SealVerifi
         })
     }
 
-    fn take(
-        &self,
-        verified: wz_session_core::sealed_command::seal::Verified,
-    ) -> Result<wz_session_core::sealed_command::seal::Sealed, SealRefused> {
+    fn take(&self, verified: seal::Verified) -> Result<seal::Sealed, SealRefused> {
         wz_runtime_coop::cs::with(|cs| {
             let mut state = self
                 .state
@@ -1175,6 +1346,33 @@ impl<E: wz_session_core::sealed_command::seal::Es256, const N: usize> SealVerifi
             let state = state.as_mut().ok_or(SealRefused::NotVerified)?;
             state.fresh.take(verified).map_err(SealRefused::from)
         })
+    }
+}
+
+#[cfg(feature = "sealed-commands")]
+impl<E, K, const N: usize> SealHost for FixedSeal<E, K, N>
+where
+    E: seal::Es256,
+    K: seal::Es256Signer + Clone,
+{
+    fn verifier(&self) -> &dyn SealVerifier {
+        self
+    }
+
+    /// Sealed with the key the node was started with, outside the state's borrow: the key is
+    /// cloned out with the node's zid, so the signature holds no borrow of the window. `None`
+    /// before the start.
+    fn seal_reply(&self, to: &ReplyTo, body: &[u8], out: &mut [u8]) -> Option<usize> {
+        let (node, key) = wz_runtime_coop::cs::with(|cs| {
+            let state = self.state.borrow(cs).try_borrow().ok()?;
+            state.as_ref().map(|state| (state.node, state.key.clone()))
+        })?;
+        let request = seal::Request {
+            node,
+            commander: to.commander,
+            counter: to.counter,
+        };
+        seal::seal_reply(&key, &request, body, out).ok()
     }
 }
 
@@ -1271,14 +1469,16 @@ mod node_key_tail_tests {
     }
 }
 
-/// Decision D17 at the fixed profile's in-band entry point: the verbs answered for the commander a
-/// sealed command proves, through a link that proved only a router no grant names.
+/// Decisions D17 and D21 at the fixed profile's in-band entry point: the verbs answered for the
+/// commander a sealed command proves, through a link that proved only a router no grant names, and
+/// every reply to a command whose signature verified sealed with the node's key.
 #[cfg(all(test, feature = "sealed-commands", feature = "alloc"))]
 mod sealed_tests {
     extern crate std;
     use super::*;
     use std::string::String;
     use std::vec::Vec;
+    use wz_session_core::encoding::{packed_no_schema, ID_APPLICATION_CBOR, ID_APPLICATION_JSON};
     use wz_session_core::lifecycle_monitor::{Grant, Monitor, NoRecord, Policy};
     use wz_session_core::lifecycle_node::{Generation, LifecycleNode, Verb, Zid};
     use wz_session_core::lifecycle_wire::{
@@ -1289,12 +1489,20 @@ mod sealed_tests {
     use wz_session_core::sealed_command::seal::{self, Echo};
     use wz_session_core::sealed_command::witness::{DigestEs256, DigestSigner};
 
-    const ME: &str = "a1b2";
     const PEER: &str = "c3d4";
     const BOOT: Echo = [0x5e; 16];
+    /// The node's own key: the key of its zid, which seals its replies.
+    const NODE: DigestSigner = DigestSigner(0x4e);
     const LISTED: DigestSigner = DigestSigner(0x41);
+    /// A commander no grant names, so the node keeps no counter for it (decision D19).
+    const STRANGER: DigestSigner = DigestSigner(0x53);
     /// The zid the link proved: a router no grant names.
     const ROUTER: Zid = [0x1f; 16];
+
+    /// The node's zid as its lifecycle keys spell it.
+    fn me() -> String {
+        std::format!("{:x}", u128::from_le_bytes(NODE.commander()))
+    }
 
     fn zid(text: &str) -> Zid {
         wz_session_core::credential_identity::zid_from_key_text(text).expect("a zid")
@@ -1343,9 +1551,16 @@ mod sealed_tests {
         }
     }
 
-    /// The bodies of the replies staged.
+    /// One reply staged: its payload and the packed id of its encoding.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Staged {
+        payload: Vec<u8>,
+        encoding: Option<u32>,
+    }
+
+    /// The replies staged.
     #[derive(Default)]
-    struct Bodies(Vec<String>);
+    struct Bodies(Vec<Staged>);
 
     impl ReplyOut for Bodies {
         fn reply(&mut self, _payload: &[u8]) {}
@@ -1354,10 +1569,12 @@ mod sealed_tests {
             &mut self,
             _keyexpr: &str,
             payload: &[u8],
-            _encoding: Option<&EncodingHint>,
+            encoding: Option<&EncodingHint>,
         ) -> Result<(), ReplyError> {
-            self.0
-                .push(String::from_utf8(payload.to_vec()).expect("a document is text"));
+            self.0.push(Staged {
+                payload: payload.to_vec(),
+                encoding: encoding.map(|hint| hint.packed_id),
+            });
             Ok(())
         }
         fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
@@ -1368,10 +1585,47 @@ mod sealed_tests {
         }
     }
 
-    fn close(counter: u64, echo: Option<Echo>) -> Vec<u8> {
+    impl Staged {
+        /// The reply as the plain document it must be: `application/json`, text.
+        fn plain(&self) -> String {
+            assert_eq!(
+                self.encoding,
+                Some(packed_no_schema(ID_APPLICATION_JSON)),
+                "a plain reply is a JSON document"
+            );
+            String::from_utf8(self.payload.clone()).expect("a document is text")
+        }
+
+        /// The reply opened by `by` as the node's answer to its command under `counter`: the
+        /// document the node sealed, or why it does not open.
+        fn opened(&self, by: &DigestSigner, counter: u64) -> Result<String, seal::SealError> {
+            assert_eq!(
+                self.encoding,
+                Some(packed_no_schema(ID_APPLICATION_CBOR)),
+                "a sealed reply is CBOR"
+            );
+            let request = seal::Request {
+                node: NODE.commander(),
+                commander: by.commander(),
+                counter,
+            };
+            let mut scratch = std::vec![0u8; self.payload.len()];
+            let reply = seal::open_reply(&self.payload, &request, &DigestEs256, &mut scratch)?;
+            Ok(String::from_utf8(reply.body().to_vec()).expect("a document is text"))
+        }
+
+        /// [`Self::opened`], which must open.
+        fn sealed(&self, by: &DigestSigner, counter: u64) -> String {
+            self.opened(by, counter)
+                .unwrap_or_else(|why| panic!("the reply is not the node's sealed answer: {why:?}"))
+        }
+    }
+
+    /// `command` sealed by `by` for this node, under `counter`, carrying `echo`.
+    fn sealed_by(by: &DigestSigner, verb: seal::Verb, counter: u64, echo: Option<Echo>) -> Vec<u8> {
         let command = seal::Command {
-            verb: seal::Verb::Close,
-            node: zid(ME),
+            verb,
+            node: NODE.commander(),
             object: seal::Object {
                 peer: zid(PEER),
                 generation: None,
@@ -1379,17 +1633,23 @@ mod sealed_tests {
             counter,
             echo,
         };
-        let (bytes, len) = LISTED.sealed(&command).expect("seals");
+        let (bytes, len) = by.sealed(&command).expect("seals");
         bytes[..len].to_vec()
     }
 
+    /// [`LISTED`]'s close of [`PEER`], sealed under `counter`, carrying `echo`.
+    fn close(counter: u64, echo: Option<Echo>) -> Vec<u8> {
+        sealed_by(&LISTED, seal::Verb::Close, counter, echo)
+    }
+
     /// Ask the close of [`PEER`] over a link that proved [`ROUTER`], carrying `attachment`, of
-    /// `serve`: the document answered.
+    /// `serve`: the one reply staged.
     fn answered(
         attachment: Option<&[u8]>,
-        serve: impl FnOnce(&mut AdminReplyArena<1024>, &dyn QueryView, &mut Bodies),
-    ) -> String {
-        let key = std::format!("@/{ME}/peer/session/close/{PEER}");
+        serve: impl FnOnce(&mut AdminReplyArena<1024>, &dyn QueryView, &mut Bodies, &str),
+    ) -> Staged {
+        let me = me();
+        let key = std::format!("@/{me}/peer/session/close/{PEER}");
         let view = BorrowedQuery {
             keyexpr: &key,
             parameters: None,
@@ -1408,71 +1668,182 @@ mod sealed_tests {
         };
         let mut arena: AdminReplyArena<1024> = AdminReplyArena::new();
         let mut out = Bodies::default();
-        serve(&mut arena, &proven, &mut out);
-        out.0.into_iter().next().unwrap_or_default()
+        serve(&mut arena, &proven, &mut out, me.as_str());
+        match out.0.as_slice() {
+            [one] => one.clone(),
+            many => panic!("expected one reply, got {many:?}"),
+        }
     }
 
-    /// Ask the close of [`PEER`] of `node`, read with `verifier`: the document answered.
-    fn ask(node: &Node, verifier: Option<&dyn SealVerifier>, attachment: Option<&[u8]>) -> String {
-        answered(attachment, |arena, query, out| {
-            serve_verbs(arena, query, out, ME, "peer", node, verifier);
+    /// Ask the close of [`PEER`] of `node`, read and answered with `host`: the reply.
+    fn ask(node: &Node, host: Option<&dyn SealHost>, attachment: Option<&[u8]>) -> Staged {
+        answered(attachment, |arena, query, out, me| {
+            serve_verbs(arena, query, out, me, "peer", node, host);
         })
     }
 
-    /// Ask the close of [`PEER`] of the one entry type: the document answered.
-    fn ask_verbs(verbs: &InBandVerbs<Node>, attachment: Option<&[u8]>) -> String {
-        answered(attachment, |arena, query, out| {
-            verbs.serve_in(arena, query, out, ME, "peer");
+    /// Ask the close of [`PEER`] of the one entry type: the reply.
+    fn ask_verbs(verbs: &InBandVerbs<Node>, attachment: Option<&[u8]>) -> Staged {
+        answered(attachment, |arena, query, out, me| {
+            verbs.serve_in(arena, query, out, me, "peer");
         })
+    }
+
+    /// A node that verifies sealed commands, started with its own key and [`BOOT`].
+    fn started() -> FixedSeal<DigestEs256, DigestSigner, 1> {
+        let host = FixedSeal::new(DigestEs256, [LISTED.commander()]);
+        assert_eq!(host.start(NODE.commander(), NODE, BOOT), Ok(()));
+        host
     }
 
     /// The router's own close is refused; the listed commander's sealed close is challenged for
-    /// the echo after the start, permitted when it carries it, and a replay when sent again; a
-    /// tampered one is refused by name. Red if the entry point judged a sealed query as the link's
-    /// commander or took a counter before the echo.
+    /// the echo after the start, permitted when it carries it, and a replay when sent again, each
+    /// answered sealed to its own counter; a tampered one is refused by name, plain. Red if the
+    /// entry point judged a sealed query as the link's commander, took a counter before the echo,
+    /// or answered a verified command with a reply its commander cannot open.
     #[test]
     fn a_listed_commanders_sealed_close_is_permitted_through_an_unlisted_router() {
         let node = Node {
             listed: LISTED.commander(),
             closes: Cell::new(0),
         };
-        let verifier: FixedSeal<DigestEs256, 1> = FixedSeal::new(DigestEs256, [LISTED.commander()]);
+        let host: FixedSeal<DigestEs256, DigestSigner, 1> =
+            FixedSeal::new(DigestEs256, [LISTED.commander()]);
         assert_eq!(
-            ask(&node, Some(&verifier), Some(&close(1, Some(BOOT)))),
+            ask(&node, Some(&host), Some(&close(1, Some(BOOT)))).plain(),
             SealRefused::NotVerified.document(),
-            "a verifier that has not started verifies nothing"
+            "a host that has not started verifies nothing"
         );
-        assert!(verifier.start(zid(ME), BOOT));
-        assert!(!verifier.start(zid(ME), [0; 16]), "started once");
-
-        assert!(ask(&node, Some(&verifier), None).contains("does not permit"));
-        let challenged = ask(&node, Some(&verifier), Some(&close(1, None)));
+        assert_eq!(host.start(NODE.commander(), NODE, BOOT), Ok(()));
         assert_eq!(
-            challenged,
+            host.start(NODE.commander(), NODE, [0; 16]),
+            Err(SealStartRefused::Twice),
+            "started once"
+        );
+
+        assert!(ask(&node, Some(&host), None)
+            .plain()
+            .contains("does not permit"));
+        let challenged = ask(&node, Some(&host), Some(&close(1, None)));
+        assert_eq!(
+            challenged.sealed(&LISTED, 1),
             SealRefused::EchoRequired { echo: BOOT }.document()
         );
         assert_eq!(node.closes.get(), 0);
 
         let repeat = close(2, Some(BOOT));
         assert_eq!(
-            ask(&node, Some(&verifier), Some(&repeat)),
+            ask(&node, Some(&host), Some(&repeat)).sealed(&LISTED, 2),
             "{\"verdict\":\"closing\",\"links\":1}"
         );
         assert_eq!(node.closes.get(), 1);
+        let replay = ask(&node, Some(&host), Some(&repeat));
         assert_eq!(
-            ask(&node, Some(&verifier), Some(&repeat)),
+            replay.sealed(&LISTED, 2),
             SealRefused::Replay { last: 2 }.document()
+        );
+        assert_eq!(
+            replay.opened(&LISTED, 3),
+            Err(seal::SealError::BadSignature),
+            "the replay's last is bound to the request that drew it"
         );
 
         let mut tampered = close(3, None);
         let last = tampered.len() - 1;
         tampered[last] ^= 0x01;
         assert_eq!(
-            ask(&node, Some(&verifier), Some(&tampered)),
+            ask(&node, Some(&host), Some(&tampered)).plain(),
             SealRefused::BadSignature.document()
         );
         assert_eq!(node.closes.get(), 1);
-        assert_eq!(verifier.last(&LISTED.commander()), Some(2));
+        assert_eq!(host.last(&LISTED.commander()), Some(2));
+    }
+
+    /// Decision D19: a key no grant names has no counter, so its sealed command is asked no echo,
+    /// is refused by the monitor in a reply sealed to it, and takes nothing: the same object again
+    /// is refused the same way and not as a replay. Red if the node asked such a key for the echo,
+    /// or kept a counter for it.
+    #[test]
+    fn a_key_no_grant_names_is_refused_by_the_grants_with_no_echo_and_takes_no_counter() {
+        let node = Node {
+            listed: LISTED.commander(),
+            closes: Cell::new(0),
+        };
+        let host = started();
+        let object = sealed_by(&STRANGER, seal::Verb::Close, 1, None);
+        let first = ask(&node, Some(&host), Some(&object)).sealed(&STRANGER, 1);
+        assert!(first.contains("does not permit"), "{first}");
+        assert!(!first.contains("\"echo\""), "{first}");
+        let again = ask(&node, Some(&host), Some(&object)).sealed(&STRANGER, 1);
+        assert_eq!(again, first, "refused by the grants again, not as a replay");
+        assert_eq!(node.closes.get(), 0);
+        assert_eq!(host.last(&STRANGER.commander()), None);
+    }
+
+    /// Decision D21: a host is started only with the key of the node's zid, and one that has not
+    /// started seals nothing. Red if a node could verify commands it can answer only in a key its
+    /// commanders never take.
+    #[test]
+    fn a_host_starts_only_with_the_key_of_the_nodes_zid() {
+        let host: FixedSeal<DigestEs256, DigestSigner, 1> =
+            FixedSeal::new(DigestEs256, [LISTED.commander()]);
+        let to = ReplyTo {
+            commander: LISTED.commander(),
+            counter: 1,
+        };
+        let mut out = [0u8; 256];
+        assert_eq!(host.seal_reply(&to, b"{}", &mut out), None, "not started");
+        assert_eq!(
+            host.start(NODE.commander(), LISTED, BOOT),
+            Err(SealStartRefused::WrongNode)
+        );
+        assert_eq!(
+            host.seal_reply(&to, b"{}", &mut out),
+            None,
+            "still not started"
+        );
+        let node = Node {
+            listed: LISTED.commander(),
+            closes: Cell::new(0),
+        };
+        assert_eq!(
+            ask(&node, Some(&host), Some(&close(1, Some(BOOT)))).plain(),
+            SealRefused::NotVerified.document(),
+            "a host refused its start verifies nothing"
+        );
+        assert_eq!(host.start(NODE.commander(), NODE, BOOT), Ok(()));
+        assert!(host.seal_reply(&to, b"{}", &mut out).is_some());
+    }
+
+    /// A document too long for the sealed reply's buffer is refused, counted as the stage's, and
+    /// nothing is staged. Red if a reply were cut or sent plain.
+    #[test]
+    fn a_document_past_the_sealed_buffer_is_refused_and_nothing_is_sent() {
+        let host = started();
+        let to = ReplyTo {
+            commander: LISTED.commander(),
+            counter: 1,
+        };
+        let mut out = Bodies::default();
+        let long = "x".repeat(SEALED_DOCUMENT_BYTES + 1);
+        assert_eq!(
+            send_sealed(Some(&host), &to, &mut out, "@/k", &long),
+            Err(ReplyError::PayloadTooLarge)
+        );
+        assert!(out.0.is_empty());
+        let fits = "x".repeat(SEALED_DOCUMENT_BYTES);
+        assert_eq!(
+            send_sealed(Some(&host), &to, &mut out, "@/k", &fits),
+            Ok(())
+        );
+        assert_eq!(out.0.len(), 1);
+        assert_eq!(out.0[0].payload.len(), SEALED_DOCUMENT_BYTES + 154 + 3);
+        assert_eq!(
+            send_sealed(None, &to, &mut out, "@/k", "{}"),
+            Ok(()),
+            "a reply no host seals is not sent"
+        );
+        assert_eq!(out.0.len(), 1);
     }
 
     /// A node given no verifier refuses a query that carries an attachment, even from a link its
@@ -1484,21 +1855,22 @@ mod sealed_tests {
             closes: Cell::new(0),
         };
         assert_eq!(
-            ask(&node, None, Some(&close(1, Some(BOOT)))),
+            ask(&node, None, Some(&close(1, Some(BOOT)))).plain(),
             SealRefused::NotVerified.document()
         );
         assert_eq!(node.closes.get(), 0);
         assert_eq!(
-            ask(&node, None, None),
+            ask(&node, None, None).plain(),
             "{\"verdict\":\"closing\",\"links\":1}",
             "CONTROL: the same link without the attachment is its grant"
         );
     }
 
-    /// Decision D25: the one entry type reads an attachment with the verifier it was given, and
+    /// Decision D25: the one entry type reads an attachment with the host it was given, and
     /// refuses by name one it cannot verify (a signature a byte of which was changed) and every
-    /// one while it was given none; it is given a verifier once. Red if the entry type answered an
-    /// attachment without its verifier, or judged one that failed as the link's commander.
+    /// one while it was given none; it is given a host once, and answers a verified command sealed.
+    /// Red if the entry type answered an attachment without its verifier, or judged one that failed
+    /// as the link's commander.
     #[test]
     fn the_one_entry_type_refuses_an_attachment_its_verifier_cannot_verify() {
         use std::boxed::Box;
@@ -1508,31 +1880,29 @@ mod sealed_tests {
         });
         let sealed = close(2, Some(BOOT));
         assert_eq!(
-            ask_verbs(&verbs, Some(&sealed)),
+            ask_verbs(&verbs, Some(&sealed)).plain(),
             SealRefused::NotVerified.document(),
-            "verbs given no verifier verify nothing"
+            "verbs given no host verify nothing"
         );
-        let seal: &'static FixedSeal<DigestEs256, 1> =
-            Box::leak(Box::new(FixedSeal::new(DigestEs256, [LISTED.commander()])));
-        assert!(seal.start(zid(ME), BOOT));
-        assert!(verbs.verify_sealed_with(seal));
-        assert!(!verbs.verify_sealed_with(seal), "a verifier is given once");
+        let host: &'static FixedSeal<DigestEs256, DigestSigner, 1> = Box::leak(Box::new(started()));
+        assert!(verbs.verify_sealed_with(host));
+        assert!(!verbs.verify_sealed_with(host), "a host is given once");
 
         let mut tampered = sealed.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0x01;
         assert_eq!(
-            ask_verbs(&verbs, Some(&tampered)),
+            ask_verbs(&verbs, Some(&tampered)).plain(),
             SealRefused::BadSignature.document()
         );
-        let garbage = ask_verbs(&verbs, Some(&b"not a sealed command"[..]));
+        let garbage = ask_verbs(&verbs, Some(&b"not a sealed command"[..])).plain();
         assert!(
             garbage.starts_with("{\"verdict\":\"refused\",\"reason\":\"the "),
             "{garbage}"
         );
         assert_eq!(verbs.node().closes.get(), 0);
         assert_eq!(
-            ask_verbs(&verbs, Some(&sealed)),
+            ask_verbs(&verbs, Some(&sealed)).sealed(&LISTED, 2),
             "{\"verdict\":\"closing\",\"links\":1}",
             "CONTROL: the same command untouched is the commander's grant"
         );

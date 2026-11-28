@@ -108,7 +108,9 @@ use wz_session_core::lifecycle_wire::DecisionLine;
 #[cfg(feature = "verbs")]
 use wz_session_mcu::admin_fixed::InBandVerbs;
 #[cfg(all(feature = "verbs", feature = "tls"))]
-use wz_session_mcu::admin_fixed::{distinct_commander_list, distinct_commanders, FixedSeal};
+use wz_session_mcu::admin_fixed::{
+    distinct_commander_list, distinct_commanders, FixedSeal, SealStartRefused,
+};
 #[cfg(feature = "verbs")]
 use wz_session_mcu::connect_manager::{Commanders, StoreNode};
 #[cfg(feature = "verbs")]
@@ -116,7 +118,9 @@ use wz_session_mcu::decision_log::DECISION_ROWS;
 #[cfg(feature = "tls")]
 use wz_tls_mbedtls::channel::Arena;
 #[cfg(all(feature = "verbs", feature = "tls"))]
-use wz_tls_mbedtls::es256::{random_echo, PsaEs256};
+use wz_tls_mbedtls::channel::Identity;
+#[cfg(all(feature = "verbs", feature = "tls"))]
+use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
 
 /// The runtime's task table: a pump task per session, the dialled and the accepted, and one for the
 /// group the node is a member of; nothing else runs as a task.
@@ -500,23 +504,40 @@ const SEALED_COMMANDERS: usize = distinct_commanders(&COMMANDER_LISTS);
 #[cfg(all(feature = "verbs", feature = "tls"))]
 const SEALED: [[u8; 16]; SEALED_COMMANDERS] = distinct_commander_list(&COMMANDER_LISTS);
 
-/// The verifier of the sealed commands the verbs may be asked with (decision D17): ES256 by the
-/// secure channel's library, started with the node's zid and the echo of this start.
+/// The sealed commands the verbs may be asked with (decisions D17 and D21): ES256 by the secure
+/// channel's library, started with the node's zid, the key of its identity (provisioned or made),
+/// which seals the replies, and the echo of this start. A node that verifies sealed commands holds
+/// the key of its zid by construction: the one identity it has is the one its channel proves, and
+/// the start refuses a key of another zid.
 #[cfg(all(feature = "verbs", feature = "tls"))]
-static SEAL: FixedSeal<PsaEs256, SEALED_COMMANDERS> = FixedSeal::new(PsaEs256, SEALED);
+static SEAL: FixedSeal<PsaEs256, PsaSigner<'static>, SEALED_COMMANDERS> =
+    FixedSeal::new(PsaEs256, SEALED);
 
-/// Start verifying the sealed commands sent to the node `zid` and hand the verifier to the verbs'
-/// queryable, before it is registered. A command of a commander the node holds no counter for
-/// carries the echo drawn here, so a command sealed before this start is not taken again; the
-/// library that draws it was started with the node's identity.
+/// Start verifying the sealed commands sent to the node whose identity is `identity`, sealing the
+/// replies to them with its key, and hand both to the verbs' queryable, before it is registered. A
+/// command of a commander the node holds no counter for carries the echo drawn here, so a command
+/// sealed before this start is not taken again; the library that draws it was started with the
+/// node's identity. A node whose key is no P-256 key does not start: it could answer no command it
+/// took.
 #[cfg(all(feature = "verbs", feature = "tls"))]
-fn start_seal(zid: [u8; 16]) -> Result<(), &'static str> {
+fn start_seal(identity: &'static Identity) -> Result<(), &'static str> {
+    let key = PsaSigner::new(identity)
+        .ok_or("wz: FAIL - the node's key cannot seal the replies to its sealed commands")?;
     let echo = random_echo()
         .ok_or("wz: FAIL - the node could not draw the echo of its sealed commands")?;
-    if SEAL.start(zid, echo) && VERB_LEGS.verify_sealed_with(&SEAL) {
+    match SEAL.start(identity.zid(), key, echo) {
+        Ok(()) => {}
+        Err(SealStartRefused::WrongNode) => {
+            return Err("wz: FAIL - the key that seals the node's replies is not its zid's");
+        }
+        Err(SealStartRefused::Twice) => {
+            return Err("wz: FAIL - the verifier of the sealed commands was started twice");
+        }
+    }
+    if VERB_LEGS.verify_sealed_with(&SEAL) {
         Ok(())
     } else {
-        Err("wz: FAIL - the verifier of the sealed commands was started twice")
+        Err("wz: FAIL - the verifier of the sealed commands was handed over twice")
     }
 }
 
@@ -912,7 +933,7 @@ fn run() -> i32 {
         Err(()) => return 2,
     };
     #[cfg(all(feature = "verbs", feature = "tls"))]
-    if let Err(why) = start_seal(zid) {
+    if let Err(why) = start_seal(channel_identity) {
         log(why);
         return 2;
     }

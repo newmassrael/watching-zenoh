@@ -281,26 +281,14 @@ where
     }
 }
 
-/// What the attachment of a lifecycle query makes of its commander, read by an entry point whose
-/// replies are not sealed yet: [`claim_bound`] without the request a sealed reply answers.
-pub enum Claimed<'v> {
-    /// No attachment: the commander is whom the link proved, as it always was.
-    Channel,
-    /// A sealed command, verified, the request its key names and fresh: the commander is the zid
-    /// of its key, and the node is judged through [`SealedNode`] with [`SealedClaim::admission`].
-    Sealed(SealedClaim<'v>),
-    /// Refused before the monitor: the reply is this refusal's document.
-    Refused(SealRefused),
-}
-
 /// What the attachment of a lifecycle query makes of its commander, and how the reply is sent
 /// (decision D21): plain, or sealed by the node's key to the request it answers.
 pub enum BoundClaim<'v> {
     /// No attachment: the commander is whom the link proved, and the reply is plain.
     Channel,
-    /// A sealed command, verified, the request its key names and fresh: judged as
-    /// [`Claimed::Sealed`], and its reply, whatever the verdict, is sealed to
-    /// [`SealedClaim::reply_to`].
+    /// A sealed command, verified, the request its key names and fresh: the commander is the zid
+    /// of its key, the node is judged through [`SealedNode`] with [`SealedClaim::admission`], and
+    /// its reply, whatever the verdict, is sealed to [`SealedClaim::reply_to`].
     Sealed(SealedClaim<'v>),
     /// Refused before its signature verified (no verifier, not the format, a key or an algorithm
     /// the format does not take, another node, a bad signature): the reply is this refusal's
@@ -363,23 +351,6 @@ impl SealedClaim<'_> {
     #[cfg(not(feature = "sealed-commands"))]
     pub fn admission(&self) -> &dyn Admission {
         match self.never {}
-    }
-}
-
-/// Read the attachment of a lifecycle query that asks `command`, as [`claim_bound`] does, for an
-/// entry point whose replies are not sealed yet: a refusal after the signature verified is read as
-/// one before it.
-pub fn claim<'v>(
-    attachment: Option<&[u8]>,
-    command: &Command<'_>,
-    verifier: Option<&'v dyn SealVerifier>,
-) -> Claimed<'v> {
-    match claim_bound(attachment, command, verifier) {
-        BoundClaim::Channel => Claimed::Channel,
-        BoundClaim::Sealed(sealed) => Claimed::Sealed(sealed),
-        BoundClaim::Unverified(refused) | BoundClaim::Refused(refused, _) => {
-            Claimed::Refused(refused)
-        }
     }
 }
 
@@ -645,14 +616,17 @@ mod tests {
     }
 
     /// No attachment is the link's commander; an attachment with no verifier to open it is
-    /// refused, whichever build this is.
+    /// refused before any signature verified, so its reply is plain, whichever build this is.
     #[test]
     fn an_attachment_with_no_verifier_is_refused_and_none_is_the_channel() {
         let command = Command::Close { peer: "c3d4" };
-        assert!(matches!(claim(None, &command, None), Claimed::Channel));
         assert!(matches!(
-            claim(Some(&[0xd2, 0x84]), &command, None),
-            Claimed::Refused(SealRefused::NotVerified)
+            claim_bound(None, &command, None),
+            BoundClaim::Channel
+        ));
+        assert!(matches!(
+            claim_bound(Some(&[0xd2, 0x84]), &command, None),
+            BoundClaim::Unverified(SealRefused::NotVerified)
         ));
     }
 }
