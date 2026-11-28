@@ -334,22 +334,36 @@ implementation of the protocol) is declared, with the reason, in the gate's tabl
 
 ## 5. The gate
 
-`scripts/lib/deterministic_test_layer_gate.py`, `--check` and `--selftest`, Python 3.10 at the
-lowest, a text read with no build:
+`scripts/lib/deterministic_test_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
+at the lowest, a text read with no build:
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
   `tests/` or `benches/` directory, a file named `tests.rs` or `*_tests.rs`). The covered crates
-  are `wz-capi-coop`; another crate joins with its first table rows. Each file is read with its
-  comments and the bodies of its literals blanked (`scripts/lib/rust_comments.py`).
+  are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
+  `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
+  read with its comments and the bodies of its literals blanked
+  (`scripts/lib/rust_comments.py`).
+- **Place**, derived: the target a module is compiled into and its path from that target's
+  root. Each target (`src/lib.rs`, `src/main.rs`, `src/bin/*`, each `tests/*`, `benches/*` and
+  `examples/*`, and every target path a manifest names) is walked from its root through the
+  `mod name;` declarations of its files by the compiler's rule: a `#[path]` from the declaring
+  file's directory, the children of a root or a `mod.rs` in its own directory and those of any
+  other file in the directory of its name, an inline module adding its name. So a file of
+  `tests/it/files/` is `crate::files::..` of the `tests/it` target, a support module two test
+  targets declare is a module of each, and one a `#[path]` brings from another crate (the TLS
+  helpers of `wz-tls-mbedtls`) is the module of the target that declares it. A test file no walk
+  reaches is placed by its path, where the compiler would look for it.
 - **Reach**, derived: a module reaches a source when its text names one of the source's needles
-  (section 4), or when it takes from another module of the population an item that reaches it:
-  a `use super::..` or `use crate::tests::..` import, or such a path in its code (a `super`
-  inside an inline module stays in its file). An item's text is its definition and, for a type,
-  every impl block of that type in its file; an item reaches what its text names, what the items
-  of its own module it names reach, and what its module's imports it names reach, to a fixed
-  point. The read through imports is load-bearing: `tests::admission_heap` names no source and
-  opens its sessions on the host's links through the test root's `open_with`, and a read of what
-  a module names alone put it in the unit layer.
+  (section 4), or when it takes from another module of the population placed in the same target
+  an item that reaches it: a `use` of a `crate::`, `super::` or `self::` path, or of a path
+  that starts at a file module it declares (`mod common; use common::..`), or such a path in its
+  code (a `super`, a `self` or a declared module's name inside an inline module stays in its
+  file). An item's text is its definition and, for a type, every impl block of that type in its
+  file; an item reaches what its text names, what the items of its own module it names reach,
+  and what its module's imports it names reach, to a fixed point. The read through imports is
+  load-bearing: `tests::admission_heap` names no source and opens its sessions on the host's
+  links through the test root's `open_with`, and a read of what a module names alone put it in
+  the unit layer.
 - **Table**: `docs/deterministic-tests/system-layer.tsv`, a header and one row per system-layer
   module: path, kind (`pending`: owed a move to the simulated world; `system`: the host is its
   subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`), the
@@ -360,11 +374,18 @@ lowest, a text read with no build:
   the module moved, and the source or the row goes) or that leaves out one it reaches; a
   population of zero modules or a table read as empty (the gate lost its subject). A line that
   does not read as a row is a finding, never dropped.
-- **Ratchet**: the first table listed every module that reached a source the day it was written
-  (47 rows of 50 modules: 40 `pending`, 7 `system`), so the gate is green on the day it lands
-  and every migration deletes a row; a row is never added for a module that is unit-layer
-  today. That last rule is the review's: the gate cannot tell a new system-layer module from a
-  unit module that went back to the host.
+- **Ratchet**: the first table listed every module of `wz-capi-coop` that reached a source the
+  day it was written (47 rows of 50 modules: 40 `pending`, 7 `system`). Every crate is covered
+  since 2026-11-28, and the table took that day a row for each module of the other crates that
+  reached a source (`--rows`: kind `system` in the interoperation suites `wz-integration-tests`
+  and `wz-host-interop-tests`, `pending` elsewhere, the census as the reason), so the gate is
+  green on the day each crate joined and every migration deletes a row. A crate made later is
+  covered from its first file, with no census of its own. A row is never added for a module that
+  is unit-layer today; that rule is the review's: the gate cannot tell a new system-layer module
+  from a unit module that went back to the host.
+- **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
+  that reaches a source and has no row, in the table's form; the table is changed by a commit
+  that adds what it printed.
 - **Wiring**, beside the census coverage gate: the pre-push list (`.githooks/pre-push`, after
   `"logic_census_coverage_gate.py --check"`), and in Layer C0 of `scripts/run-ci.sh` the two legs
   `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the second
@@ -377,13 +398,20 @@ lowest, a text read with no build:
   declares them it is green; a module with its row taken out, a row for a missing file, a row
   with no reason, a stale source, a row for a module that reaches nothing, a source left out, an
   unknown kind or source, a row of three cells and a wrong header are each a finding; an empty
-  population and a table of no row are each refused.
+  population and a table of no row are each refused. A second tree holds the other layouts: a
+  `tests/it` target whose files take a `crate::` item of a `#[path]` module and a `super::`
+  item of a sibling, test targets that share a declared `common` module by `use` and by a path
+  in code, a `#[path]` into another crate, and under `src/` a `tests.rs` with a child, a
+  `#[path]` test file and a file an inline module declares; each is placed where the compiler
+  puts it and reaches what it takes, the CONTROLs (an item that reaches nothing, a root that
+  only declares) reach nothing, and the census gives the interoperation suites kind `system`,
+  another crate `pending`, and no row to a module with one or that reaches nothing.
 
 What the gate does not see, by its construction: a source reached through a macro, a re-export,
-an impl block in another file than its type, or a product item; an integration test target
-(`tests/*.rs`) is a crate of its own, read for what it names alone; an inline
-`#[cfg(test)] mod tests` inside a product file is outside the population (section 2); and a
-`cfg` is not read, so a source under a `cfg` no lane builds still counts.
+an impl block in another file than its type, or a product item; a module an `include!` brings or
+a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
+file is outside the population (section 2); and a `cfg` is not read, so a source under a `cfg`
+no lane builds still counts.
 
 ## 6. Migration order
 
@@ -476,3 +504,126 @@ The program clock's original also held, by its wall clock running 1.6 s, that no
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
 half is not a unit test's: it is held by the engine's build without `std` (`no_std` in
 `crates/wz-capi-coop/src/lib.rs`), where the engine has no host clock to name.
+
+## 9. Python selftests run twice
+
+The same rule holds for the selftests of the tools under `scripts/`: a selftest is a function of
+its script. Its exit code is a verdict a lane reads, and a selftest that reads the order of a set
+of strings is a function of a seed Python draws at random for each process.
+
+`scripts/lib/python_selftest_determinism.py`, `--check`, `--selftest` and `--list`, Python 3.10
+at the lowest, standard library only:
+
+- **Population**, derived: every tracked `.py` file below `scripts/` whose code reads
+  `--selftest` from its command line. A file that carries `--selftest` as a string constant (AST,
+  so a comment or a docstring is not one) is read for the shape that takes it: an `add_argument`
+  call, a comparison against the constant or a list, tuple or set holding it, a key of a dict of
+  modes, or a `case` of a `match`. A file that carries the constant in no such shape is a
+  finding, not skipped (`changed_gate_selftests.py` measured that a rule of the shapes its
+  author thought of missed four real selftests). `--list` prints the population.
+- **Two runs**, one after the other from the repository's root: `PYTHONHASHSEED=0` with
+  `TMPDIR` a fresh directory A, then `PYTHONHASHSEED=1` with `TMPDIR` a fresh directory B. The
+  seed changes the hash of every `str`, and so the iteration order of a set or a dict of strings
+  built in another order than the one it is read in; the directory changes every path tempfile
+  hands out. The runs are compared on their exit codes and on their stdout and stderr, each read
+  with its run's `TMPDIR` as one token and each entry directly below it named by its order of
+  first appearance (tempfile draws those names from the system's randomness, which no seed
+  reaches). Verdicts: SAME; NONDETERMINISTIC, with the first line that differs; FAILING, both
+  runs exit non-zero, outside this judgement and reported apart; STALLED, a run passed the stall
+  guard (300 s by default, `--stall`), which is a guard named as one and judges nothing.
+  `--check` prints a line per member (its verdict and its seconds) and then the count of runs,
+  same, different, failing and stalled.
+- **Table**: `docs/deterministic-tests/python-nondeterministic.tsv`, a header (`path`,
+  `reason`) and one row per selftest known to differ. The first table is written from the
+  first run of `--check`; a selftest made deterministic deletes its row, and a row is added
+  only with a reason why the selftest cannot be one yet.
+- **Findings**: a member that differs and has no row; a row whose member ran the same twice (the
+  row is stale); a row for a path that is not a member, a second row, a row with no reason, a
+  line that does not read as a row, a table with no header; a member that fails both runs or
+  stalls; a run of no selftest. A table of a header and no row is the ratchet's end and not a
+  lost subject: the subject is the population, and a run of nothing is the finding for it.
+- **Selftest**: fixture scripts written to a temporary directory and run through the same
+  judgement with a guard of one second: a steady one (the CONTROL, SAME), one that prints a set
+  of strings in its order (NONDETERMINISTIC), one that prints the paths tempfile gives it (SAME),
+  one whose exit code counts its runs (NONDETERMINISTIC on the exit code alone), one that always
+  fails (FAILING) and one that never ends (STALLED); one tabled copy that differs (no finding)
+  and one tabled copy that does not (stale). The judgement takes its runner as a parameter, and a
+  runner of no process drives a stall of the second run and the table's findings.
+
+What two runs do not see: a selftest that reads the date, the host, the network or the clock
+differs only when it reads them across a boundary the two runs a few seconds apart did not
+straddle, and a network that answers the same twice is not a function of the script either; a
+name drawn from the clock directly below `TMPDIR` is read as its order; a temporary path not
+below `TMPDIR` (a hard-coded `/tmp`) is not replaced; and state one run leaves in the tree is
+seen only as the difference it makes to the second.
+
+## 10. Python selftests: the layer rule
+
+Section 9 runs each selftest twice and sees what differed between two runs; this section holds
+what a selftest may reach at all, read from its code. A selftest is a function of its fixtures:
+it names none of the sources below, and a selftest that must is declared with its reason, as a
+Rust test module is (sections 4 and 5).
+
+- the wall clock: `time.sleep`, `time.time`, `time.monotonic`, `time.perf_counter` (and their
+  `_ns` forms), `datetime.now`, `datetime.utcnow`, `datetime.today`, `date.today`;
+- processes: what of `subprocess` starts one (`run`, `Popen`, `call`, `check_call`,
+  `check_output`, `getoutput`, `getstatusoutput`; its types and constants start none),
+  `os.system`, `os.popen`, `os.exec*`, `os.fork`, `os.spawn*`, `os.posix_spawn`;
+- the host's sockets: `socket.*`, `urllib.request`, `http.client`, `requests`;
+- threads of its own: `threading.Thread` and `Timer` (called or subclassed),
+  `multiprocessing`, `asyncio.run`, `asyncio.get_event_loop`, an `Executor` of
+  `concurrent.futures`;
+- the host's randomness: the functions of `random`, `random.Random()` built with no seed (one
+  the test seeds is its own), `secrets`, `os.urandom`, `uuid.uuid1`, `uuid.uuid4`.
+
+`scripts/lib/python_selftest_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
+at the lowest, standard library only, a read by `ast` with nothing run:
+
+- **Population**, derived: every tracked `.py` file below `scripts/` with a selftest entry: a
+  top-level function named `selftest` or `_selftest`; what the `--selftest` branch of `main` or
+  of the `__main__` block names (an `if` or a conditional expression whose test reads
+  `--selftest` or a `.selftest` flag, its `else` under a `not`; the value a table of modes keys
+  by `--selftest`); in a file named `test_*.py`, each top-level function named `test_*`.
+- **Reach**, derived: from the entries, a call whose dotted name, every import alias resolved
+  (`import subprocess as sp`, `from time import sleep`), is one of a source's. The read follows,
+  to a fixed point, what each unit it reaches names: a function or class of its own file, a
+  method by its name (of its own file or of a file it imports), and a function or class of a
+  module it imports from its own directory or from `scripts/lib` (`from m import f`, `import m`
+  then `m.f`, `from m import *`). A class reaches what its body and its dunder methods call; a
+  file reached runs its top level; a name a function binds itself hides its file's item of that
+  name. Each source a script reaches carries the trail from an entry to the call, and the finding
+  of a script with no row prints it.
+- **Table**: `docs/deterministic-tests/python-system-layer.tsv`, a header (`path`, `kind`,
+  `sources`, `reason`) and one row per system-layer script. `pending`: owed the split of its
+  judgement from its fact-gathering, so that the selftest hands the judgement fixtures behind a
+  seam; `system`: the host is its subject, such as a selftest that runs git or a shell script
+  over a fixture tree it made.
+- **Findings**: a script that reaches a source and has no row; a row for a path that is not a
+  tracked script with a selftest entry, or a second row; a kind, a source list or a reason that
+  does not read; a row that declares a source its script no longer reaches (stale) or leaves out
+  one it reaches; a tracked file that does not parse; a population of no script or a table read
+  as empty (the gate lost its subject). A line that does not read as a row is a finding, never
+  dropped.
+- **Ratchet**: the first table is `--rows` on the day it lands: every script that reached a
+  source, kind `pending`, the reason `census 2026-11-28: reached before the gate` until a review
+  says which are `system` and why. `--rows` prints the rows the table lacks (with no table, the
+  table's head first). A move behind a seam deletes a row; a row is added only for a script whose
+  subject is the host, which is the review's rule, as in section 5.
+- **Selftest**: a fixture tree of scripts, each holding one way to reach a source or one way not
+  to: a call named directly, a module alias, a name alias, a function imported from
+  `scripts/lib` by name, by module and by star, a method of the file and of an imported class, a
+  dunder method, a subclass of a thread class, the `--selftest` branch of `main`, a mode table
+  and the `__main__` block, an imported module's top level, a `test_*` function, an import from
+  the file's own directory, a generator built with no seed; and, held to reach nothing, the
+  CONTROL (a selftest that calls no source, its source in a comment and a string, the other
+  branch of `main` naming one), a nested function hiding the file's function of its name, an
+  imported function that reaches nothing, and a seeded generator. Against a table that declares
+  them it is green; each finding above is driven from it, and an empty population and a table of
+  no row are each refused.
+
+What the read does not see: a dynamic call (`getattr`, a function looked up in a table built at
+run time, `importlib`), `exec` and `eval`; a source bound to a plain name by assignment or handed
+on as a value and called under another name; a read of the environment; a write to the file
+system; the code of `main` outside its `--selftest` branch. A method is joined by its name alone,
+so a method of the same name on another type joins it too: the read errs to reaching, and a
+`pending` row it gives is the review's to confirm.
