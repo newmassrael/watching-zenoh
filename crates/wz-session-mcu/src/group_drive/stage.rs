@@ -922,7 +922,7 @@ mod tests {
         assert!(!shared.take_join_ask(), "no step owes another JOIN");
     }
 
-    /// A JOIN the socket has no room for now, or that a link the session no longer holds open
+    /// A JOIN the full socket has no room for, or that a link the session no longer holds open
     /// cannot carry, is asked of the session's next step instead, and nothing leaves. The CONTROL
     /// is the same stage once the socket has room, whose JOIN leaves at once. Turned red by a
     /// JOIN that is lost when it cannot leave now, or one asked of the step as well as sent.

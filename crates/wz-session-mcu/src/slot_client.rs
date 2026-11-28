@@ -966,7 +966,7 @@ pub enum Answer {
     /// The node's lifecycle verbs (`client-verbs`): the capability document and the verb a key of
     /// this node names, for the commander the link's key proved (decision D12).
     #[cfg(feature = "client-verbs")]
-    Verbs(&'static crate::admin_fixed::VerbLegs),
+    Verbs(&'static crate::admin_fixed::InBandVerbs),
 }
 
 /// A queryable that answers every query with one JSON document, or from a subscription's latest

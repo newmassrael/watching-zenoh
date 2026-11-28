@@ -163,6 +163,22 @@ CLASSIFIED: dict[str, tuple[str, str]] = {
         "it until the relay's `Drop` sets the stop flag and joins the thread, so "
         "the number the sessions dial stays bound and answered for the relay's life",
     ),
+    # The gate reads the client the dial makes as carrying the number, since a `let`
+    # binds it from an expression that reads it; what leaves is a connected pair.
+    "crates/wz-runtime-tokio/src/link_pipeline.rs::tcp_pair::listener": (
+        "held-elsewhere",
+        "the number is dialled once, while the listener holds it, and what leaves the "
+        "helper is the connected pair; the accepted stream it returns keeps the "
+        "listener's local address, so the number stays bound for as long as the test "
+        "holds the pair, and nothing dials it again",
+    ),
+    "crates/wz-runtime-tokio/src/udp_pipeline.rs::"
+    "udp_demux_counts_a_source_it_refuses_once_the_listener_is_gone::demux": (
+        "held-elsewhere",
+        "dropping the listener handle is the subject; the UDP socket lives on in the "
+        "demux pump the accepted face's inputs (`wire_inputs`) still hold by Arc, "
+        "which is where the stray datagrams to this number must arrive and be refused",
+    ),
 }
 
 LOCAL_ADDR = re.compile(r"\.\s*local_addr\s*\(\s*\)")

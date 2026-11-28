@@ -12,7 +12,7 @@
 #   scripts/kit-lane.sh preflight [--deep]   the host is ready: workspace, tools, console, interface, router
 #   scripts/kit-lane.sh build <image>        west build, pad to the region, the stack gate on the ELF
 #   scripts/kit-lane.sh run <image>          flash, boot, ask, and hold the run to its row
-#   scripts/kit-lane.sh passive <image>      an admin image under the passive-hold scenario (needs cargo)
+#   scripts/kit-lane.sh passive <image>      an admin image under the passive-hold and sealed scenarios (needs cargo)
 #   scripts/kit-lane.sh all <image>...       preflight, then build and run each
 #   scripts/kit-lane.sh compare [--boots N] <image>...   answering images side by side, alternating boots
 #   scripts/kit-lane.sh build-responder      the host node that answers the asking image (needs cargo)
@@ -667,7 +667,7 @@ RUN_PRODUCTS=(
     console.raw console.boot console.run console.err
     cap.err cap.out cap.txt node.pcap
     reset.log ip.log probe.log
-    verdict.txt verdict.err pool-verdict.txt pool-verdict.err passive.log
+    verdict.txt verdict.err pool-verdict.txt pool-verdict.err passive.log sealed.log
 )
 clear_run_products() {
     local name
@@ -1262,7 +1262,13 @@ EOF
 # then the peer with its own. The leg reads the console this run captures from the byte the reset's boot
 # begins at. It needs cargo on this host, and the zenoh examples beside KIT_ZENOHD (or in the directory
 # KIT_ZENOH_EXAMPLES names).
+#
+# The sealed scenario of the same file (decision D25) runs after it on the same boot: a wz client of the
+# same zenohd seals commands with the passive commander's key, which the image lists, and the image
+# verifies them, refuses the same object again, a changed signature and a key no list names. It needs
+# openssl on this host, which reads the commander's key.
 PASSIVE_TEST="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_passive_intent_holds_the_session_a_stock_client_opens_and_not_a_claim_of_its_zid"
+SEALED_TEST="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_verifies_the_sealed_commands_of_its_listed_commander"
 passive() {
     local key="$1" before="$fails"
     image_spec "$key" || { bad "$key" "not an image of this lane (scripts/kit-lane.sh list)"; return 1; }
@@ -1335,6 +1341,23 @@ run_passive() {
         ok "$key" "a passive intent held the session the peer opened with its own key, not the claimant's, and close ended it ($OUT/passive.log)"
     else
         bad "$key" "the passive scenario did not pass, or did not run ($OUT/passive.log)"
+    fi
+    (
+        cd "$ROOT/crates" &&
+            WZ_ZEPHYR_PASSIVE_KIT_CONSOLE="$OUT/console.raw" \
+                WZ_ZEPHYR_PASSIVE_KIT_MARK="$mark" \
+                WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$OUT/commander/commander.pem" \
+                WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
+                WZ_ZENOHD_BIN="$KIT_ZENOHD" \
+                WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
+                cargo test -p wz-integration-tests --test it "$SEALED_TEST" -- \
+                --ignored --exact --test-threads=1
+    ) >"$OUT/sealed.log" 2>&1
+    # A filter that matches nothing runs nothing and exits 0: the verdict is the count.
+    if grep -q '^test result: ok\. 1 passed' "$OUT/sealed.log"; then
+        ok "$key" "the image took its listed commander's sealed command after the echo and refused the same object again, a changed signature and a key no list names ($OUT/sealed.log)"
+    else
+        bad "$key" "the sealed scenario did not pass, or did not run ($OUT/sealed.log)"
     fi
     local said
     said="$(tail -c +"$((mark + 1))" "$OUT/console.raw" | tr -d '\r' | grep -a 'wz: FAIL' | head -n 1)"
@@ -1778,6 +1801,12 @@ PY
         ok selftest "the passive scenario's test is in the matrix file (${PASSIVE_TEST##*::})"
     else
         bad selftest "the matrix file has no test ${PASSIVE_TEST##*::}, which \`passive\` runs"
+    fi
+    if grep -qF "fn ${SEALED_TEST##*::}(" \
+        "$ROOT/crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_target_matrix.rs"; then
+        ok selftest "the sealed scenario's test is in the matrix file (${SEALED_TEST##*::})"
+    else
+        bad selftest "the matrix file has no test ${SEALED_TEST##*::}, which \`passive\` runs"
     fi
     for key in "${NODE_IMAGES[@]}"; do
         if ! image_spec "$key" || [[ "$KIND" != node ]]; then

@@ -204,6 +204,19 @@ int wz_tls_es256_verify(const uint8_t *point, const uint8_t *message, size_t len
  * started). */
 int wz_tls_random(uint8_t *out, size_t len);
 
+/** The uncompressed point (65 bytes: 0x04, x, y) of the identity's key: 0, or a negative error
+ * (not started, or MBEDTLS_ERR_PK_TYPE_MISMATCH for a key that is not P-256). The key a node seals
+ * its replies to sealed lifecycle commands with (docs/command-seal.md, decision D21), so its zid
+ * is the zid the identity proves on a link. */
+int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[65]);
+
+/** The ES256 signature (r then s, 32 bytes each) of `message` by the identity's key, through
+ * PSA's message signature with ECDSA over SHA-256: 0, or a negative error (not started, a key
+ * that is not P-256, no key slot free). A generated identity signs with its own PSA key; a parsed
+ * one with a volatile copy of its key, made for the call and destroyed before it returns. */
+int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *message, size_t len,
+			       uint8_t signature[64]);
+
 #ifdef __cplusplus
 }
 #endif

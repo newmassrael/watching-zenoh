@@ -778,3 +778,93 @@ int wz_tls_random(uint8_t *out, size_t len)
 	psa_status_t st = psa_generate_random(out, len);
 	return st == PSA_SUCCESS ? 0 : (int)st;
 }
+
+/* The algorithm a sealed reply is signed with: ES256 (RFC 9053, section 2.1), which a commander
+ * verifies with any ECDSA, deterministic or not. */
+#define ES256_ALG PSA_ALG_ECDSA(PSA_ALG_SHA_256)
+
+/* Whether the identity's key is a P-256 key pair that signs messages: 0, or the refusal. Read
+ * through the attributes the key would be copied with, which name its type and its size whether
+ * the key was generated in the store or parsed from a file. */
+static int es256_key(const struct wz_tls_identity *id)
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	int rc = mbedtls_pk_get_psa_attributes(&id->pk, PSA_KEY_USAGE_SIGN_MESSAGE, &attr);
+
+	if (rc == 0 &&
+	    (psa_get_key_type(&attr) != PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1) ||
+	     psa_get_key_bits(&attr) != 256)) {
+		rc = MBEDTLS_ERR_PK_TYPE_MISMATCH;
+	}
+	psa_reset_key_attributes(&attr);
+	return rc;
+}
+
+int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[65])
+{
+	/* A P-256 SubjectPublicKeyInfo is 91 bytes and ends in the uncompressed point (RFC 5480,
+	 * section 2.2): the same DER the zid is the hash of. */
+	unsigned char der[SPKI_MAX];
+	int rc;
+	int n;
+
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	rc = es256_key(id);
+	if (rc != 0) {
+		return rc;
+	}
+	/* Mbed TLS writes DER backwards, from the end of the buffer. */
+	n = mbedtls_pk_write_pubkey_der(&id->pk, der, sizeof(der));
+	if (n < 0) {
+		return n;
+	}
+	if (n != 91 || der[sizeof(der) - 65] != 0x04) {
+		return MBEDTLS_ERR_PK_TYPE_MISMATCH;
+	}
+	memcpy(point, der + sizeof(der) - 65, 65);
+	return 0;
+}
+
+int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *message, size_t len,
+			       uint8_t signature[64])
+{
+	size_t written = 0;
+	psa_status_t st;
+	int rc;
+
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	rc = es256_key(id);
+	if (rc != 0) {
+		return rc;
+	}
+	if (!mbedtls_svc_key_id_is_null(id->key)) {
+		/* A generated key is a PSA key whose policy signs a message by ECDSA over any hash. */
+		st = psa_sign_message(id->key, ES256_ALG, message, len, signature, 64, &written);
+	} else {
+		/* A parsed key is the pk context's own, whose policy is the library's choice: a volatile
+		 * copy whose policy is this signature alone signs, and is gone before the call returns. */
+		psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+		mbedtls_svc_key_id_t key = MBEDTLS_SVC_KEY_ID_INIT;
+
+		rc = mbedtls_pk_get_psa_attributes(&id->pk, PSA_KEY_USAGE_SIGN_MESSAGE, &attr);
+		if (rc == 0) {
+			psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
+			psa_set_key_algorithm(&attr, ES256_ALG);
+			rc = mbedtls_pk_import_into_psa(&id->pk, &attr, &key);
+		}
+		psa_reset_key_attributes(&attr);
+		if (rc != 0) {
+			return rc;
+		}
+		st = psa_sign_message(key, ES256_ALG, message, len, signature, 64, &written);
+		(void)psa_destroy_key(key);
+	}
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	return written == 64 ? 0 : PSA_ERROR_GENERIC_ERROR;
+}
