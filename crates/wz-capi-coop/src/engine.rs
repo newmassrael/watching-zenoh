@@ -13050,38 +13050,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     ) -> Result<EntityRow, Declined> {
         // zenoh-pico's token takes the session's next entity id
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-        let declared = self
-            .live_on_link(|core, tx| -> Result<EntityRow, Declined> {
-                // The token is a row of the session's tables, which takes its id: a full table, a
-                // key the session cannot hold or no id left refuses it before anything is
-                // registered or sent. It holds the key expression declaration its key is named by
-                // for as long as it stands. A token's retraction names its key as its announcement
-                // does.
-                let named = if retraction.is_some() {
-                    Retraction::AsAnnounced
-                } else {
-                    Retraction::ById
-                };
-                let form = core
-                    .session
-                    .key_form(wire.declared(), named)
-                    .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
-                let declared =
-                    tables_mut(&mut core.session.registry).declare_token(keyexpr, form)?;
-                core.announce(DeclaredRow::of(declared.handle), tx);
-                // A token takes no traffic of its own, so every group that is told tokens is told
-                // it. It is held before it is announced (its row, which a peer's and a group
-                // member's Interest are answered from), so a member that asks right after it hears
-                // the announcement finds it held: the tokio engine's group holds it the same way.
-                #[cfg(feature = "group")]
-                core.announce_token_to_groups(declared.handle);
-                Ok(entity_row(declared.handle))
-            })
-            .unwrap_or(Err(Declined::Closed));
         // The row holds the declaration its key is named by, so the key the ABI named it by is
-        // not kept: what it kept goes, declared or refused, with no lock held.
-        drop(wire);
-        declared
+        // not kept: what it kept goes as this returns, declared or refused, after the session's
+        // lock is let go of.
+        self.live_on_link(|core, tx| -> Result<EntityRow, Declined> {
+            // The token is a row of the session's tables, which takes its id: a full table, a
+            // key the session cannot hold or no id left refuses it before anything is
+            // registered or sent. It holds the key expression declaration its key is named by
+            // for as long as it stands. A token's retraction names its key as its announcement
+            // does.
+            let named = if retraction.is_some() {
+                Retraction::AsAnnounced
+            } else {
+                Retraction::ById
+            };
+            let form = core
+                .session
+                .key_form(wire.declared(), named)
+                .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
+            let declared = tables_mut(&mut core.session.registry).declare_token(keyexpr, form)?;
+            core.announce(DeclaredRow::of(declared.handle), tx);
+            // A token takes no traffic of its own, so every group that is told tokens is told
+            // it. It is held before it is announced (its row, which a peer's and a group
+            // member's Interest are answered from), so a member that asks right after it hears
+            // the announcement finds it held: the tokio engine's group holds it the same way.
+            #[cfg(feature = "group")]
+            core.announce_token_to_groups(declared.handle);
+            Ok(entity_row(declared.handle))
+        })
+        .unwrap_or(Err(Declined::Closed))
     }
 
     #[cfg(feature = "liveliness")]
