@@ -164,7 +164,7 @@ Main measures each against `cd4e64b41a`.
 | **MC2 (landed, section 7)** | P10: the engine's `group` names the stage's plane of subscribers (`wz-session-mcu/client-subscriber`) beside the core's, which every engine build declares, so the stage's lent override is the one taken | 0 | -8,000 to -9,000, and the step `liveliness` codec about +4,000 back (the owned writers no longer leave there) | none | read: P10 9,773 less the lent override's body inlined in the drain, 700 to 1,000 | none |
 | **MC2b (landed, section 7)** | the trait's form of the same fact: one lent method with no default, `enqueue_reply(MulticastReply)`, whose kinds are the core's features read in the core; a backing states once whether it queues the owned item (`MulticastReply::to_item`) or writes the reply where it lies (`MulticastReply::encoded`), so no crate that backs the trait mirrors a feature of the core's, and MC2's line in the engine's `group` goes | 0 | 0 against MC2 | none | the stage's five lent bodies are one dispatch inlined at each of the sink's methods, each keeping its one kind, as a method a kind did | MC2 |
 | MC3 (re-planned, 6.1) | one member row (5.1's second half): the columns of the engine's `MemberRows` in the dispatcher's row. The engine's rows outlive the session and are read where the dispatcher is not; done by MC5's peer row, which places the member rows in the group's cells across joins | in MC5 | in MC5 | none | read: `MemberRows` and its readers about 3,000 (3.1) | MC5 |
-| MC4 (MC4a landed; MC4b, MC4c next, 6.4) | one transmit instance (5.4): `TxRoute` is compiled over the links' typed sink and again over the group's driver object; one instance is the group's socket a link of the typed set | -2,900 to -4,000 | the same | none on the read; a group's put the link's one walk | read: the group's instance 2,921 and `GroupTx::send_within` 1,069 (6.1) | T-LINK |
+| MC4 (landed as MC4a to MC4c, 6.4) | one transmit instance (5.4): `TxRoute` is compiled over the links' typed sink and again over the group's driver object; one instance is the group's socket a link of the typed set | -2,900 to -4,000 | the same | none on the read; a group's put the link's one walk | read: the group's instance 2,921 and `GroupTx::send_within` 1,069 (6.1) | T-LINK |
 | MC5 (MC5a and MC5d landed; MC5b re-planned, 6.2; MC5c next, 6.3) | one peer row and one walk (5.1, 5.2): the member's receive state the link's peer's, the group's walk handing a Frame and a Fragment to the links' walk | -8,000 to -14,000 | the same | a group's datagram: the links' walk; a link's: none | read: P2 18,646 and P3's sinks about 4,700, against zenoh-pico's 3,466 | none (MC3 folded in) |
 | MC6 | one telling and one drain (5.5) | -3,000 to -6,000 | the same | none | read: P5 10,830 | R5's rest (the group row's send place) |
 | MC7 | one wait and one read (5.6) | -4,000 to -7,000 | the same | none on a link's read | read: P4 12,287 | MC5 |
@@ -312,7 +312,7 @@ holds no group.
 **MC4's seam is a dependency inversion** (main's ruling): the stack's closed set of links takes the
 one kind of link its composer adds as a type parameter, an uninhabited type by default, and the
 composition that joins groups fills it with the group's driver, so `wz-runtime-coop` names no type
-of `wz-session-mcu`'s. MC4 is three commits, each compiling alone:
+of `wz-session-mcu`'s. MC4 is three commits, each compiling alone (all landed, section 7):
 
 - MC4a (landed, section 7): the set and the stack. `IpLink` holds a variant `Added(X)`, `X` the
   kind the set adds (`LinkSet::Added`, a generic associated `Pump<E>` beside it, so a set is a kind
@@ -333,9 +333,12 @@ of `wz-session-mcu`'s. MC4 is three commits, each compiling alone:
   links (`hold_group`, over `HoldsLink`), `ComposedLinks::Closed` fills the closed set's kind with
   the group's driver where the build joins groups, and the group's stage is `GroupTxStage` over
   `LinkRuntime<C, SinkOf<L>>`, the links' runtime, so its walk (`TxRoute`) is the links' instance.
-  The group's types are then over the links' sink type, which names the walk's runtime, and the
-  driver names none of the stack's types: its pace holds the stack's wait behind the session's pace
-  object, as the session's tasks and clock are.
+  The group's types are then over the links' sink type (`GroupFace<K, C>`, `K` the links'
+  `SinkOf<L>`), not over the links: the sink names the walk's runtime, and an implementation over
+  the group's replies (`RecordActions for &GroupReplies<K, C>`) names every parameter outside a
+  projection only so. The driver names none of the stack's types: its pace holds the stack's
+  waits behind the session's pace object (`Pace::wait_room`), as the session's tasks and clock
+  are, so the closed set's kind is one type, `FaceDriver`.
 
 **MC1 to MC5d measured** (main, against main `7dad16d25`, twin 658,075): at MC5a 659,596 (+1,521),
 at MC5d 658,942 (+867), the client unchanged and then -105. The steps' readings (section 6) gave
@@ -363,6 +366,8 @@ attributed by measuring `e815cca593` and `06c66dda8f` apart.
 | MC4a | `a2e6ead492` | the closed set over one added kind: `IpLink<U, S, T, N, W, X = NoLink>` with `Added(X)` (tag 3; its send checks nothing of the variant's own), `LinkSet<N>` with `Added` and a generic `Pump<E>`, `ClosedSet<X = NoLink>`, `OpenSet` adding `NoLink`, `NoLink` an empty enum; `session_drive::HoldsLink<X, N>` (`IpLink` writes `X` as its added variant in a heap cell and hands the whole link and the field's handle; `dyn BoxedLinkDriver` holds any driver in its own cell); `IpLinks::closed::<X>()`; `wz-capi-pico` names its closed links' type (`ReadSocketLinks`) | `ip_stack::tests::a_closed_set_holds_the_link_it_adds_as_the_stacks_one_type` (new: red if the held link is written under another tag, its typed handle is not the variant's field in the same cell, a send through the stack's type does not reach the added link's slots, or the link drops while a handle remains; CONTROL the driver's table, the link's own cell); `closed_links_are_read_as_the_stacks_one_type` and `a_closed_link_in_a_lent_cell_gives_it_back_whole` over `ClosedSet<NoLink>` unchanged | 0 (no build fills the kind yet; `NoLink`'s arm is dropped from every match) | none |
 | MC5a fix | `f5266ebca1` | the engine's `GroupDispatcher` over the dispatcher's default word, a cell: a member's gates stay `RxConduitWords`, judged under the dispatcher's `&mut` with no compare-and-swap (6.4) | the dispatcher's gate tests over a cell (`multicast_dispatch::tests`, `sn::tests`) and `tests::group`; `a_dispatcher_over_an_atomic_word_judges_its_members_as_over_a_cell` still holds the atomic word for a host that names it | lower than MC5a's +1,521 by the compare-and-swap at each inlined judge of a member (not measured) | none: a member's datagram only |
 | clippy fix | `a2e945e486` | `GroupPump::lend` hands `GroupLent { step, notes, records }`, the type `type_complexity` asked named | no branch is new: `tests::group` through `CoopEngine::step_group` | 0 | none |
+| MC4b | `14baa65ede` | `GroupDriver` a link of a set (`SessionDatagramLink`: it holds no input and its service does nothing, the group's pump reading its transport); `GroupTxStage::joined` over any runtime (`R: SessionRuntime`), handed `hold`, which places the driver and hands back the runtime's sink and the typed handle on one cell; the engine's join hands it the driver's table's (`<dyn BoxedLinkDriver as HoldsLink>::hold`) until MC4c | `group_drive::driver::tests::as_a_link_the_driver_hands_no_input` (new: red if the driver hands or holds input, or its service writes to the socket); the stage's tests and the engine's `idle_stage` through `joined(.., HoldsLink::hold)` over the driver's table, holding what they held | 0 | none |
+| MC4c | `e008450b8c` | `CoopLinks::hold_group` (`group`): a stack holds a group's driver through its sink type, the blanket implementation asking `SinkOf<L>: HoldsLink<FaceDriver, LinkCount>`; `ComposedLinks::Closed` closes the set over `FaceDriver` where the engine joins groups; the group's types over the links' sink `K` (`GroupStage<K, C> = GroupTxStage<LinkRuntime<C, K>, ..>`), the join handed `L::hold_group`; `DriverPace` holds the session's pace alone, whose `wait_room` is the stack's waits (`ClockPace<C, W>`, `SessionPace<C, W>`) | `place_tests::a_drivers_wait_for_room_is_the_stacks_through_the_sessions_pace` (new: red if the pace waits on another handle, for another time, answers other than its stack, or the driver waits past the pace; CONTROL a socket that names no room, waited for with no wait asked); `tests::group` through the open sets' table; the twin's composition compiles only where its closed links hold the driver (`CoopLinks`) | -2,900 to -4,000 (the group's `TxRoute` instance over the driver object goes, 2,921 in 6.1, and the driver's table), less +300 to +600 for the added variant's arm in each of the closed link's entries | the client cases none (`NoLink`'s arm is dropped); the twin's link read matches four tags where three were |
 
 ## 8. Verification (main's)
 
@@ -435,3 +440,16 @@ attributed by measuring `e815cca593` and `06c66dda8f` apart.
   Layer C1cs: the twin below MC5d's 658,942 by the members' compare-and-swap; the client unchanged.
 - clippy fix: `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,query,queryable,liveliness --all-targets -- -D warnings`
   and `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --no-default-features --features std,group --all-targets -- -D warnings`.
+- MC4b: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,codec-push group_drive::driver`
+  and `group_drive::stage`, each again with `transport-multicast,codec-push,multicast-send-hold`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-mcu --features transport-multicast,alloc,codec-push --all-targets -- -D warnings`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`.
+- MC4c: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads place_tests`
+  (the new test) and `tests::group`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`,
+  with `group,query,queryable,liveliness`, with `--no-default-features --features std,group`, and
+  `WZ_COOP_VALUE_LOCKS=off cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,threads --all-targets -- -D warnings`
+  (the round's `SessionPace`); `cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico --features multicast-transport`
+  (the closed set over the group's driver). Layer C1cs: the twin lower by MC4c's range, one
+  `TxRoute` instance (`nm -C`: none over `dyn BoxedLinkDriver`), `size_of::<IpLink<..>>` of the
+  twin unchanged (the group's driver is no larger than the datagram link's variant); the client
+  unchanged in code.
