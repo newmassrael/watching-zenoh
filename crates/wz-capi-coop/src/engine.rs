@@ -10507,20 +10507,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// its stack (a callback that undeclares its own subscriber), whose end lets the row go as the
     /// delivery it is inside of ends.
     fn wait_for_release(&self, handle: SubscriberHandle) {
-        self.wait_until_let_go(
-            |tables| tables.subscribers().holds_slot(handle),
-            || self.releases().settled(),
-        );
+        self.wait_until_let_go(&|tables: &CoopTables| tables.subscribers().holds_slot(handle));
     }
 
     /// [`Self::wait_for_release`] for liveliness subscriber `handle`, whose calls the round of
     /// deliveries ends as a subscriber's.
     #[cfg(feature = "liveliness")]
     fn wait_for_liveliness_release(&self, handle: LivelinessSubscriberHandle) {
-        self.wait_until_let_go(
-            |tables| tables.liveliness_subscribers().holds_slot(handle),
-            || self.releases().settled(),
-        );
+        self.wait_until_let_go(&|tables: &CoopTables| {
+            tables.liveliness_subscribers().holds_slot(handle)
+        });
     }
 
     /// Undeclare liveliness subscriber `handle`, which the port retracts as a subscriber
@@ -10578,17 +10574,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// until a delivery hands the query out, which hands the undeclared queryable nothing.
     #[cfg(feature = "queryable")]
     fn wait_for_queryable_release(&self, handle: QueryableHandle) {
-        self.wait_until_let_go(
-            |tables| tables.queryables().holds_slot(handle),
-            || self.releases().settled(),
-        );
+        self.wait_until_let_go(&|tables: &CoopTables| tables.queryables().holds_slot(handle));
     }
 
     /// Return once a row of the session's tables undeclared while a call of it ran is let go of:
-    /// `held` reads whether its table still holds it, `settled` whether no drop of a row taken
-    /// out of its table is under way. At once on a thread that delivers now (see
-    /// [`Self::wait_for_release`]).
-    fn wait_until_let_go(&self, held: impl Fn(&CoopTables) -> bool, settled: impl Fn() -> bool) {
+    /// `held` reads whether its table still holds it, and no drop of a row taken out of its table
+    /// is under way (`RowReleases::settled`). At once on a thread that delivers now (see
+    /// [`Self::wait_for_release`]). One body for every kind of row: the kind is only which table
+    /// `held` reads, and an undeclaration's wait is never on the receive's path, so the read goes
+    /// through one call and not a copy of the wait for each kind.
+    fn wait_until_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
         // Every call runs on this thread: one that runs now is below on this stack and lets the
         // row go as the delivery it is inside of ends (the delivery here is then none), and with
         // none running the delivery here ends every call the round owes and lets the rows go.
@@ -10610,7 +10605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             // Out of its table, the row is dropped by whoever took it, after the lock: settled,
             // no drop is under way.
-            if !still_held && settled() {
+            if !still_held && self.releases().settled() {
                 return;
             }
             sleep_ms(1);
@@ -10695,10 +10690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// of the get's callback running and none to come.
     #[cfg(feature = "query")]
     fn wait_for_get_release(&self, handle: PendingGetHandle) {
-        self.wait_until_let_go(
-            |tables| tables.pending_gets().holds_slot(handle),
-            || self.releases().settled(),
-        );
+        self.wait_until_let_go(&|tables: &CoopTables| tables.pending_gets().holds_slot(handle));
     }
 
     /// Hand out the end of a get its asker wrote as it let go, its legs having ended while they
