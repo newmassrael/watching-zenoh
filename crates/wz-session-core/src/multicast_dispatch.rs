@@ -865,15 +865,17 @@ impl PeerSlot {
     /// the Router-side membership state for reuse. The caller has already
     /// established the peer should leave, and why (`reason`).
     ///
-    /// `emit_peer_lost` is performed between the two events: the departure is
-    /// handed to `on_lost`, read before anything is cleared, because once the
-    /// zid is gone there is no peer left to name.
-    fn evict(&mut self, reason: MulticastPeerLostReason, on_lost: impl FnOnce(MulticastPeerLost)) {
+    /// The departure is read before anything is cleared, because once the zid is gone there is
+    /// no peer left to name, and answered when `peer.lost` performed `emit_peer_lost`. The
+    /// caller tells it: no observer is compiled into the slot's eviction, so every departure
+    /// shares this one body.
+    fn evict(&mut self, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
         let departure = self.departure(reason);
         self.engine.process_event(MulticastPeerEvent::PeerLost);
-        if self.take_duties().has(PeerBinding::PEER_LOST) {
-            on_lost(departure);
-        }
+        let owed = self
+            .take_duties()
+            .has(PeerBinding::PEER_LOST)
+            .then_some(departure);
         self.engine.process_event(MulticastPeerEvent::PeerRecycle);
         self.src = None;
         self.zid = None;
@@ -916,6 +918,7 @@ impl PeerSlot {
         {
             self.patch = crate::extpatch::NO_PATCH;
         }
+        owed
     }
 }
 
@@ -2337,17 +2340,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
         match self.find_by_src(src) {
             Some(idx) => {
                 on_evict(idx);
-                #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-                self.retire_member(idx);
-                if let Some(peer) = self.peers.get_mut(idx) {
-                    peer.evict(reason, on_lost);
+                if let Some(lost) = self.depart(idx, reason) {
+                    on_lost(lost);
                 }
-                self.by_src.left(&src);
-                self.members = self.members.saturating_sub(1);
                 true
             }
             None => false,
         }
+    }
+
+    /// Let the member in row `idx` go for `reason`: what it declared is held for its retraction,
+    /// its address leaves the index, its machine is left Free and it is counted out. One body for
+    /// a Close, a JOIN whose terms changed and a lease that ran out, out of line as a departure
+    /// is never a sample's path. The caller has aborted the row's chains, and tells the departure
+    /// this answers: `None` for a row no member holds, or whose machine owes none.
+    #[inline(never)]
+    fn depart(&mut self, idx: usize, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
+        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        self.retire_member(idx);
+        let peer = self.peers.get_mut(idx)?;
+        // The address is read before the eviction clears it.
+        if let Some(src) = peer.src {
+            self.by_src.left(&src);
+        }
+        let lost = peer.evict(reason);
+        self.members = self.members.saturating_sub(1);
+        lost
     }
 
     /// Evict every live peer whose hold window
@@ -2392,33 +2410,21 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
         }
         let cap = self.config.lease_ms;
         let mut expired = 0usize;
-        for (idx, slot) in self.peers.iter_mut().enumerate() {
-            if slot.is_free() {
-                continue;
-            }
-            let window = slot.lease_ms.min(cap);
+        let mut idx = 0usize;
+        while let Some(slot) = self.peers.get(idx) {
             // `last_seen_ms` is a reading, which names the millisecond that has begun: the peer
             // was heard anywhere in it, so the window runs from its end, and a reading of
             // `last_seen + window` itself can be less than a window after the peer was heard.
-            if now_ms <= slot.last_seen_ms.saturating_add(window) {
-                continue;
+            let lapsed = !slot.is_free()
+                && now_ms > slot.last_seen_ms.saturating_add(slot.lease_ms.min(cap));
+            if lapsed {
+                on_evict(idx);
+                if let Some(lost) = self.depart(idx, MulticastPeerLostReason::LeaseExpired) {
+                    on_lost(lost);
+                }
+                expired = expired.saturating_add(1);
             }
-            on_evict(idx);
-            #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-            if let Some(member) = slot
-                .member
-                .take()
-                .filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
-            {
-                self.departed.push(member);
-            }
-            // The address is read before the eviction clears it.
-            if let Some(src) = slot.src {
-                self.by_src.left(&src);
-            }
-            slot.evict(MulticastPeerLostReason::LeaseExpired, &mut on_lost);
-            self.members = self.members.saturating_sub(1);
-            expired = expired.saturating_add(1);
+            idx = idx.saturating_add(1);
         }
         expired
     }
@@ -4764,6 +4770,61 @@ mod tests {
         assert!(
             again.is_empty(),
             "a Close from an address holding no peer must not invent a departure",
+        );
+    }
+
+    /// The three ways a member leaves (a Close, a dropped address, a lease that ran out) are one
+    /// departure: its row is free for the next member, its address names no row, it is counted
+    /// out, and it is told once under its own reason.
+    #[test]
+    fn every_way_a_member_leaves_frees_its_row_and_counts_it_out() {
+        let mut d = running_dispatcher::<4>(5_000);
+        d.ingest_join(ZID_A, SRC_A, sn0(), 0); // slot 0
+        d.ingest_join(ZID_B, SRC_B, sn0(), 0); // slot 1
+        assert_eq!(d.active_peers(), 2);
+        let mut departed = std::vec::Vec::new();
+
+        assert!(d.close_by_src_with(SRC_A, |lost| departed.push(lost)));
+        assert_eq!(d.active_peers(), 1);
+        assert_eq!(d.peer_index_by_src(SRC_A), None);
+        d.ingest_join(ZID_C, SRC_C, sn0(), 1_000);
+        assert_eq!(
+            d.peer_index_by_src(SRC_C),
+            Some(0),
+            "the row a Close freed is the next member's"
+        );
+
+        assert!(d.drop_by_src_evicting(
+            SRC_B,
+            MulticastPeerLostReason::CapabilitiesChanged,
+            |_| {},
+            |lost| departed.push(lost),
+        ));
+        assert_eq!(d.active_peers(), 1);
+        assert_eq!(d.peer_index_by_src(SRC_B), None);
+
+        // C was heard at 1_000 under a lease of 5_000.
+        assert_eq!(d.sweep_with(6_001, |_| {}, |lost| departed.push(lost)), 1);
+        assert_eq!(d.active_peers(), 0);
+        assert_eq!(d.peer_index_by_src(SRC_C), None);
+
+        let told: std::vec::Vec<_> = departed
+            .iter()
+            .map(|lost| (lost.peer.as_slice().to_vec(), lost.reason))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (ZID_A.as_slice().to_vec(), MulticastPeerLostReason::Closed),
+                (
+                    ZID_B.as_slice().to_vec(),
+                    MulticastPeerLostReason::CapabilitiesChanged
+                ),
+                (
+                    ZID_C.as_slice().to_vec(),
+                    MulticastPeerLostReason::LeaseExpired
+                ),
+            ]
         );
     }
 
