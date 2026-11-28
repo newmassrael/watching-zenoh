@@ -23,8 +23,9 @@
 //! ## Red first, inside the leg
 //!
 //! The same GET is made twice. Before the pico member starts, the router has no
-//! member (its own beacons loop back and are dropped by the self-zid gate), so
-//! the answer carries NO multicast row; after the member's JOIN, exactly one.
+//! member (its own beacons loop back and its group link reads past them, as it
+//! says in its log), so the answer carries NO multicast row; after the member's
+//! JOIN, exactly one.
 //! A router that never lists members fails the second GET, and a router that
 //! lists something whatever the group holds (its own beacon, say) fails the
 //! first.
@@ -167,9 +168,18 @@ fn wz_router_lists_a_pico_multicast_member_in_its_sessions() {
         .expect("the router logged its admin queryable key");
     drop(port_res);
     // The group face binds and beacons on its own task after the admin legs
-    // are hosted; give its own beacons time to loop back, so the first GET
-    // would see them if they were (wrongly) admitted.
-    std::thread::sleep(Duration::from_millis(600));
+    // are hosted. Its link says when it first reads past a datagram it sent
+    // itself, which is one of its own beacons come back; the first GET is made
+    // after that, so it would list the beacon if it had been (wrongly) admitted.
+    if let Err(c) = wait_for_substring(
+        &mut r_reader,
+        "reads past its own datagrams",
+        Duration::from_secs(10),
+    ) {
+        let _ = router.child_mut().kill();
+        let _ = router.child_mut().wait();
+        panic!("STALL: the group link never read its own beacon back\n--- router ---\n{c}");
+    }
 
     let before = get_local_data(&probe, &addr, &root, &mut r_reader);
     assert!(
