@@ -11,7 +11,7 @@
 //   perf_probe ping -m peer (-l|-e) ENDPOINT -s SIZE -n PINGS -w WARMUP_MS [-o TIMEOUT_MS] [-b] [-M] [-T NAME]
 //                   [-H FILE]
 //   perf_probe sub  -m peer (-l|-e) ENDPOINT -w WARMUP_MS -t WINDOW_S [-T NAME]
-//   perf_probe pub  -m peer (-l|-e) ENDPOINT -s SIZE -t SECONDS [-b] [-d] [-M] [-T NAME]
+//   perf_probe pub  -m peer (-l|-e) ENDPOINT -s SIZE -t SECONDS [-r RATE] [-b] [-d] [-M] [-T NAME]
 //
 // -l and -e may each be given once and both may be given (a multicast group is a listen on both sides).
 //
@@ -37,7 +37,17 @@
 //   perf_probe pub sent=<puts that returned 0> failed=<n> elapsed_ns=<..> cpu_ns=<process CPU over the loop>
 //     start_ns=<..> end_ns=<..> batch_cycles=<windows opened, 0 without -b>
 //     lost_match_ns=<when the publisher was first seen to match nothing, 0 for never> matched_at_end=<1|0|-1>
-//     peers_at_end=<n> end_marks=<end markers whose put returned 0>
+//     peers_at_end=<n> end_marks=<end markers whose put returned 0> rate=<RATE, 0 without -r>
+//     late_slots=<slots begun a millisecond or more late, 0 without -r>
+//
+// With -r RATE pub OFFERS that many puts a second instead of putting as fast as the session takes them: the
+// offered load of RFC 2544, which perf_matrix.py asks of a reference that answered success for puts it never
+// delivered, to find the highest rate it delivers whole. Time is cut into slots of one millisecond; a slot
+// puts the number that makes RATE a second (the fraction carried to the next slot) back to back, in one batch
+// window with -b, then waits for the next slot asleep, spinning only for its last PACE_SPIN_NS, so the process
+// is charged the library's CPU and not a spin of the whole slot. A slot that starts a millisecond or more late
+// is counted, and the slots after it put what was owed. On Windows the sleep is a high-resolution waitable
+// timer; a host without one refuses -r.
 //
 // Before that line pub puts an END MARKER on perf/end, three times 50 ms apart (a datagram transport may lose
 // one), whose first eight bytes are its count of puts that returned 0; after it pub keeps its session until it
@@ -194,6 +204,8 @@
 #define PEER_WAIT_MS 10000
 #define SUB_PREPARE_MS 1000
 #define BATCH_CYCLE_NS 1000000ULL
+// The end of a paced slot's wait that is spun rather than slept (-r): what a sleep may overrun by.
+#define PACE_SPIN_NS 50000ULL
 // The most one role declares on its session at once, stated to wz's library before the open (PERF_WZ_ARM):
 // pong and sub hold two subscribers, ping and pub two publishers, and pong and ping three keys, one for each
 // of their entities. Each count is a power of two at most the pico preset's value, the bound the library
@@ -225,6 +237,30 @@ static uint64_t cpu_ns(void) {
 }
 
 static void sleep_ms(unsigned ms) { Sleep(ms); }
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+// The timer a paced publisher sleeps on (-r): Sleep's granularity is the system tick, many slots long.
+static HANDLE pace_timer = NULL;
+
+static int pace_init(void) {
+    pace_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    return pace_timer != NULL ? 0 : -1;
+}
+
+static void pace_until(uint64_t target) {
+    const uint64_t now = now_ns();
+    if (target > now + PACE_SPIN_NS) {
+        LARGE_INTEGER due;
+        // Negative: relative to now, in units of 100 ns.
+        due.QuadPart = -(LONGLONG)((target - now - PACE_SPIN_NS) / 100ULL);
+        if (SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(pace_timer, INFINITE);
+    }
+    while (now_ns() < target) {
+    }
+}
 
 // The options as POSIX getopt reads them (a letter, its value in the same word or the next, letters
 // grouped in one word), which MSVC's C library does not have.
@@ -320,6 +356,19 @@ static uint64_t cpu_ns(void) {
 static void sleep_ms(unsigned ms) {
     struct timespec nap = {(time_t)(ms / 1000U), (long)(ms % 1000U) * 1000000L};
     while (nanosleep(&nap, &nap) != 0 && errno == EINTR && !terminated) {
+    }
+}
+
+static int pace_init(void) { return 0; }
+
+static void pace_until(uint64_t target) {
+    const uint64_t now = now_ns();
+    if (target > now + PACE_SPIN_NS) {
+        const uint64_t nap_ns = target - now - PACE_SPIN_NS;
+        struct timespec nap = {(time_t)(nap_ns / 1000000000ULL), (long)(nap_ns % 1000000000ULL)};
+        nanosleep(&nap, NULL);
+    }
+    while (now_ns() < target) {
     }
 }
 
@@ -814,12 +863,15 @@ struct options {
     int match;
     const char *transport_name;
     const char *samples;
+    // Puts a second pub offers (-r); 0 for as fast as the session takes them.
+    double rate;
 };
 
 static int usage(void) {
     fprintf(stderr,
             "usage: perf_probe ping|pong|pub|sub -m MODE [-l ENDPOINT] [-e ENDPOINT] [-s SIZE] [-n PINGS]\n"
-            "                  [-w WARMUP_MS] [-o TIMEOUT_MS] [-t SECONDS] [-b] [-d] [-M] [-T NAME] [-H FILE]\n");
+            "                  [-w WARMUP_MS] [-o TIMEOUT_MS] [-t SECONDS] [-r RATE] [-b] [-d] [-M] [-T NAME]\n"
+            "                  [-H FILE]\n");
     return 2;
 }
 
@@ -1298,7 +1350,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
         printf("perf_probe pub: unable to make the payload\n");
         return 1;
     }
-    unsigned long long sent = 0, failed = 0;
+    unsigned long long sent = 0, failed = 0, late = 0;
     const uint64_t t0 = now_ns(), c0 = cpu_ns(), end = t0 + (uint64_t)o->seconds * 1000000000ULL;
     uint64_t t1 = t0;
     // With batching, one window per cycle of BATCH_CYCLE_NS, closed (and so flushed) at the cycle's end
@@ -1310,8 +1362,43 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
     // receiver that stopped reading. Without -M (a group, which carries no declarations) there is no
     // match to lose, and the line says 0 and -1.
     uint64_t next_look = t0, lost_match_ns = 0;
-    if (o->batching) batch_start(session);
-    for (unsigned i = 0; !terminated; i++) {
+    const int paced = o->rate > 0.0;
+    if (paced) {
+        // The slots of the offered rate are the batch cycles: a slot's puts are its one window.
+        const double per_slot = o->rate * (double)BATCH_CYCLE_NS / 1e9;
+        double owed = 0.0;
+        for (uint64_t slot = 0; !terminated; slot++) {
+            const uint64_t target = t0 + slot * BATCH_CYCLE_NS;
+            if (target >= end) break;
+            pace_until(target);
+            t1 = now_ns();
+            if (t1 - target >= BATCH_CYCLE_NS) late++;
+            if (o->match && t1 >= next_look) {
+                next_look = t1 + 100000000ULL;
+                if (lost_match_ns == 0 && matched_now(loaned) == 0) lost_match_ns = t1;
+            }
+            owed += per_slot;
+            const unsigned long long n = (unsigned long long)owed;
+            owed -= (double)n;
+            if (n == 0) continue;
+            if (o->batching) {
+                batch_start(session);
+                cycles++;
+            }
+            for (unsigned long long i = 0; i < n && !terminated; i++) {
+                z_owned_bytes_t p;
+                z_bytes_clone(&p, z_bytes_loan(&payload));
+                if (z_publisher_put(loaned, z_bytes_move(&p), NULL) == Z_OK) {
+                    sent++;
+                } else {
+                    failed++;
+                }
+            }
+            if (o->batching) batch_stop(session);
+        }
+    }
+    if (o->batching && !paced) batch_start(session);
+    for (unsigned i = 0; !paced && !terminated; i++) {
         if ((i & 63U) == 0) {
             if ((t1 = now_ns()) >= end) break;
             if (o->match && t1 >= next_look) {
@@ -1333,15 +1420,18 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
             failed++;
         }
     }
-    if (o->batching) batch_stop(session);
+    if (o->batching && !paced) batch_stop(session);
     const uint64_t c1 = cpu_ns();
     t1 = now_ns();
+    // The windows opened: a paced slot opens one when it puts, the unpaced loop one at its start and one a cycle.
+    const unsigned long long windows = !o->batching ? 0ULL : paced ? cycles : cycles + 1;
     const int marks = put_end_marks(marker, sent);
     printf("perf_probe pub sent=%llu failed=%llu elapsed_ns=%llu cpu_ns=%llu start_ns=%llu end_ns=%llu "
-           "batch_cycles=%llu lost_match_ns=%llu matched_at_end=%d peers_at_end=%d end_marks=%d\n",
+           "batch_cycles=%llu lost_match_ns=%llu matched_at_end=%d peers_at_end=%d end_marks=%d rate=%.1f "
+           "late_slots=%llu\n",
            sent, failed, (unsigned long long)(t1 - t0), (unsigned long long)(c1 - c0), (unsigned long long)t0,
-           (unsigned long long)t1, o->batching ? cycles + 1 : 0ULL, (unsigned long long)lost_match_ns,
-           o->match ? matched_now(loaned) : -1, peer_count(session), marks);
+           (unsigned long long)t1, windows, (unsigned long long)lost_match_ns,
+           o->match ? matched_now(loaned) : -1, peer_count(session), marks, o->rate, late);
     fflush(stdout);
     z_bytes_drop(z_bytes_move(&payload));
     free(buf);
@@ -1360,12 +1450,12 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #endif
     if (argc < 2) return usage();
-    struct options o = {argv[1], 8, 20000, 3000, 100, 5, 0, 0, 0, NULL, NULL};
+    struct options o = {argv[1], 8, 20000, 3000, 100, 5, 0, 0, 0, NULL, NULL, 0.0};
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
     // The role is the first word; the options follow it, read as a command line of their own.
-    while ((opt = getopt(argc - 1, argv + 1, "m:l:e:s:n:w:o:t:bdMT:H:")) != -1) {
+    while ((opt = getopt(argc - 1, argv + 1, "m:l:e:s:n:w:o:t:r:bdMT:H:")) != -1) {
         switch (opt) {
             case 'm':
                 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, optarg);
@@ -1391,6 +1481,9 @@ int main(int argc, char **argv) {
             case 't':
                 o.seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
+            case 'r':
+                o.rate = strtod(optarg, NULL);
+                break;
             case 'b':
                 o.batching = 1;
                 break;
@@ -1415,6 +1508,14 @@ int main(int argc, char **argv) {
     if (!ping && !pong && !pub && !sub) return usage();
     trace_role = o.role;
     atexit(trace_exit);
+    if (o.rate < 0.0 || (o.rate > 0.0 && !pub)) {
+        fprintf(stderr, "perf_probe: -r is a rate of puts a second, which pub alone offers\n");
+        return 2;
+    }
+    if (o.rate > 0.0 && pace_init() != 0) {
+        fprintf(stderr, "perf_probe: this host has no high-resolution timer to pace -r by\n");
+        return 2;
+    }
     if ((ping || pub) && o.size < SEQ_BYTES) {
         fprintf(stderr, "perf_probe: a payload is at least %d bytes (the sequence number)\n", SEQ_BYTES);
         return 2;
