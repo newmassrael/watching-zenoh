@@ -814,11 +814,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for FacesMar
 
 /// What an operation holds where each face keeps its own send place (`CoopEngine::live_on_link`):
 /// the session's state, and the place of every face that held a link, taken before it
-/// (`FacesMark`); the session's lock is let go of first, then the places.
+/// (`FacesMark`); the session's lock is let go of first, then the places, both in the hold's one
+/// drop.
 #[cfg(wz_face_places)]
 struct FacesHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     core: ManuallyDrop<LiveCore<'a, L, C>>,
-    faces: FacesMark<'a, L, C>,
+    faces: ManuallyDrop<FacesMark<'a, L, C>>,
 }
 
 #[cfg(wz_face_places)]
@@ -831,7 +832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FacesHeld<'_, L, 
         (
             &mut core.0,
             FaceTx {
-                held: Held::Every(&*faces),
+                held: Held::Every(&**faces),
             },
         )
     }
@@ -839,12 +840,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FacesHeld<'_, L, 
 
 #[cfg(wz_face_places)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for FacesHeld<'_, L, C> {
-    // Out of line, as `LiveCore`'s drop is.
+    // Out of line, as `DialHeld`'s drop is: every operation lets the session and the faces'
+    // places go through this one body, so each caller's drop is one call.
     #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: this is the hold's drop, so the session is let go of once and nothing reads it
-        // after; the places go after it, with `faces`, as they were taken before it.
+        // after; it goes before the places, which were taken before it.
         unsafe { ManuallyDrop::drop(&mut self.core) };
+        // SAFETY: as the session's, once and last.
+        unsafe { ManuallyDrop::drop(&mut self.faces) };
     }
 }
 
@@ -4072,7 +4076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let core = self.live()?;
         Some(FacesHeld {
             core: ManuallyDrop::new(core),
-            faces,
+            faces: ManuallyDrop::new(faces),
         })
     }
 

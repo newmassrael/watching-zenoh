@@ -488,3 +488,83 @@ only the row's type decides; and in `Entry::remove`, `discard` and `pin` the met
 slice handed to `Core::retire_at` / `pin_at` (about 16 bytes), below the rule for a body of its
 own. T-ITER stays open: `iter` walks two slices in line, and one body would add a call a row in the
 api case's event dispatch; it is read again once T-WALK is measured.
+
+## 8. The next group read on the listing (branch `sessions-next-1128`)
+
+### 8.1 The reading
+
+Read with `objdump -d -l --inlines --no-show-raw-insn -C` on the libraries that keep their debug
+sections (`capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`) of
+the build of the integration branch at `5c0700393c` (2026-11-28 18:31 and 18:34), whose code is
+this branch's base but for one docs merge. A run of instructions is counted to a function of its
+inline chain but the body's own, and not when a closure lies between that function and the
+instructions: the closure's lines and what it inlined are its caller's, as in 6.2. Copies / bytes
+/ bytes beyond the largest copy:
+
+| family | client | api | what a copy is |
+|--------|-------:|----:|----------------|
+| `live_on_link` (face places) | | 22 / 1,828 / 1,657 | the call of `hold_faces` and the test of its answer, the `FaceTx` of the hold (four stores), the call of `f`'s glue, and two out-of-line drops: `FacesHeld`'s (a five-byte jump to `LiveCore`'s) and `FacesMark`'s, its arguments loaded from the hold |
+| `live_on_link` (dial only) | 9 / 282 / 228 | | the call of `hold_dial`, the test, the wire, one drop |
+| `SlotMap::vacant` (`raw_for_insert`, `raw`) | 2 / 288 / 139 | 14 / 1,185 / 952 | the look at the free list, the call of the table's own `add_free_slot` (one 28-byte body per row type), the raw face built on the stack, the call of `RawSlots::take` |
+| `Declaring::admit` | 1 | 5 / 1,009 / 545 | `keyed`'s call, `is_full`, `vacant` above, the place |
+| `Declaring::declare` | | 3 / 361 / 213 | the adapter's moves |
+| `EntityPlace::put` | 1 | 4 / 418 / 282 | the kind's row written, the two holds |
+| `hold_keyexpr` | 2 / 131 / 40 | 5 / 368 / 276 | a look at the declaration's row and its count's compare-exchange, twice a put |
+| `undeclare_entity` | 1 body | 4 bodies / 1,357 / 944 | one out-of-line body per kind; `release_keyexpr` is one body already |
+
+The 3,421 and 3,022 bytes of 6.2 for `live_on_link` counted the bodies a closure inlined under it;
+1,828 is what the hold itself costs its callers.
+
+### 8.2 L-LIVE: the hold's one drop, not a body around the closure
+
+The non-generic body around the caller's closure (6.5) takes from each api copy the hold's call and
+test, the `FaceTx` and the drops, 50 to 70 bytes, and gives each call site a closure behind
+`&mut dyn FnMut`: its environment stored for the call, the call through the table, the answer
+written back through the environment and read again, and a body of its own with its prologue,
+60 to 110 bytes read on the same listing's closures. The sign is the one AS-3 measured for dyn
+dispatch, so that form is not taken. What the hold costs a caller apart from its closure is taken
+instead: `FacesHeld`'s drop lets the session's lock and then every face's place go in its one
+out-of-line body (`faces` a `ManuallyDrop` of the hold), so a caller's drop is one call.
+
+### 8.3 I-SLOT: the insert, not the removal
+
+Not landed: integration m took the table-bodies lane's T-TAKE (section 7), the same body (`take_lent_slot`) measured larger in its saving on the same base (client -1,534 B and api -3,253 B for that lane's four steps against -346 B and -2,200 B for this lane's three), so this step was reverted on its branch before the merge.
+
+`SlotMap::vacant` reaches one body for every table whose columns are lent tables (the lent and
+the region policies), `take_lent_slot`: the look at the free list, the slot's addition
+(`add_free_lent_slot`) and the take, the rows' first place read off the erased column
+(`bounded::erased_rows`). A table of another policy takes it through its own raw face as before.
+On the two policies `as_lent` answers `Some` by type, so the typed path and each row type's
+`add_free_slot` leave those builds. `Entry::remove` is not a step: its copies move the row out
+of its slot, the row's own bytes by its type, around `Core::retire_at`, which is one body already.
+
+### 8.4 G-KIND: the shared part out of each kind's put, no descriptor
+
+What each kind's `admit`, `declare` and `put` keep is the kind's own: its row built and written
+into its table. What they shared was the slot's take (7.3) and the put's two holds, now one body
+per storage policy, `hold_keyexprs`, over the pair `EntityKey::holds` answers. A kind
+descriptor over `undeclare_entity` would read a row's id, holds and latch at offsets it names:
+unchecked field reads standing in for the `Entity` trait, for at most the 944 bytes beyond its
+largest body; not taken. The release's pair as one body was read and left: `release_keyexpr` is
+out of line already, so the pair saves about 15 bytes in each of the api's four bodies and adds a
+layer to the client's one.
+
+### 8.5 T-OWN: not in this group
+
+Read on the client listing: `EntityKey::up_to` 310 bytes and `EntityKey`'s drop 88, in both
+cases, against the engine's look for the own row. The step moves the own key's declaration and its
+undoing under a refused entity into `SessionEngine`'s contract (`wz-capi-port` `WireKey`), so
+every engine of the port changes in the same commit: `wz-capi-coop`, `wz-capi-core`
+(`engine_port.rs`, `drive/router_node/engine.rs`) and the advanced subscriber host's test
+engine, with zenoh-pico's order of the `DeclKexpr` before the entity's declaration kept by each.
+A contract of four engines changed without a build of any of them is the change this lane cannot
+check before the merge; it goes to a lane that builds them, with 5.6's design and the expectation
+there (-150 to -300).
+
+### 8.6 Landed in this lane, not built or measured by it
+
+| step | commit | what it did | tests that hold it | client | api | receive |
+|------|--------|-------------|--------------------|-------:|----:|---------|
+| L-LIVE | `ef9b6d3b5f` | `FacesHeld`'s drop lets the session and then the faces' places go; `faces` a `ManuallyDrop` | `tests::listen::an_operation_holds_every_face_with_a_link_and_lets_each_go` (no place held after: red if the drop forgets the faces), `an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing` | 0 | -300 to -450 | 0: `face_turn`'s copy loses a call |
+| I-SLOT | `021b8b5859` | `take_lent_slot` and `erased_rows`; `SlotMap::take_slot` the insert's one call | `slot_map::tests::a_lent_table_takes_a_rows_slot_by_the_one_body` (new); `a_slot_taken_and_dropped_unwritten_is_free_again`, `a_lent_table_adds_its_free_slots_by_its_rows_stride` unchanged | -200 to -350 | -450 to -700 | 0: no insert on the receive |
+| G-KIND | `4a70793095` | `hold_keyexprs`, one body per storage policy for the put's two holds | `session_tables::tests::every_kind_of_entity_holds_its_prefix_declaration_alike`, `an_entity_holds_the_declaration_of_its_own_key_its_form_states`, `one_declaration_named_twice_by_an_entity_is_held_once` | 0 to -40 | -150 to -250 | 0 |
