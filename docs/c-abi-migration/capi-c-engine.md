@@ -1,7 +1,8 @@
 # Lane capi-c-engine-1128: the zenoh-c family's receive onto the cooperative path
 
-Status: design and steps E1 to E3, 2026-11-28, on branch `capi-c-engine-1128` (from
-`int-1128m` at `cd4e64b41a`). Nothing was built or run by this lane: the figures are the
+Status: design, steps E1 to E4 and the lean receive's receipt, 2026-11-28, on branch
+`capi-c-engine-1128` (from `int-1128m` at `cd4e64b41a`, `main` `7dad16d25f` merged in at
+`143502cab6`). Nothing was built or run by this lane: the figures are the
 main session's `scripts/pico-compare.sh subprofile-c` reading at that tip and the per-stage
 reading of `capi-c-receive.md` section 2 (tree `4738110d4b`), less what its steps A to D took
 out. Every number is Ir per received message, 8-byte payloads over TCP, the subscriber listening.
@@ -89,24 +90,25 @@ the pico explain (`explain-pico-client-coop-nostd.json`) before they land.
 
 | E1, its wake under traffic | `7a9a3f7a7b` | no code moves: E1 moved the get sweeps off frames, so under steady traffic a get's deadline is kept only if every get leg rings the face's revision `Notify`. The test drives the face with `drive_session_until_terminal_with_extra_deadline` and the hooks a C face is driven with (`SharedSession::dispatch`, `ingress`, `next_reply_deadline_ms`, `deadline_revised`), over a link the test feeds a peer's Put each millisecond, on paused time, the drive and the test one task. `wz-runtime-tokio-test-support` gains `establish_pair_with_responder_engine` (the responder's engine, standing in `Established`) | `faces::dispatch_wake_tests::a_get_under_steady_traffic_ends_at_its_deadline_wake` (`query`) and `a_liveliness_get_under_steady_traffic_ends_at_its_deadline_wake` (`liveliness-get`): the face leg ends in the `Lease` event of the wake at its deadline, 8 ms, after eight frames. Red on `revised.notify_one()` taken out of `fan_query`'s face leg (or out of `liveliness_get_on_links`): the wake stays at the keepalive's deadline and the leg ends there | 0 |
 | E3 | `0162d77856` | every receive stamps the link's last receipt at the time of its turn, which its caller holds: `dispatch_link_event_at` and `dispatch_pending_at` (`wz-session-core/src/drive.rs`) beside the forms that read the session's clock, and the in-place reader's control messages (`dispatch_copied` to `dispatch_control_in_place` or `dispatch_unit_borrowed`) at the datagram's `received_ms`; `observe_control` takes the time, and the out-of-line `stamp_rx_activity` that read the clock is gone. The tokio loop's turn (`poll_and_dispatch_timed`, `session_glue.rs`) reads the clock once, when the link returns or a parked rest is taken, and hands the reading to the stamp and to `SessionDrive::take`; an outcome held by a wake keeps its reading. The cooperative `UnicastRx` hands its turn's `now_ms` to the copying forms too | `session_glue::tests::a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock` (`codec-keep-alive`): one reading, the receipt at it; red on a decode that stamps a reading of its own or a turn that reads twice. `bundle_tests::unicast_transport::the_copying_receive_stamps_each_message_at_the_time_it_is_handed` (`alloc`, `codec-keep-alive`; a unit's rest, parked, at its own turn's time) and `a_control_message_read_in_place_stamps_its_receipt_at_the_time_of_its_turn` (`rx-in-place`, `codec-keep-alive`): red on `observe_control` reading the clock | about -110 (W). Pico: a data frame unchanged (it was stamped at the turn already), a control message read in place one clock read less, the out-of-line stamp out of the text |
+| the lean receive's receipt | `04fa154ef7` | a defect, established by reading both lean receives: a lowlatency session's unit that is a bare batch of network messages (`dispatch_lean_unit` on the copying path, `lean_in_place` in place, `wz-session-core/src/drive.rs`) moved the link's last receipt on neither path, while every other transport message does (`observe_control`, `admit_head_in_place`). A lowlatency peer that only sends data marks its keepalive tick as spoken and sends no KeepAlive (`check_keepalive_deadline`), so it was expired one lease after the establishment. Both lean paths now stamp the receipt at the time of their turn once the batch is read whole, as a `Frame` does | `bundle_tests::unicast_transport::a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (`transport-lowlatency`; the in-place half under `rx-in-place` as well): an established lowlatency session's lease counts from the establishment (CONTROL), a lean OAM unit handed at 7,000 is read as a lean batch (CONTROL) and moves the last receipt and the lease's expiry to 7,000; read in place at 9,000, to 9,000. Red on the `stamp_rx_activity_at` in `dispatch_lean_unit` (or in `lean_in_place`) taken out | 0 on the measured TCP receive (not lowlatency); one store a lean unit. Pico: not linked (no `transport-lowlatency`) |
+| E4 | `5d012188fe` | the stream link's frame is a count on a pooled slot. `RecyclingArena` (`wz-runtime-tokio/src/frame_arena.rs`) holds a ring of `Arc<Slot>` made once the link's batch is settled (`OnceLock`, the first settlement stands); `take` takes a slot whose one handle is the pool's (a `taking` flag raised around the judgement, so two clones of one arena, the streams of a multistream link, never take the same slot; an acquire fence orders the last range's reads before the next fill), the frame writes it while it alone holds it, and `FrameArena::hand_up` (which replaces `complete`) hands the slot itself up as the `Arc<dyn RxStorage>`: no `Arc` made, no mutex, no `Weak`, no push home; the slot is free again when its last range drops. A frame read before the settlement, wider than a slot or finding none free is a buffer of its own, as before. `poll_framed` hands its frame up through the arena and no longer bounds the buffer by `RxStorage`; the zero-copy arena's `hand_up` is its completion edge and the `Arc` it made before | `frame_arena::tests::a_frame_handed_up_is_a_count_on_its_slot`: the ring's handle count is 1 free, 2 while filling, still 2 once the frame is handed up and 3 with a range of it; red on a `hand_up` that shares the frame behind a storage of its own. `a_clone_takes_from_the_same_ring_and_never_a_held_slot`: two clones' frames hold the two slots of one ring and a third frame takes neither; red on a clone with a ring of its own or a take that does not judge a slot held. The twelve tests of the arena that stood keep their claims (a slot goes home when its frame drops, a dry pool's frame is a batch wide, the first settlement stands) | about -200 (an `Arc` allocation and its free, two lock and unlock pairs, a `Weak` upgrade and the push and pop of the free list, less a compare-exchange and a store of the flag). `wz-capi-c`: down by the free list's mutex and `RecycledBuf`'s drop. Pico: not linked |
 
 Expected after E1 to E3: about 10,350 Ir a message, W/P about 1.36. The zenoh-pico preset cases
 are touched by E3 only on the control-message path (KeepAlive, handshake): its text loses the
 stamp function and its clock read; the receive of a data frame does not move.
 
-Next: E4 (the frame's storage). The premise holds in the code: `poll_framed`
-(`wz-runtime-tokio/src/lib.rs`, the `ReadState::Payload` completion) wraps each completed
-`RecycledBuf` in a fresh `Arc<dyn RxStorage>`, and the `RecycledBuf`'s drop takes its free
-list's mutex to push the box home. The shape to land is the one `uring_reactor.rs`'s
-`LinkRxFrame` already has: the arena owns a ring of `Arc<Slot>` (a slot: its box and the
-frame's width); `alloc` takes the next slot out of the ring when it is unique
-(`Arc::get_mut`), and writes through that uniqueness while the frame fills; `complete` puts a
-clone back in the ring and hands the other up as the storage (`Arc<Slot>` to
-`Arc<dyn RxStorage>` is an unsizing, no allocation). A frame is then one count taken and one
-given back, no lock and no allocation; a slot still shared when the ring comes round to it is
-passed over, and a ring with none free makes a one-shot slot, as the dry free list does now.
-E5 and E6 are read against the pico explain of `int-1128m` before they are written, because
-they change the delivery generics `wz-session-core` shares with the cooperative engine.
+Expected after E1 to E4: about 10,150 Ir a message, W/P about 1.33.
+
+Next: E5 (subscriber delivery by the row's shared callback). Its premise holds in the code:
+`Session::deferred_sample_sink` (`wz-runtime-tokio/src/session/subscriber.rs`) erases the
+callback to an `FnMut` in a `DeferredListenerCell`, and `DeferredSampleSink` stages one job a
+frame on the session's `DeferredFireQueue` (gathering a frame's plain `Put`s into lists that
+pass from frame to frame), because the observer's lock is held while the rows match. A C closure
+of this ABI is `Sync`, so the row can hold it as an `Fn` and be called with no lock held, as
+`LatchedRow` / `RoundDelivery` (`wz-capi-coop/src/engine.rs`) do. E5 is read against the pico
+explain of `int-1128m` before it is written (`wz_capi_coop::engine` is 13,155 B of the client
+case's sessions area): it may touch only the delivery generics `wz-session-core` shares, and
+the pico cases must not grow.
 
 ## 5. Verification for the main session
 
@@ -129,5 +131,15 @@ Each a single command from the tree's root:
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --all-targets -- -D warnings`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, the copying half)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --lib a_lean_unit_of_data_keeps_its_lowlatency_peers_lease` (one test, both halves)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp --test lowlatency_e2e` (the lean receives end to end)
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features transport-lowlatency,rx-in-place --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features transport-lowlatency -- -D warnings`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib frame_arena::tests` (fourteen tests, two of them new)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib poll_framed_lowlatency_tests`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --lib link_rx_arena` (the zero-copy arena's `hand_up`)
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features runtime-zero-copy --all-targets -- -D warnings`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (every stream receive of the zenoh-c ABI through the ring)
 - the cooperative and pico crates over the changed receive (`wz-runtime-coop`, `wz-capi-coop`, `wz-capi-pico`), each by the nondefault-features gate's own feature sets: E3 changes the no-allocator path (`dispatch_unit_borrowed`, `dispatch_copied`) as well
 - `scripts/pico-compare.sh subprofile-c` against `cd4e64b41a`, and `scripts/pico-compare.sh subprofile` (the pico receive must not rise)
