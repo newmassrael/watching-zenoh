@@ -13,11 +13,13 @@
 //! its own runs them, and nothing of the subject is replaced.
 //!
 //! Every session opens without its read task and is stepped by the world's turns: a turn passes
-//! over the sessions, stepping each once with nothing waited for, until a pass carries nothing or
-//! until what the test waits for holds. A dial's open is the one call that waits on a peer, so a
-//! send made while an open is under way turns the world before it returns, as the read task of
-//! the peer would answer meanwhile; any other send only delivers. Guards are counts of passes,
-//! never time.
+//! over the sessions, stepping each once with nothing waited for, until what the test waits for
+//! holds. A dial's open is the one call that waits on a peer, so a send made while an open is
+//! under way turns the world until it rests before the send returns, as the read task of the peer
+//! would answer meanwhile; any other send only delivers. The world rests once
+//! [`QUIET_PASSES`] passes in a row carry nothing, since a step may move a session on without
+//! moving the world: a listener takes the stream it accepted at the end of one step and reads it
+//! in the next. Guards are counts of passes, never time.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
@@ -46,6 +48,12 @@ const LISTEN: &CStr = c"tcp/192.0.2.1:7447";
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
 const TURNS: usize = 1_024;
+
+/// The passes in a row that carry nothing, after which the sessions have done what they can with
+/// what they hold: the world rests. One is not enough, as a step that takes an accepted stream
+/// carries nothing and the step after it reads the stream; the engine's own world waits as many
+/// for its stand-ins.
+const QUIET_PASSES: usize = 8;
 
 /// One end of a stream: the transport it is a link of, by the index the world made it under, and
 /// the link.
@@ -188,7 +196,12 @@ impl World {
             }
             opened
         };
-        assert_eq!(opened, Z_OK, "a session of the world opens");
+        assert_eq!(
+            opened,
+            Z_OK,
+            "a session of the world opens ({})",
+            self.reading()
+        );
         self.state().stepped.push(node.key());
         node
     }
@@ -291,7 +304,7 @@ impl World {
             state.moves += 1;
             state.opening > 0 && !state.turning
         };
-        if turns && !self.turning(|| (0..TURNS).any(|_| !self.pass())) {
+        if turns && !self.turning(|| self.rests()) {
             self.state().restless = true;
         }
         Some(ZEXT_LINK_OK)
@@ -362,6 +375,19 @@ impl World {
         self.state().moves != moves
     }
 
+    /// Pass over the sessions until [`QUIET_PASSES`] passes in a row carry nothing, at most
+    /// [`TURNS`] passes: whether the world came to rest.
+    fn rests(&self) -> bool {
+        let mut quiet = 0;
+        for _ in 0..TURNS {
+            quiet = if self.pass() { 0 } else { quiet + 1 };
+            if quiet == QUIET_PASSES {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. Asserts
     /// nothing, so a callback of the ABI, whose panic the call catches, may wait by it.
     pub(crate) fn turn_until(&self, done: impl Fn() -> bool) -> bool {
@@ -374,6 +400,20 @@ impl World {
             }
             done()
         })
+    }
+
+    /// What the world holds, for the message of a failure: an open refused with no stream made
+    /// is a dial the world did not take, one with its stream made a handshake the turns did not
+    /// carry through.
+    fn reading(&self) -> String {
+        let state = self.state();
+        format!(
+            "{} streams, {} moves, a step refused {:?}, an open's turn restless {}",
+            state.streams.len(),
+            state.moves,
+            state.refused,
+            state.restless
+        )
     }
 
     /// Turn the world until `what` holds; past [`TURNS`] passes the run stalled. A step of the
