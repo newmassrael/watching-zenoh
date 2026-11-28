@@ -1,8 +1,9 @@
 # The API twin's peer and multi-thread features, body by body (twin-driver)
 
 Status: a reading and a design, 2026-11-28, on integration m `cd4e64b41a`, with steps W1 and W2
-landed beside it (section 6). Nothing here was built, run or measured by this lane: every current
-figure is a reading named in section 1, every expected figure an estimate that says its basis. It
+landed beside it (section 6), and the structure's steps read by line and designed (section 8).
+Nothing here was built, run or measured by this lane: every current
+figure is a reading named in section 1 or 8, every expected figure an estimate that says its basis. It
 extends `twin-areas.md` (which read the twin's driver area by job on an older tree),
 `peer-proportion.md`, `peer-rows.md` and `arch-l0-driver.md`, and changes none of them. The
 lane's subject, as the main session scoped it: what `peer` and `multi-thread` add to the API twin
@@ -73,12 +74,18 @@ Estimates are the twin's bytes; "receive" is the instruction count a delivered m
 |---|---|---|---:|---|---|
 | **W1** | M2 | the reader a parameter of the walk: `read_faces(task, most_ms)` with `task` the read task's flag, out of line where `threads` builds both readers (`cfg_attr(feature = "threads", inline(never))`); without `threads` one reader calls it, as before | -1,200 to -1,800 (sessions about -1,300, driver about -250: the slots' takes and releases of the second copy) | none: a build without `threads` has one reader and the same body; the twin's read task makes one call more a read, not a message | **landed** (section 6) |
 | **W2** | M5 | one wait for a row's release: `wait_until_let_go(&dyn Fn(&CoopTables) -> bool)` inlined (one delivery where no call runs on another thread, the probe then read by nothing), its loop one body out of line (`wait_for_let_go`), the `settled` probe the one call it always was | -300 to -600 (sessions): three bodies of 326 to one, against three probes of a few tens of bytes | none: no undeclaration is on the read | **landed** (section 6) |
-| W3 | P1, M4 | one wait for an outbound slot: `wait_for_slots` (a fan-out sent again after each wait) and `wait_alone` (one face's leg sent again) are one loop (the session taken to read the clock and the links' waits, the wait with nothing held, the owed writes, the pass again) over the send it repeats | -600 to -1,000, read by line first | none | designed; read by line before it is written |
-| W4 | P2 | the accept: `accept_links` read by line in the twin (3,349 B, as much in sessions as in driver) against the listener's own `IpListener::accept` and `PosixTcpListener::accept` | not priced: the reading names the step | none | the next reading |
+| W3 | P1, M4 | one wait for an outbound slot: `wait_for_slots` (a fan-out sent again after each wait) and `wait_alone` (one face's leg sent again with nothing of the session held) one loop over what is sent again, as data (`Again::Fan`, `Again::Alone`): the wait with nothing held, the session taken to read the clock and have the links write what they owe, the send again, the links' waits read for the next pass | -500 to -800: the loop's own lines `wait_alone` repeats inlined in `send_leg_alone` (`owing_waits` 265, `write_owed_now` 95, `fanned` 65, the wait's bound 65, of its 820; section 8.1) | none: the client builds neither `listen` nor `threads` | designed (section 8.1) |
+| W4 | P2 | the accept: the face table keeps the count of its held faces, written where a face is taken and removed, where `faces_full` counts the rows by a fold at each accept; the table's growth on an accept read | -500 to -800 (the fold, 761 of `accept_links`' 3,349; section 8.3); the growth not priced | none | read (section 8.3); the count's step is the next of its kind |
+| W5 | M4 | one decision of a put where the legs are sent apart: `decide_put` out of line under `wz_face_places`, inlined whole elsewhere | -2,000 to -2,500: four copies, 3,493 B in all, to one of about 950 and four calls (section 8.1) | none: a build without `wz_face_places` inlines it as before | designed (section 8.1) |
+| S1 | M4 | the put decided once, each face's leg the send alone: one take of the session decides the put, names its leg and reads the faces that are up; each face's leg then holds that face's send place alone and sends the leg over its wire, as `publish_alone` already sends a blocking put; the face is an index of the read set, not a leg of its own | -3,000 to -4,000 beyond W3 and W5 (section 8.1) | none on the receive; a put of a session of n faces takes the session once, not n times | designed (section 8.1); lands after W3 and W5 are measured |
+| R3b-1 | P3 | a set is its zero bytes: the lent policy's tables of no rows all zero bytes, a set made by its place written zero (nothing where the arena's memory is said zero) and its lines lent | -700 to -1,100 (section 8.2) | none | designed; its premise read first (section 8.2) |
+| R3b-2 | P3 | the sets let go of by one walk of what a face's going already does (`FaceTables::give_back`), their drop glue gone | -400 to -700 (section 8.2) | none | designed; its premise read first (section 8.2) |
 
-What is left, and why: P3 and P4 are `peer-rows.md`'s face rows (about 9,000 B of sessions);
-P5 is a switch's (`link-admission`); M4's contract part is the threaded form's, and its groups'
-legs the group's; M6 is the work zenoh-pico's `multi-thread` does too.
+What is left, and why: P3 is read by line in section 8.2 (a set's life, R3b-1 and R3b-2; the
+relations' operations, the work of shared rows without a heap) and P4 stays `peer-rows.md`'s
+R3b; P5 is a switch's (`link-admission`); M4's contract part is the threaded form's, its shape
+W5 and S1 (section 8.1), and its groups' legs the group's; M6 is the work zenoh-pico's
+`multi-thread` does too.
 
 ## 6. Steps as landed
 
@@ -109,3 +116,122 @@ This lane built and ran nothing. For W1 and W2:
   `run_body` (one walk between them), `read_faces` as a body of its own, and the three
   `wait_until_let_go` copies gone for one `wait_for_let_go`; and `pico-client-coop-nostd`
   unchanged.
+
+## 8. The structure first: the legs, the sets and the accept, read by line
+
+Read on the twin's unstripped library of main's run on `cd4e64b41a` (the cost gate's
+`capability-cost/pico-api-coop-nostd`), the same tree as section 2: each body's instructions
+attributed by `addr2line -i` to every frame in their chain, so a line counts in each function it
+is inlined from (inclusive, as section 1's last row reads a body by line). Every figure below is
+that reading; every expected figure an estimate with its basis.
+
+### 8.1 M4: a publish's legs
+
+| body | B | of it, `decide_put` inlined | the rest, by frame |
+|---|---:|---:|---|
+| `put_on_links::{closure#1}` (a face's leg, `put_leg`) | 4,142 | 1,087 | `leg_of` 327, `wait_for_room` 175, `fan_out_leg` 142, the plan's lookup (`planned_put` 265 with the decision's) |
+| `decide_alone` | 806 | 660 | the take of its own |
+| `publish_to_groups_on` | 1,400 | 828 | `publish_to_groups` 168 |
+| `put_plain_groups_leg` | 1,446 | 918 | `put_on_groups` 120 |
+| `publish_alone` | 1,369 | 0 | `alone_run` 354 (the walk for whether the face is up), `leg_of` 288, `publish_to_groups` 258 |
+| `send_leg_alone` | 1,001 | 0 | `wait_alone` 820 inlined: `owing_waits` 265, `write_owed_now` 95, `fanned` 65, the wait's bound 65, `send_alone` 83 |
+| `wait_for_slots` | 2,107 | 0 | `fan_out_in` 927 (the send again), `owing_waits` 287, `write_owed_now` 96, `fanned` 73, the wait's bound 65 |
+
+What it says. A face's leg is one take of the session, one decision of the put and one naming of
+its key, then the send: the decision is written four times (each face's leg, the take of its own
+for a put no leg answered, and the groups' two legs), the send three ways (under the session through
+`send_on_links`, with the session let go of through `publish_alone` and `send_leg_alone`, and the
+groups'), and the wait for an outbound slot twice. None of this is the contract of
+`face-send-places`, which asks only that a put hold one face's send place at a time and wait for a
+face's room with that place alone held (`peer-rows.md` section 8.3).
+
+- **W5, one decision body.** `decide_put` is `#[inline(always)]` because the put's path is the
+  one a message takes each time. Where the legs are sent apart (`wz_face_places`), every leg takes
+  a face's send place and the session's lock around it, and the call is one among those takes; where
+  they are not (the client, the zenoh-pico preset's peer: no `threads`, no `face-send-places`),
+  two copies are compiled and the call would be on a put that takes no other lock. So the attribute
+  follows the form: out of line under `wz_face_places`, inlined whole elsewhere. Expected: the
+  twin -2,000 to -2,500 (3,493 in four copies to one body of about 950, its frame and four calls);
+  the client and the peer preset unchanged; no receive.
+- **W3, one wait.** What a publish sends again after a wait is data of the loop: `Again::Fan` (the
+  fan-out from the face it stopped at, under the session, through what the publish holds of the
+  faces) or `Again::Alone` (one face's leg over the one wire its held place holds, with nothing of
+  the session). The loop is one body: the wait with nothing held, the session taken to read the
+  clock and have the links write what they owe, the send again, the links' waits read under the
+  session for the next pass; a fan-out marks the publish as the session's holder while it holds the
+  session, as now, and a leg sent alone is not marked, as now. The first reading of a leg sent alone
+  (the clock and the links' waits, under a take of the session) moves to `send_leg_alone`, where its
+  send stopped. The sequence of takes, waits and sends is each form's as before. Expected: -500 to
+  -800 (`wait_alone`'s own lines, above).
+- **S1, the put decided once, the face only an index (designed).** One take of the session decides
+  the put (`decide_put` with `first`), names its leg (`leg_of`: its key is the put's, borrowed from
+  the caller, not from the session, so the leg outlives the take, as `publish_alone` already uses it)
+  and reads the faces that are up into a set of places; the session is let go of. Each face of the
+  set then holds its own send place (a try for a droppable put, `try_leg`'s rule; a wait otherwise),
+  sends the leg over its wire with nothing of the session (`send_alone`), and lets go. The groups'
+  leg is sent under the one take. What goes: `put_leg`'s take and decision a face, `publish_alone`,
+  `alone_run`'s walk a face, and the under-the-session send of the threaded form; what stays:
+  `send_on_links` for the forms whose faces share one send place and for the operations. Lock order
+  is unchanged (no place is held while the session is taken, and the session is not held while a
+  place is), and a face whose link went down between the take and its turn holds no link in its
+  place, so its try finds none, as a face with no link is passed over now. Two behaviours move, and
+  main reads them before the step lands: a publish of n faces takes the session once, not n times
+  (the tests that count takes, `Takes::core`, count one), and a droppable publish meets a held
+  session before any face's place, where it met each face's place first (`live_to_publish` with no
+  leg's place, whose rule is the one the take of its own uses now). Expected beyond W3 and W5: -3,000
+  to -4,000 (the leg's 3,050 past its decision, `publish_alone` 1,369, `send_leg_alone`'s first
+  part, `try_leg`'s copy of the closure, against one decision-and-naming body and one send of a leg
+  over a held place, about 2,500 together). Receive: none.
+
+### 8.2 P3: each face's set
+
+| body | B | what it is |
+|---|---:|---|
+| `lend_session` | 4,574 | the open's lend of every table, `Registry::new` and the spares' reservation inlined (the peer step's +2,106) |
+| `assemble` and its closure | 6,925 | the open's making of the engine from what was lent |
+| `DirectFaces::lent_in` | 931 | the read slots' table lent |
+| `lend_set` | 1,023 | a set written (`push_rowless` 590: `keep_rows_in` 562, the pools' spans attached) and lent its lines (`lend` 331, the compose row 176) |
+| `push_unpeered` | 500 | a set written with no pools' rows: `keep_keys_in` 387 |
+| `PeerTables::init_in` | 539 | a set's peer tables written field by field, each `Default` |
+| `FaceTables::give_back` | 645 | a set emptied for the next face: its rows back to the pools |
+| `registry::let_go` | 1,019 | the application's tables' and the sets' drop glue (`drop_from` 779) |
+| the row pools' bodies | about 1,900 | `detach` 365, `find_id` 259, `reserve` 241, `retain` 236, `take` 190, `next_raw` 190, `find` 184, `step` 170, `lent_pool` 151 |
+
+Three kinds. **Once a session**: the open's composition by table (`lend_session`, `assemble`,
+`lent_in`, `PeerPools::lent`), the lent storage's form, which one walk of a description takes
+where the region form already lends the registry's own tables by `lend_region` over their lines.
+**A set's life**: about 3,700 B to make a set as a value field by field, attach it, lend it, empty
+it and drop it. **The relations' operations**: the row pools, the work of rows shared by faces
+without a heap; zenoh-pico's peer adds 149 B to its sessions because its declarations are `malloc`
+lists, which no wz case may compile (no heap): **contract** of the no-heap build.
+
+- **R3b-1, a set is its zero bytes (designed).** The region form makes a set over its place's zero
+  bytes (`FaceTables::rowless_over_zero`, `Peer: ZeroEmpty`): its tables of no rows are all zero
+  bytes. The lent form writes each table's `Default` field by field (`init_in`, `write_unpeered`)
+  because the lent policy's tables are not said to be zero bytes when empty: `ZeroEmpty` is held by
+  `SubscriberPeer<Region>`, and by `ReplyStage<P>` and `FinalStage<P>` only where `P: ZeroSeqs`.
+  The premise to read before a line is written: whether `Lent` can be `ZeroSeqs` (a lent sequence of
+  no rows as all zero bytes) and whether a `LentKeys` of none and each remote table's free marks are
+  zero. Where they are, a set is made by its place written zero (by nothing where the arena's memory
+  is said zero, `ArenaMemory::reserves_zeroed`) and its lines lent: `init_in`, `write_unpeered`'s
+  writes and `push_unpeered` go. Expected: -700 to -1,100; the client's one set is made the same
+  way, so it moves by the same kind of bytes, less (one set). Receive: none.
+- **R3b-2, the sets let go of by one walk (designed).** A face's going empties its set where it lies
+  (`give_back`: its gets ended, its peer's rows back to the pools); the registry's drop then drops
+  every set by its drop glue, field by field. Where what the drop does past `give_back` is only the
+  keys handed back to the key arena (`a_dropped_registry_gives_back_the_keys_of_its_faces` holds
+  that), the sets are let go of by `give_back` over each and kept in `ManuallyDrop` rows, so no
+  drop glue of a set is compiled. The premise to read: every field of a set whose drop does more than
+  `forget_peer` and `clear` do. Expected: -400 to -700. Receive: none.
+- **R3b-3**: `peer-rows.md` section 7.6's R3b. Its first premise now holds on this tree
+  (`FaceToken` lies in `crates/wz-session-core/src/declare/liveliness_subscriber.rs`); it is read
+  again after R3b-1 and R3b-2, which leave a set as its rows' heads and its own stages.
+
+### 8.3 The accept (W4, read)
+
+`accept_links` 3,349: `Core::take_face` 2,018 inlined (`takes_a_face` 984, `faces_full` 769, of it
+a count of the table's rows by a fold, 761; `push_face` 642; `vacant_place` 447;
+`full_for_untold` 428), `take_link` 679, `next_accepted` 384, and the face table's growth
+(`resize_with` 360 and `extend_trusted` 353 over `TablePlace`). The count by fold is a count the
+table can keep (one word, written where a face is taken and where it is removed): W4's step, -500 to
+-800. Why a table bounded by the plan grows on an accept is read in the code before it is priced.
