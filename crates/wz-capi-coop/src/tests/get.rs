@@ -23,7 +23,7 @@ use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sink::SampleView;
 
-use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn};
+use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
@@ -1054,4 +1054,67 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
         Ok(0),
         "CONTROL: a get that asked nobody"
     );
+}
+
+/// A get whose one leg is its last, and whose request its link refused, ends at once: the leg took
+/// the asker's own leg, so its forget ends the get, and the delivery after the issue hands the end
+/// out before the get returns, its callback let go of with no reply, as zenoh-pico's get whose
+/// send failed unregisters its query. The link's writer is lost (`Sim::lose_writes_to`): the
+/// first get's write is dropped, which closes the session's gate, and the second get's leg is held
+/// and its request refused at it. The row and the face's leg go back with the end, so a third get
+/// past them is refused as the link's and not as one past a full table. The CONTROL is the first
+/// get, issued and open: the session learns of the lost writer only as that write drops. Turned
+/// red by an unsent last leg that ends no count (the get stands to its deadline: open at the
+/// return), by an end not noted for the delivery after the issue (open at the return), and by a
+/// leg left in its face's table (the third get refused as `TableFull`).
+#[test]
+fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(2)));
+        let (_router, engine) = opened(
+            &sim,
+            CoopConfig {
+                limits,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        sim.lose_writes_to(STAND_IN_AT);
+        let addressed = sim.addressed_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(
+            issued,
+            Ok(1),
+            "CONTROL: the first get's leg is held and written"
+        );
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        {
+            let seen = unsent.lock().unwrap();
+            assert_eq!(seen.minted, 1, "one callback for the get");
+            assert!(seen.ended, "the get ended before it returned");
+            assert!(
+                seen.replies.is_empty(),
+                "handed out with no reply: {:?}",
+                seen.replies
+            );
+        }
+
+        let (third, _) = ask(&engine, "demo/g/c", &remote_get(), None, None);
+        assert_eq!(
+            third,
+            Err(Refusal::Unavailable),
+            "the second get's row and its face's leg went back"
+        );
+        assert_eq!(
+            sim.addressed_to(STAND_IN_AT),
+            addressed,
+            "no write reached the stand-in"
+        );
+        assert!(!ended(&first), "the first get is still open");
+    });
 }
