@@ -5,29 +5,35 @@
 //! ([`Engine::attach_face`]), so what the session declares, publishes and asks reaches both, what
 //! each router declares counts, and a query is answered to the router it came from. The session
 //! has one face everywhere else in these tests; these are what the face table decides with two.
+//!
+//! The get's test runs in the simulated world (`tests::sim`) under each seed of its list, its two
+//! routers the world's stand-ins; the others still run over the host's loopback.
 
-use std::cell::Cell;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wz_capi_port::{
-    FilterPlane, QueryHolder, QueryableSink, ReplyCallback, SessionDrive, SessionEngine,
-    SubscriberSink, WireKey,
+    FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleView;
 
-use super::get::remote_get;
+use super::get::{ask, remote_get, settle};
+use super::sim::{each_seed, Sim};
 use super::{open, until, CatchAll, Command, Engine, Router};
 use crate::EngineHold;
 
 /// The second router is another node: a session holds one face for each zid, and two routers of
 /// one zid would be the one node dialled twice (`tests::one_face`).
 const SECOND_ROUTER_ZID: u8 = 0xc4;
+
+/// Where the world's second stand-in accepts, beside the first's address.
+const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
 
 /// A session opened to `first`, which then dials `second` as a face of its own and waits for both
 /// links to complete their handshakes.
@@ -102,69 +108,76 @@ fn a_declaration_and_a_put_reach_every_face() {
     });
 }
 
-/// A get is one leg for each face: each router answers its own, each answer reaches its own leg,
-/// and the get is over when the last leg is.
+/// A get is one leg for each face, each carrying the get's one request id, and both legs hand
+/// their replies to the get's one callback: the get is over with the last face's Final and not
+/// before it. The second stand-in is held while the first answers, so the first face's reply and
+/// Final are read with the second's owed; that the get stands then is the CONTROL. Turned red by a
+/// get that ends with the first Final it reads (a face's leg ending the get's row), by a leg that
+/// mints a callback of its own, or by a leg asked under an id its face numbers itself.
 #[test]
 fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
-    let first = Router::start(CatchAll::None);
-    let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = on_two_faces(&first, &second);
-    first.send(Command::Answer("demo/g/**", b"from-first"));
-    second.send(Command::Answer("demo/g/**", b"from-second"));
-    until(&engine, "both routers to hold their queryables", || {
-        first.seen(|s| s.settled) && second.seen(|s| s.settled)
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = sim.open(sim.config());
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
+        settle(
+            &sim,
+            &first,
+            &engine,
+            Command::Answer("demo/g/**", b"from-first"),
+        );
+        settle(
+            &sim,
+            &second,
+            &engine,
+            Command::Answer("demo/g/**", b"from-second"),
+        );
 
-    #[derive(Default)]
-    struct Legs {
-        replies: Vec<(usize, Vec<u8>)>,
-        ended: Vec<usize>,
-    }
-    struct End(usize, Arc<Mutex<Legs>>);
-    impl Drop for End {
-        fn drop(&mut self) {
-            self.1.lock().unwrap().ended.push(self.0);
+        second.freeze();
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(2), "one leg for each face");
+        sim.reads_until(&engine, "the first face's reply", || {
+            !leg.lock().unwrap().replies.is_empty()
+        });
+        sim.rest(&engine);
+        {
+            let leg = leg.lock().unwrap();
+            assert_eq!(payloads(&leg.replies), [b"from-first".to_vec()]);
+            assert!(
+                !leg.ended,
+                "CONTROL: the first face's Final is read and the second's is owed"
+            );
         }
-    }
-    let legs = Arc::new(Mutex::new(Legs::default()));
-    let minted = Cell::new(0);
-    let issued = engine.get_on_wire(
-        "demo/g/a",
-        &WireKey::literal(),
-        &remote_get(),
-        None,
-        &mut || {
-            let index = minted.get();
-            minted.set(index + 1);
-            let end = End(index, legs.clone());
-            let seen = legs.clone();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let _held = &end;
-                seen.lock()
-                    .unwrap()
-                    .replies
-                    .push((index, view.payload().to_vec()));
-            })
-        },
-    );
-    assert_eq!(issued, Ok(2), "one leg for each face");
-    assert!(
-        legs.lock().unwrap().ended.is_empty(),
-        "CONTROL: both legs are open until their routers' Finals come"
-    );
-    until(&engine, "both legs to end", || {
-        legs.lock().unwrap().ended.len() == 2
+
+        second.thaw();
+        sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+        let leg = leg.lock().unwrap();
+        assert_eq!(
+            payloads(&leg.replies),
+            [b"from-first".to_vec(), b"from-second".to_vec()],
+            "each face's answer reached the get"
+        );
+        assert_eq!(leg.minted, 1, "one callback for the get's two legs");
+        let asked = first.seen(|s| s.request_ids.clone());
+        assert_eq!(asked.len(), 1, "the first stand-in was asked once");
+        assert_eq!(
+            second.seen(|s| s.request_ids.clone()),
+            asked,
+            "both legs carry the get's one request id"
+        );
     });
-    let legs = legs.lock().unwrap();
-    let mut payloads: Vec<_> = legs.replies.iter().map(|(_, p)| p.clone()).collect();
+}
+
+/// The payloads of `replies`, sorted: what reached a get from faces whose order the world draws.
+fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
+    let mut payloads: Vec<Vec<u8>> = replies.iter().map(|(_, _, p)| p.clone()).collect();
     payloads.sort();
-    assert_eq!(payloads, [b"from-first".to_vec(), b"from-second".to_vec()]);
-    assert_ne!(
-        legs.replies[0].0, legs.replies[1].0,
-        "each answer reached the leg of its own face"
-    );
-    assert_eq!(first.seen(|s| s.queries), 1);
-    assert_eq!(second.seen(|s| s.queries), 1);
+    payloads
 }
 
 /// A write filter and a matching listener count what the peers of EVERY face declare: the filter

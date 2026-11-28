@@ -2116,6 +2116,18 @@ impl StandIn {
     pub(super) fn freeze(&self) {
         self.inner.frozen.set(true);
     }
+
+    /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
+    /// reached the end meanwhile is read when the world next turns the stand-in.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    pub(super) fn thaw(&self) {
+        self.inner.frozen.set(false);
+    }
 }
 
 /// Who a stand-in of the world is: the node `zid`, announcing itself as `whatami` at the accepting
