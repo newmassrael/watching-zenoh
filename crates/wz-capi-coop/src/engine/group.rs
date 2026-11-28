@@ -34,7 +34,7 @@ use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
 use wz_runtime_coop::link_cells::CellRc;
-use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+use wz_runtime_coop::session_drive::{HoldsLink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::GroupRecord;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_round))]
@@ -48,7 +48,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link::SessionRuntime;
+use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
 use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -998,13 +998,18 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         // frames to its link's budget, and the replies it admits are bounded by the session's
         // limits. The receive half is the session's alone: a receive then holds nothing a send, the
         // session's own reply among them, reaches.
-        let (link, tx) =
-            GroupStage::<W, C>::joined(transport, &params, &limits, |link| DriverPace {
+        let (link, tx) = GroupStage::<W, C>::joined(
+            transport,
+            &params,
+            &limits,
+            |link| DriverPace {
                 pace: Rc::clone(&pace),
                 waits,
                 room,
                 link,
-            })?;
+            },
+            <dyn BoxedLinkDriver as HoldsLink<_, _>>::hold,
+        )?;
         #[cfg(wz_round)]
         let receive: alloc::boxed::Box<dyn GroupReceive> = alloc::boxed::Box::new(RoundReceive {
             inner: receive,
@@ -3236,11 +3241,17 @@ mod place_tests {
         type Runtime =
             super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>;
         let socket = Socket(Rc::new(RefCell::new(Wire::default())));
-        let (_link, stage) =
-            GroupTxStage::<Runtime, _>::joined(socket, &params(), &SessionLimits::BUILD, |_link| {
-                Idle
-            })
-            .expect("the heap takes the driver");
+        let (_link, stage) = GroupTxStage::<Runtime, _>::joined(
+            socket,
+            &params(),
+            &SessionLimits::BUILD,
+            |_link| Idle,
+            <dyn wz_session_core::link::BoxedLinkDriver as wz_runtime_coop::session_drive::HoldsLink<
+                _,
+                _,
+            >>::hold,
+        )
+        .expect("the heap takes the driver");
         stage.answers()
     }
 

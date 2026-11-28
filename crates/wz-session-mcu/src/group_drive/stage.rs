@@ -33,7 +33,7 @@ use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_session_core::frame_encode::BodyEncoder;
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
-use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
@@ -311,22 +311,27 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
 
 impl<R, T, P, N> GroupTxStage<R, CellRc<GroupDriver<T, P>, N>>
 where
-    R: SessionRuntime<LinkSink = CellRc<dyn BoxedLinkDriver, N>>,
+    R: SessionRuntime,
     T: GroupTransport + 'static,
     P: GroupTxPace + 'static,
     N: CountKind,
 {
     /// The group joined over `transport`: the link its session opens and its holder keeps, and the
     /// stage of the group `params` describes over a driver that reaches the link only weakly and
-    /// waits on the socket's room with what `pace` makes of that weak handle. A transport whose
-    /// datagram carries less than the group's batch (a raw Ethernet frame) has the group's frames
-    /// and the driver's slots cut to it, while the group's JOIN still states its batch. `None`, the
-    /// transport let go of, when the heap refused the driver.
+    /// waits on the socket's room with what `pace` makes of that weak handle. `hold` places the
+    /// driver as a link of the session's set, in a cell, and hands back the sink the stage's walk
+    /// sends through, of the type the runtime's links are sent through (`R::LinkSink`), and the
+    /// typed handle the stage reads the driver by (`wz_runtime_coop::session_drive::HoldsLink`):
+    /// where the set holds the driver as one of its own kinds, the stage's walk is the links' own.
+    /// A transport whose datagram carries less than the group's batch (a raw Ethernet frame) has
+    /// the group's frames and the driver's slots cut to it, while the group's JOIN still states
+    /// its batch. `None`, the transport let go of, when `hold` found no cell for the driver.
     pub fn joined(
         transport: T,
         params: &MulticastParams,
         limits: &SessionLimits,
         pace: impl FnOnce(GroupSender<T>) -> P,
+        hold: impl FnOnce(GroupDriver<T, P>) -> Option<(R::LinkSink, CellRc<GroupDriver<T, P>, N>)>,
     ) -> Option<(GroupLink<T>, Self)> {
         let framed = params.framed_to(transport.frame_budget());
         let framing = framed.as_ref().unwrap_or(params);
@@ -336,8 +341,8 @@ where
             pace(link.sender()),
             usize::from(framing.batch_size),
         );
-        let driver = CellRc::<_, N>::try_on_heap(driver)?;
-        let stage = Self::new(driver.clone().into_sink(), driver, params, framing, limits);
+        let (sink, driver) = hold(driver)?;
+        let stage = Self::new(sink, driver, params, framing, limits);
         Some((link, stage))
     }
 }
@@ -642,10 +647,12 @@ mod tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+    use wz_runtime_coop::session_drive::HoldsLink;
     use wz_runtime_coop::{ClockSource, CoopRuntime};
     use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::limits::SessionLimits;
+    use wz_session_core::link::BoxedLinkDriver;
     use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
@@ -810,12 +817,17 @@ mod tests {
         GroupLink<Socket>,
     ) {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let (mut link, stage) =
-            GroupTxStage::<Rt, _>::joined(socket, &params(), limits, |link| Host {
+        let (mut link, stage) = GroupTxStage::<Rt, _>::joined(
+            socket,
+            &params(),
+            limits,
+            |link| Host {
                 wire: Rc::clone(wire),
                 link,
-            })
-            .expect("the heap takes the driver");
+            },
+            <dyn BoxedLinkDriver as HoldsLink<_, _>>::hold,
+        )
+        .expect("the heap takes the driver");
         assert!(link.open());
         (stage, link)
     }
