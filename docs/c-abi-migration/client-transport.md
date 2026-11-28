@@ -1,8 +1,10 @@
 # Migration lane client-transport: the client case's transport area back under its ratchet
 
-Status: the reading and four steps built (CT1 to CT4). Nothing here was built, run or measured by
-this lane: every byte figure of a step is an **estimate** read off the case's own inline frames
-(section 2), to be read on the size ledger's explain document of the case after the steps land.
+Status: the reading and four steps built (CT1 to CT4); B3c stopped and B3d not built, both read on
+the case (section 6); the request to the SCE session written (section 7). Nothing here was built,
+run or measured by this lane: every byte figure of a step is an **estimate** read off the case's own
+inline frames (section 2), to be read on the size ledger's explain document of the case after the
+steps land.
 
 The case is `pico-client-coop-nostd` at int-1128m `cd4e64b41a` (explain document of 2026-11-28,
 pin `6a881c21dad1`): total 182,670 against zenoh-pico's 170,500 (1.071). Its transport area is
@@ -93,23 +95,163 @@ ratchet by 890 to 1,170. Section 5 names what closes the rest.
 
 ## 5. What is left, to the ratchet and toward zenoh-pico
 
-- **B3c and B3d** (`base-transport.md` 5.3): the batch's slot held for the batch on a
-  single-conduit lend-only link, and the chain's length read off its first fragment's run (no
-  counting pass). -450 to -800. These two and CT1 to CT4 bring the row to about the ratchet
-  (25,190 to 25,820); B3c needs the cooperative link's slot pool (driver area).
-- **B4b** (`base-transport.md` 5.3, after B4a): the ingest one body. -200 to -400.
+- **B3c and B3d** (`base-transport.md` 5.3): read on the case in section 6. B3c is stopped (its
+  slot pool does not exist and its record is 125 bytes here); B3d is -150 to -220 and not built.
+- **B4b** (`base-transport.md` 5.3): built in its corrected form on main (`a39de26253`,
+  `base-transport.md` 5.7); the line this list carried was the uncorrected one.
 - **S-SCE** (`base-transport.md` 3): the statechart runtime's share, 4,608 bytes of this area
-  (`engine.rs` 2,470, `microstep.rs` 969, `tables.rs` 429, `event_queue.rs` 357, the rest),
-  of it about 1,900 in per-machine copies of three machines (`run_turn` 468 in 3, `new_in_place`
-  353 in 3, `process_event` 328 in 2, `initialize` 198 in 3, `enter_state` 181 in 3): SCE's,
-  -2,000 to -2,900, an SCE session and a pin move. It is the one step that takes the row under 1.5.
+  (`engine.rs` 2,470, `microstep.rs` 969, `tables.rs` 429, `event_queue.rs` 357, the rest).
+  Read again by body in section 7: the copies per machine beyond the first are about 1,100 bytes,
+  not 1,900; the request to the SCE session is written there.
 - **A ruling asked (R-1)**: `wz_session_core::tx_buf` (1,104 in 26 bodies) is the write buffer's
   primitives (append, reserve, truncate, as zenoh-pico's `_z_wbuf_*` in `src/protocol/iobuf.c`,
   which the ledger places in language) and the VLE writer (as zenoh-pico's `_z_zint*_encode`,
   codec). By the D9 principle its buffer half is language and its VLE half codec; that is a ledger
-  rule, the owner's or main's to rule, not a step of this lane.
+  rule, the owner's or main's to rule, not a step of this lane. Ruled yes by the main session
+  (2026-11-28); section 8 reads the module split it takes. It is an attribution, not a size gain.
 - **T10 and T11** (`base-transport.md` 1, `size-steps.md` TS-5): the declare, push and interest
   writers written inside the dispatch, an area move to codec.
 
 Sessions (49,263 against 27,508) are not read by this lane yet; after the transport row is under
 its ratchet they are its next subject.
+
+## 6. B3c, B3d and B4b read on the case
+
+Read on the inline frames of `cd4e64b41a` as section 2 reads them (each byte to the deepest frame
+that holds it).
+
+### 6.1 B3c, stopped: its premise does not hold
+
+5.3 placed B3c after "the cooperative link's slot pool (driver area)". No branch holds one:
+`driver-diet-1128`'s tip `4f1eae4c54` is an ancestor of `cd4e64b41a`, and its steps (a closed
+link's driver entries out of line, its receive entries inline, its own send type) changed no slot
+contract. A lent slot is the link's from `tx_slot_send` on and goes back to its pool once its bytes
+are written (`BoxedLinkDriver::tx_slot_send`, `link.rs`), which is why a frame asks for its slot
+again. A slot kept across frames is a driver method that sends and hands the slot back to the
+session, possible where the stream writes the frame whole before the send returns (the zenoh-pico
+preset, `tx-stream-owed` off) and forwarded by every driver that wraps another: a change of the
+driver seam (ARCHITECTURE 9.1), not of this area's form.
+
+What the case carries of what B3c would take out:
+
+| part | bytes | stays because |
+|------|------:|---------------|
+| the holder record (`LentRecord`): `write_n_msg` 66 (`with_batch_holder`'s own 12, `holds` 7, two `take` 34, `hold` 13), `flush_conduit` 22, `LinkTx`'s drop 37 | 125 | see below |
+| the lend per frame in `write_n_msg` (the call of `lease_on`, its `None` test; 5.1) | about 55 | the driver contract above |
+| `TxLease::acquire` 123, the driver's `tx_slot_acquire` 146 and 127 | 396 | the handshake's and the fragments' lends |
+
+The record names a fact the stage names too only where one link carries the session. Where links
+aggregate, it is how a leaving link finds the slots it lent (`move_lent_batches_off`) and how a
+link's drop gives back a slot a session left held (`impl Drop for LinkTx`); in every build it is
+the SAFETY argument of `TxLease::pick_up` (the record says the slot is still lent). Taking it out
+under one link moves that argument to the stage and needs the session's drop to give the slot back
+through its link: a change of an unsafe contract, which this lane cannot check without a build.
+Were the driver method and the one-link record both built: -100 to -170 here, not 5.3's -250 to
+-500, which read the threaded build before B3b took the lease's copies.
+
+### 6.2 B3d, corrected and not built
+
+What the case carries of the counting pass: `try_encoded_len` 93, `CountTxBuf`'s `append` 20 and
+`append_byte` 23, `emit_fragments_encoded` 152 (142 its own: the count's call, the SN given back,
+the chain's call with the frame's `FrameEmit` copied).
+
+The form: `write_fragment` answers the length of the message it cut from (the bytes' length, or
+the position the encoder's run reached, which is the whole message, since the encoder runs to its
+end whatever the window keeps); a plan measured by its first fragment
+(`FragmentPlan::measured_by_first`) cuts the first span as every message past one chunk is cut
+(one chunk, more to follow) and is told the length after that write (`measure`); the first
+fragment is admitted between its write and its emit, and every end of the first fragment gives the
+frame's SN back, nothing of the message having left. The PastMtu arms of `write_n_msg` call the
+chain with the encoder, and `emit_fragments_encoded` goes.
+
+What 5.3's premise left out, and why it is not built in this round:
+
+- The chain asks three things before its first byte, not one: the reassembly cap, the probe's lane
+  (`tx-probe`) and the first fragment's credit (`tx-fragment-credit`, which has no give-back).
+  All three move into the first fragment's admission, in that order, so a message past the cap
+  spends no credit, as now.
+- An encoder's refusal of a message past the budget reaches the chain from a window's slot
+  (`write_n_msg`: "an encoder's refusal in a window's slot takes the oversize path"), where the
+  count answers it as the encoder's (`SendWireError::Codec`). Without the count it surfaces at the
+  first fragment's write, which the lend-only arm answers as want of a slot (`NoTxSlot`, counted).
+  Keeping the answer is a branch (a first fragment's refusal other than for room is the encoder's)
+  whose test needs a push its writer refuses only past the budget; the lane could not name that
+  input without a build.
+- A lend-only first fragment its link lends no slot for keeps, today, the SN the frame minted
+  (`return Err(refused)` before any reserve): a gap of one in the reliable ring, which every other
+  refusal before a byte leaves avoids. The corrected form gives it back; a behaviour fix to rule on
+  with the step.
+
+Expected -150 to -220 here, receive 0, and a chain runs its encoder once less (the cold send). The
+tests it carries: the measured plan cuts as the plan of the known length; the first fragment's
+write answers the whole message; a chain past the cap leaves nothing, spends no credit and gives
+its SN back; a first fragment with no slot gives its SN back (a test link that grants one slot);
+the encoder's refusal answered as the encoder's. The group's chain (`multicast_tx.rs`,
+`try_encoded_len` then `FragmentPlan::new`) is the same seam and takes the same form in the same
+step.
+
+### 6.3 B4b and what is left of the fragment path
+
+B4b is on main in its corrected form (`a39de26253`, `base-transport.md` 5.7). `fragment_in_place`
+(3,186) still carries two copies of the Router's `stage` (156, 128; CT4 takes them),
+`chain_admits` (100, 19) and `end_slot` (41, 39), and five of `session_drive.rs` line 431's
+`event` (21, 21, 17, 20, 17). After CT4 the largest pair left is `chain_admits`; it is read on the
+new build before a step is named.
+
+## 7. S-SCE: the request to the SCE session
+
+Read on the same frames: the bodies whose file is SCE's Rust runtime
+(`vendor/sce/backends/rust/runtime/src`) are 4,895 bytes, and 259 more are inlined into wz bodies
+(`turn_slot_engine` 102, `zp_send_keep_alive` 36, the rest under 25 each). Three machines are
+built: `SessionFsmUnicastPolicy`, `UnicastLinkPolicy` and `ReassemblySlotPolicy`.
+
+| per-machine body (`engine.rs`) | copies | bytes | beyond the first |
+|-------------------------------|-------:|------:|-----------------:|
+| `run_turn` | 3 | 156, 156, 156 | 312 |
+| `new_in_place` | 3 | 121, 121, 111 | 232 |
+| `process_event` | 2 | 164, 164 | 164 |
+| `initialize` | 3 | 66, 66, 66 | 132 |
+| `execute_transition_content` | 3 | 80, 44, 48 | 92 |
+| `queue` | 2 | 67, 70 | 67 |
+| `store` | 2 | 57, 57 | 57 |
+| `enter_state` | 2 | 136, 44 | 44 |
+| total | | | **1,100** |
+
+One body already, whatever the number of machines: `run` 664, `enter_states_from_rows` 544,
+`take_event` 467, `select_transition_from_rows` 447, `exit_active` 235, `exit_states_from_rows`
+191, `pop` 84, `entry_path` 80, `open_turn` 73, `exit_interpreter` 71.
+
+**The request.** The per-machine bodies differ in the policy's constants (the workspace's length,
+the tables' address, an event's id), not in their steps. SCE generates each as one body over the
+engine's core reached as the trait object `run_turn` already hands `Turn::run` (its ADR 0135),
+with the machine's constants as a `'static` description the generated code passes, and keeps per
+machine only what is typed by the machine: the conversion of its event and the binding of its
+payload. The families are those of the table; `new_in_place` writes constants but for the policy,
+so its per-machine part is the policy's write. It saves up to the 1,100 bytes of copies beyond the
+first, all in this area (-1,000 to -1,100 on the row), at a pin move. Receive Ir 0: the sample's
+path tells no machine an event, and a reassembly slot's turn is the fragment's cold path.
+
+This corrects `base-transport.md` 3, which counted all of the copies (about 1,900) and a share of
+the shared bodies (-2,000 to -2,900): with CT1 to CT4 the row would be about 24,900 to 25,270
+(1.78 to 1.81) after S-SCE, at its ratchet and not under 1.5. Below that are the shared bodies'
+forms, SCE's to read (`take_event` 467 and `run` 664 the largest).
+
+## 8. R-1 as ruled: the write buffer's two halves
+
+The ruling places `wz_session_core::tx_buf` by what zenoh-pico counts the same work as. On the
+case's frames (deepest frame, 945 of the explain document's 1,104) its lines are: the codec's
+byte writes into the buffer (`SceSink::write_u8` 252, `write_bytes` 251), `TxSink::new` 163,
+the buffers' appends and reads 64, the message writer's dispatch (`write_body`, `write_wire`)
+114, the count (`try_encoded_len`) 37 and the VLE writer (`write_vle_u64`, `write_vle_u32`) 49.
+
+The ledger places bytes with a source line by their file's owner (`size_ledger_gate.py`; its
+`names` rules place only bytes of no line), and the VLE writer is a method of the
+`SceSink` impl whose byte writes are buffer primitives. So the split is a module boundary:
+`tx_buf` keeps the buffers and the sink's byte writes, placed in language as
+`src/protocol/iobuf.c` (`_z_wbuf_*`) is; a submodule `tx_buf::encode` takes the message
+writer (`WireWrite`, `wire_body`, `write_body`), the count and the VLE writer's body (the
+impl's `write_vle_u64` a forward to it), placed in codec as `src/protocol/codec.c`
+(`_z_zint64_encode`) and `src/protocol/codec/network.c` are. The `tx_buf` paths stay by
+re-export. The area rows move by attribution: transport down by about 1,100, language up by
+about 950, codec up by about 150, which the main session's reading of the rows takes. Not built in
+this round.
