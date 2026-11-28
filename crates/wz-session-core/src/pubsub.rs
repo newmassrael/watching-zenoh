@@ -4312,7 +4312,7 @@ impl<P: Storage> InterestSide<P> {
         } else {
             1
         };
-        if !self.has_room(replies + 1) {
+        if !self.has_room(replies.saturating_add(1)) {
             self.count_refused_chain();
             return 0;
         }
