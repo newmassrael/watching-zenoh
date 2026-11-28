@@ -469,3 +469,22 @@ delivery and the put keep the wrapper in line and call the same one body they ca
 
 Each step is measured by the main session against the same base and reverted when it does not
 shrink.
+
+### 7.3 Landed (branch `table-bodies-1128`), not built or measured by the lane
+
+Each step adds one non-generic body for the lent columns and leaves the fixed, growable and on-use
+tables on the slice bodies they had; the receive, the delivery and the put call the same number of
+bodies they called before. Expected bytes are the plan's (7.2), on both cases' region tables.
+
+| step | commit | what it did | tests that hold it | client | api | receive Ir |
+|------|--------|-------------|--------------------|-------:|----:|-----------|
+| T-FIND | `0d1f5ae505` | `find_lent_row` reads both lent columns (`as_lent_ref`, `lent_seq`, `first_erased`); `get`, `get_mut`, `pinned` hand it the columns' places, the stride and the handle; `find_row` and it share `find_in` | `slot_map::tests::the_lent_policies_alone_hand_their_columns_to_the_lent_bodies`, `a_lent_tables_lookup_finds_its_rows_by_their_stride`; the table contract on every policy, unchanged | -600 to -750 | -1,250 to -1,500 | 0 to -3 a lookup |
+| T-TAKE | `df926031c8`, `efb83d4701` | `take_lent_slot` adds a slot when none is free (`add_free_lent_slot`) and takes it (`RawSlots::take`); `lent_is_full` answers `is_full` (`has_room_erased`); `vacant`, so every insert, and `is_full` call them | `slot_map::tests::a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one` | -350 to -500 | -900 to -1,200 | 0 |
+| T-WALK | `74e33ee661` | `next_lent_row` steps a walk over the lent columns and hands the slot's handle; `next_from`, `next_retired_from` call it; `next_row` and it share `next_in_slots` | `slot_map::tests::a_lent_tables_walk_steps_by_its_rows_stride`; the cursor tests on the fixed policy, unchanged | -150 to -250 | -450 to -650 | 0 to -3 a step |
+| T-ENTRY | `b1bd550a12` | `entry` keeps the row's place `find_lent_row` answered; `Entry::get`, `get_mut`, `remove`, `discard` work at it | `slot_map::tests::a_lent_tables_entry_works_on_the_place_its_look_found`; the entry tests on the fixed policy, unchanged | -200 to -300 | -600 to -900 | 0 |
+
+Left in each copy, by design: the row's `Option` read by its own type (13 bytes in `get`), which
+only the row's type decides; and in `Entry::remove`, `discard` and `pin` the metadata column's
+slice handed to `Core::retire_at` / `pin_at` (about 16 bytes), below the rule for a body of its
+own. T-ITER stays open: `iter` walks two slices in line, and one body would add a call a row in the
+api case's event dispatch; it is read again once T-WALK is measured.
