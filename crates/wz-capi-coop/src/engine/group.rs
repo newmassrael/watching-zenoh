@@ -882,10 +882,6 @@ pub(super) struct GroupFace<W> {
     /// The sink a member's query is answered through and a declaration of the application's
     /// answers the members' Interests on ([`Self::replies`]).
     replies: GroupReplies,
-    /// The request id the group's next get is asked under: the group's own, as each link's are
-    /// its own, so a member's answer names it on this face alone (`query`).
-    #[cfg(feature = "query")]
-    next_request: Cell<RequestId>,
 }
 
 impl<W: LinkWaits> GroupFace<W> {
@@ -1107,8 +1103,6 @@ impl<W: LinkWaits> GroupFace<W> {
             #[cfg(feature = "queryable")]
             generation,
             replies: MulticastReplySink::new(tx.clone()),
-            #[cfg(feature = "query")]
-            next_request: Cell::new(0),
             tx,
             link: Some(link),
             #[cfg(not(wz_round))]
@@ -1288,14 +1282,6 @@ impl<W: LinkWaits> GroupFace<W> {
             return 0;
         }
         u32::try_from(self.shared.members.borrow().len()).unwrap_or(u32::MAX)
-    }
-
-    /// The request id the group's next get is asked under (`query`).
-    #[cfg(feature = "query")]
-    pub(super) fn alloc_request_id(&self) -> RequestId {
-        let rid = self.next_request.get();
-        self.next_request.set(rid.wrapping_add(1));
-        rid
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what

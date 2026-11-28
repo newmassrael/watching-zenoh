@@ -1898,7 +1898,12 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        let get = face.gets.legs.reply_to(reply)?;
+        // The face's key gate, then the get the id names in the tables: every leg to a peer
+        // carries its get's one id, so no face's table of legs is read for a reply.
+        if !face.gets.legs.receive_mut().admits_key(reply) {
+            return None;
+        }
+        let get = app.tables.pending_query(reply.rid())?;
         admit_to(&mut app.tables, get, reply)
     }
 

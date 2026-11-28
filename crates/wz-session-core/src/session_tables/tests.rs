@@ -1887,6 +1887,55 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(!ended::<CClosure<u32>>(call));
 }
 
+/// A peer's Response is handed to the query its id names, found in one look, and an id of another
+/// generation of the same row names none. Turned red by a `pending_query` that walks past the
+/// generation, or answers none for a standing query.
+#[test]
+fn a_responses_id_names_its_query() {
+    let mut tables = Tables::new();
+    let query = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            1,
+        )
+        .unwrap();
+    assert_eq!(tables.pending_query(query.request), Some(query.handle));
+    let stale = query.request ^ (1 << 16);
+    assert_eq!(tables.pending_query(stale), None, "another generation");
+    assert_eq!(tables.pending_query(0), None);
+}
+
+/// A liveliness snapshot is answered by tokens and its Final, so a Response whose id names its row
+/// is handed to no get. The CONTROL is the snapshot found by its id as a get. Turned red by a
+/// `pending_query` that reads no kind.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_responses_id_never_names_a_snapshot() {
+    let mut tables = Tables::new();
+    let snapshot = tables
+        .begin_get(
+            GetKind::Snapshot,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        tables
+            .pending_get(snapshot.request)
+            .map(|(handle, _)| handle),
+        Some(snapshot.handle),
+        "CONTROL: the snapshot's id names its row"
+    );
+    assert_eq!(tables.pending_query(snapshot.request), None);
+}
+
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
 /// callback is handed back.
 #[test]

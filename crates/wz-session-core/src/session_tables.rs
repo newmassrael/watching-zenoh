@@ -1436,6 +1436,19 @@ pub enum GetEnd {
 }
 
 impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
+    /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
+    /// tokens.
+    pub fn is_query(&self) -> bool {
+        #[cfg(feature = "liveliness-get")]
+        {
+            self.kind == GetKind::Query
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        {
+            true
+        }
+    }
+
     /// The key a reply must intersect, `None` when any key is taken.
     pub fn gate(&self) -> Option<&str> {
         self.gate.as_ref().map(KeyBacking::as_str)
@@ -3621,6 +3634,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 callback: row.callback,
             }),
         }
+    }
+
+    /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
+    /// it came by, as upstream's session finds a reply's query by its id alone. A liveliness
+    /// snapshot's row is answered by tokens and its Final, never by a Response, so an id that
+    /// names one names no query.
+    pub fn pending_query(&self, request: RequestId) -> Option<PendingGetHandle> {
+        let (handle, row) = self.pending_get(request)?;
+        row.is_query().then_some(handle)
     }
 
     /// The get whose legs carry `request`: one look at the row the id names, its generation
