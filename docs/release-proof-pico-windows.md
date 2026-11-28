@@ -14,10 +14,19 @@ from the profile `configs/profiles/host-peer-ext.conf` on the cooperative engine
 x64 and x86. Every memory a session uses is reserved when it opens (`docs/c-abi-no-heap-pools.md`,
 `docs/c-abi-engine-and-memory.md` E3 and P4).
 
-**The release criteria** (owner, 2026-11-23):
+**The release criteria** (owner, 2026-11-23; criterion (a) restated by the owner, 2026-11-28):
 
-- (a) no cell where zenoh-pico wins: size, every performance cell and memory, measured on the
-  Windows host against zenoh-pico built as the same build (section 7);
+- (a) no cell where zenoh-pico wins, compared like for like: zenoh-pico's own preset feature
+  bundle (`configs/zenoh-pico_defconfig`) against zenoh-pico built as the same build, on Linux and
+  on Windows; its size (`pico-api-windows-x64` and `pico-api-windows-x86`, `pico-api-coop-nostd`,
+  the client and peer cases of `deploy/pico_host_ceiling.json`), every performance cell and
+  memory, measured on the same basis (section 7). The release DLL itself is no case of it: the
+  release profile keeps wz's own behaviours on, which zenoh-pico does not have, so the same work is
+  compared on the zenoh-pico preset and what each of wz's own features costs is read in the size
+  ledger's per-feature cost table (the owner's delegated ruling of 2026-11-27). The release DLL's
+  size rows (`pico-release-windows-x64`, `pico-release-windows-x86`) are a ratchet that only
+  refuses growth and no release condition; each extension door is held to a size budget of its own
+  for each width, which the owner approves (`docs/upstream-parity.md` D9 rule 10);
 - (b) every feature of zenoh-pico proven on that DLL by running zenoh-pico's own tests and examples
   against it: a run, not a claim (sections 3 to 6);
 - (c) every door zenoh-pico does not have at production level: tests, fuzzing, a sanitizer, a
@@ -349,12 +358,17 @@ headers), which a drop-in with opaque handles does not have and which the gate r
 | `vendor/zenoh-pico/tests/z_vector_template_test.c` @ `int main(` | internal | — | n/a | tests a private container template, which a drop-in does not have |
 | `vendor/zenoh-pico/tests/z_wildcard_subscription_test.c` @ `int main(` | program | L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03); its one print of a publisher's private id is replaced |
 
-## 7. Criterion (a): no cell where zenoh-pico wins
+## 7. Criterion (a): no cell where zenoh-pico wins, like for like
+
+The cells compare zenoh-pico's own preset feature bundle with zenoh-pico built as the same build
+(section 1). The release DLL's size is held apart, by a ratchet that only refuses growth, and each
+door over the like-for-like library by its own budget; neither is a cell of this criterion
+(`docs/upstream-parity.md` D9 rule 10).
 
 <!-- release-proof: criteria -->
 | row | cell | reading | lanes | status | gap |
 |---|---|---|---|---|---|
-| C01 | size: the release DLL's code against zenoh-pico's DLL built as the same build, x64 and x86 | on Windows the client's sizes are printed with no zenoh-pico side and gate nothing (L11); on Linux the nostd client reads 565,295 bytes of text against zenoh-pico's 403,086, ratio 1.4025, a loss (`pico-client-coop-nostd` of `deploy/pico_host_ceiling.json`) | L11, L12 | unproven | W04 |
+| C01 | size: zenoh-pico's own preset feature bundle against zenoh-pico built as the same build: on Windows the like-for-like library of the release DLL (`pico-api-windows-x64`, `pico-api-windows-x86`), on Linux `pico-api-coop-nostd` and the client and peer cases | on Windows the like-for-like library reads 2.6207 on x64 and 3.1257 on x86 (2026-11-25), and on Linux `pico-api-coop-nostd` 1.8497 (2026-11-27), losses held as ratchets; the nostd client (`pico-client-coop-nostd`) and the cooperative peer (`pico-peer-coop`) read WIN and are locked; each a row of `deploy/pico_host_ceiling.json` | L11, L12 | unproven | W04 |
 | C02 | performance: every cell of the host matrix (round trip p50 and p99, throughput, CPU per message), tcp and multicast, batching off and on, 8 to 1024 bytes | every row of `deploy/pico_perf_ceiling_windows.json` is null: no run has filled it; the Linux table is not the release form | L14, L15 | unproven | W05 |
 | C03 | memory: the resident set of each cell beside zenoh-pico's | the `rss_kib` rows of the same table, null | L14 | unproven | W05 |
 | C04 | no allocation after a session opens, every family at 0 and locked | 14 families, none at 0 (the largest: `liveliness-token` 67.03 a round, `queryable-reply` 55), read on Linux with std | L13 | unproven | W06 |
@@ -415,7 +429,7 @@ are owned by those units and are not this ledger's to touch.
 | W01 | P0 | Ship the release form: the release workflow builds and attaches the package with `--stdlib nostd` (single form, x64 and x86) as the default DLL, `RELEASE_STDLIBS` names `nostd`, and `--release` holds the attached set to it; the release notes and usage say which form a recipient gets | small: a matrix row, a constant, the release check's expectation and its selftest arm, two package documents | `.github/workflows/release.yml` `scripts/lib/pico_windows_package.py` `crates/wz-capi-pico/package/RELEASE-NOTES.md` `docs/release.md` |
 | W02 | P0 | Gate the nostd package rows: drop `continue-on-error` from the `nostd` rows of `package-windows` once two consecutive hosted runs read every verdict line of them green (the workflow's own promotion rule); every row this ledger reads `observed` then reads `proven` | small once green; the runs decide when | `.github/workflows/platform.yml` |
 | W03 | P0 | zenoh-pico's own tests and examples on the release DLL, on Windows: compile with MSVC against the nostd package's headers and import library, and run, the API tests L01 runs (the routed ones beside a zenohd built for Windows, as `api.sh` runs them), the C11 examples that are not of a POSIX-only arm, and every program of `examples/windows`, each against a zenoh-pico or zenohd peer as L03 does on Linux; the stub check of L01 (a body that never calls `z_open`) carries over. Landed as L22 (`pico-upstream-windows`, observed) and L23 (its Linux reproduction); what remains is the promotion: the step drops `continue-on-error` once two consecutive main runs read every line of both widths PASS, and its rows then read proven | large: a Windows runner of pico's programs inside the package test or a step of its own, a zenohd for Windows, the peer binaries built with MSVC, and a hosted budget for the routed programs | `scripts/lib/pico_upstream_programs.py` `scripts/pico-upstream-programs.sh` `.github/workflows/platform.yml` `deploy/soft_jobs.json` |
-| W04 | P0 | Size on Windows: build zenoh-pico as the same build with MSVC (the switch derivation `windows-plan` of the performance runner already makes), read both DLLs' text from their section tables, and hold the ratio of the release DLL in a Windows row of the ceiling locked at WIN; the Linux nostd client, 1.4025 today, is the reading the size work starts from | medium for the gate; the fall to 1.0 is the size work of `docs/c-abi-size-diet.md` | `scripts/lib/pico_windows_package.py` `scripts/lib/capability_cost_gate.py` `deploy/pico_host_ceiling.json` `docs/upstream-parity.md` |
+| W04 | P0 | Size on Windows: build zenoh-pico as the same build with MSVC (the switch derivation `windows-plan` of the performance runner already makes), read both DLLs' text from their section tables, and hold the like-for-like library of each width (`pico-api-windows-x64`, `pico-api-windows-x86`) in a Windows row of the ceiling locked at WIN; the release DLL's rows are a ratchet that only refuses growth and each door's rows its approved budget, neither a condition of this item | medium for the gate; the fall to 1.0 is the size work of `docs/c-abi-size-diet.md` | `scripts/lib/pico_windows_package.py` `scripts/lib/capability_cost_gate.py` `deploy/pico_host_ceiling.json` `docs/upstream-parity.md` |
 | W05 | P0 | Performance and memory on Windows: run the matrix on pc3-win against the nostd package of a Platform run, fill `deploy/pico_perf_ceiling_windows.json` from the gate's own output (never by hand), and lock every row at WIN; a loss is a debt paid before the release | medium per run; the engine work for any losing cell is its own | `scripts/host-bench/windows/perf_matrix.ps1` `scripts/host-bench/perf_matrix.py` `deploy/pico_perf_ceiling_windows.json` `docs/pico-perf-matrix.md` |
 | W06 | P0 | No allocation after open: every family of `deploy/no_heap_ratchet.json` at 0 and locked, read on the release feature list, and the same reading taken of the nostd DLL on Windows (the process heap counted by the OS layer's allocator); the units of `docs/c-abi-no-heap-pools.md` section 6 do the conversion | large: the remaining units of the no-heap track, owned by their own workers | `crates/wz-capi-pico/tests/no_heap_after_open.rs` `deploy/no_heap_ratchet.json` `docs/c-abi-no-heap-pools.md` |
 | W07 | P1 | Decide what the release carries of the zenoh-pico features the release DLL leaves out (the admin space, session-local delivery, multicast declarations, the TLS link, the single-threaded arm): each is either turned on in `host-peer-ext`, at its measured size, or shipped as a second package with its own proof, or written down as out of the release with the owner's reason | small to decide; each carried feature then owes W03 and W04 for itself | `configs/profiles/host-peer-ext.conf` `docs/release.md` |
