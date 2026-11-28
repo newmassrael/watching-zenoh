@@ -32,6 +32,7 @@ promises those levels will be held to.
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
 | `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
+| `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`; its README says what each part keeps |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -205,6 +206,17 @@ query's target and the keys of queryables; payloads, encodings, attachments, tim
 listeners and the advanced publisher and subscriber; the close of a publisher's or a token's own
 session, which is their undeclaration here; a publisher and a subscriber of the same session,
 whose delivery is within the session and is one the promise allows.
+
+### The connection events of the pico C ABI (2026-11-28)
+
+`conn-events/` holds the model of the owner's ruling on CN4 (`docs/c-abi-migration/feat-conn-scout.md`,
+section 8), written and run by hand by the formal track: the promise holds at the bounds its
+configurations name, and taking out each of `TwoSlots`, `SeqOrder`, `OneDeliverer`,
+`InsertInLock` breaks `InOrder`, `HoldUntilDelivered` breaks `SlotBound`, `ReplayInLock` and
+`SnapshotAtTake` break `AtMostOnce`. It is a directory of its own because the judge reads the
+modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are read
+relative to its directory) and refuses a module there that its manifest does not declare, so the
+gate runs the judge once on each manifest under `docs/formal`.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 
