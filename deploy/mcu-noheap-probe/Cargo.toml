@@ -84,9 +84,13 @@ wz-mcu-stack = { path = "../../crates/wz-mcu-stack" }
 #     `group1/**`) in the query / liveliness / local-token stages;
 #   - `keyexpr-wildcard-single` — the generated switchboard dispatch
 #     matches `home/*/temp` (stage 7, mps2-class cores only).
+#   - `no_std` — the bare-metal profile: its atomics are portable-atomic's, which
+#     the critical section above stands in for on a core without CAS (Cortex-M0,
+#     the microbit lane). Without it the session tables' declaration holds use
+#     core's `AtomicU32`, which has no `compare_exchange` there.
 # Cross-workspace path dep; cargo resolves its workspace inheritance
 # against `crates/Cargo.toml`.
-wz-session-core = { path = "../../crates/wz-session-core", default-features = false, features = ["liveliness-token", "keyexpr-wildcard-single", "keyexpr-wildcard-double"] }
+wz-session-core = { path = "../../crates/wz-session-core", default-features = false, features = ["no_std", "liveliness-token", "keyexpr-wildcard-single", "keyexpr-wildcard-double"] }
 
 # R311ho — the declarer-side liveliness-token no-heap EMIT proof. The
 # registry stages borrowed `DeclResponseItem`s; this probe (acting as the

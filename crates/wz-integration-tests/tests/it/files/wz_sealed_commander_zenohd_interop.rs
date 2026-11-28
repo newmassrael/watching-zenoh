@@ -20,7 +20,7 @@
 //!
 //! - a listed commander's sealed `status` and `close` are permitted, after the echo a node that has
 //!   just started asks of a commander it holds no counter for, and the record names the subject
-//!   `sealed:<zid>`, beside the router's own query, refused as `verified:<router>`;
+//!   `sealed:<zid>`, beside the router's own query, refused as `link:<router>`;
 //! - the same object sent again is refused as a replay, with the commander's last counter;
 //! - an object sealed by a key no list names verifies and is refused by the lists, and takes no
 //!   counter: sent again it is refused by the lists again, not as a replay;
@@ -30,8 +30,9 @@
 //!
 //! The heap profile's node is `wz-ap-demo --peer`, hosting the lifecycle queries with the grants of
 //! a node declaration that names the commander, dialled by the same router over mutual TLS: the
-//! first three legs again, the record read off the process's log
-//! (`lifecycle monitor: permit Status by sealed:<zid>`).
+//! first three legs again, the record read off the process's log. Both records say a decision in
+//! the words of decision D24 (`made=<n> subject=sealed:<zid> verb=status ... decision=permit`),
+//! which `has_decision` reads.
 //!
 //! Requires python3, cargo (the fixed node is built when its first leg runs), the reference zenohd
 //! (`scripts/build-zenohd.sh`) and, for the heap legs, `wz-ap-demo` built with
@@ -296,10 +297,15 @@ async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Str
 }
 
 /// Whether `console` says `needle` within [`BUDGET`].
-fn says(mut console: impl FnMut() -> String, needle: &str) -> bool {
+fn says(console: impl FnMut() -> String, needle: &str) -> bool {
+    says_that(console, |text| text.contains(needle))
+}
+
+/// Whether what `console` says `holds` within [`BUDGET`].
+fn says_that(mut console: impl FnMut() -> String, holds: impl Fn(&str) -> bool) -> bool {
     let deadline = Instant::now() + BUDGET;
     loop {
-        if console().contains(needle) {
+        if holds(console().as_str()) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -418,9 +424,9 @@ impl FixedRun {
         }
     }
 
-    /// Whether the node's record says `line`: a decision, as `HOST-WZ-DECISION` says it.
-    fn decided(&mut self, line: &str) -> bool {
-        says(|| self.node.console(), line)
+    /// Whether the node's record says a decision of `words`, on a `HOST-WZ-DECISION` line.
+    fn decided(&mut self, words: &[(&str, String)]) -> bool {
+        says_that(|| self.node.console(), |text| has_decision(text, words))
     }
 
     /// What the node and the router have said, for a failure.
@@ -439,9 +445,39 @@ impl Drop for FixedRun {
     }
 }
 
-/// The record's line for `verb` decided for `subject` as `verdict`.
-fn decision(subject: &str, verb: &str, verdict: &str) -> String {
-    format!("subject={subject} verb={verb} decision={verdict}")
+/// The words of the record's line (decision D24) for `verb` decided for `subject` as `verdict`
+/// (`permit` or `deny`), and for `reason` where the leg names one.
+fn decision(
+    subject: &str,
+    verb: &str,
+    verdict: &str,
+    reason: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let mut words = vec![
+        ("subject", subject.to_owned()),
+        ("verb", verb.to_owned()),
+        ("decision", verdict.to_owned()),
+    ];
+    if let Some(reason) = reason {
+        words.push(("reason", reason.to_owned()));
+    }
+    words
+}
+
+/// Whether a line of `text` is a decision of the record, a line of `key=value` words that
+/// starts its record with `made`, and holds each of `words`. Words that are not `key=value`
+/// (a log's time and level) are passed over.
+fn has_decision(text: &str, words: &[(&str, String)]) -> bool {
+    text.lines().any(|line| {
+        let said: Vec<(&str, &str)> = line
+            .split_whitespace()
+            .filter_map(|word| word.split_once('='))
+            .collect();
+        said.iter().any(|(key, _)| *key == "made")
+            && words
+                .iter()
+                .all(|(key, value)| said.iter().any(|(k, v)| k == key && *v == value.as_str()))
+    })
 }
 
 // wz-proves: none -- a sealed command is decision D17 on the fixed-memory profile's in-band verbs, which no catalog atom names
@@ -486,12 +522,13 @@ async fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permi
     let sealed = format!("sealed:{}", built.commander.zid);
     for line in [
         decision(
-            &format!("verified:{}", router.zid),
-            "Status",
-            "Deny(NotListed)",
+            &format!("link:{}", router.zid),
+            "status",
+            "deny",
+            Some("not_listed"),
         ),
-        decision(&sealed, "Status", "Permit(Granted)"),
-        decision(&sealed, "Close", "Permit(Granted)"),
+        decision(&sealed, "status", "permit", Some("granted")),
+        decision(&sealed, "close", "permit", Some("granted")),
     ] {
         assert!(
             run.decided(&line),
@@ -553,8 +590,9 @@ async fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the
     );
     let line = decision(
         &format!("sealed:{}", built.stranger.zid),
-        "Status",
-        "Deny(NotListed)",
+        "status",
+        "deny",
+        Some("not_listed"),
     );
     assert!(
         run.decided(&line),
@@ -631,8 +669,9 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
     );
     let line = decision(
         &format!("sealed:{}", built.commander.zid),
-        "Status",
-        "Permit(Granted)",
+        "status",
+        "permit",
+        Some("granted"),
     );
     assert!(
         run.decided(&line),
@@ -743,9 +782,12 @@ impl HeapRun {
         }
     }
 
-    /// Whether the node's log says `needle`.
-    fn logged(&mut self, needle: &str) -> bool {
-        says(|| read_captured(&mut self.log), needle)
+    /// Whether the node's log says a decision of `words`, on a line of the monitor's record.
+    fn logged(&mut self, words: &[(&str, String)]) -> bool {
+        says_that(
+            || read_captured(&mut self.log),
+            |text| has_decision(text, words),
+        )
     }
 
     /// What the node and the router have said, for a failure.
@@ -764,11 +806,6 @@ impl Drop for HeapRun {
             graceful_terminate(child.child_mut(), Duration::from_secs(5));
         }
     }
-}
-
-/// What the heap node logs for a decision of `verb` for `subject`: `permit` or `deny`.
-fn monitor_line(verdict: &str, verb: &str, subject: &str) -> String {
-    format!("lifecycle monitor: {verdict} {verb} by {subject}")
 }
 
 // wz-proves: none -- a sealed command on the heap profile's hosted lifecycle queries (decision D17), carried by zenohd, which no catalog atom names
@@ -807,9 +844,9 @@ async fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permit
 
     let sealed = format!("sealed:{}", commander.zid);
     for line in [
-        monitor_line("deny", "Status", &format!("verified:{}", router.zid)),
-        monitor_line("permit", "Status", &sealed),
-        monitor_line("permit", "Close", &sealed),
+        decision(&format!("link:{}", router.zid), "status", "deny", None),
+        decision(&sealed, "status", "permit", None),
+        decision(&sealed, "close", "permit", None),
     ] {
         assert!(
             run.logged(&line),
@@ -860,7 +897,7 @@ async fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "a refused sealed command took a counter: {again}"
     );
-    let line = monitor_line("deny", "Status", &format!("sealed:{}", stranger.zid));
+    let line = decision(&format!("sealed:{}", stranger.zid), "status", "deny", None);
     assert!(
         run.logged(&line),
         "the node's log does not say {line:?}\n{}",
