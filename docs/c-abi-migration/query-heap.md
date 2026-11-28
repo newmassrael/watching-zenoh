@@ -102,6 +102,62 @@ and executor on G0's figures (1,554 over 1.679 reads) and a share of its read st
 About 11,650 against 13,230 on G0's other figures, 1.13 to 1.15, and the same in every run to the
 keep-alives' turn or so a run (under 1 instruction a get).
 
+### 2.1b The run's start as an event
+
+**What failed.** Main ran the relay's get three times in one job; two runs read the same line (zenoh-pico
+11,839.6 and 11,845.8, wz 13,345.0 and 13,358.0, socket reads per get 1.000 and 0.997), and the third left
+arm W's larger run with no `done=`: `op_probe: ready 802 ms after the start instant`, then exit 1. Its
+callgrind file says where the time went: 409,266 instructions in all, the loader's relocations most of them,
+`z_open` 50,630 against 48,431 in the same arm's two good runs (one turn of the dial's wait more, one
+`connect`, no second dial), and no get. The relay saw the handshake and the queryable's declarations pass
+(`passed=5`, as in every good run) and no Request; the queryable answered none. The open did its work and
+nothing in the protocol went wrong; the process was ready 3.8 s after the lead ended, where the good runs'
+sessions were open 0.6 s after it (`open_lead_ms` 2,389 of the 3 s settle), and it executed almost nothing
+in the difference: the host's scheduling of a process under valgrind on busy CPUs, not the library.
+
+**The cause is the structure.** The start instant was fixed before the counted process ran, as a guess of
+how long it takes to be ready (`PICO_CMP_OPPROF_LEAD_S` plus `_SETTLE_S`), and a slow host outran the
+guess. Two more holes of the same kind: the relay's port was chosen by `bench_port` before it was bound
+(checked against `ss`, so another run could take it in between; in the failed run the relay did bind
+it and relayed this run's handshake, so there was no collision there), and the querier's count began with
+nothing saying that its session knew the queryable yet.
+
+**The structure now** (`op_probe.c` `-a -`, `pico-compare.sh` `opprofile_trial`):
+
+- every counted process gets ready and says so (`op_probe: ready ...`), then reads the start instant from
+  its standard input, a FIFO the script holds open both ways (`opprofile_gate`);
+- the queryable is ready once its queryable is declared; the relay listens on port 0 and says the port the
+  system gave it (`get_relay listening port=`), which the script reads once the line is whole; the querier
+  is ready once its session knows the queryable's declaration: it declares a querier on the key, a matching
+  listener on it and reads the status once (a queryable that already matched calls no listener), waits for
+  a match by the listener with a deadline (`-r`, `PICO_CMP_OPPROF_READY_S`), and undeclares the querier
+  before the count, so the counted gets run with no querier, as before. zenoh-pico's querier asks the peer
+  for its queryables by an Interest (`_z_write_filter_create`, current and restricted in peer mode), wz's
+  reads what the session already holds; both arms' write filter is the one fact;
+- the script takes the instant only then: for get the guard plus `PICO_CMP_OPPROF_START_MS` (2000) from
+  the querier's readiness, so the queryable's window opens after every process was ready; for the others
+  the settle from the operation's readiness;
+- the queryable keeps its session until a second line on its input, written once the querier has ended,
+  so it outlasts the querier by that event and not by `-d` seconds.
+
+A process that ends or is not ready within its bound ends the attempt; the attempt's report line carries
+what each process said last (`opprofile_said`, valgrind's lines skipped), and the trial starts again on
+another port. Every exit of `op_probe` prints why: a refusal with the library's code (`z_open`, a
+declaration, the querier, its listener and status), the instant missed or not given, a wait that ran out,
+and SIGTERM from the script's timeout (an async-signal-safe line naming the phase and the operations
+begun). The last line adds `first_error=` when an operation failed and `peers_at_end=`, the peers the
+session lists after the span; the queryable's adds `refused=`; the relay's adds `ended=` (querier-closed
+on a run's end).
+
+**Not read to its end.** What a wz querier's `z_get` does when the session knows no queryable for the
+key (whether the route asks no face and finals at once): the readiness makes it moot for the count, and
+a get that fails now shows as `failed=` with its code.
+
+**Expected.** No change to either library, so no size or receive Ir effect. The op role's line moves by one
+instruction a get on both arms (the store of the operations begun, for the SIGTERM line); the readiness
+work (the querier, its listener, the Interest) is the same in both runs of an arm and cancels. The three
+runs read as runs 1 and 2 did, and a slow start delays a run instead of failing it.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -328,7 +384,9 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | file | what |
 |---|---|
 | `scripts/host-bench/op_stages.py`, `op_stages.tsv` | the stage reader and the get's rules (section 2.1) |
-| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line |
+| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial`: the run started on readiness (section 2.1b) |
+| `scripts/host-bench/get_relay.c` | the get's link (section 2.1a), its port the system's (2.1b) |
+| `scripts/host-bench/op_probe.c` | `-a -`: the instant read once ready, a get's queryable known first (2.1b) |
 | `scripts/host-bench/heap_sites.py` | the router's heap peak by site (section 3.2) |
 | `scripts/run-ci.sh` | the Layer C0 legs of the two selftests |
 
@@ -341,3 +399,4 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `916c720d8f` | the design | this note: the stages, the read on two trees, steps G0 to G5 and H0 to H4 | none (a note) |
 | `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
 | `1d2dd2fb7d` | 2.1a | `get_relay.c`: the get's link, holding what the queryable sends while a get is outstanding and writing it to the querier in one send once the get's ResponseFinal is among it; `opprofile_trial` starts it for every get run, `opprofile_relay_ok` makes a run NOT-MEASURED when an answer escaped it, `opprofile_reads` reports the querier's socket reads per get; `record.txt` names the link | no unit test (a C program under no harness of its own); its verdict is main's three runs of `opprofile get`: the relay's `releases` equal its `requests` and the gets in every run, `recv` per get 1.000 on both arms, and the line of each arm the same in the three runs |
+| `77e911202c` | 2.1b | `op_probe.c` `-a -`: ready first (a get's queryable known by the querier's matching listener, the querier undeclared before the count), then the instant from standard input; every exit prints why (codes, waits, the instant, SIGTERM's phase and operations begun), `first_error=`, `peers_at_end=`, `refused=`; `get_relay.c` binds port 0, says the port it holds, `ended=`; `opprofile_trial` starts each process on the previous one's readiness, writes the instant through `opprofile_gate`, ends the queryable by a second line, retries an attempt with what each process said | six arms of `pico-compare.sh selftest`: `opprofile_said` skips valgrind's lines (red if it reads the file's last line), `opprofile_ready` answers 0 for a process that says ready, 1 for one that ends unready, 2 for one past its bound (red if a look order or a code changes), `opprofile_gate` hands a reader its start and end lines and takes a line after its reader ended without a SIGPIPE (red if the gate is opened write-only); the programs themselves are verified by main's three runs of `opprofile get` |
