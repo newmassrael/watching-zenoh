@@ -72,6 +72,10 @@ pub trait HeldFrame {
     /// How many frames a send the stack failed lost since the driver was made.
     fn lost(&self) -> u32;
 
+    /// Offer `datagram`, a transport message no frame carries (the group's JOIN), to the socket
+    /// now, without waiting and holding nothing: whether the socket took it.
+    fn send_unframed(&self, datagram: &[u8]) -> bool;
+
     /// Hand `each` the lane of every held frame, read off its head (its priority, channel and
     /// number), from the last held to the first. The group's JOIN advertises the number of the
     /// first held frame of each lane, which is handed last, so a member told the group's numbers
@@ -193,6 +197,10 @@ impl<T: GroupTransport, P: GroupTxPace> HeldFrame for GroupDriver<T, P> {
         self.lost.get()
     }
 
+    fn send_unframed(&self, datagram: &[u8]) -> bool {
+        self.offer(datagram) == Some(GroupSend::Sent)
+    }
+
     #[cfg(feature = "multicast-send-hold")]
     fn held_lanes(&self, each: &mut dyn FnMut(FrameLane)) {
         for held in self.held.borrow().iter().rev() {
@@ -216,6 +224,10 @@ impl<X: HeldFrame + ?Sized, N: CountKind> HeldFrame for CellRc<X, N> {
 
     fn lost(&self) -> u32 {
         (**self).lost()
+    }
+
+    fn send_unframed(&self, datagram: &[u8]) -> bool {
+        (**self).send_unframed(datagram)
     }
 
     #[cfg(feature = "multicast-send-hold")]

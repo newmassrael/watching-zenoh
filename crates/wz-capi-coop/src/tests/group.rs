@@ -1204,6 +1204,58 @@ mod mapped {
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
+
+    /// A member that asks the group for its keyexprs as it comes up has not admitted the member
+    /// it asks yet, and drops a frame of a member it has not admitted: the answer reaches it
+    /// because a JOIN of the member asked leaves between the ask and the answer. Read off the order
+    /// the group's datagrams were sent in once the answer has left, not off how long it took.
+    /// Turned red by an answer sent at once while the JOIN the ask asked for is left to the next
+    /// step (`GroupTxStage::join_ahead`).
+    #[test]
+    fn a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked() {
+        use wz_session_core::wire_const::T_MID_JOIN;
+
+        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/e");
+        let network = Arc::new(Network::default());
+        let first = open_mapped(&network, 1).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let held = first
+            .acquire_keyexpr("demo/mapped/e")
+            .expect("a session with ids left declares a keyexpr");
+        // The first told the group the key while it was alone: no answer to an ask.
+        network.datagrams.lock().unwrap().clear();
+        let second = open_mapped(&network, 2).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        eventually("the first to answer the second's ask", || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+        });
+        let sent = network.datagrams.lock().unwrap().clone();
+        // The second's first datagram that is no beacon is the ask it sends as it comes up.
+        let ask = sent
+            .iter()
+            .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+            .expect("the second asked");
+        let answer = sent
+            .iter()
+            .position(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+            .expect("the first answered");
+        assert!(ask < answer, "CONTROL: the answer follows the ask");
+        assert!(
+            sent.get(ask..answer).is_some_and(|between| between
+                .iter()
+                .any(|(from, datagram)| *from == 1 && is_join(datagram.as_slice()))),
+            "a JOIN of the first lies between the second's ask and the first's answer"
+        );
+        held.release(&*first);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
 }
 
 /// A put whose fragment chain finds its lane full part of the way: the session pushes a chain onto

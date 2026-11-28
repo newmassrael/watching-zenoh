@@ -48,6 +48,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
 use wz_session_core::limits::SessionLimits;
+use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -80,13 +81,11 @@ use {
     wz_session_core::handshake_encode::encode_multicast_close_into_slice,
     wz_session_core::link::LostCause,
     wz_session_core::multicast_dispatch::MulticastDispatcher,
-    wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES},
     wz_session_core::multicast_rx::{
         dispatch_multicast_inbound_kept, sweep_multicast_kept, GroupDatagram, GroupResume,
         GroupWalk,
     },
     wz_session_core::multicast_stats::MulticastStatsRecorder,
-    wz_session_core::sn::{mask_from_res, MulticastTxConduits},
     wz_session_mcu::group_drive::{perform_link_duties, GroupTxAnswers},
 };
 
@@ -97,7 +96,7 @@ use wz_session_mcu::group_drive::{
     try_spawn_multicast_session_seeded, GroupInputGate, MulticastSessionSeed,
 };
 use wz_session_mcu::group_drive::{
-    GroupDriver, GroupLink, GroupSender, GroupShared, GroupTxPace, GroupTxStage,
+    GroupDriver, GroupLink, GroupSender, GroupShared, GroupTxPace, GroupTxStage, HeldFrame,
 };
 #[cfg(feature = "connectivity")]
 use {
@@ -2084,19 +2083,13 @@ impl<T: GroupTransport> GroupRun<T> {
         // advertises the numbers the stage handed its driver, that frame's among them.
         let full = stage.offer_held();
         if now >= *next_join_ms && !full {
-            // A batch window's open frames are handed to the driver at the beacon, so the beacon
-            // advertises their numbers too.
-            stage.batch_flush();
-            let mut written = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
-            stage.advertised(&mut written);
-            let mut beacon = [0u8; JOIN_MAX_BYTES];
-            if let Some(join) = encode_join_into_slice(params, &written, &mut beacon)
-                .ok()
-                .and_then(|len| beacon.get(..len))
-            {
+            // The JOIN the stage states, which a JOIN it sends ahead of an answer states too: a
+            // batch window's open frames are handed to the driver first, so it advertises their
+            // numbers as well.
+            stage.write_join(&mut |join| {
                 transport.send_to_group(join);
                 stats.datagram_sent(join.len(), 1);
-            }
+            });
             *next_join_ms = now.saturating_add(params.join_interval_ms);
         }
         transport.service();
@@ -2455,21 +2448,20 @@ impl<W: LinkWaits> GroupTxPace for DriverPace<W> {
 }
 
 /// What a group's session's event asks of the group before it is dispatched: a member's interest
-/// in what is declared now asks the group for a JOIN first, as zenoh-pico pushes one
+/// in what is declared now has the group send a JOIN first, as zenoh-pico pushes one
 /// (`asks_for_declarations`), and a member's ask for the session's keyexprs is answered ahead of
 /// the session's other declarations (`GroupKeyexprAnswers`), as the tokio engine's group answers
 /// both.
-fn answer_asks<Q: MulticastReplyEnqueue>(
+fn answer_asks<R: SessionRuntime, D: HeldFrame>(
     event: &IterationEvent<'_, '_>,
     shared: &JoinCells,
-    tx: &Q,
+    tx: &GroupTxStage<R, D>,
 ) {
     if asks_for_declarations(event) {
-        // What is queued below, and what the dispatch queues, leaves after the JOIN the group's
-        // next step sends: a step sends its beacon before what is queued.
-        shared.ask_join();
-        // A reply is sent without waiting, so the answers go as they are taken, each written
-        // from its parts.
+        // Every answer is sent at once, these and the dispatch's after them, so the JOIN goes
+        // ahead of them now: a member that asks as it joins has not admitted this session yet,
+        // and drops a frame of no member it admitted.
+        tx.join_ahead(shared);
         let mut keyexprs = shared.host().keyexprs.borrow_mut();
         keyexprs.asked(event);
         keyexprs.take_declarations(|reply| tx.enqueue_declaration_reply(reply));
