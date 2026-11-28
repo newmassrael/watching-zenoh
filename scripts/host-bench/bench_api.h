@@ -15,7 +15,18 @@
 //     matches, BENCH_UNMATCHED when none did in its bound, BENCH_LISTENER_REFUSED when the library refused
 //     the listener, and BENCH_NO_MATCHING_STATUS for a zenoh-pico built without Z_FEATURE_MATCHING, which
 //     keeps no status to wait for (built without Z_FEATURE_INTEREST, as the default build ties the two, it
-//     keeps no write filter either, and a put goes out whether a subscriber is known or not).
+//     keeps no write filter either, and a put goes out whether a subscriber is known or not);
+//   * on a multicast group, the fact the group gives instead (BENCH_MEMBER_HEARD). zenoh-pico without
+//     Z_FEATURE_MULTICAST_DECLARATIONS, its default, and wz's pico ABI at the same default, send a group no
+//     Interest (`vendor/zenoh-pico/src/net/primitives.c` @ `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`)
+//     and a member that joins is told no declaration made before it joined, so a publisher's write filter never
+//     learns the subscriber of a receiver that was ready first, and its matching status stays unmatched; a put
+//     goes to the group whatever the filter says
+//     (`vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`). What
+//     the group does tell is its members: a member is listed (z_info_peers_zid) once its JOIN was heard. A
+//     receiver on the group says it is ready only once its subscriber is declared, and the publisher's own
+//     JOIN went to the group when its session opened, so a member heard is the publisher's readiness there,
+//     an event that comes within a member's join interval and not a bound that runs out.
 //
 // BENCH_ZENOHC is defined by the build for a zenoh-c family (the zenoh-c library or the wz library
 // that stands in for it); without it the source is built for zenoh-pico or the wz pico ABI.
@@ -23,12 +34,23 @@
 #define WZ_HOST_BENCH_API_H
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define BENCH_MATCHED 1
 #define BENCH_UNMATCHED 0
 #define BENCH_LISTENER_REFUSED (-1)
 #define BENCH_NO_MATCHING_STATUS 2
+#define BENCH_MEMBER_HEARD 3
+
+// Whether an endpoint names a multicast group: udp/ and an IPv4 address of 224.0.0.0/4 or an IPv6 one of ff00::/8.
+static inline int bench_endpoint_is_group(const char *endpoint) {
+    if (endpoint == NULL || strncmp(endpoint, "udp/", 4) != 0) return 0;
+    const char *address = endpoint + 4;
+    if (address[0] == '[') return (address[1] == 'f' || address[1] == 'F') && (address[2] == 'f' || address[2] == 'F');
+    const int first = atoi(address);
+    return first >= 224 && first <= 239;
+}
 
 #ifdef BENCH_ZENOHC
 
@@ -46,11 +68,13 @@ static inline int bench_config_insert(z_loaned_config_t *config, const char *key
 }
 #define BENCH_CONFIG_INSERT(config, key, value) bench_config_insert(z_loan_mut(config), (key), (value))
 
-// zenoh-c's stable API reads the status; the publisher asks it every 10 ms, a look that no count includes.
+// zenoh-c's stable API reads the status; the publisher asks it every 10 ms, a look that no count includes. zenoh
+// announces a session's subscribers on every group it holds, so a group's member is matched as a peer is.
 #include <unistd.h>
 static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
-                                      unsigned bound_s) {
+                                      unsigned bound_s, int on_group) {
     (void)session;
+    (void)on_group;
     for (unsigned long i = 0; i < (unsigned long)bound_s * 100UL; i++) {
         z_matching_status_t status;
         if (z_publisher_get_matching_status(publisher, &status) == 0 && status.matching) return BENCH_MATCHED;
@@ -64,6 +88,53 @@ static inline int bench_wait_matching(const z_loaned_session_t *session, const z
 #include "zenoh-pico.h"
 
 #define BENCH_CONFIG_INSERT(config, key, value) zp_config_insert(z_loan_mut(config), (key), (value))
+
+#include <time.h>
+
+#if Z_FEATURE_MULTICAST_DECLARATIONS == 1
+// The group is told and asked what a unicast face is, write filters included, so its members match as peers do.
+#define BENCH_GROUP_MATCHES 1
+#else
+#define BENCH_GROUP_MATCHES 0
+#endif
+
+#if BENCH_GROUP_MATCHES == 0
+
+__attribute__((unused)) static void bench_count_member(const z_id_t *id, void *context) {
+    (void)id;
+    (*(unsigned *)context)++;
+}
+
+// The members of the session's group heard so far.
+static inline unsigned bench_members(const z_loaned_session_t *session) {
+    unsigned members = 0;
+    z_owned_closure_zid_t callback;
+    z_closure(&callback, bench_count_member, NULL, &members);
+    if (z_info_peers_zid(session, z_move(callback)) < 0) return 0;
+    return members;
+}
+
+// A member heard, up to the bound on CLOCK_MONOTONIC: the list is read every 10 ms, a look no count includes, as
+// the library tells no listener of it; a library of one thread is spun between the looks instead, as it reads its
+// link only then.
+static inline int bench_wait_member(const z_loaned_session_t *session, unsigned bound_s) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const time_t until = now.tv_sec + (time_t)bound_s;
+    for (;;) {
+        if (bench_members(session) > 0) return BENCH_MEMBER_HEARD;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= until) return BENCH_UNMATCHED;
+#if Z_FEATURE_MULTI_THREAD == 1
+        const struct timespec look = {0, 10000000L};
+        nanosleep(&look, NULL);
+#else
+        (void)zp_spin_once(session);
+#endif
+    }
+}
+
+#endif
 
 #if Z_FEATURE_MATCHING == 1 && Z_FEATURE_MULTI_THREAD == 1
 
@@ -88,8 +159,8 @@ __attribute__((unused)) static void bench_on_matching(const z_matching_status_t 
     pthread_mutex_unlock(&bench_match_lock);
 }
 
-static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
-                                      unsigned bound_s) {
+static inline int bench_wait_status(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
+                                    unsigned bound_s) {
     (void)session;
     pthread_mutex_lock(&bench_match_lock);
     bench_matched = 0;
@@ -122,9 +193,8 @@ static inline int bench_wait_matching(const z_loaned_session_t *session, const z
 
 // A library of one thread reads its link only when the program spins it, so the wait spins the session and
 // reads the status between spins, up to the bound on CLOCK_MONOTONIC.
-#include <time.h>
-static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
-                                      unsigned bound_s) {
+static inline int bench_wait_status(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
+                                    unsigned bound_s) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     const time_t until = now.tv_sec + (time_t)bound_s;
@@ -139,8 +209,8 @@ static inline int bench_wait_matching(const z_loaned_session_t *session, const z
 
 #else
 
-static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
-                                      unsigned bound_s) {
+static inline int bench_wait_status(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
+                                    unsigned bound_s) {
     (void)session;
     (void)publisher;
     (void)bound_s;
@@ -148,6 +218,18 @@ static inline int bench_wait_matching(const z_loaned_session_t *session, const z
 }
 
 #endif
+
+// The publisher's readiness: its matching status, or on a group whose write filter learns no member the member's
+// JOIN heard (the header above). on_group says whether the session's endpoint is a group (bench_endpoint_is_group).
+static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
+                                      unsigned bound_s, int on_group) {
+#if BENCH_GROUP_MATCHES == 0
+    if (on_group) return bench_wait_member(session, bound_s);
+#else
+    (void)on_group;
+#endif
+    return bench_wait_status(session, publisher, bound_s);
+}
 
 #endif
 

@@ -36,7 +36,10 @@
 //
 //   <program>: ready to start <ms> ms after the start of the program
 //
-// and reads the instant from its standard input, one line of digits; the script that starts the processes
+// (bench_say_ready) and reads the instant from its standard input, one line of digits. A receiver says the
+// line whether or not it was given -a -: its listener is bound and its subscriber declared, which is what a
+// sender that dials it waits for, so every run of it starts its sender on that fact and none on a lead of
+// time; without -a - it reads nothing. The script that starts the processes
 // of a run (scripts/pico-compare.sh bench_launch_ready) writes it once every one of them said so. A
 // receiver that counts a window then keeps its session until a second line on its standard input, or the
 // input's end, which the script writes once the sender has ended: it outlasts the sender by that event
@@ -107,12 +110,17 @@ static inline int bench_read_line(char *line, size_t room) {
     return got ? 0 : -1;
 }
 
-// Says the program is ready (the line above) and reads its start instant: the instant, or 0, with the
-// reason printed, when the input ended before one came or the line is not one.
-static inline uint64_t bench_await_start(const char *program, uint64_t begin_ns) {
+// Says the program is ready (the line above), flushed, so a script that reads its output sees it at once.
+static inline void bench_say_ready(const char *program, uint64_t begin_ns) {
     printf("%s: ready to start %llu ms after the start of the program\n", program,
            (unsigned long long)((bench_now_ns() - begin_ns) / 1000000ULL));
     fflush(stdout);
+}
+
+// Says the program is ready and reads its start instant: the instant, or 0, with the reason printed, when the
+// input ended before one came or the line is not one.
+static inline uint64_t bench_await_start(const char *program, uint64_t begin_ns) {
+    bench_say_ready(program, begin_ns);
     char line[64];
     if (bench_read_line(line, sizeof line) < 0) {
         printf("%s: standard input ended before a start instant came\n", program);

@@ -11,15 +11,16 @@
 //
 //   count_sub -m peer -l tcp/127.0.0.1:PORT -d SECONDS [-k KEY] [-a START|- -t SECONDS -g MS]
 //
-// It listens for -d SECONDS and prints one line: `count_sub received=<n>`.
+// It listens for -d SECONDS and ends with one line: `count_sub received=<n>`.
 //
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds) it counts a window for
 // scripts/pico-compare.sh subprofile (scripts/host-bench/bench_window.h): it calls bench_window_open() at
 // START less -g MS and bench_window_close() at START + -t SECONDS plus -g MS, listens until the later of
 // that and the end of -d SECONDS, and the line adds ` in_window=<n>`, what it received between the two.
-// With -a - it says it is ready once its subscriber is declared and reads START from its standard input,
-// and after the window keeps its session until a second line there instead of -d SECONDS (bench_window.h,
-// the start on readiness).
+// It says it is ready once its subscriber is declared, with or without -a (bench_window.h, the start on
+// readiness): its listener is bound by then, so a script starts the publisher that dials it on that line
+// and on no lead of time. With -a - it then reads START from its standard input, and after the window keeps
+// its session until a second line there instead of -d SECONDS.
 //
 // Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a deployment of one task ships) no
 // task reads for the program, so the subscriber spins its session for the SECONDS itself, with no sleep
@@ -116,6 +117,8 @@ int main(int argc, char **argv) {
     if (start_on_input) {
         start_ns = bench_await_start("count_sub", begin_ns);
         if (start_ns == 0) return 1;
+    } else {
+        bench_say_ready("count_sub", begin_ns);
     }
 
     uint64_t end = bench_now_ns() + (uint64_t)seconds * 1000000000ULL;

@@ -14,8 +14,10 @@
 //
 // The first put waits until the publisher's matching status says a subscriber is known (bench_api.h,
 // bench_wait_matching), up to -M SECONDS (10): a put before the subscriber's declaration reached the publisher
-// reaches nobody and would count as lost. A publisher none matched in time says so; with -a - it is then not
-// ready and exits 1, otherwise it puts anyway, and the subscriber's count shows what was lost.
+// reaches nobody and would count as lost. On a multicast group, whose members a write filter of the default
+// build never learns, it waits for a member's JOIN heard instead. A publisher none matched in time says so;
+// with -a - it is then not ready and exits 1, otherwise it puts anyway, and the subscriber's count shows what
+// was lost.
 //
 // -e connects to the subscriber's endpoint; -l listens on one instead, which is how both sides of a multicast
 // group are given it (udp/224.0.0.224:PORT#iface=lo: scripts/pico-compare.sh, PICO_CMP_TRANSPORT=multicast).
@@ -87,6 +89,7 @@ int main(int argc, char **argv) {
     uint64_t start_ns = 0;
     int start_on_input = 0;
     unsigned match_s = 10;
+    int on_group = 0;
 
     z_owned_config_t config;
     z_config_default(&config);
@@ -130,9 +133,11 @@ int main(int argc, char **argv) {
                 break;
             case 'e':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_CONNECT_KEY, optarg);
+                on_group |= bench_endpoint_is_group(optarg);
                 break;
             case 'l':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_LISTEN_KEY, optarg);
+                on_group |= bench_endpoint_is_group(optarg);
                 break;
             case 'm':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_MODE_KEY, optarg);
@@ -180,8 +185,9 @@ int main(int argc, char **argv) {
         printf("paced_pub: unable to declare the publisher\n");
         return 1;
     }
-    switch (bench_wait_matching(z_loan(s), z_loan(pub), match_s)) {
+    switch (bench_wait_matching(z_loan(s), z_loan(pub), match_s, on_group)) {
         case BENCH_MATCHED:
+        case BENCH_MEMBER_HEARD:
             break;
         case BENCH_NO_MATCHING_STATUS:
             printf("paced_pub: the library keeps no matching status, so the first put waits for no subscriber\n");
@@ -191,7 +197,11 @@ int main(int argc, char **argv) {
             if (start_on_input) return 1;
             break;
         default:
-            printf("paced_pub: no subscriber matched the publisher in %u s\n", match_s);
+            if (on_group) {
+                printf("paced_pub: no member of the group was heard in %u s\n", match_s);
+            } else {
+                printf("paced_pub: no subscriber matched the publisher in %u s\n", match_s);
+            }
             if (start_on_input) return 1;
             break;
     }

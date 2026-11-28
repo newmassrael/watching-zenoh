@@ -28,7 +28,9 @@
 // With -a -, every other OP but open is ready only once the peer's subscriber on KEY has reached the session
 // in the same way: a put's own publisher, or for the others a publisher declared for the purpose and
 // undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
-// no declaration of the peer lands in the count and no put goes to a session that knows no subscriber.
+// no declaration of the peer lands in the count and no put goes to a session that knows no subscriber. On a
+// multicast group, whose members the default build's write filter never learns, it waits for a member's
+// JOIN heard instead.
 //
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
 // the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
@@ -360,11 +362,13 @@ static int await_queryable(unsigned bound_s) {
 }
 
 // The peer's subscriber known to the session (see the header): 0 once the put's publisher, or one declared
-// for the purpose and undeclared after, matches; -1, with the reason printed, when none did in bound_s.
+// for the purpose and undeclared after, matches, or on a multicast group once a member was heard (bench_api.h);
+// -1, with the reason printed, when none did in bound_s.
 static int await_subscriber(int puts, unsigned bound_s) {
+    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
     int found;
     if (puts) {
-        found = bench_wait_matching(z_loan(session), z_loan(publisher), bound_s);
+        found = bench_wait_matching(z_loan(session), z_loan(publisher), bound_s, on_group);
     } else {
         z_publisher_options_t options;
         z_publisher_options_default(&options);
@@ -374,12 +378,14 @@ static int await_subscriber(int puts, unsigned bound_s) {
             printf("op_probe: unable to declare the publisher that waits for the subscriber (%d)\n", (int)rc);
             return -1;
         }
-        found = bench_wait_matching(z_loan(session), z_loan(watcher), bound_s);
+        found = bench_wait_matching(z_loan(session), z_loan(watcher), bound_s, on_group);
         z_drop(z_move(watcher));
     }
-    if (found == BENCH_MATCHED) return 0;
+    if (found == BENCH_MATCHED || found == BENCH_MEMBER_HEARD) return 0;
     if (found == BENCH_LISTENER_REFUSED) {
         printf("op_probe: the publisher's matching listener was refused\n");
+    } else if (on_group) {
+        printf("op_probe: no member of the group on %s was heard in %u s\n", keyexpr, bound_s);
     } else {
         printf("op_probe: no subscriber on %s matched the publisher in %u s\n", keyexpr, bound_s);
     }
