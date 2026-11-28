@@ -83,7 +83,7 @@ stopped at an undeclare, a source row is searched for a source not met before).
 |---|---|---:|---:|---|
 | AD1 | the closure release in one body: `CClosure<C>`'s drop is a call of `ffi::release(context, &mut drop, &mut released)`, the hold in a `ManuallyDrop` so the drop glue holds no test of its own | -800 to -1,050 (the feature's share -250 to -350) | -20 to -60 (3 copies) | section 6 |
 | AD2 | the job table's stop in one body: `#[inline(never)]` on `CoopEngine::stop_ticker`, as every other door operation of the engine | -400 to -650 | 0 (no ticker) | section 6 |
-| AD3 | the sources table over the row's layout: one `vacant_slot` and `find` for both kinds | -350 to -500 | 0 | to design: the rows' `Option<Row<K, V>>` niche is the compiler's, so the row needs a stated layout first |
+| AD3 | the sources table over a stated layout: one search of a new source's row and one walk off a sample's path for both kinds | -350 to -500 | 0 | section 6 |
 | AD4 | `declare_subscriber_state` and the publisher's declaration read against zenoh-pico's, body by body | with the steps of section 7.5 (AS1 to AS7) | 0 | read: section 7.4 |
 
 ## 5. The doors area outside `advanced` (read before the re-scope)
@@ -108,11 +108,16 @@ main session's verification reads it against `cd4e64b41a`.
 |---|---|---|---|
 | AD1 | `1871d53648` | `CClosure<C>`'s drop is one call of `ffi::release(context, &mut drop, &mut released)`, `#[inline(never)]`, which runs the program's `drop(context)` once and then lets the owner's hold go; `released` is a `ManuallyDrop<Option<HeldIn>>`, taken only there, so a closure's drop glue is that call and holds no test of its own | `ffi.rs` `closure_tests`: `a_closure_lets_its_hold_go_after_its_drop_and_with_none` (a closure with no drop still lets its hold go; the program's drop runs while the closure is still counted: red if the hold goes first or the body returns early with no drop), `a_closure_whose_parts_are_handed_out_runs_no_drop` (`into_c_parts` leaves the drop to the row); the five tests before them hold the counts and the give-back unchanged |
 | AD2 | `c217c21d17` | `CoopEngine::stop_ticker` is `#[inline(never)]`: the two advanced undeclares and the subscriber's refusal call one body of the job table's walk, where two held a copy and the third a lock beside a call of `Tickers::stop` | the engine's ticker tests (`crates/wz-capi-coop/src/tests/ticker.rs`) hold the stop; nothing new to hold, as no branch changed |
+| AD3 | `5c5b8677e0` | the source table is two parts: `RowIndex`, of no type of the kind's (when each row was last met, `FREE` for a row that holds none, the rows used, the meeting count), and the rows, `[Option<(K, V)>; MAX_ADVANCED_SOURCES]`, `Some` exactly where the index reads the row held, the two written together at the table's three writes (`entry`, `retain`, a test's `insert`); the search for a new source's row (`RowIndex::vacant`) and the lookup off a sample's path (`RowIndex::position`, `advanced-recovery`) are one body each for the sequenced and the timestamped tables, the row's state or key read through the caller's test as an object; a meeting's stamp saturates rather than wraps, so a held row never reads free; the sample path's in-line lookup (`slot_of` in `entry`) is unchanged | `state/sources.rs` tests: `the_index_reads_a_row_held_exactly_where_it_holds_a_source` (red with an entry that fills a row and does not stamp it in the index: the next new source is handed the same row), `a_meeting_past_the_counts_last_value_never_reads_free` (red with a stamp that wraps: the second meeting reads free and a new source takes its row), `the_search_asks_the_callers_test_of_each_held_row_once` (red with a search that asks of a free row, or of a held one twice); the five tests before them hold the order of the rows, the choice of the row met longest ago, the lookup and the row let go unchanged |
 
 Expected, API twin against `cd4e64b41a`: AD1 -800 to -1,050 B (doors mostly; 43 copies of 34 B
 become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD2 -400 to -650 B
-(sessions area, `wz-capi-coop`). Client case: AD1 -20 to -60 B, AD2 0 (no ticker). Receive Ir: 0
-(neither body is on a sample's receive).
+(sessions area, `wz-capi-coop`), AD3 -350 to -500 B (doors area, `wz-ext-pubsub`: `vacant_slot`
+416 + 405 and `find` 191 + 116 become one `RowIndex::vacant` and one `RowIndex::position`, about
+330 and 120, and a closure of about 50 to 80 per kind for each). Client case: AD1 -20 to -60 B,
+AD2 0 (no ticker), AD3 0 (no `wz-ext-pubsub`). Receive Ir: 0 (no body is on a plain sample's
+receive; on an advanced subscriber's, only a new source in a full table runs the search, which
+now makes two indirect calls a row where it made one).
 
 ## 7. The structure: the advanced feature on the session's own rows
 
