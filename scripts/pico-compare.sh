@@ -862,7 +862,7 @@ bench_ready() {
 # bench_heard <what> <pid> <file> <seconds>: on a group (PICO_CMP_TRANSPORT=multicast), waits for the receiver <pid>
 # to say on <file> that it heard a member of the group, the sender (count_sub, bench_window.h): a group takes a
 # member's frames only from a member whose JOIN it heard
-# (vendor/zenoh-pico/src/transport/multicast/rx.c @ `Dropping _Z_FRAME from unknown peer`), so the sender's own
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `Dropping _Z_FRAME from unknown peer`), so the sender's own
 # readiness, a member heard by the sender, says nothing of the receiver's. 0 at once over tcp, where the receiver
 # accepted the sender's connection before the sender's declarations could reach it; 1 otherwise, why in BENCH_WHY.
 bench_heard() {
