@@ -178,10 +178,10 @@ engine then answers its groups and drops its links' Interests.
   `interest-answer`.
 - Tests: `a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration` runs with
   the engine's `interest-answer` (it was the core's statement), and
-  `a_listening_build_without_the_answer_answers_no_interest` without it (it was without the core's
+  `a_build_without_the_answer_answers_no_interest_on_a_link` without it (it was without the core's
   answer), so it now holds a build that listens and joins groups, the twin's form, where the core
   answers and the link drops the Interest: red if `DROPS_INTERESTS` is false for a link or the drop
-  leaves the link's dispatch. The router stand-in answers token Interests itself where the core
+  leaves the link's dispatch. Section 9.4 widened it to every build where the core answers. The router stand-in answers token Interests itself where the core
   does not (`answer_token_interests`, gated on `not(wz_interest_answer)`, which was the engine's
   feature and answered twice in a graph where only the core's was on).
 - Bytes, expected and not measured: `pico-api-coop-nostd` -300 to -800 (the links' settle loop
@@ -231,6 +231,35 @@ engine then answers its groups and drops its links' Interests.
   AGGREGATE arms of the drain; the CURRENT chain and `drain_declare_replies` stay); the client cases
   link no group and are unchanged. Receive Ir: none, or lower where a run of Pushes settles its face
   (`Registry::settle` no longer reconciles in the twin).
+- Measured by the main session at the step's regeneration: the API twin's text 677,211 -> 670,573
+  (-6,638 B, beyond the expected range: the kept half's drain arms and pools went with it), whole
+  text 751,043 against zenoh-pico's 504,559 (1.4886); the client cases unchanged.
+
+### 9.4 FP-M1b's reds, each repaid where it arose
+
+- `InterestSide`'s AGGREGATE chain counted its room as `replies + 1`, a sum
+  `arithmetic_side_effects` refuses in the non-test build (`declare-subscriber`,
+  `declare-undeclare`, the `heap` set); it counts it saturating, as the concrete chain and every
+  other room of the crate does. No behaviour moves: `replies` is 0 or 1.
+- `the_engines_answer_is_compiled_where_the_session_core_answers` held `wz_interest_answer` to
+  `KEEPS_INTEREST_ROWS`, which FP-M1b made the core's `interest-future`; a group's build
+  (`std,group,app-transport`) answers in the core without keeping, and the statement failed. The
+  core now states its answer as `pubsub::ANSWERS_INTERESTS` (`cfg!(feature = "interest-answer")`,
+  the fact its build script states as `interest_answer`); the test holds `wz_interest_answer` to it
+  (a group answers where the core does; red if `build.rs` relays the engine's own feature, as a
+  group's build would then answer in the core and not in the engine) and `wz_interest_future` to
+  `KEEPS_INTEREST_ROWS` (red if `build.rs` relays the engine's `interest-future`). The link's half,
+  that a link answers only with the engine's `interest-answer`, is held by behaviour:
+  `a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration` with the feature,
+  and `a_build_without_the_answer_answers_no_interest_on_a_link` without it, now compiled wherever
+  the router stand-in's ask is (`any(wz_interest_answer, listen)`, the ask's gate moved to it), so a
+  group's build without `listen` runs the link's drop too.
+- `engine::get`'s tests named `std::sync`, which a build without `std` has not
+  (`group,query,queryable,liveliness,connectivity` with no default features); the base of the lane
+  had it already. They take `Arc` from `alloc` and the atomics from `core`, as the rows they test
+  do, and run in that build.
+- Bytes and receive Ir: none. The first is a saturating add on a cold path the optimiser folds
+  (`replies` is a 0 or 1 the branch above chose), the others are tests and a constant.
 
 ### 9.3 FP-T1: whether `threads` must give each face its send place
 
