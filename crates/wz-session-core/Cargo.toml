@@ -107,6 +107,7 @@ default = [
     "link-admission",
     "publish-statements",
     "ext-body-rules",
+    "outbound-key-canon",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -158,6 +159,18 @@ handshake-regions = []
 # refusals it does not make are not made. On by default; the pico ABI turns it on through its
 # capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
 ext-body-rules = []
+
+# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a session declares, by
+# an entity's row or by a keyexpr declaration, is refused when it is not in canon form or when a
+# zenoh-pico peer's canonizer aborts on it (`keyexpr_canon::check_outbound_keyexpr_pico_safe`),
+# judged once where a row keeps the key (`NamedKey::check_outbound`). zenoh refuses a key not in
+# canon form where it is made; zenoh-pico sends the key its program holds. Without it every key is
+# sent as it is held and a row keeps no judgement of it. On by default; a crate that takes this one
+# without its defaults and sends declarations names it (`wz-session-mcu`), and the pico ABI turns
+# it on through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico
+# preset leaves off. A C ABI's doors read `keyexpr_canon::OUTBOUND_KEY_GATE`, so their up-front
+# refusal is this switch too.
+outbound-key-canon = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a

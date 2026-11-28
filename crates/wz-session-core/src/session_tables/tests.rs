@@ -3089,7 +3089,7 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
 /// is no row's and is not proven. Turned red by a row that keeps its key proven without the
 /// gate's judgement, or by `named` leaving the row's judgement off the key it names.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
 #[test]
 fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let mut tables = Tables::new();
@@ -3112,6 +3112,23 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
         "each send judges it and refuses it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
+}
+
+/// Without the outbound key gate a row keeps no judgement of its key, and the key the tables name
+/// for each send passes as it is held, the family a zenoh-pico peer's canonizer aborts on included.
+/// Turned red by a send that judges a row's key in a build without the gate.
+#[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
+#[test]
+fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
+    let mut tables = Tables::new();
+    let form = KeyForm {
+        prefix: None,
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let declared = tables.declare_token("**/c/*", form).unwrap();
+    let key = tables.tokens().get(declared.handle).unwrap().key();
+    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
 }
 
 #[test]

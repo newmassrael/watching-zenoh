@@ -177,8 +177,8 @@ const _: () = assert!(
 ///
 /// A lent marshal's views are written by the accessors of the one callback it is handed to, on that
 /// callback's thread, as pico's loaned sample is valid for that call alone. A marshal over parts
-/// that are kept writes every view when it is bound ([`Self::bind_over`]), so the accessors of an
-/// owned sample, which a program may call from several threads, only read.
+/// that are kept writes every view when it is written over them ([`Self::write_over`]), so the
+/// accessors of an owned sample, which a program may call from several threads, only read.
 #[repr(C)]
 pub(crate) struct SampleMarshal {
     /// pico `_z_sample_t.keyexpr` (`_z_declared_keyexpr_t`, six words). INERT — wz
@@ -277,8 +277,10 @@ impl SampleMarshal {
         }
     }
 
-    /// A marshal viewing nothing yet: what a holder of parts writes before they reach their final
-    /// address, where [`Self::bind_over`] points it at them. No accessor may read it before.
+    /// A marshal viewing nothing yet: what a reply's holder writes before its lent parts reach their
+    /// final address, where [`Self::write_over`] writes it over them. No accessor may read it
+    /// before. A kept sample needs none: its marshal is written once, over its parts in place.
+    #[cfg(any(test, feature = "query"))]
     pub(crate) fn unbound() -> Self {
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
@@ -291,18 +293,24 @@ impl SampleMarshal {
         }
     }
 
-    /// Point this marshal at `parts`, which lie where they will be read from now on: the parts'
-    /// own source identity, when they keep one, is pointed at where it lies, and every view of
-    /// parts that are kept is written here, at the marshal's final address.
-    pub(crate) fn bind_over(&mut self, parts: &mut SampleParts) {
+    /// Write at `at` the marshal over `parts`, which lie where they will be read from now on: the
+    /// parts' own source identity, when they keep one, is pointed at where it lies, and every view
+    /// of parts that are kept is written here, at the marshal's final address. Whatever lay at
+    /// `at` is written over, not dropped: a marshal holds nothing to let go of.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a marshal and aligned for one, and `parts` outlive it: both are
+    /// their holder's, let go together.
+    pub(crate) unsafe fn write_over(at: *mut Self, parts: &mut SampleParts) {
         if let Some(info) = parts.source_info.as_ref() {
             // SAFETY: the parts' own field, which lies with them and is read only while they live.
             parts.sample.source_info = Some(unsafe { &*core::ptr::from_ref(info) });
         }
-        // SAFETY: the parts outlive this marshal: both are their holder's, let go together.
-        *self = unsafe { Self::viewing(core::ptr::from_ref(&parts.sample), true) };
+        // SAFETY: the caller's: `at` takes a marshal, and the parts outlive it.
+        unsafe { at.write(Self::viewing(core::ptr::from_ref(&parts.sample), true)) };
         if parts.is_kept() {
-            self.bind_views();
+            // SAFETY: the marshal written above.
+            unsafe { (*at).bind_views() };
         }
     }
 
@@ -457,7 +465,7 @@ impl SampleMarshal {
 pub(crate) struct SampleParts {
     sample: SampleRef<'static>,
     /// A kept sample's source identity, which `sample` reads once bound
-    /// ([`SampleMarshal::bind_over`]); none for lent parts, whose sample reads their lender's.
+    /// ([`SampleMarshal::write_over`]); none for lent parts, whose sample reads their lender's.
     source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The one block a kept sample's key, payload, attachment, schema and timestamp id were copied
     /// into, which its sample reads; none for lent parts.
@@ -485,12 +493,31 @@ impl SampleParts {
         self.block.is_some()
     }
 
-    /// The parts of a sample kept past its callback: what `marshal` views, its timestamp as it
-    /// shows it, with the bytes it reads copied once into one block, one after another: its key,
-    /// its payload, its attachment, its encoding's schema and its timestamp's id. The largest block
-    /// holds the longest key and the largest message together (`crate::process_pool`). Refused
-    /// room, nothing is held.
+    /// [`Self::write_kept`] as a value, for a holder that lays its parts out beside a field of
+    /// its own (a reply's copy) and the tests.
+    #[cfg(any(test, feature = "query"))]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
+        let mut parts = MaybeUninit::<Self>::uninit();
+        // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
+        // `Ok` and leaves holding nothing when it does not.
+        unsafe {
+            Self::write_kept(parts.as_mut_ptr(), marshal)?;
+            Ok(parts.assume_init())
+        }
+    }
+
+    /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, its
+    /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
+    /// another: its key, its payload, its attachment, its encoding's schema and its timestamp's
+    /// id. The largest block holds the longest key and the largest message together
+    /// (`crate::process_pool`). Refused room, nothing is written or held.
+    ///
+    /// Written where the parts lie, so a kept sample's parts are not made on the stack and moved
+    /// into their place.
+    ///
+    /// # Safety
+    /// `parts_at` is valid for writes of the parts and aligned for them, and holds nothing to drop.
+    unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let lent: [&[u8]; 5] = [
@@ -528,12 +555,13 @@ impl SampleParts {
                 .encoding
                 .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len()))));
             kept.timestamp = timestamp.map(|(time, zid)| (time, at(zid_at, zid.len())));
-            Ok(Self {
+            parts_at.write(Self {
                 sample: kept,
                 source_info: sample.source_info.cloned(),
                 block: Some(block),
-            })
+            });
         }
+        Ok(())
     }
 }
 
@@ -548,9 +576,20 @@ pub(crate) struct KeptSample {
 }
 
 impl KeptSample {
-    /// Point the marshal at the parts, once both are at their final address.
-    fn bind(&mut self) {
-        self.marshal.bind_over(&mut self.parts);
+    /// Write at `at` the sample `src` views, kept: its parts copied where they lie
+    /// ([`SampleParts::write_kept`]) and its marshal written once, over them
+    /// ([`SampleMarshal::write_over`]). Refused room, nothing is written or held.
+    ///
+    /// # Safety
+    /// `at` is the place of a kept sample, valid for writes of one and aligned for it, which holds
+    /// nothing to drop.
+    unsafe fn write_at(at: *mut Self, src: &SampleMarshal) -> Result<(), NoRoom> {
+        let parts = core::ptr::addr_of_mut!((*at).parts);
+        // SAFETY: the caller's: the parts' place in a kept sample's, holding nothing.
+        unsafe { SampleParts::write_kept(parts, src)? };
+        // SAFETY: the marshal's place beside the parts written above, which are let go with it.
+        unsafe { SampleMarshal::write_over(core::ptr::addr_of_mut!((*at).marshal), &mut *parts) };
+        Ok(())
     }
 }
 
@@ -572,16 +611,14 @@ unsafe fn clone_sample_marshal(src: *const z_loaned_sample_t) -> Result<*mut c_v
     if src.is_null() {
         return Err(crate::result::Z_ERR_GENERIC);
     }
-    let parts = SampleParts::kept(&*(src as *const SampleMarshal)).map_err(NoRoom::code)?;
+    let src = &*(src as *const SampleMarshal);
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let owned = slot.fill(KeptSample {
-        marshal: SampleMarshal::unbound(),
-        parts,
-    });
-    (*owned).bind();
-    Ok(owned.cast::<c_void>())
+    // Refused room for the bytes, the place goes back with nothing in it.
+    slot.try_fill_in_place(|at| KeptSample::write_at(at, src))
+        .map(|owned| owned.cast::<c_void>())
+        .map_err(NoRoom::code)
 }
 
 crate::abi::impl_boxed_element!(
@@ -3378,8 +3415,9 @@ enum SessionWrite {
 /// export is its arguments and a jump. The options' moved values are spent first, then a put's
 /// payload, so every refusal after them has spent all three, as pico's `z_put` drops them
 /// whatever `_z_write` answered. A key not in canon form, which only an unchecked view can hold,
-/// is refused as every door refuses it ([`canon_key`](crate::keyexpr::canon_key)) and nothing is
-/// sent; zenoh-pico sends whatever text the key holds. The key is read where it lies and named as
+/// is refused as every door refuses it ([`written_key`](crate::keyexpr::written_key)) and nothing
+/// is sent, where the build has the outbound key gate; zenoh-pico sends whatever text the key
+/// holds, as a build without the gate does. The key is read where it lies and named as
 /// its declaration names it on this session ([`wire_key_of`]), which is the reason
 /// `z_declare_keyexpr` exists: pico's `_z_write` reads the same discriminant off its
 /// `_z_declared_keyexpr_t`. Each face resolves the literal from its own outbound mapping table,
@@ -3417,7 +3455,7 @@ unsafe fn session_write(
         let Some(ke) = keyexpr_str(keyexpr) else {
             return Z_ERR_INVALID;
         };
-        if let Err(code) = crate::keyexpr::canon_key(ke) {
+        if let Err(code) = crate::keyexpr::written_key(ke) {
             return code;
         }
         let engine = engine_ref(state);
@@ -5364,6 +5402,73 @@ mod tests {
             assert_eq!(z_timestamp_ntp64_time(stamp), 11);
             assert_eq!(z_timestamp_id(stamp).id, [0x55u8; 16]);
             free_sample_marshal(owned);
+        }
+    }
+
+    /// A kept sample's source identity is read where its own parts keep it: its parts are written
+    /// in their place and its marshal over them there, so the sample the parts hold points at the
+    /// parts' own field, and the view reads it. Turned red by parts moved after the marshal was
+    /// written over them, or an identity left pointing at the original's.
+    #[test]
+    fn a_kept_samples_source_identity_is_read_where_its_parts_keep_it() {
+        let info = wz_session_core::sample::SourceInfo::new(&[0x21; 16], 7, 9);
+        let mut sample =
+            SampleRef::new("demo/source", b"p", SampleKind::Put, Reliability::Reliable);
+        sample.source_info = Some(&info);
+        // SAFETY: the marshal is let go before `sample` and `info`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        // SAFETY: a marshal this crate made.
+        let kept = unsafe { clone_sample_marshal(marshal.as_loaned()) }
+            .expect("a place and room")
+            .cast::<KeptSample>();
+        // SAFETY: the place the clone filled, live until it is let go of below.
+        unsafe {
+            let own = (*kept)
+                .parts
+                .source_info
+                .as_ref()
+                .expect("the identity is kept");
+            assert_eq!(own, &info);
+            let read = (*kept)
+                .parts
+                .sample
+                .source_info
+                .expect("read by the kept sample");
+            assert!(core::ptr::eq(read, own), "read where the parts keep it");
+            assert!(!core::ptr::eq(read, &info), "not the original's");
+            let view = (*kept).marshal.source_info_view();
+            assert!(inside(&(*kept).marshal, view as usize));
+            free_sample_marshal(kept.cast::<c_void>());
+        }
+    }
+
+    /// A clone refused room for its bytes gives back the place it took: refused more times than
+    /// the pool of samples has places, a clone with room is still made. Turned red by a refused
+    /// clone that keeps its place.
+    #[cfg(wz_process_pools)]
+    #[test]
+    fn a_clone_refused_room_gives_its_place_back() {
+        let key = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES);
+        let room = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
+        let past = alloc::vec![b'p'; room + 1 - key.len()];
+        let large = SampleRef::new(&key, &past, SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the marshal is let go before `large`.
+        let marshal = unsafe { SampleMarshal::lent(&large, true) };
+        for _ in 0..64 {
+            // SAFETY: a marshal this crate made.
+            let refused = unsafe { clone_sample_marshal(marshal.as_loaned()) };
+            assert_eq!(
+                refused.err(),
+                Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+            );
+        }
+        let small = SampleRef::new("demo/small", b"p", SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the marshal is let go before `small`.
+        let lent = unsafe { SampleMarshal::lent(&small, true) };
+        // SAFETY: a marshal this crate made; the clone is let go of once.
+        unsafe {
+            let kept = clone_sample_marshal(lent.as_loaned()).expect("a place is left");
+            free_sample_marshal(kept);
         }
     }
 
