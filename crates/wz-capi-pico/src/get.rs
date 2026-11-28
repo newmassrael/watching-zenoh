@@ -1585,6 +1585,15 @@ pub(crate) fn issue_get(
 /// place, the cancellation, the leg's ownership and the order they are dropped in are stated
 /// once, and compiled once: `issue` is a trait object, the edge where the two kinds part, so a
 /// build with both links one body of the fan and not a copy for each.
+/// The engine's issue of one get, as [`fan_get`] hands it the key, the fan a token cancels and
+/// the mint of the one callback each leg it starts holds.
+pub(crate) type IssueGet<'a> = dyn FnMut(
+        &str,
+        Option<&CancellableFan>,
+        &mut dyn FnMut() -> ReplyCallback,
+    ) -> Result<usize, Refusal>
+    + 'a;
+
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1592,11 +1601,7 @@ pub(crate) fn fan_get(
     keyexpr: &str,
     gate: Option<ReplyGate>,
     token: Option<TokenRef>,
-    issue: &mut dyn FnMut(
-        &str,
-        Option<&CancellableFan>,
-        &mut dyn FnMut() -> ReplyCallback,
-    ) -> Result<usize, Refusal>,
+    issue: &mut IssueGet<'_>,
 ) -> ZResult {
     let Some(slot) = crate::object_slot::Slot::<GetPlace>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
