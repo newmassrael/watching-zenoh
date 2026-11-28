@@ -4451,17 +4451,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Run `held` while this thread holds the send place of the dial role's face, as a send holds
     /// it: what a test of a publish that finds that place held runs beside one. `None`, with
-    /// `held` not run, while the place holds no link.
+    /// `held` not run, while the place holds no link. Compiled where its test runs: a debug
+    /// build on `std`'s locks, which keeps the bar `held` runs under.
     #[cfg(all(
         test,
         feature = "std",
         feature = "threads",
+        debug_assertions,
+        not(feature = "host-sys"),
         not(any(feature = "listen", feature = "group"))
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
         let send = unsafe { self.direct.dial().site.hold_send() }?;
-        let answer = held();
+        // A wait on the place this thread holds would never end: `held` runs barred from a wait
+        // on a face, so such a wait fails at once (`FacePlace::lend`).
+        let answer = {
+            let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+            held()
+        };
         drop(send);
         Some(answer)
     }

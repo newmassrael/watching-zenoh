@@ -626,18 +626,27 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// is not held behind it: under the pico profile, which the tests' sessions open with, it is
 /// dropped at once and its caller told, as pico's put fails when its try of the transmit lock
 /// finds it held. The place is held by the test's own thread, as a send holds it, and the publish
-/// is made inside that hold, so the one interleaving the test is about is the script's. CONTROL:
-/// with the place free the same publish is sent. Turned red by a droppable leg that waits for the
-/// place as a blocking one does (`CoopEngine::on_faces`). Run in the simulated world under each
-/// seed of its list.
+/// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
+/// the place there would never end on the one thread, so the hold bars a wait on a face
+/// (`NoFaceWait`, as the session's lock does): a regression is a panic of the wait, not a hang.
+/// The test runs where the bar is kept, a debug build on `std`'s locks (not `host-sys`); a
+/// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
+/// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
+/// Turned red by a droppable leg that waits for the place as a blocking one does
+/// (`CoopEngine::on_faces`). Run in the simulated world under each seed of its list.
 #[cfg(all(
     feature = "threads",
+    debug_assertions,
+    not(feature = "host-sys"),
     not(wz_round),
     not(any(feature = "listen", feature = "group"))
 ))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_runtime_coop::sync::{FacePlace, LockKind};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -645,6 +654,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 
     use super::sim::{each_seed, Sim, SimEngine};
     use super::CatchAll;
+    use crate::form::SessionLock;
     use crate::EngineHold;
 
     assert_eq!(
@@ -670,10 +680,23 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
             publish(&engine).is_ok(),
             "CONTROL: with the place free the publish is sent"
         );
-        let dropped = engine.holding_the_dial_send_place(|| publish(&engine));
+        // A face's place of its own, which no session holds: a wait on it inside the hold is the
+        // wait the bar refuses, whichever face it is on.
+        let other = FacePlace::<SessionLock, u32>::empty();
+        other.hold(1);
+        let held = engine.holding_the_dial_send_place(|| {
+            let waited = catch_unwind(AssertUnwindSafe(|| other.lend(|value| *value)));
+            (waited.is_err(), publish(&engine))
+        });
+        let (barred, dropped) = held.expect("the dial role's place holds the link");
+        assert_eq!(
+            barred,
+            <SessionLock as LockKind>::WAITS,
+            "CONTROL: a wait on a face inside the hold is refused where a face's lend waits"
+        );
         assert_eq!(
             dropped,
-            Some(Err(FanoutError::HeldConduit)),
+            Err(FanoutError::HeldConduit),
             "the publish was dropped at once and told, not held behind the place"
         );
     });
