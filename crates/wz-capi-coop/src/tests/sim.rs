@@ -31,7 +31,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
@@ -1088,6 +1088,33 @@ impl Sim {
         });
     }
 
+    /// Step `engine` bounded at nothing and turn the world until its session has ended, the clock
+    /// standing still. The step in which the session ends may be refused as closed: that refusal
+    /// is the end the test waits for, and any other fails it.
+    pub(super) fn steps_until_closed<L: CoopLinks + 'static>(
+        &self,
+        engine: &CoopEngine<L, SetClock>,
+        what: &str,
+    ) {
+        for _ in 0..STEPS {
+            if SessionDrive::is_closed(engine) {
+                return;
+            }
+            match SessionDrive::step_once(engine, 0) {
+                Ok(()) | Err(StepRefused::Closed) => {}
+                Err(refused) => panic!("a session without its read task steps: {refused:?}"),
+            }
+            if WORLD.with(World::turns_now) {
+                self.turn();
+            }
+        }
+        assert!(
+            SessionDrive::is_closed(engine),
+            "{what} did not come within {STEPS} steps (seed {:#x})",
+            self.seed
+        );
+    }
+
     /// Read `engine` (`SessionDrive::read`, with no bound of its own) until `done`, the clock
     /// standing still: the waits of the reads turn the world. What a read answers is not looked
     /// at, as a program that reads in a loop does not look at it.
@@ -1354,7 +1381,9 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 /// that ran out, it dials again, and a dial answered 200 ms of the session's clock after it began
 /// brings the session back only then. The CONTROL is the 150 ms of steps after the dial began,
 /// in which the new stand-in hears nothing. Turned red by a planned dial made as it begins, and
-/// by steps of the world that leave out an engine of planned links.
+/// by steps of the world that leave out an engine of planned links. A build without
+/// `dial-in-flight` makes each dial the waiting way, which answers as the call returns.
+#[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_dials_again_over_a_dial_answered_later() {
     let sim = Sim::new(0x5eed_d1a2);
@@ -1369,6 +1398,7 @@ fn a_session_dials_again_over_a_dial_answered_later() {
         },
         &dials,
     );
+    let _received = counting_subscriber(&engine);
     sim.steps_until(&engine, 10, "the stand-in to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
     });
@@ -1419,11 +1449,11 @@ fn counting_subscriber<L: CoopLinks + 'static>(
 
 /// The world's stand-in carries out the host stand-in's commands: a batch of pushes reaches the
 /// session whole, a key declared under an id lets the pushes that name the id through, and a
-/// close ends the session's link and lets the stand-in's end go, so a stand-in made after it binds
-/// its address. The CONTROL is the count before any step: what a command sends leaves when the
-/// world turns and is handed out by a step. Turned red by a command the world's stand-in carries
-/// out otherwise than the host's, and by a close that keeps the stand-in's end. Run under each
-/// seed of [`SEEDS`].
+/// close ends the session's link, and with it the session, which redials none, and lets the
+/// stand-in's end go, so a stand-in made after it binds its address. The CONTROL is the count
+/// before any step: what a command sends leaves when the world turns and is handed out by a step.
+/// Turned red by a command the world's stand-in carries out otherwise than the host's, and by a
+/// close that keeps the stand-in's end. Run under each seed of [`SEEDS`].
 #[test]
 fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
     each_seed(|seed| {
@@ -1457,9 +1487,7 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
         });
 
         router.send(Command::Close);
-        sim.steps_until(&engine, 0, "the session to lose its link", || {
-            engine.peer_identities().is_empty()
-        });
+        sim.steps_until_closed(&engine, "the session to end with its link");
         let _after = sim.stand_in(CatchAll::None);
     });
 }
