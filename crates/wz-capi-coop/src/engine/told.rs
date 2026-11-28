@@ -18,10 +18,17 @@
 //!
 //! A session's unicast face holds one link (no build of this engine aggregates links), so the
 //! told unit is the face, and a key of any link past the first names no row.
+//!
+//! Apart from the replaying listeners, each face's place holds what the session's watchers of its
+//! faces are not told yet (`Face::untold`, two changes at most), and a group's member rows theirs:
+//! the hand-out takes them out in the order the face table made them (`Core::take_face_change`).
+//! A departed face's place is kept until its departure is told, as it is kept for a tomb, and is
+//! not given up for a face that comes: the state the watchers are told is never lost.
 
 use super::*;
 use wz_capi_port::told::{ToldBits, ToldKey, ToldPlane};
 use wz_runtime_coop::faces::FacePlaces;
+use wz_session_core::face_plane::UntoldChange;
 
 /// A row of a face that went, as its listeners were told it, and those still to be told it left.
 pub(super) struct Tomb {
@@ -54,7 +61,9 @@ impl FaceTold {
         self.departed
     }
 
-    /// Whether the place of a departed face is owed to no listener any more.
+    /// Whether the place of a departed face is owed to no listener any more: no replaying
+    /// listener is owed its tomb. Whether its watchers were told it went is its place's
+    /// (`Face::untold`), which the place is kept for too.
     fn is_spent(&self) -> bool {
         self.departed && self.tomb.is_none()
     }
@@ -132,6 +141,12 @@ impl FaceTold {
     }
 }
 
+/// Whether the place of `face`, departed, is owed to no one: no replaying listener is owed its
+/// tomb, and its watchers were told it went.
+fn place_is_spent<C: ClockSource + 'static, L: CoopLinks + 'static>(face: &Face<C, L>) -> bool {
+    face.told.is_spent() && !face.untold.owes_departure()
+}
+
 /// The key of `face` when its row stands as `Core::face_link_at` reads it: its link is up and
 /// its row names the link's ends.
 fn standing_key<C: ClockSource + 'static, L: CoopLinks + 'static>(
@@ -146,6 +161,63 @@ fn standing_key<C: ClockSource + 'static, L: CoopLinks + 'static>(
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+    /// The first change of the session's faces their places hold untold, in the order the face
+    /// table made them: each face's place, then each group's member rows, the change of the lowest
+    /// stamp taken out of its place. An arrival is told by the row the face came up with, read off
+    /// its facts, or off its departure when that is untold too; a departure by the row it went as.
+    /// A departed face's place whose departure is told and that no listener is owed is let go of.
+    pub(super) fn take_face_change(&mut self) -> Option<(FaceEventKind, FaceLinkRow)> {
+        // A change told by no row (an arrival whose row went with its facts before it was told,
+        // a watch having come between) is told nothing: the next one is looked for.
+        loop {
+            if let Some(change) = self.take_first_untold()? {
+                return Some(change);
+            }
+        }
+    }
+
+    /// The change of the lowest stamp the places hold untold, taken out: `None` when none holds
+    /// one, `Some(None)` for a change told by no row.
+    fn take_first_untold(&mut self) -> Option<Option<(FaceEventKind, FaceLinkRow)>> {
+        // Where the first change lies: a face's place, or a group's member rows.
+        enum First {
+            Face(usize),
+            #[cfg(feature = "group")]
+            Group(usize),
+        }
+        let mut first: Option<(u64, First)> = None;
+        for (at, face) in self.transport.links.placed() {
+            if let Some(stamp) = face.untold.first() {
+                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
+                    first = Some((stamp, First::Face(at)));
+                }
+            }
+        }
+        #[cfg(feature = "group")]
+        for (at, group) in self.transport.groups.iter().enumerate() {
+            if let Some(stamp) = group.first_untold() {
+                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
+                    first = Some((stamp, First::Group(at)));
+                }
+            }
+        }
+        match first?.1 {
+            First::Face(at) => {
+                let face = self.transport.links.face_mut(at)?;
+                let change = match face.untold.take_first()? {
+                    UntoldChange::Came(went) => went
+                        .or_else(|| face.facts.as_ref()?.row.clone())
+                        .map(|row| (FaceEventKind::Up, row)),
+                    UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
+                };
+                self.let_go_if_spent(at);
+                Some(change)
+            }
+            #[cfg(feature = "group")]
+            First::Group(at) => Some(self.transport.groups.get(at)?.take_untold()),
+        }
+    }
+
     /// Note `listener` of `plane` told the row of `key` came (`SessionEngine::tell_came`):
     /// the row it is to be told, as it stands. A row it is still owed the departure of under that
     /// key is not told again before that departure, so a reconnect reads as one, in order.
@@ -359,7 +431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let Some(face) = self.transport.links.face_mut(at) else {
             return false;
         };
-        if face.id == DIAL_FACE || face.told.tomb.is_none() {
+        if face.id == DIAL_FACE || (face.told.tomb.is_none() && !face.untold.owes_departure()) {
             return false;
         }
         face.told.departed = true;
@@ -373,12 +445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Let go of the place at `at` when it is a departed face's owed to no one.
     fn let_go_if_spent(&mut self, at: usize) {
-        if self
-            .transport
-            .links
-            .face(at)
-            .is_some_and(|face| face.told.is_spent())
-        {
+        if self.transport.links.face(at).is_some_and(place_is_spent) {
             self.let_go_departed(at);
         }
     }
@@ -389,16 +456,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session.registry.free_kept(at);
     }
 
-    /// Give up the first departed place, whose listeners are then not told its row left: what a
-    /// face that comes to a full table takes (`faces_full`).
+    /// Give up the first departed place whose departure its watchers were told, whose replaying
+    /// listeners are then not told its row left: what a face that comes to a full table takes
+    /// (`faces_full`). A place whose departure is untold is not given up: the state its watchers
+    /// are told is never lost, and the hand-out that follows the step lets it go.
     #[cfg(feature = "listen")]
     pub(super) fn give_up_a_departure(&mut self) {
         // Found first and the walk let go of, so the place is freed with nothing of the table lent.
-        let departed = self
-            .transport
-            .links
-            .placed()
-            .find_map(|(at, face)| face.told.is_departed().then_some(at));
+        let departed = self.transport.links.placed().find_map(|(at, face)| {
+            (face.told.is_departed() && !face.untold.owes_departure()).then_some(at)
+        });
         if let Some(at) = departed {
             self.let_go_departed(at);
         }

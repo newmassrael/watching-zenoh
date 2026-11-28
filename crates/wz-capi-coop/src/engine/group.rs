@@ -105,6 +105,7 @@ use {
     super::FacePlane,
     wz_capi_port::told::{ToldBits, ToldKey, ToldPlane},
     wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
+    wz_session_core::face_plane::{Untold, UntoldChange},
 };
 #[cfg(feature = "query")]
 use {
@@ -139,6 +140,10 @@ struct MemberRow {
     told: ToldBits,
     #[cfg(feature = "connectivity")]
     gone: bool,
+    /// The row's arrival and departure the session's watchers of its faces are not told yet,
+    /// which keep a gone member's row as a tomb keeps it, and move with the row.
+    #[cfg(feature = "connectivity")]
+    untold: Untold<MulticastMember>,
 }
 
 impl MemberRow {
@@ -149,7 +154,16 @@ impl MemberRow {
             told: ToldBits::default(),
             #[cfg(feature = "connectivity")]
             gone: false,
+            #[cfg(feature = "connectivity")]
+            untold: Untold::new(),
         }
+    }
+
+    /// Whether a gone member's row is owed to no one: no replaying listener is owed its tomb, and
+    /// the watchers of the faces were told every change it holds.
+    #[cfg(feature = "connectivity")]
+    fn is_spent(&self) -> bool {
+        self.gone && self.told.is_empty() && self.untold.is_empty()
     }
 
     /// Whether the member stands: a tomb is a member that went.
@@ -199,14 +213,29 @@ impl MemberRows {
 
     /// Note `member`; `false` when every row is held by a member that stands.
     fn push(&mut self, member: MulticastMember) -> bool {
-        // The oldest tomb is given up: its listeners are not told that member left.
         #[cfg(feature = "connectivity")]
+        let row = self.row_for(member);
+        #[cfg(not(feature = "connectivity"))]
+        let row = MemberRow::of(member);
+        self.rows.push(row).is_ok()
+    }
+
+    /// The row `member` is held in, a row made free for it when every row is held: the oldest
+    /// tomb is given up, and its listeners are not told that member left. What the tomb's row
+    /// holds untold moves to the member that takes the row, so the watchers of the faces lose none
+    /// of it.
+    #[cfg(feature = "connectivity")]
+    fn row_for(&mut self, member: MulticastMember) -> MemberRow {
+        let mut row = MemberRow::of(member);
         if self.rows.len() >= GROUP_MEMBERS {
             if let Some(at) = self.position(|row| row.gone) {
+                if let Some(given_up) = self.rows.get(at) {
+                    row.untold = given_up.untold;
+                }
                 self.drop_row(at);
             }
         }
-        self.rows.push(MemberRow::of(member)).is_ok()
+        row
     }
 
     /// The member `peer` went: hand it back, its row let go of, the ones after it moving up a
@@ -215,7 +244,11 @@ impl MemberRows {
         let at = self.position(|row| row.stands() && row.member.peer == *peer)?;
         let member = self.rows.get(at)?.member;
         #[cfg(feature = "connectivity")]
-        if let Some(row) = self.rows.get_mut(at).filter(|row| !row.told.is_empty()) {
+        if let Some(row) = self
+            .rows
+            .get_mut(at)
+            .filter(|row| !row.told.is_empty() || !row.untold.is_empty())
+        {
             row.gone = true;
             return Some(member);
         }
@@ -314,7 +347,7 @@ impl MemberRows {
     fn forget_at(&mut self, at: usize, plane: ToldPlane, listener: usize) {
         let spent = self.rows.get_mut(at).is_some_and(|row| {
             row.told.clear(plane, listener);
-            row.gone && row.told.is_empty()
+            row.is_spent()
         });
         if spent {
             self.drop_row(at);
@@ -326,13 +359,55 @@ impl MemberRows {
     #[cfg(feature = "connectivity")]
     fn keep_tombs_of(&mut self, ended: &Self) {
         for row in ended.rows.iter() {
-            if row.told.is_empty() {
+            if row.told.is_empty() && row.untold.is_empty() {
                 continue;
             }
             if self.rows.push(MemberRow { gone: true, ..*row }).is_err() {
                 return;
             }
         }
+    }
+}
+
+#[cfg(feature = "connectivity")]
+impl MemberRows {
+    /// The place of the standing member `peer`, to hold a change of it untold in.
+    fn place_of(&mut self, peer: &MulticastPeerId) -> Option<&mut MemberRow> {
+        self.rows
+            .iter_mut()
+            .find(|row| row.stands() && row.member.peer == *peer)
+    }
+
+    /// The place of the member that came last, to hold its arrival untold in.
+    fn last_place(&mut self) -> Option<&mut MemberRow> {
+        self.rows.last_mut()
+    }
+
+    /// The stamp of the first change the rows hold untold.
+    fn first_untold(&self) -> Option<u64> {
+        self.rows.iter().filter_map(|row| row.untold.first()).min()
+    }
+
+    /// The change of the lowest stamp the rows hold untold, taken out, with the member it tells
+    /// of: an arrival of the member its row holds, or of the one its departure, untold too, is
+    /// of. A gone member's row owed to no one more is let go of.
+    fn take_untold(&mut self) -> Option<(FaceEventKind, MulticastMember)> {
+        let at = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| Some((row.untold.first()?, at)))
+            .min()?
+            .1;
+        let row = self.rows.get_mut(at)?;
+        let change = match row.untold.take_first()? {
+            UntoldChange::Came(went) => (FaceEventKind::Up, went.unwrap_or(row.member)),
+            UntoldChange::Went(member) => (FaceEventKind::Down, member),
+        };
+        if row.is_spent() {
+            self.drop_row(at);
+        }
+        Some(change)
     }
 }
 
@@ -392,7 +467,8 @@ impl GroupLabel {
 }
 
 /// The face events a group's members are, for the session's watchers of its faces: a member the
-/// group admits came up, and one it lost went down (`connectivity`).
+/// group admits came up, and one it lost went down, each held untold in the member's row
+/// (`connectivity`).
 #[cfg(feature = "connectivity")]
 struct MemberEvents {
     watchers: PlacedRef<FacePlane>,
@@ -401,16 +477,26 @@ struct MemberEvents {
 
 #[cfg(feature = "connectivity")]
 impl MemberEvents {
-    fn tell(&self, kind: FaceEventKind, member: &MulticastMember) {
-        if !self.watchers.watched() {
-            return;
+    /// Hold untold in `row` that its member came, while anything watches.
+    fn came(&self, row: &mut MemberRow) {
+        if self.watchers.watched() {
+            self.watchers.came(&mut row.untold);
         }
+    }
+
+    /// Hold untold in `row` that its member went, while anything watches.
+    fn went(&self, row: &mut MemberRow) {
+        if self.watchers.watched() {
+            let member = row.member;
+            self.watchers.went(&mut row.untold, member);
+        }
+    }
+
+    /// The row the session's watchers are told `member` by; `None` for a member of no known
+    /// role, which no row reports.
+    fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
         let label = &self.label;
-        if let Some(row) =
-            FaceLinkRow::of_group_member(member, &label.group, &label.endpoint, label.is_shm)
-        {
-            self.watchers.happened(kind, row);
-        }
+        FaceLinkRow::of_group_member(member, &label.group, &label.endpoint, label.is_shm)
     }
 }
 
@@ -1388,8 +1474,9 @@ impl<W: LinkWaits> GroupFace<W> {
         let gone = core::mem::take(&mut *self.shared.members.borrow_mut());
         #[cfg(feature = "connectivity")]
         {
-            for member in gone.iter() {
-                self.shared.events.tell(FaceEventKind::Down, member);
+            let mut gone = gone;
+            for row in gone.rows.iter_mut().filter(|row| row.stands()) {
+                self.shared.events.went(row);
             }
             self.shared.members.borrow_mut().keep_tombs_of(&gone);
         }
@@ -1631,6 +1718,20 @@ impl<W: LinkWaits> GroupFace<W> {
     #[cfg(feature = "connectivity")]
     pub(super) fn forget_told(&self, plane: ToldPlane, listener: usize) {
         self.shared.members.borrow_mut().forget(plane, listener);
+    }
+
+    /// The stamp of the first change of a member the group holds untold.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn first_untold(&self) -> Option<u64> {
+        self.shared.members.borrow().first_untold()
+    }
+
+    /// The change of a member of the lowest stamp the group holds untold, taken out, with the row
+    /// it is told by; `None` for one of a member no row reports.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn take_untold(&self) -> Option<(FaceEventKind, FaceLinkRow)> {
+        let (kind, member) = self.shared.members.borrow_mut().take_untold()?;
+        Some((kind, self.shared.events.row_of(&member)?))
     }
 
     /// Take over the tombs of `ended`, the join of this group that ended, which this one replaces.
@@ -2630,21 +2731,22 @@ fn note_members(
                 locator: arrived.locator,
             };
             // The session's member table has as many rows, so it admits no member past them.
-            let noted = members.borrow_mut().push(member);
+            let mut rows = members.borrow_mut();
+            let noted = rows.push(member);
             debug_assert!(noted, "a member past the group's rows was admitted");
             #[cfg(feature = "connectivity")]
-            if noted {
-                events.tell(FaceEventKind::Up, &member);
+            if let Some(row) = rows.last_place().filter(|_| noted) {
+                events.came(row);
             }
         }
         IterationEvent::MulticastPeerLost(lost) => {
-            let gone = members.borrow_mut().remove(&lost.peer);
+            let mut rows = members.borrow_mut();
+            // Held untold before the row is let go of, which its departure then keeps.
             #[cfg(feature = "connectivity")]
-            if let Some(member) = gone {
-                events.tell(FaceEventKind::Down, &member);
+            if let Some(row) = rows.place_of(&lost.peer) {
+                events.went(row);
             }
-            #[cfg(not(feature = "connectivity"))]
-            let _ = gone;
+            let _gone = rows.remove(&lost.peer);
         }
         _ => {}
     }

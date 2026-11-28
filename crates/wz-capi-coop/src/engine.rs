@@ -420,16 +420,6 @@ use {
 #[cfg(feature = "connectivity")]
 type FacePlane = wz_session_core::face_plane::FacePlane<CoopLocks>;
 
-/// The rows a session's queue of face events holds between two deliveries, reserved at its open:
-/// the build's [`caps::MAX_FACE_WATCH_ROWS`], or fewer for a session whose faces turn over in
-/// fewer, each face the config admits beside the dial role's and each member each of its groups
-/// holds going and coming back once. A coop face has one link, so one row each way.
-#[cfg(feature = "connectivity")]
-pub(crate) fn face_event_rows(max_faces: usize, groups: usize) -> usize {
-    let members = groups.saturating_mul(caps::MAX_GROUP_MEMBERS);
-    let faces = max_faces.saturating_add(1).saturating_add(members);
-    faces.saturating_mul(2).min(caps::MAX_FACE_WATCH_ROWS)
-}
 #[cfg(feature = "connectivity")]
 mod told;
 use wz_session_core::face::FaceRowSink;
@@ -437,6 +427,8 @@ use wz_session_core::face::FaceRowSink;
 use wz_session_core::face::{
     FaceEventKind, FaceEventSink, FaceLinkRow, FaceSnapshot, LinkFacts, LinkSnapshot,
 };
+#[cfg(feature = "connectivity")]
+use wz_session_core::face_plane::Untold;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query::QueryEnvelope;
 #[cfg(feature = "connectivity")]
@@ -3353,6 +3345,10 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// the tomb of a row of it that went (`told`).
     #[cfg(feature = "connectivity")]
     told: FaceTold,
+    /// The face's arrival and departure its watchers are not told yet, which the hand-out tells in
+    /// the session's order of its faces' changes (`told`).
+    #[cfg(feature = "connectivity")]
+    untold: Untold<FaceLinkRow>,
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Face<C, L> {
@@ -3562,6 +3558,8 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
             core::ptr::addr_of_mut!((*at).facts).write(None);
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).told).write(FaceTold::default());
+            #[cfg(feature = "connectivity")]
+            core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
             &mut *at
         }
     }
@@ -6034,20 +6032,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// its room, what its peer declared, and the face's watchers are told it went.
     fn lose_face_link(&mut self, at: usize, id: FaceId) {
         // The face is read before its facts go: what it was is what a watcher is told, its row
-        // queued now and handed out once the session is let go of.
+        // held untold in the face's place now and handed out once the session is let go of.
         // Read whether or not the link's session was seen to end before the loss.
+        #[cfg(feature = "connectivity")]
+        if self.session.faces_watched() {
+            if let Some(face) = self.transport.links.face_mut(at) {
+                if let Some(row) = face.facts.as_ref().and_then(|facts| facts.row.clone()) {
+                    self.session.note_went(&mut face.untold, row);
+                }
+            }
+        }
         let facts = self
             .transport
             .links
             .face(at)
             .and_then(|face| face.facts.as_ref());
-        #[cfg(feature = "connectivity")]
-        if let Some(row) = facts
-            .and_then(|facts| facts.row.clone())
-            .filter(|_| self.session.faces_watched())
-        {
-            self.session.report_face_row(FaceEventKind::Down, row);
-        }
         // The lost peer's chains end with its link: the next link's fragments would be spliced
         // onto them.
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
@@ -6221,8 +6220,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if let Some(on) = wire.room_wait() {
             self.rooms.hold(at, on);
         }
+        // A face whose row its watchers are told by: its arrival is held untold below, and told
+        // with the row its facts keep.
         #[cfg(feature = "connectivity")]
-        let told = facts.row.clone().filter(|_| self.session.faces_watched());
+        let told = facts.row.is_some() && self.session.faces_watched();
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         let peer_hat = facts.peer_hat;
         if let Some(face) = self.transport.links.face_mut(at) {
@@ -6243,8 +6244,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(not(wz_round))]
         self.start_replay(at, now_us / 1000);
         #[cfg(feature = "connectivity")]
-        if let Some(row) = told {
-            self.session.report_face_row(FaceEventKind::Up, row);
+        if told {
+            if let Some(face) = self.transport.links.face_mut(at) {
+                self.session.note_came(&mut face.untold);
+            }
         }
     }
 
@@ -7418,22 +7421,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             moves.watch(wake.waker.clone());
             Some(wake)
         });
-        // No watcher yet: the plane holds its watchers and its rows itself, so a program that
-        // watches after the open is told its faces with nothing allocated. The plane is built in
-        // the row the plan laid out for it (`ArenaPlan::lay_planes`), never in this frame,
-        // or in the region where the build fixes the session's shape, or in the session's own state
-        // where its tables take their memory on use.
-        #[cfg(feature = "connectivity")]
-        let face_rows = face_event_rows(config.max_faces, config.groups.len());
+        // No watcher yet: the plane holds its watchers itself and each face's place its changes,
+        // so a program that watches after the open is told its faces with nothing allocated. The
+        // plane is built in the row the plan laid out for it (`ArenaPlan::lay_planes`), never in
+        // this frame, or in the region where the build fixes the session's shape, or in the
+        // session's own state where its tables take their memory on use.
         #[cfg(all(feature = "connectivity", wz_lent))]
-        let watchers =
-            FacePlane::place_in(lent.arena.arena_mut(), face_rows).map_err(lend_refused)?;
+        let watchers = FacePlane::place_in(lent.arena.arena_mut()).map_err(lend_refused)?;
         // SAFETY: the state's places were placed by the open's lend and its faces' field is
         // reached by this write alone; the block is held by `Core` after the session's state,
         // which holds the plane's owner, and neither moves nor goes back before it.
         #[cfg(all(feature = "connectivity", not(wz_lent)))]
-        let watchers =
-            unsafe { StatePlaces::faces(StateLayout::places_at(lent.state.as_ptr()), face_rows) };
+        let watchers = unsafe { StatePlaces::faces(StateLayout::places_at(lent.state.as_ptr())) };
         // A row for each link the plan holds buffers for, reserved here: a link the session takes
         // after its open is admitted in place. The admission lies in the row the plan laid out for
         // it (`ArenaPlan::lay_admission`); its rows are the heap's, and a heap that refuses them
@@ -7536,6 +7535,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 facts: None,
                 #[cfg(feature = "connectivity")]
                 told: FaceTold::default(),
+                #[cfg(feature = "connectivity")]
+                untold: Untold::new(),
             },
             places,
             room,
@@ -8982,11 +8983,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut handed = self.samples.deliver();
         #[cfg(not(wz_round))]
         let mut handed = false;
-        // A face that came up or went down, a row at a time, told to each watcher as it stands
-        // now, each taken out of its lock alone, so a sink that undeclares a watcher does not
-        // wait on it.
+        // A face that came up or went down, a change at a time in the order the face table made
+        // them, taken out of its place under the session's lock and told to each watcher after
+        // it, each taken out of its lock alone, so a sink that undeclares a watcher does not wait
+        // on it.
         #[cfg(feature = "connectivity")]
-        while self.faces.hand_out_next() {
+        while let Some((kind, row)) = self.next_face_change() {
+            self.faces.tell(kind, &row);
             handed = true;
         }
         // Each listener owed its verdict, one at a time: its callback is taken out of its row
@@ -9005,6 +9008,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         handed
+    }
+
+    /// The first change of the session's faces its places hold untold, taken out of its place
+    /// under the session's lock, in the order the face table made them; `None` when none is
+    /// owed, which is answered with no lock taken. A pass that finds none clears the plane's word
+    /// under the lock every change is held under, so a change held after it keeps its word.
+    #[cfg(feature = "connectivity")]
+    fn next_face_change(&self) -> Option<(FaceEventKind, FaceLinkRow)> {
+        if !self.faces.owed() {
+            return None;
+        }
+        // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are
+        // still told; one its close let go of holds none to tell.
+        let mut guard = self.core.lock();
+        let change = if guard.0.released {
+            None
+        } else {
+            guard.0.take_face_change()
+        };
+        if change.is_none() {
+            self.faces.settled();
+        }
+        change
     }
 
     /// Put `called`'s callback back in its row and take the next one owed its verdict out of its
