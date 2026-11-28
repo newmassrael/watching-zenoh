@@ -20,21 +20,24 @@
 //! contents are wz's — pico's header never dereferences the fields, every read goes through an
 //! exported accessor, so a handle in slot 0 with zero padding to the pico size is faithful.
 
+use core::alloc::Layout;
 use core::ffi::c_void;
+use core::ptr::NonNull;
 
 use crate::abi::z_loaned_string_t;
-use crate::bytes::{push_within, try_box, try_boxed_bytes, try_push, NoRoom};
+use crate::bytes::{push_within, try_box, try_push, NoRoom};
 use crate::prelude::*;
 use crate::result::ZResult;
 
-/// One string-array entry, BOXED so the address of its cached view survives a
-/// push that reallocates the vector.
+/// One string-array entry: its view followed by the bytes the view reads, in one block of the heap
+/// of its own, so the view's address survives a push that reallocates the vector (the vector moves
+/// the entry's pointer, never the block) and the bytes lie beside the view that reads them.
 ///
 /// R311y570 — the previous shape kept `items: Vec<String>` beside a parallel
 /// `views: Vec<z_loaned_string_t>`, and a push rebuilt BOTH into a fresh state
 /// and freed the old one, so every pointer `z_string_array_get` had handed out
 /// dangled from the next push onward. One indirection per entry replaces that:
-/// a push moves the BOXES and never the bytes they describe.
+/// a push moves the entries' pointers and never the views or bytes they hold.
 ///
 /// # Every entry OWNS its bytes, in BOTH push spellings
 ///
@@ -51,41 +54,69 @@ use crate::result::ZResult;
 /// `_by_alias` and copies in `_by_copy`, also measured, which is why
 /// `wz-capi-c` implements the two spellings differently. A third dialect
 /// split, alongside the keyexpr and encoding ones.
-struct StringArrayEntry {
-    /// The bytes `view` reads, as the program gave them: pico copies a string's bytes without
-    /// asking them to be UTF-8, and so does this array.
-    _bytes: Box<[u8]>,
-    view: z_loaned_string_t,
-}
+struct StringArrayEntry(NonNull<z_loaned_string_t>);
 
 impl StringArrayEntry {
-    /// An entry over `bytes`, a copy of its own.
-    ///
-    /// The view is derived BEFORE the move, which is sound because moving a
-    /// box moves the pointer and never the bytes the view points at.
-    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
-    fn new(bytes: Box<[u8]>) -> Box<Self> {
-        let view = z_loaned_string_t {
-            _start: bytes.as_ptr(),
-            _len: bytes.len(),
-        };
-        Box::new(Self {
-            _bytes: bytes,
-            view,
-        })
+    /// The layout of an entry of `len` bytes, and where its bytes start in it: the view first, then
+    /// the bytes. `None` for a length no layout holds.
+    fn layout(len: usize) -> Option<(Layout, usize)> {
+        Layout::new::<z_loaned_string_t>()
+            .extend(Layout::array::<u8>(len).ok()?)
+            .ok()
     }
 
-    /// An entry over a copy of `bytes`. Never inlined: a push and both arms of a deep copy, which
-    /// the compiler splits by the array's kind, make their entries through this one body.
-    /// `NoRoom` when the heap refuses the copy or the entry.
+    /// An entry over a copy of `bytes`, the program ended as `Box::new` ends it when the heap
+    /// refuses the entry: what a scouted hello's locators, already copied into its strings, are
+    /// kept in.
+    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
+    fn new(bytes: &[u8]) -> Self {
+        match Self::copy_of(bytes) {
+            Ok(entry) => entry,
+            Err(NoRoom) => alloc::alloc::handle_alloc_error(
+                Self::layout(bytes.len())
+                    .map_or_else(Layout::new::<z_loaned_string_t>, |(layout, _)| layout),
+            ),
+        }
+    }
+
+    /// An entry over a copy of `bytes` as the program gave them, UTF-8 or not, as pico copies a
+    /// string's, the view and the bytes in one block. Never inlined: a push
+    /// and both arms of a deep copy, which the compiler splits by the array's kind, make their
+    /// entries through this one body. `NoRoom` when the heap refuses the block.
     #[inline(never)]
-    fn copy_of(bytes: &[u8]) -> Result<Box<Self>, NoRoom> {
-        let copy = try_boxed_bytes(bytes)?;
-        let view = z_loaned_string_t {
-            _start: copy.as_ptr(),
-            _len: copy.len(),
-        };
-        try_box(Self { _bytes: copy, view })
+    fn copy_of(bytes: &[u8]) -> Result<Self, NoRoom> {
+        let (layout, offset) = Self::layout(bytes.len()).ok_or(NoRoom)?;
+        // SAFETY: the layout has bytes: a view's at least.
+        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) }).ok_or(NoRoom)?;
+        let view = block.cast::<z_loaned_string_t>();
+        // SAFETY: a new block of `layout`, this call's alone and apart from `bytes`: the bytes are
+        // written `offset` in, past the view, and the view at its start, which the layout aligns
+        // for one.
+        unsafe {
+            let start = block.as_ptr().add(offset);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+            view.as_ptr().write(z_loaned_string_t {
+                _start: start,
+                _len: bytes.len(),
+            });
+        }
+        Ok(Self(view))
+    }
+
+    /// The entry's view, which reads the bytes after it.
+    fn view(&self) -> &z_loaned_string_t {
+        // SAFETY: the entry's block holds its view, written when it was made, while it lives.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for StringArrayEntry {
+    fn drop(&mut self) {
+        // The layout it was made with: the view's length is the length the bytes were copied at.
+        if let Some((layout, _)) = Self::layout(self.view()._len) {
+            // SAFETY: the block `copy_of` took with this layout, given back once.
+            unsafe { alloc::alloc::dealloc(self.0.as_ptr().cast::<u8>(), layout) };
+        }
     }
 }
 
@@ -93,17 +124,9 @@ pub(crate) struct StringArrayState {
     items: Items,
 }
 
-// `clippy::vec_box` fires here and is WRONG for this type, exactly as it is
-// for the sibling zenoh-c state: the lint's premise is that the `Vec`
-// already heap-allocates, so the `Box` buys nothing. What it buys is the
-// whole point — an element address that survives a reallocation. Without
-// it, one `push` past capacity invalidates every pointer
-// `z_string_array_get` has handed out, which is the use-after-free
-// `an_element_pointer_survives_a_reallocating_push` pins.
-#[allow(clippy::vec_box)]
 enum Items {
     /// Strings the array owns.
-    Owned(Vec<Box<StringArrayEntry>>),
+    Owned(Vec<StringArrayEntry>),
     /// Views of strings another object owns, read in place for as long as the lender keeps them
     /// (`StringArrayState::lent`): a scouted Hello's locators, handed to a scout's callback with
     /// no copy. Only scouting lends them, so a build without it reads no array of this kind.
@@ -121,7 +144,7 @@ impl StringArrayState {
             items: Items::Owned(
                 items
                     .into_iter()
-                    .map(|item| StringArrayEntry::new(item.into_bytes().into_boxed_slice()))
+                    .map(|item| StringArrayEntry::new(item.as_bytes()))
                     .collect(),
             ),
         })
@@ -200,7 +223,7 @@ impl StringArrayState {
 
     pub(crate) fn view(&self, k: usize) -> Option<&z_loaned_string_t> {
         match &self.items {
-            Items::Owned(entries) => entries.get(k).map(|entry| &entry.view),
+            Items::Owned(entries) => entries.get(k).map(StringArrayEntry::view),
             // SAFETY: `k` is within the views, which outlive the array (`Self::lent`).
             #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
             Items::Lent { views, len } => (k < *len).then(|| unsafe { &*views.add(k) }),
@@ -475,8 +498,9 @@ pub unsafe extern "C" fn z_string_array_push_by_alias(
 ///
 /// Pushes IN PLACE. The earlier version rebuilt the whole state into a fresh
 /// box and freed the old one, which invalidated every pointer
-/// `z_string_array_get` had handed out; boxed entries make an in-place push the
-/// safe operation instead of the dangerous one.
+/// `z_string_array_get` had handed out; entries that each hold their view in a
+/// block of their own make an in-place push the safe operation instead of the
+/// dangerous one.
 unsafe fn string_array_push(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,
@@ -556,13 +580,29 @@ mod tests {
     fn an_entry_copied_from_bytes_views_its_own_copy() {
         let bytes = *b"udp/10.0.0.1:7447";
         let entry = StringArrayEntry::copy_of(&bytes).expect("the test's heap");
-        assert_ne!(entry.view._start, bytes.as_ptr());
-        assert_eq!(entry.view._len, bytes.len());
+        let view = entry.view();
+        assert_ne!(view._start, bytes.as_ptr());
+        assert_eq!(view._len, bytes.len());
         // SAFETY: the view reads the entry's own bytes, live while `entry` is.
-        let read = unsafe { core::slice::from_raw_parts(entry.view._start, entry.view._len) };
+        let read = unsafe { core::slice::from_raw_parts(view._start, view._len) };
         assert_eq!(read, &bytes);
         let empty = StringArrayEntry::copy_of(&[]).expect("no bytes to take");
-        assert_eq!(empty.view._len, 0);
+        assert_eq!(empty.view()._len, 0);
+    }
+
+    /// An entry's bytes lie in its own block, right after its view: one place for both, so a push
+    /// takes one block of the heap and not two. Turned red by bytes copied into a block apart from
+    /// the view's.
+    #[test]
+    fn an_entrys_bytes_lie_right_after_its_view() {
+        for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
+            let entry = StringArrayEntry::copy_of(bytes).expect("the test's heap");
+            let view = entry.view();
+            let after = core::ptr::from_ref(view)
+                .cast::<u8>()
+                .wrapping_add(core::mem::size_of::<z_loaned_string_t>());
+            assert_eq!(view._start, after, "{bytes:?}");
+        }
     }
 
     /// The owned string array is stack-allocated by a C program, so its size is
