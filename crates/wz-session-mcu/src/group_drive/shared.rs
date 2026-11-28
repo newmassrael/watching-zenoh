@@ -63,7 +63,9 @@ impl<X: 'static> GroupShared<X> {
     /// The same value as the session holds it, the holder's cells unnamed: what the session is
     /// handed ([`super::MulticastSessionSeed::with_shared`]).
     pub fn unnamed(&self) -> GroupShared {
-        let cells: Rc<SharedCells<dyn Any>> = Rc::clone(&self.0);
+        // Cloned as its own type, then unsized: `Rc::clone` asked for the unnamed type would
+        // infer its argument as that type too, which the typed handle is not.
+        let cells: Rc<SharedCells<dyn Any>> = self.0.clone();
         GroupShared(cells)
     }
 }
