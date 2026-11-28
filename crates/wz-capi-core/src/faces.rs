@@ -12773,4 +12773,238 @@ mod dispatch_wake_tests {
             "the wake sweeps the get whose deadline passed"
         );
     }
+
+    /// How long the gets below wait for an answer nobody gives, in milliseconds; the peer sends
+    /// the face a frame each millisecond before then.
+    const STEADY_DEADLINE_MS: u32 = 8;
+
+    /// Counts the end of the get's leg whose reply callback holds it: a C get's leg ends so,
+    /// whether its final came, its deadline passed or its face went down.
+    struct LegEnd(Arc<AtomicUsize>);
+
+    impl Drop for LegEnd {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A reply callback that holds the end of its leg.
+    fn leg_reply(ends: &Arc<AtomicUsize>) -> ReplyCallback {
+        let end = LegEnd(Arc::clone(ends));
+        Box::new(move |_reply: &dyn ReplyView| {
+            let _ = &end;
+        })
+    }
+
+    /// The link of the face's drive, which the test hands the peer's frames one at a time: the
+    /// drive waits on it as on a socket with nothing to read.
+    struct FedLink(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
+
+    impl wz_runtime_tokio::LinkDriver for FedLink {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn send(
+            &mut self,
+            _frame: &wz_runtime_tokio::TxFrame<'_>,
+            _reliability: wz_runtime_tokio::Reliability,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn poll_event(&mut self) -> wz_runtime_tokio::LinkEvent {
+            match self.0.recv().await {
+                Some(bytes) => {
+                    wz_runtime_tokio::LinkEvent::Rx(wz_runtime_tokio::RxFrame::new(bytes))
+                }
+                None => wz_runtime_tokio::LinkEvent::Lost {
+                    cause: wz_runtime_tokio::LostCause::PeerClosed,
+                },
+            }
+        }
+    }
+
+    /// One event the face's drive handed the face's session.
+    #[derive(Debug)]
+    struct Seen {
+        /// A frame of the peer's.
+        frame: bool,
+        /// The lease check of a deadline wake.
+        wake: bool,
+        /// A leg of the get ended while the session handled it.
+        ended: bool,
+        /// The face's clock then.
+        at_ms: u64,
+    }
+
+    /// The event in which the face leg of the get `issue` asks ends, while the peer sends the face
+    /// a frame each millisecond until the get's deadline and nobody answers the get. The face is
+    /// driven by the drive loop with the hooks every face of a session is driven with (its
+    /// dispatch, its ingress, its deadline and its re-arm signal), over a link the test feeds.
+    /// `issue` is handed the session and the count of the legs' ends.
+    ///
+    /// On paused time, and the drive and the test are one task: the clock moves only when both
+    /// wait, to the earliest of the test's sleep and the drive's wake. So each frame is handled at
+    /// the millisecond it is sent, and after the last one the clock goes to whichever wake the
+    /// drive armed, the deadline's if the get's leg rang the face's re-arm signal and the face's
+    /// keepalive if it did not: what the test reads is an order of events, not a measured time.
+    async fn the_event_a_get_under_steady_traffic_ends_in(
+        issue: impl FnOnce(&SharedSession, &Arc<AtomicUsize>),
+    ) -> Seen {
+        use wz_runtime_core::TimeSource as _;
+        use wz_runtime_tokio::session_glue::{
+            drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+        };
+        use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let clock = **shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session")
+            .clock();
+        let revised = shared.deadline_revised(face);
+        assert!(revised.is_some(), "the face has a re-arm signal");
+        let ends = Arc::new(AtomicUsize::new(0));
+        let (frames, fed) = tokio::sync::mpsc::unbounded_channel();
+        let mut link = FedLink(fed);
+        let (seen, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let timeouts = wz_session_core::session_timeouts::SessionTimeouts::from_build();
+
+        let drive = drive_session_until_terminal_with_extra_deadline(
+            &mut link,
+            &pair.resp_actions,
+            &mut engine,
+            None,
+            &clock,
+            &timeouts,
+            |event: IterationEvent<'_, '_>| {
+                let frame = matches!(event, IterationEvent::Poll(_));
+                let wake = matches!(event, IterationEvent::Lease(_));
+                let before = ends.load(Ordering::SeqCst);
+                shared.dispatch(face, event);
+                let _ = seen.send(Seen {
+                    frame,
+                    wake,
+                    ended: ends.load(Ordering::SeqCst) > before,
+                    at_ms: clock.now_monotonic_ms(),
+                });
+            },
+            ExtraDeadline {
+                next_ms: || shared.next_reply_deadline_ms(face),
+                revised: revised.as_deref(),
+            },
+            LoopStages {
+                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                after_dispatch: || core::future::ready(()),
+            },
+        );
+        let script = async {
+            issue(&shared, &ends);
+            for sent in 0..STEADY_DEADLINE_MS {
+                if sent > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                pair.init_actions
+                    .send_push_literal("wz/wake/traffic", &sent.to_le_bytes(), true)
+                    .expect("the peer sends a put");
+                let put = pair
+                    .init_driver
+                    .snapshot()
+                    .sends
+                    .last()
+                    .map(|(bytes, _)| bytes.clone())
+                    .expect("the peer's put was written");
+                frames.send(put).expect("the drive reads its link");
+                loop {
+                    let event = events.recv().await.expect("the drive runs");
+                    if event.ended {
+                        return event;
+                    }
+                    if event.frame {
+                        break;
+                    }
+                }
+            }
+            loop {
+                let event = events.recv().await.expect("the drive runs");
+                if event.ended {
+                    return event;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = drive => panic!("the face's drive ended while the get waited"),
+            ended = script => ended,
+        }
+    }
+
+    /// The leg ended in the lease check of the wake armed for its deadline: not before, in a
+    /// frame, and not later, at the face's keepalive wake.
+    fn assert_ended_at_the_deadline_wake(ended: &Seen) {
+        assert!(
+            ended.wake && ended.at_ms == u64::from(STEADY_DEADLINE_MS),
+            "the get's face leg ends in the lease check of the wake at its deadline, \
+             {STEADY_DEADLINE_MS} ms, with the peer's frames arriving each millisecond before \
+             it; it ended in {ended:?}. A wake at the face's keepalive is a leg that did not \
+             ring the face's re-arm signal."
+        );
+    }
+
+    /// A get whose face receives a frame every millisecond ends at its deadline wake: a frame
+    /// sweeps no get, so the deadline is kept by the wake alone, and the wake stands for the
+    /// get's deadline only when the get's leg rang the face's re-arm signal. Red on the face
+    /// leg's `notify_one` taken out of `fan_query`.
+    #[tokio::test(start_paused = true)]
+    async fn a_get_under_steady_traffic_ends_at_its_deadline_wake() {
+        let ended = the_event_a_get_under_steady_traffic_ends_in(|shared, ends| {
+            let mut legs = 0;
+            shared.fan_query(Locality::Remote, QueryReach::default(), None, |leg| {
+                let mut reply = leg_reply(ends);
+                let issued = leg
+                    .query(
+                        "wz/wake/steady",
+                        QueryOptions::default().with_timeout_ms(STEADY_DEADLINE_MS),
+                        move |view: &dyn ReplyView| reply(view),
+                    )
+                    .map(|handle| handle.rid());
+                assert!(issued.is_ok(), "the leg is issued on the face");
+                legs += 1;
+                issued.ok()
+            });
+            assert_eq!(legs, 1, "the get has one leg, on the face");
+        })
+        .await;
+        assert_ended_at_the_deadline_wake(&ended);
+    }
+
+    /// The liveliness get's face leg, under the same traffic, ends at its deadline wake too. Red
+    /// on the face leg's `notify_one` taken out of `liveliness_get_on_links`.
+    #[cfg(feature = "liveliness-get")]
+    #[tokio::test(start_paused = true)]
+    async fn a_liveliness_get_under_steady_traffic_ends_at_its_deadline_wake() {
+        let ended = the_event_a_get_under_steady_traffic_ends_in(|shared, ends| {
+            let mut leg = || leg_reply(ends);
+            let asked = shared.liveliness_get_on_links(
+                "wz/wake/steady",
+                STEADY_DEADLINE_MS,
+                LinkRestriction::Any,
+                None,
+                &mut leg,
+            );
+            assert_eq!(asked, 1, "the get is asked on the face");
+        })
+        .await;
+        assert_ended_at_the_deadline_wake(&ended);
+    }
 }
