@@ -121,6 +121,7 @@ main session's verification reads it against `cd4e64b41a`.
 | AS3 (rest) | `c77d2baf2a` | a source's get names the source's row and not its name: `SourceTag` (the slot in its kind's table and the row's generation), which `Sources::tag` and the walk of the rows (`iter_mut`) make and `Sources::tagged_mut` reaches with no search. The host's `Finish` is `History`, `Sequenced(SourceTag)` or `Timestamped(SourceTag)`, with no zid and no drop; `RecoveryRequest` carries its source inline (`EntityGlobalId`) and its tag, so a request copies no zid onto the heap; `handle_late_publisher` and `handle_late_timestamped_publisher` borrow the zid and answer the tag of the source to ask, or none; `finish_recovery` and `finish_timestamped_recovery` take the tag. The generation is a `u32` moved on each time the sweep lets a row go (`advanced-retention`, which lets a source go whatever it waits on) and a type of no size elsewhere, where a source keeps its row while its get is in flight. The tag lies in the get's slot and not in a callback's context word (R2 read false, 7.7), so 7.6's budget of a context word does not arise. The tokio host takes the same tags | `state/sources.rs`: `a_tag_reaches_the_row_it_was_made_for` (red with a lookup of another slot), `a_tag_of_a_source_let_go_reaches_nothing_after` (red with a `retain` that does not move the generation); `state/tests.rs`: `a_get_whose_source_was_swept_closes_no_other_source` (red if a finish reaches the row by its slot alone); the state tests of recovery, history and late publishers now close each get by the tag its trigger answered |
 | AS2a | `643d59d74d` | the miss listeners' set (`MissRooms`) is a plain field of the advanced subscriber's kept part (`AdvSubKept::miss`), made with the part (`AdvSubKept::write_in`) and reached through the place (`miss_set`), with no lodging, no count and no keep of its own: the owner reaches it while it holds the place, the host's lent listener (`fire_adv_miss`, its context the state with no let-go) while the host's part holds it (`core_hold`), and each owned listener's handle by a keep of the place parted into its one word (`KeptIn::into_place`, taken back by `object_slot::adopt_keep` at its undeclare, after its room is given back), its room in `_pad[0]` as before. Since none of the three knows it goes last, the place ends the set as it goes back: `object_slot::KeptPast` says what a kind's kept part leaves to its place (`END`, none for every other kind, whose holders take their part out), and both give-backs (`give_back_answering`, and the owner's `retire_answering` when it is last) run it; a kind with nothing to end goes back through the shared `retire_lent` as before. `AdvSubState::miss`, `MissSlot`, `lodge_miss_set`, `let_go_miss_place` and `let_go_miss_set` are gone | `object_slot` `what_a_place_keeps_is_ended_once_as_the_place_goes_back` (new): a kept part with an `END` is ended once by the last keep after the owner's release, and once by the owner's release when nothing holds the place (red if `give_back_answering` does not run `END`, or `retire_answering` takes the shared `retire_lent` for a part with one); `advanced` `a_miss_listener_keeps_its_subscribers_place_until_it_goes` (the listener's parted keep holds the place past the subscriber's undeclare and its undeclare gives it back: red if the handle keeps nothing, or the undeclare takes back no keep); the tokio tests of the rooms read the set through the place while a handle holds it (`declared_in`) and, once the place may have gone back, count the closures' drops instead (`a_background_miss_listener_is_released_when_its_subscriber_is_undeclared`, `declaring_and_retracting_miss_listeners_takes_no_memory`, which still counts no allocation) |
 | AS2b | `a71661a4b8` | the forms that name the subscriber's entities (`PicoSubscriberForms`) lie in the subscriber's state (`AdvSubState::forms`), made once the place is filled (`write_forms`, which reads the place's count with no keep, `object_slot::entity_count`) and lent to the host with no count (`FormsHandle::lent`, which replaces `FormsHandle::lodged` and `FormsForm::Lodged`): the host's subscriber is their one holder and reader, so the state drops them after it (`retire_state`, at the three places the owner lets go: the undeclare, the background declaration, a refused declaration). The forms' lodging, their keep of the place (`forms_keep`), `lodge_forms`, `let_go_forms_place` and `KeptIn::count` are gone. Written in place of 7.7's reading of AS2b (folding the forms into the place's count): see the end of 7.7 | `wz-ext-pubsub` `lent_forms_and_kept_names_take_no_memory` (replaces the lodged test: a lent handle and its copies, read and dropped, take no memory and no count, and a name's place goes back once after the key's count: red if the handle boxes the forms, or a name's copy takes no count); `advanced` `a_miss_listener_keeps_its_subscribers_place_until_it_goes` and the background subscriber's place test (`the close lets the entries' names go, and with them the place`) hold that the forms go with the state: forms never dropped keep their weak counts of the anchors, whose rooms keep the place, which then never goes back |
+| AS5 | `573f6ed6bf` | R5 as read in 7.8: a cache in the session's ring keeps no lock of its own (`CacheStore` holds its samples behind an `Arc` and no `Mutex`; a cache on the heap, `cache-heap`, keeps its lock inside its own variant), so a put takes the ring's lock alone and an answer counts and replies under one take of it (`Samples::with_held`); the publisher's key is held by the composite (`AdvancedPublisherOn::key`, with `key_cached` set by the first sample its cache keeps) and let go of after the cache's retraction (`Declared::retract_on`), where the cache held it until its last clone went (`CacheStore::hold_key`, gone with the publisher's lock of its unheld key); the ring's own lock, its owner counter and the boxed lender holding the engine stay (7.8) | `advanced_cache::tests::a_ring_cache_takes_the_ring_once_for_an_answer_and_once_for_a_put` (new; red with an answer whose count and replies each take the ring, the walk per call of `for_each_held` it replaced, or a put that takes it twice); `advanced_publisher::tests::a_cached_key_goes_with_the_cache_while_its_handler_still_holds_the_samples` (new; red with the key held by the samples, which goes only with the queryable's clone, or let go of before the cache); the two order tests (`a_plane_sees_the_entities_declared_and_retracted_in_the_reference_order`, `..._beacon_publisher_declared_after_the_token_...`) hold the key's place in the order unchanged: after the cache with a cached sample, after the publisher with none; `a_cache_holds_one_key_until_it_goes` goes with `hold_key` |
 
 Expected (AD3 measured +633 B and reverted, row above), API twin against `cd4e64b41a`: AD1 -800 to -1,050 B (doors mostly; 43 copies of 34 B
 become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD2 -400 to -650 B
@@ -164,6 +165,13 @@ drop; `retire_state` added). Client case 0 for both (no advanced subscriber; eve
 `END` is none, which folds to the shared `retire_lent` body). Receive Ir 0 (no body on a plain
 sample's path changes; a miss is fired with no count read). Each advanced subscriber's place is 112 B
 smaller on a 64-bit host: two lodging headers of 32 B and two keeps of 24 B.
+
+Expected of AS5, against `fe92d1f215` (estimate): API twin -150 to -400 B (the publisher's take
+and release of its unheld key's lock at every put and `hold_cache_key`, the store's lock at a put,
+an answer and `len`, `hold_key`; a store's allocation is smaller by a host lock and a key; the
+answer gains one indirect call for its walk, `OwnedRecords`, about +40). Client case 0 (no advanced
+publisher). Receive Ir 0 (no body on a plain sample's path; an advanced publisher's put takes one
+lock where it took three).
 
 ## 7. The structure: the advanced feature on the session's own rows
 
@@ -326,7 +334,9 @@ sorted maps) and the cache's records (about 6,700 over its heap ring): the form 
 which 7.6 asks about before any step is planned on it.
 
 AS2 and AS3 rest on R2, which 7.7 reads false: a context keeps its count of the subscriber. What
-stands of the two, and the form AS4 to AS6 take with the counts kept, is written there.
+stands of the two, and the form AS4 to AS6 take with the counts kept, is written there. AS5 to AS7
+are read in 7.8: R5 holds in part, and AS5 is written in that part (section 6); AS6 is a change of
+the port and of both engines, split there; AS7 waits for it.
 
 ### 7.6 Open, to read before a step
 
@@ -460,3 +470,67 @@ Read with them and not changed here: the connectivity listeners' kept part (`Lis
 object (the `kernel` arm of `wz_capi_port::os`, whose `Drop` calls `wz_os_mutex_destroy`), a
 listener's lock is then not destroyed when its place goes back. `KeptPast::END` is where that kind
 would end it; read, not established by a run, and left to the connectivity lane.
+
+### 7.8 R5 to R7 read against the code (AS5, AS6, AS7)
+
+**R5, read in part false: the ring cannot be under the session's lock.** An answer replies while it
+walks the cache's records (`crates/wz-ext-pubsub/src/advanced_cache.rs` @ `fn answer_from_ring<`:
+the second walk calls the reply for each record it keeps), so whatever lends the records is held
+across the replies. Each reply takes the query's link's place and then the session
+(`crates/wz-capi-coop/src/engine.rs` @ `fn send_reply(`: "The query's link's place is taken
+before the session"), and a reply to the session's own get hands the reply to the program's
+callback on the replying thread (`self.make_get_call(call, &reply);` in the same body). Under the
+session's lock an answer would take the link's place after the session, against the order every
+send keeps, and call a program's callback with the session held (D8). So the ring keeps one lock of
+its own, taken before the link's and the session's, as zenoh-pico's cache keeps its `_mutex` beside
+its session (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
+`static void _ze_advanced_cache_query_handler(`); zenoh-pico copies the samples into an outbox under
+it and replies after, where wz replies from the records under it and copies nothing.
+
+What else R5 names stays, each for a reason of 7.7's kind:
+
+- The ring's owner counter (`crates/wz-ext-pubsub/src/advanced_cache/ring.rs` @
+  `pub(super) fn register(&mut self) -> u32 {`). A queryable's row outlives its retraction by a
+  call still running (P11), and that call's handler holds the cache's samples; an owner named by the
+  publisher's row would be handed to the next publisher of the row while the old handler can still
+  read it, and the old cache's drop would forget the new one's records. The counter hands out an id
+  no live record carries.
+- The boxed lender holding the engine (`crates/wz-capi-pico/src/advanced_plane.rs` @
+  `struct SessionCacheBytes(`). The handler, in a row of the engine, is the samples' last holder
+  when its call outlives the retraction, and the cache's drop forgets its records through the lender
+  then; the engine's count is what makes that reach sound.
+
+What goes is the third lock: the store's own `Mutex` around the samples, which a ring cache took
+around the ring's at every put and answer, and the publisher's lock of its unheld key, taken at every
+put. A ring cache's owner and bound are fixed when it is made and its records lie under the ring's
+lock, so it needs none; the key is the publisher's (written as AS5, section 6).
+
+**R6, read: a change of the port and of both engines.** The miss listeners' rooms
+(`crates/wz-capi-pico/src/advanced.rs` @ `pub(crate) struct MissRooms {`) wait, in a retraction made
+outside a callback, for the call that runs the listener, as zenoh-pico's undeclare does
+(`_z_sync_group_wait`, cited at `fn remove(&self, index: usize, background: bool) {`). The session's
+listener rows do not wait: a matching listener's undeclare takes its row out and lets its callback go
+there (`crates/wz-capi-coop/src/engine.rs` @ `fn undeclare_matching_listener(&self, id: MatchId) {`),
+and a row whose call runs is let go of by that call's end (P11). A miss listener as a row of the
+session therefore needs, besides a table of rows keyed by the subscriber's row in the region and a
+walk of one subscriber's rows: a port entry for an extension's listener row, which the engine holds
+and walks without reading what it fires; and a wait in the row protocol for a retraction made
+outside a callback, or a miss listener whose undeclare returns before its callback does, unlike
+zenoh-pico's. Both engines host it (the tokio engine's table on its heap, as R1). Split: AS6a the
+port's listener row with its wait, both engines, owned with the sessions lane; AS6b the door's miss
+listeners as those rows, the rooms, their lock and condition variable gone. Not written here.
+
+**`KeptPast::END`, decided: kept.** While AS6 is unwritten its one user is the advanced subscriber's
+kept part (`end_miss_set`). The connectivity listener's kept part takes it too: `Listener`'s
+`KeptPast` impl (`crates/wz-capi-pico/src/connectivity.rs` @
+`impl crate::object_slot::KeptPast for Listener {}`) gives an `END` that drops the part where it
+lies, which runs `Delivery`'s drop (a retire of a gate the hub's retire already emptied) and then
+the gate's lock's, so a kernel's lock is destroyed as its place goes back. When AS6b lands, that
+listener is the trait's one user, so the trait is not deleted. The change is the connectivity lane's
+file and is left to it, as 7.7 says.
+
+**R7, read: the publisher's half has no step of order left.** The publisher already declares in
+zenoh-pico's order (the cache's store, the publisher, the cache's queryable, the token, the beacon)
+and retracts through one body in its order (`Declared::retract_on`); what is left of
+`ze_declare_advanced_publisher` over zenoh-pico's is the place and the forms, read once AS2 to AS6
+stand. The subscriber's half needs AS6b, as R7 says.
