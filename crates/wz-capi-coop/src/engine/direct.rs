@@ -3297,6 +3297,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// Whether the session holds input its next read takes at once, with no wait: input a face's
+    /// link took from its stack and has not read through, or input its links hold that the
+    /// session's own wait counts as there (`TransportState::holds_input`). What a program that
+    /// steps the session reads to know a step now has work, and a simulated world whether the
+    /// session rests. Input still in the links' stack is the stack's to tell.
+    pub fn holds_input(&self) -> bool {
+        self.faces_hold_input()
+            || self
+                .live()
+                .is_some_and(|held| held.0.transport.holds_input())
+    }
+
     /// A look at the link's life under the session's lock, the read's `wait` handed back first
     /// when this look is the one to hand it back: what the link brings is
     /// told to the life and its effects carried out, with the session's bookkeeping, when the
