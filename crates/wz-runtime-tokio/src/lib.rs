@@ -3412,6 +3412,9 @@ pub struct UdpDriver {
     /// drops it (`wz_session_core::group_locator::sent_by_own`). `None` where there is no
     /// send socket of its own.
     own_source: Option<SocketAddr>,
+    /// How many datagrams of `own_source` the link has read past
+    /// ([`Self::own_datagrams_read_past`]).
+    own_read_past: u64,
     peer: Option<SocketAddr>,
     /// Open-debt item 902 — what the send halves taken from this driver
     /// ([`Self::group_sender`]) trip when a write fails, and what
@@ -3458,6 +3461,7 @@ impl UdpDriver {
             socket: Some(std::sync::Arc::new(socket)),
             send_socket: None,
             own_source: None,
+            own_read_past: 0,
             peer: Some(peer),
             write_latch: Default::default(),
         }
@@ -3545,6 +3549,7 @@ impl UdpDriver {
                 .socket
                 .as_ref()
                 .and_then(|socket| socket.local_addr().ok()),
+            own_read_past: 0,
             send_socket: write.socket,
             peer,
             write_latch: Default::default(),
@@ -3731,6 +3736,7 @@ impl UdpDriver {
             socket: Some(std::sync::Arc::new(socket)),
             send_socket: None,
             own_source: None,
+            own_read_past: 0,
             peer: Some(bound.peer),
             write_latch: Default::default(),
         })
@@ -3800,6 +3806,7 @@ impl UdpDriver {
             socket: Some(std::sync::Arc::new(socket)),
             send_socket: None,
             own_source: None,
+            own_read_past: 0,
             peer: Some(bound.peer),
             write_latch: Default::default(),
         })
@@ -3838,6 +3845,7 @@ impl UdpDriver {
             socket: Some(std::sync::Arc::new(socket)),
             send_socket: None,
             own_source: None,
+            own_read_past: 0,
             peer: None,
             write_latch: Default::default(),
         })
@@ -3943,6 +3951,14 @@ impl UdpDriver {
         )
     }
 
+    /// How many datagrams this link's own send socket sent it has read past since it was bound:
+    /// what the system looped back to the joined socket, which the session never sees. The first
+    /// is also said in the log, once for the link, so a lab knows the loopback reached the link
+    /// and the link kept it from the session. Zero on a driver with no send socket of its own.
+    pub fn own_datagrams_read_past(&self) -> u64 {
+        self.own_read_past
+    }
+
     /// R2852 — the address [`LinkDriver::send`] writes to: for a multicast
     /// driver, the group and its port. `None` for a driver with no link peer
     /// (`Self::bind_reply_unicast`).
@@ -4001,6 +4017,7 @@ impl LinkDriver for UdpDriver {
         self.socket = None;
         self.send_socket = None;
         self.own_source = None;
+        self.own_read_past = 0;
         self.peer = None;
         Ok(())
     }
@@ -4028,7 +4045,12 @@ impl LinkDriver for UdpDriver {
             // What this member's send socket sent comes back on the joined socket while the
             // loopback is on, and is read past here, before the session reads or counts it.
             match &received {
-                Ok(frame) if self.sent_this(frame) => {}
+                Ok(frame) if self.sent_this(frame) => {
+                    self.own_read_past = self.own_read_past.saturating_add(1);
+                    if let (1, Some(own)) = (self.own_read_past, self.own_source) {
+                        log::info!("udp group link from {own}: reads past its own datagrams");
+                    }
+                }
                 _ => break received,
             }
         };
@@ -4772,7 +4794,8 @@ mod udp_multicast_config_tests {
     /// loopback is on, and the link reads past it to another member's in the same poll. The
     /// CONTROL is that member's datagram, taken with its source. Built over unicast loopback
     /// sockets, which run the same `poll_event`. Turned red by a link that hands the session its
-    /// own datagram, or one that drops a member's from the same address on another port.
+    /// own datagram, or one that drops a member's from the same address on another port, and by
+    /// a link that does not count the datagram it read past or counts the member's.
     #[tokio::test]
     async fn a_link_reads_past_what_its_own_send_socket_sent() {
         let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
@@ -4787,9 +4810,11 @@ mod udp_multicast_config_tests {
             socket: Some(std::sync::Arc::new(read)),
             send_socket: Some(std::sync::Arc::new(send)),
             own_source: Some(own),
+            own_read_past: 0,
             peer: Some(at),
             write_latch: Default::default(),
         };
+        assert_eq!(link.own_datagrams_read_past(), 0, "nothing read yet");
         match link.poll_event().await {
             LinkEvent::Rx(frame) => {
                 assert_eq!(frame.src, Some(member.local_addr().expect("bound")));
@@ -4797,6 +4822,11 @@ mod udp_multicast_config_tests {
             }
             _ => panic!("the member's datagram, past the link's own"),
         }
+        assert_eq!(
+            link.own_datagrams_read_past(),
+            1,
+            "the own datagram read past is counted, the member's is not"
+        );
     }
 
     /// A link named with port 0 is given its port by the system, and the group is addressed by it:

@@ -51,7 +51,7 @@ use wz_integration_tests::common::{
 };
 
 // The node says every change of its group; the leg waits for the join.
-// barrier-producer: deploy/host-slot-node/src/bin/declared_node.rs @ "HOST-WZ-GROUP {} joins={} refused={} turned_away={} members={}" for "joins=1"
+// barrier-producer: deploy/host-slot-node/src/bin/declared_node.rs @ "HOST-WZ-GROUP {} joins={} refused={} turned_away={} chains_dropped={} untaken={} members={}" for "joins=1"
 
 /// The port of the group, as the node's declaration states it.
 const PORT: u16 = 7490;
@@ -163,6 +163,30 @@ fn members(node: &File) -> Option<u32> {
         .next_back()
 }
 
+/// The `untaken=` the node last said, or none.
+fn untaken(node: &File) -> Option<u32> {
+    read(node)
+        .lines()
+        .filter(|line| line.starts_with("HOST-WZ-GROUP "))
+        .filter_map(|line| {
+            let tail = line.split_once("untaken=")?.1;
+            tail.split_whitespace().next()?.parse().ok()
+        })
+        .next_back()
+}
+
+/// The `chains_dropped=` the node last said, or none.
+fn chains_dropped(node: &File) -> Option<u32> {
+    read(node)
+        .lines()
+        .filter(|line| line.starts_with("HOST-WZ-GROUP "))
+        .filter_map(|line| {
+            let tail = line.split_once("chains_dropped=")?.1;
+            tail.split_whitespace().next()?.parse().ok()
+        })
+        .next_back()
+}
+
 /// The `turned_away=` the node last said, or none.
 fn turned_away(node: &File) -> Option<u32> {
     read(node)
@@ -243,8 +267,16 @@ fn the_multicast_node_keeps_the_latest_sample_a_pico_publisher_puts() {
     wait_until("a second sample", &node_out, |seen| {
         seen.contains(" seq=2 ")
     });
-    // And only that key: nothing the stranger put is in any sample the node says.
-    std::thread::sleep(Duration::from_millis(1_500));
+    // And only that key: nothing the stranger put is in any sample the node says. The node says
+    // how many puts no subscription of it took. From the second sample on, the publisher's puts
+    // resolve to the key the node keeps, so a count past the one read here is a put of the
+    // stranger's that reached no subscription, and one the node had kept would not move it.
+    let before = untaken(&node_out).unwrap_or(0);
+    wait_until(
+        "the node taking a put of the stranger's to no one",
+        &node_out,
+        |_| untaken(&node_out).is_some_and(|now| now > before),
+    );
     let said = read(&node_out);
     assert!(
         !said.contains("lab/group/not-mine"),
@@ -408,10 +440,15 @@ fn the_multicast_node_reassembles_a_put_pico_cuts_into_fragments_and_drops_one_t
         "the reassembled put is not the bytes pico put\n{said}"
     );
     // A put past the reassembly slot (4,096 bytes) is dropped whole: nothing of it is kept, and the
-    // node still takes the next put, so the drop did not wedge the chain table.
+    // node still takes the next put, so the drop did not wedge the chain table. The node says each
+    // chain it gave up, and a chain given up is never kept after, so the capture read once both
+    // are said is final.
+    let before = chains_dropped(&node_out).unwrap_or(0);
     put_once(5_000, 'C');
     put_once(5_000, 'C');
-    std::thread::sleep(Duration::from_secs(3));
+    wait_until("the node giving up both chains", &node_out, |_| {
+        chains_dropped(&node_out).is_some_and(|now| now >= before + 2)
+    });
     assert!(
         !read(&node_out).contains("len=5000"),
         "a put longer than the reassembly slot was kept\n{}",
