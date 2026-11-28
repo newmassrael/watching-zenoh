@@ -2169,6 +2169,16 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupNotes<'_, W, C> {
     }
 }
 
+/// What a group's pump lends for one step ([`GroupPump::lend`]), each part apart: the step, and
+/// what the read's sink holds while the step runs, the notes its events are noted against and the
+/// records they are handed out with.
+#[cfg(not(wz_round))]
+pub(super) struct GroupLent<'a, W, C: ClockSource + 'static> {
+    pub(super) step: GroupStep<'a, W, C>,
+    pub(super) notes: GroupNotes<'a, W, C>,
+    pub(super) records: &'a mut GroupRecords<W, C>,
+}
+
 /// One step of a group's session, lent apart from what its read hands the step's records out
 /// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
 #[cfg(not(wz_round))]
@@ -2323,13 +2333,7 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
     /// The step of the group's session, the notes its events are noted against, and the records
     /// they are handed out with, lent apart for one step: the read's sink holds the notes and the
     /// records while the step runs (`CoopEngine::step_group`).
-    pub(super) fn lend(
-        &mut self,
-    ) -> (
-        GroupStep<'_, W, C>,
-        GroupNotes<'_, W, C>,
-        &mut GroupRecords<W, C>,
-    ) {
+    pub(super) fn lend(&mut self) -> GroupLent<'_, W, C> {
         let Self {
             runtime,
             clock,
@@ -2339,16 +2343,16 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupPump<W, C> {
             ..
         } = self;
         let reads = &*reads;
-        (
-            GroupStep {
+        GroupLent {
+            step: GroupStep {
                 runtime,
                 clock,
                 place,
                 reads,
             },
-            GroupNotes { reads },
+            notes: GroupNotes { reads },
             records,
-        )
+        }
     }
 
     /// End the group's session: its stop asked, and its last step taken, which tells the group it

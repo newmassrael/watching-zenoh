@@ -3273,7 +3273,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // go of. With no other thread nothing else reaches them meanwhile, and nothing is held.
         // The sink holds the lock where it is held from its making, and lets it go once the step
         // is made, before the drains its Pushes put off, which take it themselves.
-        let (step, notes, records) = pump.lend();
+        let super::group::GroupLent {
+            step,
+            notes,
+            records,
+        } = pump.lend();
         let mut sink = DirectSink::group(self, records, notes);
         let ended = step.run(&mut sink, most, now_us);
         #[cfg(feature = "threads")]
