@@ -15,6 +15,7 @@
 use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::vle::zint_len as vle_len;
 
+#[cfg(feature = "codec-response")]
 use crate::ext_header::EXT_FLAG_Z;
 
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
@@ -22,6 +23,9 @@ use crate::ext_header::EXT_FLAG_Z;
 pub(crate) struct Layout<'w> {
     /// What is left of the window: empty for a sink in turn and for a count.
     rest: &'w mut [u8],
+    /// The bytes of the window the layout stores into or has stored into: its length, less what a
+    /// store that did not fit left of it, which no store takes after it.
+    whole: usize,
     /// The bytes of the stores that found no room in the window, which are every store of a sink
     /// in turn and of a count. Saturated: a count past `usize` is a window no buffer lends.
     beyond: usize,
@@ -35,6 +39,7 @@ impl<'w> Layout<'w> {
     /// A layout into `window`, from its front.
     pub(crate) fn window(window: &'w mut [u8]) -> Self {
         Self {
+            whole: window.len(),
             rest: window,
             beyond: 0,
             sink: None,
@@ -46,6 +51,7 @@ impl<'w> Layout<'w> {
     pub(crate) fn in_turn(sink: &'w mut dyn SceSink<Error = CodecError>) -> Self {
         Self {
             rest: Default::default(),
+            whole: 0,
             beyond: 0,
             sink: Some(sink),
             refused: None,
@@ -56,6 +62,7 @@ impl<'w> Layout<'w> {
     pub(crate) fn count() -> Self {
         Self {
             rest: Default::default(),
+            whole: 0,
             beyond: 0,
             sink: None,
             refused: None,
@@ -88,19 +95,21 @@ impl<'w> Layout<'w> {
                 *slot = value;
                 self.rest = rest;
             }
-            None => self.past(&[value]),
+            // Nothing of the window is left to give up.
+            None => self.past(&[value], 0),
         }
     }
 
     /// `value`'s bytes next. A store that does not fit what is left of the window writes nothing
     /// of it there, and the window takes no store after it.
     pub(crate) fn bytes(&mut self, value: &[u8]) {
+        let room = self.rest.len();
         match core::mem::take(&mut self.rest).split_at_mut_checked(value.len()) {
             Some((into, rest)) => {
                 into.copy_from_slice(value);
                 self.rest = rest;
             }
-            None => self.past(value),
+            None => self.past(value, room),
         }
     }
 
@@ -121,7 +130,9 @@ impl<'w> Layout<'w> {
     }
 
     /// A ZBuf extension entry: `header` with the chain flag when `more` entries follow it, then
-    /// `value`'s length and bytes.
+    /// `value`'s length and bytes. A reply's entries are these; a get's are laid out by the get's
+    /// own walk of its body, whose bodies are not all one slice.
+    #[cfg(feature = "codec-response")]
     pub(crate) fn zbuf_entry(&mut self, header: u8, more: bool, value: &[u8]) {
         self.byte(if more {
             header | EXT_FLAG_Z
@@ -132,11 +143,13 @@ impl<'w> Layout<'w> {
         self.bytes(value);
     }
 
-    /// A store that found no room in the window: counted, and written to the sink in turn when the
-    /// layout has one and it has refused nothing yet.
+    /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
+    /// counted, and written to the sink in turn when the layout has one and it has refused nothing
+    /// yet.
     #[cold]
     #[inline(never)]
-    fn past(&mut self, value: &[u8]) {
+    fn past(&mut self, value: &[u8], dropped: usize) {
+        self.whole = self.whole.saturating_sub(dropped);
         self.beyond = self.beyond.saturating_add(value.len());
         let Some(sink) = self.sink.as_mut() else {
             return;
@@ -144,6 +157,30 @@ impl<'w> Layout<'w> {
         if self.refused.is_none() {
             self.refused = sink.write_bytes(value).err();
         }
+    }
+}
+
+/// A layout is a sink of the codec, so a part of a message a codec writer writes (the timestamp
+/// stack a get carries) is laid out where the rest of it is. It refuses nothing: what a store
+/// past a window or a sink's refusal means is the layout's to answer.
+impl SceSink for Layout<'_> {
+    type Error = core::convert::Infallible;
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), core::convert::Infallible> {
+        self.bytes(bytes);
+        Ok(())
+    }
+
+    fn write_u8(&mut self, b: u8) -> Result<(), core::convert::Infallible> {
+        self.byte(b);
+        Ok(())
+    }
+
+    /// The bytes laid out so far: those stored in the window and those past it.
+    fn position(&self) -> usize {
+        self.whole
+            .saturating_sub(self.rest.len())
+            .saturating_add(self.beyond)
     }
 }
 
@@ -235,6 +272,7 @@ mod tests {
     /// An entry is its header, with the chain flag only when another follows, then its value's
     /// length and bytes, alike in each place. Turned red by an entry that keeps the flag of the
     /// header it was handed on the last entry, or leaves it off one that is followed.
+    #[cfg(feature = "codec-response")]
     #[test]
     fn an_entry_is_laid_out_with_its_chain_flag_and_its_length() {
         let (written, counted) = each_way(|out| {
@@ -262,6 +300,33 @@ mod tests {
         assert_eq!(out.finish(), Err(CodecError::BufferOverflow));
         assert_eq!(sink.position(), 2, "nothing after the refusal");
         assert_eq!(room, [1, 2, 0]);
+    }
+
+    /// A codec writer laid out through the layout as a sink lands where the layout's own stores
+    /// do, and the sink's position is the bytes laid out in each place, a window that went short
+    /// counting only what it stored. Turned red by a position that counts the part of the window a
+    /// short store gave up, or that leaves out the bytes past the window.
+    #[test]
+    fn a_codec_writer_lays_out_through_the_layout_as_its_sink() {
+        let (written, counted) = each_way(|out| {
+            out.byte(0x01);
+            let Ok(()) = out.write_vle_u64(300);
+            let Ok(()) = out.write_bytes(b"xyz");
+            assert_eq!(out.position(), 1 + 2 + 3, "laid so far");
+        });
+        assert_eq!(counted, 6);
+        assert_eq!(written[..6], [0x01, 0xac, 0x02, b'x', b'y', b'z']);
+
+        let mut small = [0u8; 4];
+        let mut out = Layout::window(&mut small);
+        out.byte(0x01);
+        out.bytes(&[2, 3, 4, 5]);
+        assert_eq!(
+            out.position(),
+            1 + 4,
+            "the stored byte and the store past the window"
+        );
+        assert_eq!(out.left(), None);
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.
