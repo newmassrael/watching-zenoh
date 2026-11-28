@@ -1,6 +1,6 @@
 # Formal models of wz: the promises are written here, and SCE's judge checks them once wz pins it
 
-Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
+Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -343,9 +343,10 @@ Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revi
 | `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters` | a holding run records no distinct states (nine runs) | the first `--record` (section 6, step 2) |
 | `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing` | a model that states no progress must say why | `no_progress` declared with the reason, 2026-11-28 |
 | `FragmentPacing` | its holding run recorded no states | 57,162, the count of the hand run (section 2) |
-| `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | a model change: the bound moved into the actions (a guard on what `Short` counts), or `Refines` checked in a run without the constraint; to be run before it is declared |
+| `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | fixed: the holding run and the run without `RefuseFull` (whose promise run checks `Refines`) take no constraint. With `Remember`, `Latest` and `NeverEvict` in, a peer's endings rise, so it has at most one a generation and the states are finite by the model's constants; `Short` stays in the three runs that take one of those out, which check an invariant only |
 | `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | a part whose removal breaks it, or `GraphKept` left to `Refines` where the promise states the graph; to be run before it is declared |
 
 Every module of `docs/formal` is in the manifest, every configuration is declared, and no module
-takes anything on trust. The last two rows are model changes that need TLC; this file does not
-claim them.
+takes anything on trust. The `ResetGenerations` fix changes no action of the model, only where
+the constraint is: its finiteness is read from the actions, not run. The `FaceCollisions` row is a
+model change that needs TLC; this file does not claim it.
