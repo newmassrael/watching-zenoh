@@ -967,17 +967,66 @@ pub mod common {
     }
 
     /// The first of [`pico_cdylib_candidates`] on disk, held not to be older than the ABI
-    /// crate's sources; with none there, a panic naming the candidates and `how` to build one.
+    /// crate's sources and to be the library of the engine `coop` asks for, as its facts note
+    /// names it; with none there, or one of another engine, a panic naming it and `how` to build
+    /// the one asked for. A plain build of the C library's crate is the cooperative engine's and
+    /// lands where the tokio engine's is read, so the file name does not say which it is.
     fn find_pico_cdylib(target: &Path, coop: bool, how: impl FnOnce() -> String) -> PathBuf {
         let crates_dir = project_root().join("crates");
         let candidates = pico_cdylib_candidates(target, coop);
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-pico");
-                return c.clone();
-            }
+        let Some(found) = candidates.iter().find(|c| c.is_file()) else {
+            panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
+        };
+        assert_capi_cdylib_is_not_stale(found, &crates_dir, "wz-capi-pico");
+        let bytes =
+            std::fs::read(found).unwrap_or_else(|e| panic!("cannot read {}: {e}", found.display()));
+        let built: Option<Vec<&str>> = match wz_abi_stamp::read_facts(&bytes) {
+            Ok(facts) => facts
+                .and_then(|facts| facts.list(wz_abi_stamp::ENGINE_FACT))
+                .map(|words| words.collect()),
+            Err(why) => panic!(
+                "{} is not read as an ELF file with a facts note ({why:?}); {}",
+                found.display(),
+                how()
+            ),
+        };
+        if let Some(refused) = pico_engine_refusal(coop, built.as_deref()) {
+            panic!("{}: {refused}; {}", found.display(), how());
         }
-        panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
+        found.clone()
+    }
+
+    /// The engine `WZ_PICO_ENGINE` asks for (the cooperative one when `coop`), in the word a
+    /// library's facts note names it by.
+    fn pico_engine_word(coop: bool) -> &'static str {
+        if coop {
+            wz_abi_stamp::ENGINE_COOP
+        } else {
+            wz_abi_stamp::ENGINE_TOKIO
+        }
+    }
+
+    /// Why a pico C library whose facts note lists `built` as its engine (`None` for a library
+    /// with no such list) is not the library of the engine `coop` asks for; `None` when it is.
+    pub(crate) fn pico_engine_refusal(coop: bool, built: Option<&[&str]>) -> Option<String> {
+        let asked = pico_engine_word(coop);
+        match built {
+            Some([engine]) if *engine == asked => None,
+            Some([engine]) => Some(format!(
+                "it is the {engine} engine's library, and `WZ_PICO_ENGINE` asks for the {asked} \
+                 engine's (unset or `tokio` the tokio engine's, `coop` the cooperative engine's): \
+                 a program linked to it would be judged against a library it was not built for. \
+                 Rebuild it"
+            )),
+            Some(listed) => Some(format!(
+                "its facts note lists {listed:?} as its engine, where a library has one. Rebuild it"
+            )),
+            None => Some(format!(
+                "it names no engine (no `{}` list in a facts note), so which engine's library it \
+                 is cannot be read. Rebuild it",
+                wz_abi_stamp::ENGINE_FACT
+            )),
+        }
     }
 
     /// The target directory, under `crates/`, the cooperative engine's C library lands in.
@@ -1122,7 +1171,7 @@ pub mod common {
                      `python3 ../scripts/lib/wz_config.py --features pico --engine {} {}` \
                      named through the C library's dependency on the ABI crate (`abi/<feature>`)",
                     pico_cdylib_build_words("<those features>", &target, coop),
-                    if coop { "coop" } else { "tokio" },
+                    pico_engine_word(coop),
                     zenoh_pico_generated_include_dir(self.cmake_suffix())
                         .join("zenoh-pico/config.h")
                         .display(),
@@ -8390,6 +8439,39 @@ mod tests {
             vec![PathBuf::from(format!(
                 "/t/{HOST_TARGET}/capi-nostd/libwz_capi_pico.so"
             ))]
+        );
+    }
+
+    /// A pico C library is taken only when its facts note names the engine the run asks for: one
+    /// of the other engine, one that names none and one that names two are each refused, the
+    /// refusal naming the engine the library is. Turned red by a lookup that takes whatever library
+    /// lies under the file name both engines' builds share.
+    #[test]
+    fn a_pico_library_of_the_other_engine_is_refused() {
+        use super::common::pico_engine_refusal;
+        let (tokio, coop): (&[&str], &[&str]) = (&["tokio"], &["coop"]);
+        assert_eq!(
+            pico_engine_refusal(false, Some(tokio)),
+            None,
+            "CONTROL: tokio"
+        );
+        assert_eq!(pico_engine_refusal(true, Some(coop)), None, "CONTROL: coop");
+        let other = pico_engine_refusal(false, Some(coop)).expect("the other engine is refused");
+        assert!(other.contains("the coop engine's library"), "{other}");
+        let other = pico_engine_refusal(true, Some(tokio)).expect("the other engine is refused");
+        assert!(other.contains("the tokio engine's library"), "{other}");
+        let (none, both): (&[&str], &[&str]) = (&[], &["coop", "tokio"]);
+        assert!(
+            pico_engine_refusal(false, None).is_some(),
+            "a library naming no engine"
+        );
+        assert!(
+            pico_engine_refusal(true, Some(none)).is_some(),
+            "an empty engine list"
+        );
+        assert!(
+            pico_engine_refusal(true, Some(both)).is_some(),
+            "two engines"
         );
     }
 
