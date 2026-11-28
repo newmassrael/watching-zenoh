@@ -1,5 +1,7 @@
 use super::*;
 
+use wz_session_core::zid_hex::zid_to_zenoh_hex;
+
 /// A plane that records, in order, what the composite asks of it and what
 /// it lets go of — so the ORDER the composite declares its entities in and
 /// retracts them in is read off a witness and not off the code.
@@ -123,6 +125,15 @@ impl RecordingPlane {
         self.events.lock().unwrap().clone()
     }
 
+    /// The publisher every declaration on this plane is answered with, from a plane held by
+    /// value or through an `Arc` alike.
+    fn declared_publisher(&self) -> DeclaredPublisher<Named> {
+        DeclaredPublisher {
+            handle: self.handle("publisher"),
+            eid: 7,
+        }
+    }
+
     /// Run the beacon's tick once, as the plane's timer would at the end of a period.
     #[cfg(feature = "ext-pubsub-sample-miss-detection")]
     fn tick(&self) -> bool {
@@ -165,14 +176,11 @@ impl AdvancedPublisherPlane for RecordingPlane {
     }
 
     fn declare_publisher(
-        &self,
+        &mut self,
         _keyexpr: &str,
         _options: PublishOptions,
     ) -> Result<DeclaredPublisher<Named>, AdvancedPublisherError> {
-        Ok(DeclaredPublisher {
-            handle: self.handle("publisher"),
-            eid: 7,
-        })
+        Ok(self.declared_publisher())
     }
 
     fn declare_cache_queryable(
@@ -297,11 +305,11 @@ impl AdvancedPublisherPlane for Arc<RecordingPlane> {
     }
 
     fn declare_publisher(
-        &self,
-        keyexpr: &str,
-        options: PublishOptions<'static>,
+        &mut self,
+        _keyexpr: &str,
+        _options: PublishOptions<'static>,
     ) -> Result<DeclaredPublisher<Named>, AdvancedPublisherError> {
-        RecordingPlane::declare_publisher(self, keyexpr, options)
+        Ok(self.declared_publisher())
     }
 
     fn declare_cache_queryable(

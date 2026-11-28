@@ -1065,7 +1065,12 @@ by the same publication state as on a session (the same arrivals, catch-up and l
 documents: an offer on the group borrows its bytes for as long as the pump holds it, which a body
 made in the node's one buffer cannot give, so `payload_bytes` is refused on a node with a group (and
 the node's `const` assertion holds the same). The node says `HOST-WZ-GROUP
-<locator> joins=<n> refused=<n> turned_away=<n> members=<n>` each time any of the four moves;
+<locator> joins=<n> refused=<n> turned_away=<n> chains_dropped=<n> untaken=<n> members=<n>` each time
+any of the six moves; `chains_dropped` counts the chains of a member's put its reassembly gave up
+(dropped at ingest, or evicted past their deadline) since the node started; `untaken` counts the
+members' puts no subscription of the node took (a key it does not subscribe to, one its key gate
+refused, one that does not resolve) since the node started, which the observer's dispatch returns
+for each event (`SlotObserverOf::dispatch_event`);
 `turned_away` counts the JOINs its member table had no free row for in the current join (a peer
 turned away announces itself again each join interval, so it counts beacons and not peers), which is
 how a lab tells a full table from a node that stopped taking members. One set of peer

@@ -502,6 +502,9 @@ object-pool|files::ext_handles_across_threads::"
     # the tests behind `config-document`) and the key ids a config states (`key_ids`, its tests
     # behind `shared-key-ids`). The filter is each module path.
     "wz-capi-pico|hook|app-transport|app_transport::tests::"
+    # A listener's history over the simulated world behind the ABI (`sim_world`), whose sessions
+    # open over the program's transport and are stepped from the test's thread.
+    "wz-capi-pico|hook|app-transport|connectivity::history_tests::"
     "wz-capi-pico|hook|config-document|config_policy::tests::"
     # The refusal of an open whose document asks for the program's transport while the config is
     # handed none: it needs the document reader and the program's transport together.
@@ -593,22 +596,33 @@ object-pool|files::ext_handles_across_threads::"
     # above leave out: the scouting window of the program's time runs with it, over the build of
     # the `time_base_accept` row.
     "wz-capi-pico|hook|time-base,object-pool|files::open_scouts_for_a_locator::"
-    # The code a refused open of the cooperative engine answers (`coop_open_refusal_tests`, behind
-    # the engine the default build does not name): an arena the memory cannot give is pico's out of
-    # memory, a session limit over the build's value an invalid value.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::coop_open_refusal_tests::"
+    # The library of the peer build on the cooperative engine with none of the behaviours of wz's own
+    # that the zenoh-pico preset turns off, its unit tests whole (`--lib`): every test that reads one
+    # of those switches holds the form this build has, and no other row builds the library so. The
+    # whole library and not a filter per test, so a test that reads a switch the preset turns off
+    # runs here the day it is written, without a row of its own. Among them: the code a refused open
+    # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
+    # default build does not name), an arena the memory cannot give pico's out of memory and a
+    # session limit over the build's value an invalid value; the limits key recorded unread and a
+    # session opened at the preset's bound (`config::tests::`, `session::opening_limits_tests::`,
+    # gated `not(feature = "config-limits")`); and the doors without the outbound key gate
+    # (`outbound-key-canon`), which read the session core's switch, so a key not in canon form or
+    # one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held
+    # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
+    # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
+    # as the whole-crate legs leave it, so the library is tested in the form that ships.
+    # NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|"
     # The same build is a library without the send's behaviours zenoh-pico's transport does not
     # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
     # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
     # capability the preset leaves out (`config-limits`), so the row names it.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,config-limits|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
-    # The same build without the key, as the zenoh-pico preset builds it: the insert records the key
-    # as any other and the open reads none of it (`config::tests::`), and a session of the peer
-    # build opens each table at the preset's bound (`session::opening_limits_tests::`), each test
-    # gated `not(feature = "config-limits")`. Two tests. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|without_the_limits_key"
-    # refused, the run of expiries being one of them (`config_limits::`).
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
+    # The files of `it` that drive the doors in the same build without the outbound key gate, with
+    # the pools' door the target requires: each reads the switch and holds the form the build has.
+    # NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::noncanon_keys_refused::"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
@@ -721,6 +735,10 @@ files::decl_watch_doors::"
     # advanced subscriber's host and the Rust API make and a build without them never does: the
     # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
     "wz-capi-port|hook|key-anchors|tests::a_kept_"
+    # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
+    # Rust API and the advanced subscriber's host make and a C library never does: the rest is
+    # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
+    "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
@@ -881,6 +899,10 @@ files::decl_watch_doors::"
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.
     "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built"
+    # The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
+    # crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
+    # (`a_key_expression_the_link_refuses_is_not_declared` reads the switch). NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared"
     # A `tls/` listener that tells the node's event log of a connection it dropped (`event-ring`): bytes
     # that are no handshake are dropped and the event follows (`tests/tls_provider.rs`, whose other
     # tests run as the row above runs them).
@@ -913,13 +935,22 @@ files::decl_watch_doors::"
     # The second row adds the members' keyexprs read member by member.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|tests::group::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable,transport-stats|tests::group::"
-    # What a group's dispatch stages past the reply limit is dropped and charged to the transport's
-    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's stage's
+    # A reply a group's full socket had no room for is dropped and charged to the transport's
+    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
     # (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
     # reach, and the one test of it that `transport-stats` compiles; over the first row's build.
     # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|\
-tests::group_congested::replies_past_the_reply_limit_are_the_transports_drops"
+tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops"
+    # The same module without the group send socket's hold (`multicast-send-hold`, a default of
+    # the crate), as the zenoh-pico preset builds the engine: a put on a full socket waits inside
+    # its send until the socket takes its frame, and each reply it has no room for is a drop. The
+    # crate's other defaults are named, so the hold is the one switch the row leaves out.
+    # NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
+engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
@@ -1024,34 +1055,37 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # `rx-lent-only` with `tx-lend-only`): the router stand-in lends its links send slots, so a
     # lend-only session answers it; 130 passed on a build host (2026-11-23).
     "wz-capi-coop|hook|wz-session-core/rx-lent-only,tx-lend-only|"
-    # The engine whose tables take their memory at their first row (`tables-on-use`): the region
-    # that holds the session's key budget, the registry counted at the open with no row taken, and a
-    # session that counts a declaration's key against its budget and receives what its subscriber is
-    # pushed (`on_use` in every module path of them). Once with the crate's defaults, whose build
-    # answers no query, so the face's Finals are counted none; once with the planes of a query and
-    # of the liveliness, whose counted tables the registry and the session's own gets make. Not
-    # measured on a build host yet.
-    "wz-capi-coop|hook|tables-on-use|on_use"
-    "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|on_use"
+    # The engine whose tables take their memory at their first row (`tables-on-use`), each build's
+    # whole suite: the form changes what every table of the session is made of, and its tests lie
+    # in the modules of those tables (the region that holds the session's key budget, the registry
+    # counted at the open with no row taken, the rows made at their first use, the lodging and the
+    # arena's places) and in `tests::on_use::`, a session that counts a declaration's key against
+    # its budget and receives what its subscriber is pushed. The suite is written for both forms
+    # (`wz_on_use` / `not(wz_on_use)` on what differs), so the whole crate is what covers the form
+    # by construction. Once with the crate's defaults, whose build answers no query, so the face's
+    # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
+    # tables the registry and the session's own gets make. Not measured on a build host yet.
+    "wz-capi-coop|hook|tables-on-use|"
+    "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
-    # faces it takes beside its dial role's: the test of that build that reads its row policy and its
-    # moment, and the on-use tests over the plan laid out from the config. Not measured on a build
-    # host yet.
-    "wz-capi-coop|hook|runtime-plan,tables-on-use|form_precedence_tests::"
-    "wz-capi-coop|hook|runtime-plan,tables-on-use|on_use"
-    # The same on-use tests in a session that takes faces beside its dial role's (`listen`, which
-    # turns `runtime-plan` on), with the liveliness that owes a departed face's tokens: the
-    # registry's faces added, removed and given back with their sets counted as each first comes,
-    # the tokens of the faces that went owed as a relation that bounds the faces admitted, the
-    # plan that lays out no row of the faces' sets, their index or the tokens owed, and each face's
-    # read slot made at its place's first face (`once_rows`). Not measured on a build host yet.
-    "wz-capi-coop|hook|liveliness,listen,tables-on-use|on_use"
+    # faces it takes beside its dial role's: its suite holds the test that reads its row policy and
+    # its moment (`form_precedence_tests::`) and the on-use tests over the plan laid out from the
+    # config. Not measured on a build host yet.
+    "wz-capi-coop|hook|runtime-plan,tables-on-use|"
+    # The same in a session that takes faces beside its dial role's (`listen`, which turns
+    # `runtime-plan` on), with the liveliness that owes a departed face's tokens: the registry's
+    # faces added, removed and given back with their sets counted as each first comes, the tokens of
+    # the faces that went owed as a relation that bounds the faces admitted, the plan that lays out
+    # no row of the faces' sets, their index or the tokens owed, each face's read slot made at its
+    # place's first face (`once_rows`), and a listener's link past its faces
+    # (`tests::on_use_listen::`). Not measured on a build host yet.
+    "wz-capi-coop|hook|liveliness,listen,tables-on-use|"
     # The same where the session's links ask its admission (`link-admission`, which turns
     # `listen` on): the admission held in an allocation of its own, apart from the arena, which the
     # crate's all-features build compiles and no other on-use leg does. Not measured on a build
     # host yet.
-    "wz-capi-coop|hook|link-admission,tables-on-use|on_use"
+    "wz-capi-coop|hook|link-admission,tables-on-use|"
     # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
     # below): the one build of a session that listens and keeps the publishes a held session
     # dropped for its other faces, whose table is then its own, counted at the open and taken as
@@ -1076,9 +1110,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # without these rows no host build compiles `crate::round`, the gate it holds each link
     # behind, or the round's tests (`tests::round::`). The features are those the round's tests
     # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers. The first row runs the round's tests before a push; the
-    # second the whole suite in that form, scope `lane`: its seconds are not measured on a build
-    # host yet.
+    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
+    # build without it has no read task and no round): each row compiles every test the round's
+    # form with `threads` builds. The first row runs the round's tests before a push; the second
+    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
@@ -1421,6 +1456,39 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |dial::tests::an_address_without_its_reader_is_the_resolvers_to_read"
+    # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
+    # an address dialled over the program's transport beside the host's resolving sockets is that
+    # stack's to dial, not a resolver's (`either_links::tests`). The row above, on that test.
+    "wz-runtime-coop|hook|\
+        -default,\
+        alloc,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        host-lock,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        keyexpr-wildcard-double,\
+        keyexpr-wildcard-single,\
+        listen,\
+        reassembly,\
+        resource-snapshot,\
+        rx-in-place,\
+        scouting-static,\
+        serial,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        switchboard,\
+        transport-batching,\
+        transport-keepalive,\
+        transport-qos,\
+        udp-listen,\
+        unixpipe,\
+        ws\
+        |either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network"
     # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
     # its own because the selector swaps the task pool, the join handles, the local
     # set and the timer queue for their static forms (and drops the tests that build
@@ -1988,6 +2056,99 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::the_reply_hold_is_raised_only_with_its_switch"
+    # The rules of an extension chain zenoh-pico's reader does not have left out (`ext-body-rules`,
+    # contract switch C33, a default of the crate), as the zenoh-pico preset builds the session
+    # core: the rows' features above. The chain is read as zenoh-pico's reader reads it, and the
+    # module's tests hold that each rule is absent (`ext_admit::tests::without_the_added_rules::`)
+    # and that the rest of the reading is the same. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |ext_admit::"
+    # The outbound key gate left out (`outbound-key-canon`, contract switch C32, a default of the
+    # crate), in the same build as the row above, which the zenoh-pico preset's session core is: a
+    # row keeps no judgement of its key and every key a send names passes as it is held
+    # (`named_key::tests::without_the_outbound_gate_every_key_passes`,
+    # `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held`), each
+    # leg the whole test module of one, a module path covering its tests by construction.
+    # NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |named_key::tests::"
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |session_tables::tests::"
     # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
     # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
     # what the two rows differ by from the lend-only rows above. The first is the accepting
@@ -3173,21 +3334,63 @@ leg_filter_args() {
     fi
 }
 
-# Delete the test executables a leg built, once the leg has run them.
+# Give back the test units the legs built, once no leg of this run needs them.
 #
 # Every `tests/*.rs` file of a crate is its own executable that links the whole dependency tree,
 # and a leg of another feature set builds them again under another hash: the crates hold 584 such
 # files, one executable was 125 MB with the full debug information (measured 2026-11-05) and the
 # 99 legs of Layer C1bnl took 90 GB of one build machine's disk. The libraries stay (`.rlib`,
-# `.rmeta`, the build scripts' output), so a later leg builds only what its feature set changes;
-# only the executables go, which cargo links again if a later leg wants one of them. A file of
-# `deps/` with no extension is a test or example executable (a library, a dependency record and a
-# proc-macro all have one). `WZ_KEEP_TEST_EXECUTABLES=1` keeps them, for a reader who reruns a leg.
-reap_test_executables() {
-    [[ "${WZ_KEEP_TEST_EXECUTABLES:-}" == 1 ]] && return 0
-    local deps="${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}/debug/deps"
-    [[ -d "$deps" ]] || return 0
-    find "$deps" -maxdepth 1 -type f -perm -u+x ! -name '*.*' -delete 2>/dev/null || true
+# `.rmeta`, the build scripts' output), so a later leg builds only what its feature set changes.
+#
+# The target is shared with every other cargo of the checkout, so a leg gives back a UNIT and only
+# a unit its own build compiled, and `artifact_reap.py` owns all three halves of that: `run-tests`
+# runs the leg's `cargo test` as its build (whose messages it keeps in the leg's file under
+# `$reap_dir`) and then its run, holding the profile's run lock shared from the one to the other;
+# `evict` takes the executables of the units that build compiled with their fingerprints and
+# dependency records, under that lock and cargo's own, exclusive. Cargo lets go of its locks
+# before it runs a test, which is why the run lock exists: no other run's eviction reaches a binary
+# a leg has built and not yet run. The legs of one build (package, feature arguments and
+# environment; the filter only selects among its tests) share its units, so they are given back
+# after the LAST of those legs, which is the file a leg appends to (`$reap_dir/<that leg>.json`).
+# An eviction that finds the locks held waits until after the next leg; the run's end waits for
+# them. `WZ_KEEP_TEST_EXECUTABLES=1` keeps everything, for a reader who reruns a leg.
+test_profile="${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/crates/target}/debug"
+reap_dir=""
+
+# The build a leg's units belong to: its package, then `LEG_ENV` and `LEG_FEATURE_ARGS` as
+# `leg_feature_args` left them.
+leg_build() {
+    printf '%s|%s|%s' "$1" "${LEG_ENV[*]+${LEG_ENV[*]}}" \
+        "${LEG_FEATURE_ARGS[*]+${LEG_FEATURE_ARGS[*]}}"
+}
+
+# Evict the units of the builds whose last leg has run: `$1` is the index of the leg that just
+# ended, or `end`, which takes every build left and waits for the locks.
+reap_ready() {
+    [[ "${WZ_KEEP_TEST_EXECUTABLES:-}" == 1 || -z "$reap_dir" ]] && return 0
+    local m n evict_rc
+    local -a ready=() wait_arg=()
+    for m in "$reap_dir"/*.json; do
+        [[ -e "$m" ]] || continue
+        n="${m##*/}"
+        n="${n%.json}"
+        [[ "$1" == end ]] || (( n <= $1 )) || continue
+        ready+=("$m")
+    done
+    [[ ${#ready[@]} -gt 0 ]] || return 0
+    [[ "$1" == end ]] && wait_arg=(--wait)
+    python3 "$here/artifact_reap.py" evict --profile "$test_profile" \
+        ${wait_arg[@]+"${wait_arg[@]}"} "${ready[@]}"
+    evict_rc=$?
+    case $evict_rc in
+    0) rm -f -- "${ready[@]}" ;;
+    75) ;;
+    *)
+        echo "nondefault-tests: FAIL -- the eviction of the legs' test units exited $evict_rc;" \
+             "the units stay whole in the target" >&2
+        return 1
+        ;;
+    esac
 }
 
 # Every row's scope must be one of two words. A typo would otherwise read as
@@ -3607,6 +3810,10 @@ fi
 in_shard() {
     (( legs_shards == 1 )) || [[ -n "${shard_legs[${LEG_KEYS[$1]}]:-}" ]]
 }
+# Whether this invocation runs the leg at table index $1, of scope $2.
+leg_runs() {
+    [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
+}
 
 rc=0
 
@@ -3637,8 +3844,7 @@ for leg in "${LEGS[@]}"; do
     leg_idx=$((leg_idx + 1))
     IFS='|' read -r _p _s _f _r _h <<<"$leg"
     [[ "${_f//[[:space:]]/}" == *"runtime-tokio-uring"* ]] || continue
-    [[ $want_all -eq 1 || "$_s" == "hook" ]] || continue
-    in_shard "$leg_idx" || continue
+    leg_runs "$leg_idx" "$_s" || continue
     uring_legs+=("$_p")
 done
 if [[ ${#uring_legs[@]} -gt 0 ]]; then
@@ -3665,6 +3871,19 @@ if [[ ${#uring_legs[@]} -gt 0 ]]; then
         echo "  provisioned for runtime-tokio-uring: $URING_MEMLOCK_WHY"
     fi
 fi
+
+# The last leg of each build this invocation runs, whose end gives the build's units back.
+declare -A last_leg_of_build=()
+leg_idx=-1
+for leg in "${LEGS[@]}"; do
+    leg_idx=$((leg_idx + 1))
+    IFS='|' read -r _p _s _f _ _ <<<"$leg"
+    leg_runs "$leg_idx" "$_s" || continue
+    leg_feature_args "$(leg_feats "$_f")" 2>/dev/null || continue
+    last_leg_of_build["$(leg_build "$_p")"]=$leg_idx
+done
+reap_dir="$(mktemp -d)" || exit 1
+trap 'reap_ready end; rm -rf -- "$reap_dir"' EXIT
 
 deferred=()
 leg_idx=-1
@@ -3763,10 +3982,14 @@ for leg in "${LEGS[@]}"; do
     cargo_args+=(--quiet)
     [[ ${#skip_args[@]} -gt 0 ]] && cargo_args+=(-- "${skip_args[@]}")
 
+    build="$(leg_build "$pkg")"
     leg_started=$SECONDS
-    out="$(cd "$repo/crates" && env ${LEG_ENV[@]+"${LEG_ENV[@]}"} cargo "${cargo_args[@]}" 2>&1)"
+    out="$(cd "$repo/crates" && env ${LEG_ENV[@]+"${LEG_ENV[@]}"} python3 "$here/artifact_reap.py" \
+        run-tests --profile "$test_profile" \
+        --messages "$reap_dir/${last_leg_of_build[$build]:-$leg_idx}.json" \
+        -- "${cargo_args[@]}" 2>&1)"
     status=$?
-    reap_test_executables
+    reap_ready "$leg_idx" || rc=1
     label="${LEG_ENV[*]+${LEG_ENV[*]} }$pkg --features <$(awk -F, '{print NF}' <<<"$feats")> ${filter:-<whole crate>}"
     if [[ $status -ne 0 ]]; then
         echo "nondefault-tests: FAIL -- $label (exit $status)" >&2
@@ -3793,6 +4016,8 @@ for leg in "${LEGS[@]}"; do
     echo "  nondefault-tests: $label -> $ran test(s)" \
          "[${LEG_KEYS[$leg_idx]}, $((SECONDS - leg_started))s]"
 done
+
+reap_ready end || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

@@ -43,11 +43,11 @@ const UNRESOLVED: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPEC
 
 /// What a dial of one endpoint is planned from, values of no type of the stack's: the endpoint's
 /// text, as the open wrote it in the session's row of endpoints to dial, and whether the network
-/// the dial runs on answers a host name with its addresses (`SessionLinks::RESOLVES`). Without
+/// the dial runs on answers a host name with its addresses (`SessionLinks::resolves`). Without
 /// `dial-address-reader` the plan holds the reader of the text for that network in its place
 /// (`read_dial_host` where it resolves, `read_dial_address` where it does not), picked where
-/// the plan is made from the stack's constant, so a build links the readers its stacks read with
-/// and no other.
+/// the plan is made from the stack's answer, its constant for a stack of one network, so a build
+/// links the readers its stacks read with and no other.
 #[derive(Debug, Clone, Copy)]
 pub struct LinkPlan<'a> {
     endpoint: &'a str,
@@ -263,7 +263,7 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     endpoint: &str,
     links: &L,
 ) -> Result<Begun<L::Dial>, TransportRefusal> {
-    let plan = LinkPlan::new(endpoint, L::RESOLVES);
+    let plan = LinkPlan::new(endpoint, links.resolves());
     let mut at = DialCursor::START;
     let mut last = None;
     loop {

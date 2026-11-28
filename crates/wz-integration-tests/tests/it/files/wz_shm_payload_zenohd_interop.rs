@@ -68,7 +68,7 @@
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use wz_integration_tests::bounded::BoundedStatus as _;
@@ -98,6 +98,33 @@ use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
+
+/// How long a wait for zenoh, or for a header, may run before the test names it
+/// stalled: a guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
+
+/// How often a wait reads its capture or its header again.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The window of zenoh's validator, which invalidates a chunk nobody confirmed in
+/// it (`commons/zenoh-shm/src/watchdog/validator.rs` @
+/// `WatchdogValidator::new(Duration::from_millis(100));`). A wait that has to span
+/// windows of it is wall time by nature: the validator runs on its own clock.
+const VALIDATOR_WINDOW: Duration = Duration::from_millis(100);
+
+/// Read `done` until it holds or the stall guard runs out, and say whether it held.
+async fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+    let stall = Instant::now() + STALL;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= stall {
+            return false;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
 
 /// What `z_pub_shm` appends to its `[idx] ` prefix by default.
 const ZENOH_PAYLOAD: &str = "Pub from Rust SHM!";
@@ -265,23 +292,24 @@ async fn probe_watchdog(seen: &StdMutex<Vec<ShmDescriptor>>) -> Option<WatchdogO
         return None;
     }
     let held_descriptor = descriptors[0];
+    // The hold spans six windows of the validator, which is the subject: a chunk wz
+    // holds but does not confirm in zenoh's bit is invalidated within one or two.
+    let held_until = Instant::now() + 6 * VALIDATOR_WINDOW;
     let mut held_stayed_valid = true;
-    for _ in 0..12 {
+    while Instant::now() < held_until {
         if is_invalidated(&held_descriptor) != Some(false) {
             held_stayed_valid = false;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(POLL).await;
     }
     let released = descriptors[1..].to_vec();
     let mut still_valid = released.clone();
-    for _ in 0..60 {
+    wait_until(|| {
         still_valid.retain(|d| is_invalidated(d) != Some(true));
-        if still_valid.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        still_valid.is_empty()
+    })
+    .await;
     Some(WatchdogOutcome {
         held_stayed_valid,
         released: released.len(),
@@ -499,26 +527,22 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
     let probe = received.clone();
     let probe_seen = seen.clone();
     let scenario = async move {
-        for _ in 0..400 {
-            // Resolving: three samples DELIVERED. Probing: three descriptors SEEN,
-            // since all but the first are refused and so deliver nothing.
-            let enough = match mode {
-                RunMode::Resolving | RunMode::RetainedSample => {
-                    probe.lock().expect("received").len() >= 3
-                }
-                RunMode::WatchdogProbe => probe_seen.lock().expect("seen").len() >= 3,
-            };
-            if enough {
-                return match mode {
-                    RunMode::WatchdogProbe | RunMode::RetainedSample => {
-                        probe_watchdog(&probe_seen).await
-                    }
-                    RunMode::Resolving => None,
-                };
+        // Resolving: three samples DELIVERED. Probing: three descriptors SEEN,
+        // since all but the first are refused and so deliver nothing.
+        let enough = wait_until(|| match mode {
+            RunMode::Resolving | RunMode::RetainedSample => {
+                probe.lock().expect("received").len() >= 3
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            RunMode::WatchdogProbe => probe_seen.lock().expect("seen").len() >= 3,
+        })
+        .await;
+        if !enough {
+            return None;
         }
-        None
+        match mode {
+            RunMode::WatchdogProbe | RunMode::RetainedSample => probe_watchdog(&probe_seen).await,
+            RunMode::Resolving => None,
+        }
     };
     let mut drive_log = zenoh_log.try_clone().expect("dup");
     let watchdog = tokio::select! {
@@ -548,7 +572,7 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
     // hold dropped: the probe holds the first chunk on purpose, and reads zenoh's
     // validator inside the scenario instead.
     if mode == RunMode::Resolving {
-        for _ in 0..60 {
+        wait_until(|| {
             unreleased = descriptors
                 .iter()
                 .map(|d| (*d, reference_state(d)))
@@ -562,11 +586,9 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
                 .map(|d| (*d, is_invalidated(d)))
                 .filter(|(_, state)| *state == Some(false))
                 .collect();
-            if unreleased.is_empty() && uninvalidated.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+            unreleased.is_empty() && uninvalidated.is_empty()
+        })
+        .await;
     }
     // The hold ends here, which gives back the reference zenoh took for it.
     drop(held);
@@ -578,14 +600,7 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
     if mode == RunMode::RetainedSample {
         drop(kept.lock().expect("kept").take());
         let first = descriptors.first().copied();
-        let mut back = false;
-        for _ in 0..60 {
-            back = first.is_some_and(|d| given_back(&reference_state(&d)));
-            if back {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let back = wait_until(|| first.is_some_and(|d| given_back(&reference_state(&d)))).await;
         kept_given_back = Some(back);
     }
     let segments_served = segments.lock().expect("segments").len();
@@ -981,8 +996,8 @@ async fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -
     let bytes = text.as_bytes().to_vec();
     let (printed, chunk_came_home) = against_z_sub_shm(|session, probe_log, _subscriber| {
         Box::pin(async move {
-            // Let the session settle, then publish through shared memory.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // `z_sub_shm` declared its subscriber before the dial, and a publish has no
+            // write filter to wait for, so the payload goes once the session is open.
             let mut payload = IssuedBuffer::alloc(bytes.len()).expect("alloc a payload");
             payload.write(&bytes);
             let descriptor = payload.descriptor();
@@ -999,27 +1014,17 @@ async fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -
                 }
             };
             let mut probe_log = probe_log;
-            for _ in 0..200 {
-                if read_captured(&mut probe_log).contains("Received") {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            wait_until(|| read_captured(&mut probe_log).contains("Received")).await;
             drop(held);
             // zenoh's subscriber drops the sample after printing it, which gives back
             // the reference this descriptor carried. Every holder gone, the chunk is
             // collected by the next allocation, so allocate (and let go) until it is
             // or the wait ends.
-            let mut came_home = false;
-            for _ in 0..60 {
+            wait_until(|| {
                 let _collect = IssuedBuffer::alloc(1);
-                if reference_state(&descriptor) == Some(ReferenceState::Reclaimed) {
-                    came_home = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            came_home
+                reference_state(&descriptor) == Some(ReferenceState::Reclaimed)
+            })
+            .await
         })
     })
     .await;
@@ -1155,7 +1160,6 @@ async fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_del
     let (printed, (invalidated_while_frozen, released_after_acknowledgement)) =
         against_z_sub_shm(|session, probe_log, subscriber| {
             Box::pin(async move {
-                tokio::time::sleep(Duration::from_millis(500)).await;
                 let confirmed_before = tx_handoff_holds();
                 signal(subscriber, "STOP");
                 let mut payload = IssuedBuffer::alloc(bytes.len()).expect("alloc a payload");
@@ -1165,31 +1169,21 @@ async fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_del
                     .publish_shm(key, &payload, PublishOptions::put())
                     .expect("publish_shm");
                 drop(payload);
-                tokio::time::sleep(Duration::from_millis(1000)).await;
+                // The freeze is the subject: ten windows of the validator, for which the
+                // reader cannot confirm anything.
+                tokio::time::sleep(10 * VALIDATOR_WINDOW).await;
                 let invalidated = is_invalidated(&descriptor);
                 signal(subscriber, "CONT");
                 let mut probe_log = probe_log;
-                for _ in 0..200 {
-                    if read_captured(&mut probe_log).contains("Received") {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+                wait_until(|| read_captured(&mut probe_log).contains("Received")).await;
                 // THE OTHER HALF. What wz kept confirmed for the late reader has to be let go of
                 // once the reader has acknowledged: a confirmation that outlived its
                 // acknowledgement would hold the chunk valid for as long as the session lives,
                 // and would go on confirming the slot after the chunk was collected and the slot
                 // given to another. zenoh's receiver lowered the counter when it mapped the chunk,
-                // so within the poll's interval the number of chunks wz keeps confirmed is back
+                // so the number of chunks wz keeps confirmed comes back
                 // to what it was before the send.
-                let mut released = false;
-                for _ in 0..80 {
-                    if tx_handoff_holds() <= confirmed_before {
-                        released = true;
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+                let released = wait_until(|| tx_handoff_holds() <= confirmed_before).await;
                 (invalidated, released)
             })
         })
@@ -1203,7 +1197,7 @@ async fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_del
     assert!(
         released_after_acknowledgement,
         "the chunk was delivered, and acknowledged by zenoh's receiver, but wz still held it \
-         confirmed four seconds later: the confirmation outlived the acknowledgement:\n{printed}"
+         confirmed until the wait stalled: the confirmation outlived the acknowledgement:\n{printed}"
     );
 }
 
@@ -1265,10 +1259,20 @@ async fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delive
 
     let pid = subscriber.child_mut().id();
     signal(pid, "STOP");
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The freeze is the subject, fifteen windows of the validator; `z_pub_shm` puts
+    // once a second, so it puts while the subscriber cannot read.
+    tokio::time::sleep(15 * VALIDATOR_WINDOW).await;
     let during = read_captured(&mut pub_log).matches("Put SHM Data").count();
     signal(pid, "CONT");
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    // The thawed subscriber is read once it has printed a sample for every put made
+    // by the time it was thawed; what it printed for them is judged below.
+    wait_until(|| {
+        read_captured(&mut sub_log)
+            .matches("Received PUT (")
+            .count()
+            >= during
+    })
+    .await;
 
     let sub_text = read_captured(&mut sub_log);
     let received = sub_text.matches("Received PUT (").count();
@@ -1355,7 +1359,6 @@ async fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the
     let sent_texts = texts.clone();
     let (printed, run) = against_z_sub_shm(|session, probe_log, _subscriber| {
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
             let provider = posix_pool(4096, eight).expect("a pool");
             let mut descriptors = Vec::new();
             for (i, text) in sent_texts.iter().enumerate() {
@@ -1378,42 +1381,28 @@ async fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the
                 .map(|d| chunk_position(d).expect("a header for a live chunk"))
                 .collect();
             let mut probe_log = probe_log;
-            for _ in 0..200 {
-                let seen = read_captured(&mut probe_log);
-                if seen.matches("wz-pool-").count() >= 2 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            wait_until(|| read_captured(&mut probe_log).matches("wz-pool-").count() >= 2).await;
             // zenoh's subscriber drops each sample after printing it, which gives back
             // the reference its descriptor carried: wait until wz's own headers read both
             // at zero, which is nothing collected yet.
-            let mut zenoh_released_both = false;
-            for _ in 0..100 {
-                zenoh_released_both = descriptors
+            let zenoh_released_both = wait_until(|| {
+                descriptors
                     .iter()
-                    .all(|d| reference_state(d) == Some(ReferenceState::Held(0)));
-                if zenoh_released_both {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+                    .all(|d| reference_state(d) == Some(ReferenceState::Held(0)))
+            })
+            .await;
             // Released and not collected: the pool must still be full.
             let full_after_release_before_collect =
                 IssuedBuffer::alloc_from(&provider, CHUNK, eight).is_err();
             // Collect until both chunks are home.
             let mut largest_collected = 0;
-            let mut descriptors_stale = false;
-            for _ in 0..100 {
+            let descriptors_stale = wait_until(|| {
                 largest_collected = largest_collected.max(provider.garbage_collect());
-                descriptors_stale = descriptors
+                descriptors
                     .iter()
-                    .all(|d| reference_state(d) == Some(ReferenceState::Reclaimed));
-                if descriptors_stale {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+                    .all(|d| reference_state(d) == Some(ReferenceState::Reclaimed))
+            })
+            .await;
             let again: Vec<_> = (0..2)
                 .map(|_| IssuedBuffer::alloc_from(&provider, CHUNK, eight))
                 .collect();

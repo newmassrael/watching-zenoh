@@ -28,14 +28,14 @@
 //!   and messages past the small class allocate NOTHING, and every frame
 //!   decodes through tungstenite's own reader.
 //! - Multicast, through the group's pipeline as a producer pushes onto it: the
-//!   push encodes each datagram straight into a slot the lanes lend (the small
-//!   class first, the large one for a frame past it), so a steady state, a burst
-//!   up to the group's slot budget (past it a push finds no room and is dropped,
-//!   as a multicast push is) and datagrams past the small class allocate
-//!   NOTHING between the item and the wire, and the datagrams are byte for byte
-//!   the heap queue's. Measured beside it and left as they are: the item itself
-//!   (its boxed Push, built before the push), and a frame past the group's batch,
-//!   which is fragmented from the heap as on the unicast send.
+//!   group's transmit state frames each datagram straight into a slot its link
+//!   lends, as a unicast session's walk does, so a steady state, a burst up to
+//!   the group's slot budget (past it a push finds no room and is dropped, as a
+//!   multicast push is), datagrams past the small class and the fragments of a
+//!   frame past the group's batch allocate NOTHING between the item and the
+//!   wire, and the datagrams are byte for byte the heap queue's. Measured beside
+//!   it and left as it is: the item itself (its boxed Push, built before the
+//!   push).
 //!
 //! R3247 — the count is ATTRIBUTED to the measurement's own threads, not
 //! process-wide: a [`Measurement`] counts what its test thread allocates and
@@ -892,13 +892,18 @@ mod multicast {
         assert_eq!(count, 0, "the frame takes a large slot, not a vector");
     }
 
-    /// The heap queue the pipeline used before, measured the same way: each
-    /// datagram is a vector of its own. The figure the pool removes.
+    /// The heap queue, measured the same way: the walk frames each datagram in a
+    /// vector of its own when the link lends no slot, and the queue takes a copy
+    /// of it, as a unicast link's heap queue does. The figure the pool removes.
     #[test]
     fn the_heap_queue_allocates_each_datagram() {
         let (count, pushed, wrote) = measure(MulticastTxTap::attach, &SMALL, 32, false);
         assert_eq!((pushed, wrote), (32, 32));
-        assert_eq!(count, 32, "one vector per datagram");
+        assert_eq!(
+            count,
+            2 * 32,
+            "the frame and the queue's copy, per datagram"
+        );
     }
 
     /// The item a producer hands the push is built before it: its boxed Push
@@ -921,11 +926,12 @@ mod multicast {
     /// boxed Push, its key and its payload.
     const ITEM_ALLOCATIONS: usize = 3;
 
-    /// A frame past the batch is fragmented from the heap, as on the unicast
-    /// send: the residue this path keeps, counted so it cannot grow unseen.
+    /// A frame past the batch is cut into fragments each written into a slot the
+    /// lanes lend, from the message's own encoder, as the unicast walk cuts it:
+    /// no frame of the whole message is built first.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
-    fn a_frame_past_the_batch_is_fragmented_from_the_heap() {
+    fn a_frame_past_the_batch_is_fragmented_into_the_pools_slots() {
         let (count, pushed, wrote) = measure(MulticastTxTap::attach_pooled, &PAST_BATCH, 4, false);
         assert_eq!(pushed, 4);
         assert_eq!(
@@ -933,18 +939,8 @@ mod multicast {
             4 * 3,
             "5000 bytes over a 2048-byte batch is three fragments"
         );
-        assert_eq!(count, 4 * FRAGMENTED_ALLOCATIONS);
+        assert_eq!(count, 0, "each fragment takes a slot, not a vector");
     }
-
-    /// The allocations one fragmented push makes, as measured (5000 bytes over a
-    /// 2048-byte batch: the whole frame, then the chain of three fragments).
-    ///
-    /// Five until `77df225a7`, which sizes a Push's frame buffer from the message and not from
-    /// the codec's 2456-byte hint: the 5000-byte frame then no longer grows its buffer once, so
-    /// one reallocation of the five is gone. The change that moved it is the one that is named,
-    /// bisected on the commits before and after it.
-    #[cfg(feature = "transport-fragmentation")]
-    const FRAGMENTED_ALLOCATIONS: usize = 4;
 
     /// Every datagram written, read through the pool and through the heap
     /// queue from fresh groups, is the same bytes: one envelope encoder writes
@@ -976,9 +972,10 @@ mod multicast {
     }
 
     /// The pool's own counts after a mixed run: every slot taken was lent a
-    /// frame or given back unwritten (a frame tried in the small class first
-    /// and found too large), every slot lent was armed, started and completed
-    /// without a failure, and every slot is home.
+    /// frame, none given back unwritten (the walk asks for a frame's own size,
+    /// and the pool gives the smallest class that holds it, so no frame is tried
+    /// in a class too small for it first), every slot lent was armed, started
+    /// and completed without a failure, and every slot is home.
     #[test]
     fn every_pooled_multicast_slot_comes_home_through_its_lifecycle() {
         let (producer, mut tap) = MulticastTxTap::attach_pooled(&params());
@@ -991,8 +988,8 @@ mod multicast {
         assert_eq!(stats.lent, 7, "each datagram was encoded into its slot");
         assert_eq!(stats.copied, 0, "nothing came through the byte door");
         assert_eq!(
-            stats.returned, 2,
-            "each large frame first tried a small slot"
+            stats.returned, 0,
+            "each frame took the smallest class that holds it at once"
         );
         assert_eq!(stats.acquired, stats.lent + stats.returned);
         assert_eq!(

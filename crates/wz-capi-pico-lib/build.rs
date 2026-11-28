@@ -9,9 +9,14 @@
 use wz_cdylib_build::{Import, SystemLibrary};
 
 /// The system libraries a crate of the library's graph names by `#[link(name = ...)]` rather than
-/// importing by DLL name, with what the graph calls of each: `getrandom` 0.2 (the session id of the
-/// SCE runtime, the library's own random fill) names `bcrypt` for `BCryptGenRandom` and
-/// `advapi32` for `SystemFunction036` (`RtlGenRandom`) in its Windows source (`src/windows.rs`).
+/// importing by DLL name, with what the graph calls of each: `getrandom` 0.2 (a dependency of the
+/// SCE runtime, whose session id draws from it in a build with `std`, and of the ABI crate's tokio
+/// engine) names `bcrypt` for `BCryptGenRandom` and `advapi32` for `SystemFunction036`
+/// (`RtlGenRandom`) in its Windows source (`src/windows.rs`). The compiler hands the linker each
+/// library a crate of the graph names, called or not, so both are written; a DLL imports a function
+/// of one only where its code calls it, and the library's own entropy calls the process's generator
+/// (`ProcessPrng`) by DLL name, so the cooperative library imports neither `bcrypt.dll` nor
+/// these functions.
 /// Every other system call of the graph names its DLL itself (`windows-sys`, `raw-dylib`), and the
 /// package's check of the DLL's imports (`scripts/lib/pico_windows_package.py`) refuses a DLL this
 /// list and those do not account for.

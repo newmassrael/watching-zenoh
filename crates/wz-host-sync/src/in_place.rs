@@ -96,6 +96,23 @@ impl<T> Mutex<T> {
         }
     }
 
+    /// The lock, held until the guard drops, the take and the release each a call of
+    /// [`RawLock`]'s one body ([`RawLock::lock_called`], [`RawLock::unlock_called`]) and not the
+    /// word's exchange in line: for a caller off the receive's path whose sites are many, each of
+    /// which would otherwise carry the exchange, its branch and the wake's call at the take and at
+    /// every release. Poisoned as a [`MutexGuard`] poisons it.
+    pub fn lock_called(&self) -> CalledGuard<'_, T> {
+        self.raw.lock_called();
+        CalledGuard::taken(self)
+    }
+
+    /// `f` on the value with the lock held through [`Self::lock_called`]. What `f` returns is
+    /// let go of after the lock is.
+    pub fn with_called<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut held = self.lock_called();
+        f(&mut held)
+    }
+
     /// Whether a holder panicked while it held the lock. Always false without `std`, where a
     /// panic aborts.
     pub fn is_poisoned(&self) -> bool {
@@ -184,6 +201,57 @@ impl<T> Drop for MutexGuard<'_, T> {
         }
         // SAFETY: this guard holds the lock it lets go.
         unsafe { self.mutex.raw.unlock() }
+    }
+}
+
+/// What [`Mutex::lock_called`] hands back: it lets the lock go through [`RawLock::unlock_called`]
+/// when dropped, the unwind of a panic that began after the take included, and poisons the lock
+/// then as [`MutexGuard`] does. Shared between threads only when the value is, as
+/// [`MutexGuard`] is.
+pub struct CalledGuard<'a, T> {
+    mutex: &'a Mutex<T>,
+    #[cfg(feature = "std")]
+    panicking: bool,
+    _value: PhantomData<&'a mut T>,
+}
+
+impl<'a, T> CalledGuard<'a, T> {
+    /// The guard of `mutex`, which the calling thread has just taken.
+    fn taken(mutex: &'a Mutex<T>) -> Self {
+        Self {
+            mutex,
+            #[cfg(feature = "std")]
+            panicking: std::thread::panicking(),
+            _value: PhantomData,
+        }
+    }
+}
+
+impl<T> Deref for CalledGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the guard holds the lock, so no other reference to the value is live.
+        unsafe { &*self.mutex.value.get() }
+    }
+}
+
+impl<T> DerefMut for CalledGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as for `deref`, and `&mut self` makes this the only one.
+        unsafe { &mut *self.mutex.value.get() }
+    }
+}
+
+impl<T> Drop for CalledGuard<'_, T> {
+    fn drop(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            if !self.panicking && std::thread::panicking() {
+                self.mutex.poisoned.store(true, Ordering::Relaxed);
+            }
+        }
+        // SAFETY: this guard took the lock it lets go, by `RawLock::lock_called`.
+        unsafe { self.mutex.raw.unlock_called() }
     }
 }
 
@@ -527,6 +595,75 @@ mod tests {
 
     use std::sync::Arc;
     use std::time::Instant;
+
+    /// A take through `with_called` holds the lock for the closure alone: inside it the lock is
+    /// held (a try is refused), after it the lock is free, and the closure's value is handed back.
+    #[test]
+    fn a_called_take_holds_the_lock_for_its_closure_and_lets_it_go() {
+        let mutex = Mutex::new(1_u32);
+        let held_inside = mutex.with_called(|value| {
+            *value += 1;
+            mutex.try_lock().is_none()
+        });
+        assert!(held_inside, "the lock is held while the closure runs");
+        assert!(mutex.try_lock().is_some(), "the lock is free after it");
+        assert_eq!(*mutex.lock(), 2, "the closure wrote the value");
+        assert_eq!(mutex.with_called(|value| *value * 10), 20);
+    }
+
+    /// A guard taken through `lock_called` holds the lock until it drops: a try is refused while it
+    /// lives, what was written through it is read after, and a thread that waited for it is woken
+    /// by its drop. Turned red by a called release that does not let the word go (the last try is
+    /// refused) or that wakes no waiter (the test does not end).
+    #[test]
+    fn a_called_guard_holds_the_lock_until_it_drops_and_wakes_a_waiter() {
+        let mutex = Arc::new(Mutex::new(1_u32));
+        let mut held = mutex.lock_called();
+        assert!(mutex.try_lock().is_none(), "a held lock is not given");
+        *held = 2;
+        let waiter = {
+            let mutex = Arc::clone(&mutex);
+            std::thread::spawn(move || *mutex.lock_called() += 1)
+        };
+        let started = Instant::now();
+        while mutex.raw.state.load(Ordering::SeqCst) != crate::CONTENDED {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the waiter never marked the lock"
+            );
+            std::thread::yield_now();
+        }
+        drop(held);
+        waiter.join().expect("the waiter ran");
+        assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
+        assert_eq!(
+            mutex.raw.state.load(Ordering::SeqCst),
+            crate::UNLOCKED,
+            "nothing holds it"
+        );
+    }
+
+    /// A closure that panics under `with_called` lets the lock go and poisons it, as a guard does.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_called_take_whose_closure_panics_lets_the_lock_go_poisoned() {
+        let mutex = Arc::new(Mutex::new(1_u32));
+        let holder = {
+            let mutex = Arc::clone(&mutex);
+            std::thread::spawn(move || {
+                mutex.with_called(|value| {
+                    *value = 3;
+                    if *value == 3 {
+                        panic!("the closure panics with the lock held");
+                    }
+                    *value
+                })
+            })
+        };
+        assert!(holder.join().is_err(), "the closure panicked");
+        assert!(mutex.is_poisoned());
+        assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
+    }
 
     /// A mutex made in its place holds the value its maker wrote there, inside the mutex's own
     /// bytes, and its lock is the lock a mutex made by value has.

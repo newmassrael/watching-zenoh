@@ -2687,6 +2687,17 @@ layer_c0_test_discipline() {
     # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
     # The rounds are a build host's, which builds both Rust arms of the probe.
     _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
+    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
+    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
+    # whole. The runs are a quiet host's, under callgrind.
+    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
+    # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
+    # quiet host's.
+    _runci_leg massif_sites.selftest -- python3 scripts/host-bench/massif_sites.py --selftest
+    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
+    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
+    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
@@ -4043,6 +4054,11 @@ layer_c0_test_discipline() {
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
     _runci_leg size_ledger_gate.selftest -- python3 scripts/lib/size_ledger_gate.py --selftest
+    # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
+    # same cases by inlined function: its family names, its copy reader on a synthetic
+    # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
+    # table held to its own rules.
+    _runci_leg inline_copies_gate.selftest -- python3 scripts/lib/inline_copies_gate.py --selftest
     # Z8 -- the harness that runs upstream's tests against the family (Layer Z8) and the gate that
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
@@ -7717,7 +7733,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # third reads an interest keyexpr's mapping off the body header's `M` bit
     # instead of the decoded variant, which the generated decoder tags `Local`
     # unconditionally.
-    _runci_guarded_test "C1AX namespace 22" 22 \
+    # 22 -> 23: the session counts the pushes its namespace drops on ingress
+    # (`ActionTrace::namespace_dropped_pushes`), read by the bundle test
+    # `a_push_the_namespace_ingress_drops_is_counted_and_nothing_else`.
+    _runci_guarded_test "C1AX namespace 23" 23 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \
@@ -13268,6 +13287,17 @@ layer_c1cf_reduced_features() {
 # directory and reference directory), reads each case only on the shard the first leg deals that
 # case to, and checks the ledger itself on every shard. The two legs are independent: a red case of
 # the first does not hide the ledger's verdict.
+#
+# The third leg holds the outlining (docs/c-abi-migration/base-sessions.md section 6):
+# `inline_copies_gate.py` reads each case of `deploy/inline_copies.json` per inlined function
+# and counts each function's copies and their bytes outside its own body. A family at or over the
+# table's threshold with no row fails ("outline it: one body, or name it hot with the reason"),
+# and one over its row fails, so a control-path function inlined into its callers again is refused
+# by name in the commit that does it. It parses no debug section: the ledger's leg reads each
+# case's .debug_info once and writes its frames record, with the digest of the library it read,
+# which this leg reads and refuses when it is of another build. So it runs after the ledger's leg,
+# and on the shards the ledger reads; it does not lean on the ledger's verdict (an area over its
+# row still leaves the record), only on its record.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -13286,6 +13316,7 @@ layer_c1cs_capability_cost() {
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg capability_cost_gate --after kconfig -- python3 scripts/lib/capability_cost_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_legs_close
 }
 

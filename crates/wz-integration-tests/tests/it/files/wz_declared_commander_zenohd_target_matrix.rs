@@ -54,9 +54,6 @@ const CLOSING_ONE: &str = "{\"verdict\":\"closing\",\"links\":1}";
 pub(super) const WAITING: &str = "\"machines\":[{\"state\":\"passive\"}]";
 /// The machine of the status read of a peer held by the session it opened under a passive intent.
 pub(super) const HELD: &str = "\"machines\":[{\"state\":\"established\",\"cause\":\"passive\"}]";
-/// How long the node runs with a session that only claims the peer's zid before its status is
-/// read: many ticks, each of which tells the connect manager the node's proven sessions.
-const CLAIM_WINDOW: Duration = Duration::from_secs(2);
 
 /// What the status read of a peer says: the links the node counts for the peer, whether the peer
 /// is in its intent, and the document, whose machines the reader leaves out.
@@ -226,7 +223,10 @@ pub(super) fn passive_hold(target: &mut dyn PassiveTarget) {
             claimant.printed()
         );
     }
-    std::thread::sleep(CLAIM_WINDOW);
+    // The read is final once the node has said the claimant's session is up: each target says so
+    // after the tick of the same pass, which told the connect manager the proven peers of the
+    // sessions it holds, the claimant's among them, and the status is read from what that tick left.
+    // A shell that took a claim for a proof would hold it there.
     let claimed = status(target, &peer.zid);
     assert!(
         claimed.intent && claimed.open == 0 && claimed.document.contains(WAITING),

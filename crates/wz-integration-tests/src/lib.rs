@@ -967,17 +967,66 @@ pub mod common {
     }
 
     /// The first of [`pico_cdylib_candidates`] on disk, held not to be older than the ABI
-    /// crate's sources; with none there, a panic naming the candidates and `how` to build one.
+    /// crate's sources and to be the library of the engine `coop` asks for, as its facts note
+    /// names it; with none there, or one of another engine, a panic naming it and `how` to build
+    /// the one asked for. A plain build of the C library's crate is the cooperative engine's and
+    /// lands where the tokio engine's is read, so the file name does not say which it is.
     fn find_pico_cdylib(target: &Path, coop: bool, how: impl FnOnce() -> String) -> PathBuf {
         let crates_dir = project_root().join("crates");
         let candidates = pico_cdylib_candidates(target, coop);
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-pico");
-                return c.clone();
-            }
+        let Some(found) = candidates.iter().find(|c| c.is_file()) else {
+            panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
+        };
+        assert_capi_cdylib_is_not_stale(found, &crates_dir, "wz-capi-pico");
+        let bytes =
+            std::fs::read(found).unwrap_or_else(|e| panic!("cannot read {}: {e}", found.display()));
+        let built: Option<Vec<&str>> = match wz_abi_stamp::read_facts(&bytes) {
+            Ok(facts) => facts
+                .and_then(|facts| facts.list(wz_abi_stamp::ENGINE_FACT))
+                .map(|words| words.collect()),
+            Err(why) => panic!(
+                "{} is not read as an ELF file with a facts note ({why:?}); {}",
+                found.display(),
+                how()
+            ),
+        };
+        if let Some(refused) = pico_engine_refusal(coop, built.as_deref()) {
+            panic!("{}: {refused}; {}", found.display(), how());
         }
-        panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
+        found.clone()
+    }
+
+    /// The engine `WZ_PICO_ENGINE` asks for (the cooperative one when `coop`), in the word a
+    /// library's facts note names it by.
+    fn pico_engine_word(coop: bool) -> &'static str {
+        if coop {
+            wz_abi_stamp::ENGINE_COOP
+        } else {
+            wz_abi_stamp::ENGINE_TOKIO
+        }
+    }
+
+    /// Why a pico C library whose facts note lists `built` as its engine (`None` for a library
+    /// with no such list) is not the library of the engine `coop` asks for; `None` when it is.
+    pub(crate) fn pico_engine_refusal(coop: bool, built: Option<&[&str]>) -> Option<String> {
+        let asked = pico_engine_word(coop);
+        match built {
+            Some([engine]) if *engine == asked => None,
+            Some([engine]) => Some(format!(
+                "it is the {engine} engine's library, and `WZ_PICO_ENGINE` asks for the {asked} \
+                 engine's (unset or `tokio` the tokio engine's, `coop` the cooperative engine's): \
+                 a program linked to it would be judged against a library it was not built for. \
+                 Rebuild it"
+            )),
+            Some(listed) => Some(format!(
+                "its facts note lists {listed:?} as its engine, where a library has one. Rebuild it"
+            )),
+            None => Some(format!(
+                "it names no engine (no `{}` list in a facts note), so which engine's library it \
+                 is cannot be read. Rebuild it",
+                wz_abi_stamp::ENGINE_FACT
+            )),
+        }
     }
 
     /// The target directory, under `crates/`, the cooperative engine's C library lands in.
@@ -1122,7 +1171,7 @@ pub mod common {
                      `python3 ../scripts/lib/wz_config.py --features pico --engine {} {}` \
                      named through the C library's dependency on the ABI crate (`abi/<feature>`)",
                     pico_cdylib_build_words("<those features>", &target, coop),
-                    if coop { "coop" } else { "tokio" },
+                    pico_engine_word(coop),
                     zenoh_pico_generated_include_dir(self.cmake_suffix())
                         .join("zenoh-pico/config.h")
                         .display(),
@@ -3753,16 +3802,42 @@ pub mod common {
     /// the locators it advertised are logged at `debug`. `WZ_TEST_DEMO_LOG` lets an investigation raise
     /// it without editing the harness.
     pub fn demo_log_filter() -> String {
-        const FLOOR: &str = "wz_ap_demo=info";
-        match std::env::var("WZ_TEST_DEMO_LOG") {
-            Err(_) => "info".to_string(),
-            // A bare level ("debug") already covers every module. A module-scoped
-            // filter might not, and dropping `wz_ap_demo` removes the witnesses the
-            // lanes assert on — a healthy run then fails with a convincing but FALSE
-            // transport diagnosis. Append the floor so raising detail can only ADD.
-            Ok(v) if v.contains("wz_ap_demo") || !v.contains('=') => v,
-            Ok(v) => format!("{v},{FLOOR}"),
+        demo_log_filter_over(std::env::var("WZ_TEST_DEMO_LOG").ok())
+    }
+
+    /// The modules whose `info` lines the lanes wait on: the demo's witnesses, and the
+    /// router's count of the queryables it holds, which its tables say as they move it.
+    const WITNESS_MODULES: [&str; 2] = ["wz_ap_demo", "wz_runtime_tokio::router_forward"];
+
+    /// [`demo_log_filter`] for the filter an investigation `asked` for, if any. A filter
+    /// that leaves out a module of `WITNESS_MODULES` would drop the lines the lanes
+    /// assert on, and a healthy run would then fail with a convincing but false transport
+    /// diagnosis, so each module no directive covers is added at `info`: raising detail
+    /// can only add.
+    pub(crate) fn demo_log_filter_over(asked: Option<String>) -> String {
+        let Some(mut filter) = asked else {
+            return "info".to_string();
+        };
+        for module in WITNESS_MODULES {
+            if !filter.split(',').any(|directive| covers(directive, module)) {
+                filter.push_str(&format!(",{module}=info"));
+            }
         }
+        filter
+    }
+
+    /// Whether the `RUST_LOG` directive `directive` sets the level of `module`: a bare
+    /// level sets every module's, and a named one its module's and the modules under it.
+    fn covers(directive: &str, module: &str) -> bool {
+        let name = directive
+            .split_once('=')
+            .map_or(directive, |(name, _)| name)
+            .trim();
+        let bare_level = !directive.contains('=')
+            && ["off", "error", "warn", "info", "debug", "trace"]
+                .iter()
+                .any(|level| name.eq_ignore_ascii_case(level));
+        bare_level || module == name || module.starts_with(&format!("{name}::"))
     }
     /// RAII guard for a spawned `std::process::Child` that guarantees
     /// the process is killed + reaped even if the calling test panics
@@ -5145,7 +5220,8 @@ pub mod common {
 
     /// Spawn a zenoh-pico `z_sub` as a CLIENT of a router
     /// (`-e <endpoint> -m client`), returned once its session is OPEN and the
-    /// subscriber DECLARED (`"Declaring Subscriber on"`). `stdbuf -oL -eL`
+    /// subscriber DECLARED (`"Press CTRL-C to quit..."`, which `z_sub.c` prints
+    /// once `z_declare_subscriber` has returned). `stdbuf -oL -eL`
     /// forces line buffering (pico's CLI block-buffers non-TTY stdout, else its
     /// `Received` line never reaches the file); the 6-attempt retry absorbs
     /// pico's non-self-retrying one-shot open transient
@@ -5197,7 +5273,9 @@ pub mod common {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let cap = read_captured(&mut out_reader);
-                if cap.contains("Declaring Subscriber on") {
+                // The line `z_sub.c` prints before the call, "Declaring Subscriber
+                // on", says nothing of the declaration.
+                if cap.contains("Press CTRL-C to quit...") {
                     return (child, out_reader); // session open + subscriber declared
                 }
                 if cap.contains("Unable to open session") || Instant::now() >= deadline {
@@ -8314,6 +8392,7 @@ pub mod common {
 #[cfg(test)]
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
+    use super::common::demo_log_filter_over;
     use super::common::{
         cargo_tree_of_demo, configured_zid_value, demo_newest_source, face_zid_value,
         has_zid_shape, hello_zid_value, line_with, parse_build_features, parse_igmp_devices,
@@ -8324,6 +8403,30 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    /// A filter an investigation asks for keeps every module a lane waits on at `info` at least,
+    /// and lowers none it names.
+    #[test]
+    fn the_demo_log_filter_keeps_the_witness_modules_and_lowers_none() {
+        assert_eq!(demo_log_filter_over(None), "info");
+        assert_eq!(demo_log_filter_over(Some("debug".into())), "debug");
+        assert_eq!(
+            demo_log_filter_over(Some("debug,wz_session_core=trace".into())),
+            "debug,wz_session_core=trace"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_session_core=debug".into())),
+            "wz_session_core=debug,wz_ap_demo=info,wz_runtime_tokio::router_forward=info"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_ap_demo=debug,wz_runtime_tokio=debug".into())),
+            "wz_ap_demo=debug,wz_runtime_tokio=debug"
+        );
+        assert_eq!(
+            demo_log_filter_over(Some("wz_ap_demo".into())),
+            "wz_ap_demo,wz_runtime_tokio::router_forward=info"
+        );
+    }
 
     /// The cooperative engine's pico C library has no `std` form, so it is built by the profile
     /// that does not unwind for the host's own target, and read from that one directory: never
@@ -8336,6 +8439,39 @@ mod tests {
             vec![PathBuf::from(format!(
                 "/t/{HOST_TARGET}/capi-nostd/libwz_capi_pico.so"
             ))]
+        );
+    }
+
+    /// A pico C library is taken only when its facts note names the engine the run asks for: one
+    /// of the other engine, one that names none and one that names two are each refused, the
+    /// refusal naming the engine the library is. Turned red by a lookup that takes whatever library
+    /// lies under the file name both engines' builds share.
+    #[test]
+    fn a_pico_library_of_the_other_engine_is_refused() {
+        use super::common::pico_engine_refusal;
+        let (tokio, coop): (&[&str], &[&str]) = (&["tokio"], &["coop"]);
+        assert_eq!(
+            pico_engine_refusal(false, Some(tokio)),
+            None,
+            "CONTROL: tokio"
+        );
+        assert_eq!(pico_engine_refusal(true, Some(coop)), None, "CONTROL: coop");
+        let other = pico_engine_refusal(false, Some(coop)).expect("the other engine is refused");
+        assert!(other.contains("the coop engine's library"), "{other}");
+        let other = pico_engine_refusal(true, Some(tokio)).expect("the other engine is refused");
+        assert!(other.contains("the tokio engine's library"), "{other}");
+        let (none, both): (&[&str], &[&str]) = (&[], &["coop", "tokio"]);
+        assert!(
+            pico_engine_refusal(false, None).is_some(),
+            "a library naming no engine"
+        );
+        assert!(
+            pico_engine_refusal(true, Some(none)).is_some(),
+            "an empty engine list"
+        );
+        assert!(
+            pico_engine_refusal(true, Some(both)).is_some(),
+            "two engines"
         );
     }
 
@@ -9618,6 +9754,7 @@ pub mod wire_tap {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     /// Which endpoint wrote a recorded segment.
     ///
@@ -9658,6 +9795,39 @@ pub mod wire_tap {
         let _ = to.shutdown(Shutdown::Write);
     }
 
+    /// How long [`TapRelay::ended`] waits for the relay to carry both streams to their end before
+    /// it names the wait stalled: a guard against a hang, never a verdict.
+    pub const RELAY_STALL: Duration = Duration::from_secs(30);
+
+    /// A relay [`tap_relay`] started: the port to dial, the recording both directions land in,
+    /// and the thread that carries the one connection, which ends once both streams have.
+    pub struct TapRelay {
+        pub port: u16,
+        pub recording: Recording,
+        carrier: std::thread::JoinHandle<()>,
+    }
+
+    impl TapRelay {
+        /// Wait until the relay has seen both streams end, and hand back every segment it
+        /// recorded: once its thread has ended, no segment is still on its way into the
+        /// recording. The wait is bounded by [`RELAY_STALL`] only to name a hang.
+        pub fn ended(self) -> Vec<(Side, Vec<u8>)> {
+            let stall = Instant::now() + RELAY_STALL;
+            while !self.carrier.is_finished() {
+                assert!(
+                    Instant::now() < stall,
+                    "stalled waiting for the tap relay to see both streams end"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Err(panic) = self.carrier.join() {
+                std::panic::resume_unwind(panic);
+            }
+            let segments = self.recording.lock().expect("recording lock").clone();
+            segments
+        }
+    }
+
     /// Start a relay in front of `upstream_port`. Returns the port to dial and
     /// the recording both directions land in.
     ///
@@ -9665,11 +9835,20 @@ pub mod wire_tap {
     /// and accepting a second would interleave two streams into one recording
     /// with no way to tell them apart.
     pub fn tap_proxy(upstream_port: u16) -> (u16, Recording) {
+        let TapRelay {
+            port, recording, ..
+        } = tap_relay(upstream_port);
+        (port, recording)
+    }
+
+    /// [`tap_proxy`] with the thread that carries the connection kept, for a witness that
+    /// reads the recording once the relay has seen both streams end ([`TapRelay::ended`]).
+    pub fn tap_relay(upstream_port: u16) -> TapRelay {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind tap proxy");
         let port = listener.local_addr().expect("proxy addr").port();
         let log: Recording = Arc::new(Mutex::new(Vec::new()));
         let log_thread = Arc::clone(&log);
-        std::thread::spawn(move || {
+        let carrier = std::thread::spawn(move || {
             let Ok((client, _)) = listener.accept() else {
                 return;
             };
@@ -9688,7 +9867,11 @@ pub mod wire_tap {
             let _ = up.join();
             let _ = down.join();
         });
-        (port, log)
+        TapRelay {
+            port,
+            recording: log,
+            carrier,
+        }
     }
 
     const ETHERTYPE_IPV4: u16 = 0x0800;

@@ -70,7 +70,6 @@
 
 extern crate alloc;
 
-use alloc::string::String;
 use alloc::sync::Arc;
 use core::ops::Deref;
 
@@ -84,8 +83,14 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-// A watcher of the faces' snapshots told through their rows, and one of their rows through their
-// snapshots.
+// The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
+// tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
+// under the host's lock, which may move, where an image's kernel lock is made where it stays
+// (`os::mutex_in`) and an image's engine numbers its changes in its own plane.
+#[cfg(any(feature = "std", feature = "os-sys"))]
+pub mod face_record;
+// A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
+// their rows.
 pub mod face_rows;
 pub mod group;
 pub mod held_key;
@@ -128,8 +133,6 @@ mod refusal;
 pub mod runtime_limits;
 pub mod scout_ask;
 pub mod sync;
-// What each connectivity listener was told while its history is replayed (`SessionEngine::tell_came`).
-pub mod told;
 // A time base the program supplies, made from the calls each C ABI's door is handed.
 #[cfg(feature = "time-base")]
 pub mod time_base;
@@ -949,23 +952,27 @@ pub struct WireKey {
     #[cfg(feature = "key-anchors")]
     keeps: Keeps,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
-    /// one besides the one the wire names, `0` for none: the record of the entity holds it too
-    /// ([`Self::with_own`]).
-    own: wz_session_core::wire_id::ExprId,
+    /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
+    /// ([`Self::with_own`]). Named with the row its holder holds it at, so an engine reads it
+    /// there rather than search the declarations for the id.
+    own: wz_session_core::session_tables::KeyexprRef,
     /// The row of the session's tables the declaration `mapping_id` was found at, by the holder
     /// that made the key ([`Self::at_row`]): an engine reads the declaration there while the row
     /// still holds the id, and searches for the id otherwise.
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
 }
 
-/// The rest of a key past its declared prefix: none, a copy of its own, text that lies in what
-/// the key keeps (`WireKey::aliased_in`, with `key-anchors`), or the end of the key the wire key is handed with
-/// ([`WireKey::aliased_tail`]), which every engine call takes beside it.
+/// The rest of a key past its declared prefix: none, a copy of its own (`WireKey::aliased`, with
+/// `owned-key-rests`), text that lies in what the key keeps (`WireKey::aliased_in`, with
+/// `key-anchors`), or the end of the key the wire key is handed with
+/// ([`WireKey::aliased_tail`]), which every engine call takes beside it. Without the two
+/// capabilities a rest is a length, and a key has nothing to let go of.
 #[derive(Default)]
 enum Suffix {
     #[default]
     None,
-    Owned(String),
+    #[cfg(feature = "owned-key-rests")]
+    Owned(alloc::string::String),
     #[cfg(feature = "key-anchors")]
     Lent {
         at: core::ptr::NonNull<u8>,
@@ -981,6 +988,7 @@ impl Suffix {
     fn held(&self) -> Option<&str> {
         match self {
             Self::None | Self::Tail(_) => None,
+            #[cfg(feature = "owned-key-rests")]
             Self::Owned(rest) => Some(rest),
             // SAFETY: lent text lies, unchanged, in what the key keeps (`WireKey::aliased_in`),
             // and was a `str` there.
@@ -1440,14 +1448,20 @@ impl WireKey {
         Self::default()
     }
 
-    /// Declaration `mapping_id` followed by `suffix`.
-    pub fn aliased(mapping_id: wz_session_core::wire_id::ExprId, suffix: Option<String>) -> Self {
+    /// Declaration `mapping_id` followed by `suffix`, a copy the key owns: the form of an ABI
+    /// whose rest lies in no key the engine is handed beside it (the Rust API's publication), so
+    /// only with `owned-key-rests`.
+    #[cfg(feature = "owned-key-rests")]
+    pub fn aliased(
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<alloc::string::String>,
+    ) -> Self {
         Self {
             mapping_id,
             suffix: suffix.map_or(Suffix::None, Suffix::Owned),
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
         }
     }
@@ -1476,8 +1490,16 @@ impl WireKey {
             mapping_id,
             suffix,
             keeps: Keeps::Anchor { _held: kept },
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
+        }
+    }
+
+    /// Declaration `mapping_id`, which names the whole key: nothing follows it on the wire.
+    pub fn aliased_whole(mapping_id: wz_session_core::wire_id::ExprId) -> Self {
+        Self {
+            mapping_id,
+            ..Self::default()
         }
     }
 
@@ -1494,7 +1516,7 @@ impl WireKey {
             },
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
         }
     }
@@ -1546,8 +1568,9 @@ impl WireKey {
     /// This key, naming besides what goes on the wire `mapping_id`, the declaration of the key of
     /// the entity it announces, which the entity's record holds for as long as it stands, as
     /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself.
-    pub fn with_own(mut self, mapping_id: wz_session_core::wire_id::ExprId) -> Self {
-        self.own = mapping_id;
+    /// `own` names it with the row its holder holds it at, or by its id alone where none knows one.
+    pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
+        self.own = own;
         self
     }
 
@@ -1566,9 +1589,15 @@ impl WireKey {
         }
     }
 
-    /// The declaration of the key of the entity this key announces ([`Self::with_own`]), `0`
-    /// for none.
+    /// The id of the declaration of the key of the entity this key announces
+    /// ([`Self::with_own`]), `0` for none.
     pub fn own_declaration(&self) -> wz_session_core::wire_id::ExprId {
+        self.own.id
+    }
+
+    /// The declaration of the key of the entity this key announces, with the row its holder
+    /// holds it at ([`Self::with_own`]): what an engine reads it by.
+    pub fn own_declared(&self) -> wz_session_core::session_tables::KeyexprRef {
         self.own
     }
 
@@ -1625,7 +1654,7 @@ pub fn interest_on_link(
         let (mapping_id, suffix) = wire.names_in(keyexpr);
         wz_session_core::declare_form::InterestForm {
             mapping_id,
-            suffix: suffix.map(String::from),
+            suffix: suffix.map(alloc::string::String::from),
             aggregate: form.aggregate,
         }
     })
@@ -1635,6 +1664,7 @@ pub fn interest_on_link(
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod link_form_tests {
     use super::*;
+    use alloc::string::String;
     use wz_session_core::declare_form::InterestForm;
     use wz_session_core::shared_key_ids::KeyWire;
 
@@ -1819,6 +1849,9 @@ mod shared_sink_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Every test that makes a rest of its own, a kept one's included, is built with the rests.
+    #[cfg(feature = "owned-key-rests")]
+    use alloc::string::String;
 
     /// A C program's callback is handed the session's own sample as it lies when the engine holds
     /// one ([`SubscriberSink::call_ref`]), and one read once off a view otherwise
@@ -2188,7 +2221,7 @@ mod tests {
     #[test]
     fn a_literal_key_names_no_declaration() {
         assert!(WireKey::literal().is_literal());
-        assert!(!WireKey::aliased(3, None).is_literal());
+        assert!(!WireKey::aliased_whole(3).is_literal());
     }
 
     /// A key names the declaration of its entity's own key apart from what goes on the wire, and
@@ -2196,14 +2229,20 @@ mod tests {
     /// `keeping` that drops it.
     #[test]
     fn a_key_names_its_entitys_own_declaration_apart_from_the_wire() {
+        use wz_session_core::session_tables::KeyexprRef;
+        let row = wz_session_core::slot_map::Handle::from_bits(
+            core::num::NonZeroU32::new(0x0004_0001).expect("not zero"),
+        );
         assert_eq!(WireKey::literal().own_declaration(), 0);
-        let key = WireKey::literal().with_own(5);
+        assert_eq!(WireKey::literal().own_declared(), KeyexprRef::default());
+        let key = WireKey::literal().with_own(KeyexprRef { id: 5, row });
         assert!(key.is_literal(), "the wire still names no declaration");
         assert_eq!(key.own_declaration(), 5);
+        assert_eq!(key.own_declared(), KeyexprRef { id: 5, row });
         #[cfg(feature = "key-anchors")]
         {
             let kept = key.keeping(crate::lodge::Kept::shared(Arc::new(())));
-            assert_eq!(kept.own_declaration(), 5);
+            assert_eq!(kept.own_declared(), KeyexprRef { id: 5, row });
         }
     }
 
@@ -2217,8 +2256,10 @@ mod tests {
             core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
         );
         assert_eq!(WireKey::literal().declared(), KeyexprRef::default());
-        assert_eq!(WireKey::aliased(7, None).declared(), KeyexprRef::by_id(7));
-        let key = WireKey::aliased_tail(7, 0).at_row(row).with_own(5);
+        assert_eq!(WireKey::aliased_whole(7).declared(), KeyexprRef::by_id(7));
+        let key = WireKey::aliased_tail(7, 0)
+            .at_row(row)
+            .with_own(KeyexprRef::by_id(5));
         assert_eq!(key.declared(), KeyexprRef { id: 7, row });
         #[cfg(feature = "key-anchors")]
         {
@@ -2305,10 +2346,58 @@ mod tests {
     #[test]
     fn an_anchor_is_of_no_size_where_no_abi_keeps_one() {
         assert_eq!(core::mem::size_of::<KeyAnchor>(), 0);
-        let named = WireKey::aliased(7, Some(String::from("/rest")));
+        let named = WireKey::aliased_tail(7, "/rest".len());
         assert_eq!(named.names_in("demo/rest"), (7, Some("/rest")));
         let anchor = named.into_anchor();
         assert_eq!(core::mem::size_of_val(&anchor), 0);
+    }
+
+    /// A build in which no ABI makes a rest of its own names a key by a declaration and a length
+    /// alone: a key has nothing to let go of, so no row, call or put that holds one carries a drop
+    /// of it, and its rest is read where the key it is handed with lies.
+    ///
+    /// # Control
+    ///
+    /// An owned rest built without `owned-key-rests` (the variant's `cfg` taken off) reds the
+    /// first assertion; an `aliased_whole` that names a rest reds the second.
+    #[cfg(not(feature = "owned-key-rests"))]
+    #[test]
+    fn a_key_holds_no_text_of_its_own_where_no_abi_makes_one() {
+        assert!(
+            !core::mem::needs_drop::<WireKey>(),
+            "a key holds nothing to let go of"
+        );
+        assert_eq!(WireKey::aliased_whole(7).names_in("demo/rest"), (7, None));
+        let key = "demo/rest";
+        let named = WireKey::aliased_tail(7, "/rest".len());
+        assert_eq!(
+            named.names_in(key).1.map(str::as_ptr),
+            key.get("demo".len()..).map(str::as_ptr),
+            "the rest is read where the key lies"
+        );
+    }
+
+    /// A rest of its own, which an ABI whose rest lies in no key handed beside it makes, is named
+    /// whatever key the wire key is read against, and is the copy the key was given, moved in and
+    /// not copied again; a key given no rest names the declaration whole, as `aliased_whole`
+    /// does.
+    ///
+    /// # Control
+    ///
+    /// An `aliased` that copies the rest it is given reds the pointer assertion; one that drops
+    /// it reds the first.
+    #[cfg(feature = "owned-key-rests")]
+    #[test]
+    fn an_owned_rest_is_named_as_the_key_was_given_it() {
+        let rest = String::from("/rest");
+        let at = rest.as_ptr();
+        let key = WireKey::aliased(7, Some(rest));
+        assert_eq!(key.names_in("demo/other"), (7, Some("/rest")));
+        assert_eq!(key.names_in("demo/other").1.map(str::as_ptr), Some(at));
+        assert_eq!(
+            WireKey::aliased(7, None).names_in("demo/x"),
+            WireKey::aliased_whole(7).names_in("demo/x")
+        );
     }
 
     /// A session's count of a declaration's holders as a test keeps it: each hold taken and each

@@ -8,17 +8,21 @@
 //! reads: a stream of input holds off neither the keep-alive nor the records that are not samples.
 //! Every test runs in a build of one thread as in one of threads: the read of one thread hands each
 //! record out from inside its receive, the read of threads after it.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router is
+//! the world's stand-in, a lease and a deadline are the session's clock, which the test moves, and
+//! what a test finds absent or counts it finds once the session rests (`Sim::rest`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::{config, open, open_with, until, CatchAll, Command, Router};
+use super::sim::{each_seed, Sim};
+use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
 /// The samples of a batch of `COUNT` the router sends on `demo/in`.
@@ -34,48 +38,51 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::ReplyView;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    super::get::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    // Whether each reply's callback found the session free, and the reply's payload.
-    type Seen = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
-    let seen: Seen = Arc::default();
-    let mut session = Some(EngineHold::downgrade(&engine));
-    let issued = engine.get_on_wire(
-        "demo/g/a",
-        &WireKey::literal(),
-        &super::get::remote_get()
-            .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
-        None,
-        &mut || {
-            let seen = seen.clone();
-            let session = session.take();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let free = session
-                    .as_ref()
-                    .and_then(|session| session.upgrade())
-                    .is_some_and(|engine| engine.session_is_free());
-                seen.lock().unwrap().push((free, view.payload().to_vec()));
-            })
-        },
-    );
-    assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
-    assert_eq!(
-        engine.replies_handed_by_the_read(),
-        0,
-        "CONTROL: nothing is handed before a step"
-    );
-    until(&engine, "the reply", || !seen.lock().unwrap().is_empty());
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(true, b"r".to_vec())],
-        "the reply's callback found the session held"
-    );
-    assert_eq!(
-        engine.replies_handed_by_the_read(),
-        1,
-        "the reply was held in the round"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        // Whether each reply's callback found the session free, and the reply's payload.
+        type Seen = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
+        let seen: Seen = Arc::default();
+        let mut session = Some(EngineHold::downgrade(&engine));
+        let issued = engine.get_on_wire(
+            "demo/g/a",
+            &WireKey::literal(),
+            &super::get::remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+            None,
+            &mut || {
+                let seen = seen.clone();
+                let session = session.take();
+                ReplyCallback::shared(move |view: &dyn ReplyView| {
+                    let free = session
+                        .as_ref()
+                        .and_then(|session| session.upgrade())
+                        .is_some_and(|engine| engine.session_is_free());
+                    seen.lock().unwrap().push((free, view.payload().to_vec()));
+                })
+            },
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        assert_eq!(
+            engine.replies_handed_by_the_read(),
+            0,
+            "CONTROL: nothing is handed before a step"
+        );
+        sim.reads_until(&engine, "the reply", || !seen.lock().unwrap().is_empty());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(true, b"r".to_vec())],
+            "the reply's callback found the session held"
+        );
+        assert_eq!(
+            engine.replies_handed_by_the_read(),
+            1,
+            "the reply was held in the round"
+        );
+    });
 }
 
 /// A get its Final ends is handed out by the delivery of the read that read the Final: what it
@@ -90,33 +97,35 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
     use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::reply_sink::ReplyKind;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    super::get::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let opts = super::get::remote_get().with_consolidation(ConsolidationMode::Latest);
-    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None, None);
-    assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
-    let before = engine.reply_dispatches();
-    // The Response and its Final, each counted as the read hands it to the gets.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while engine.reply_dispatches() - before < 2 {
-        {
-            let leg = leg.lock().unwrap();
-            assert!(
-                leg.replies.is_empty() && !leg.ended,
-                "CONTROL: nothing is handed before the Final"
-            );
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for the Final");
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    let leg = leg.lock().unwrap();
-    assert_eq!(
-        leg.replies,
-        vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())],
-        "what the get held, handed out by the read that read its Final"
-    );
-    assert!(leg.ended, "the get's end, handed out by the same read");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let opts = super::get::remote_get().with_consolidation(ConsolidationMode::Latest);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        let before = engine.reply_dispatches();
+        // The Response and its Final, each counted as the read hands it to the gets.
+        sim.reads_until(&engine, "the Final", || {
+            let read = engine.reply_dispatches() - before >= 2;
+            if !read {
+                let leg = leg.lock().unwrap();
+                assert!(
+                    leg.replies.is_empty() && !leg.ended,
+                    "CONTROL: nothing is handed before the Final"
+                );
+            }
+            read
+        });
+        let leg = leg.lock().unwrap();
+        assert_eq!(
+            leg.replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())],
+            "what the get held, handed out by the read that read its Final"
+        );
+        assert!(leg.ended, "the get's end, handed out by the same read");
+    });
 }
 
 /// A peer's query is handed to each queryable it reaches by the read itself, one call at a time in
@@ -128,57 +137,60 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     use wz_capi_port::QueryableSink;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
-    // Two keys, so neither declaration stands for the other.
-    for (which, key) in [(1u8, "demo/h/**"), (2, "demo/h/a")] {
-        let seen = seen.clone();
-        let session = EngineHold::downgrade(&engine);
-        engine
-            .declare_queryable_on_wire(
-                key,
-                WireKey::literal(),
-                false,
-                Locality::Remote,
-                None,
-                QueryableSink::shared(move |query, out, _holder| {
-                    let free = session
-                        .upgrade()
-                        .is_some_and(|engine| engine.session_is_free());
-                    seen.lock().unwrap().push((which, free));
-                    out.reply_keyed(query.keyexpr(), b"r")
-                        .expect("a reply on the query's own key");
-                }),
-            )
-            .expect("the engine has queryables in this build");
-    }
-    until(&engine, "the router to see the queryables", || {
-        router.seen(|s| s.declares) >= 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
+        // Two keys, so neither declaration stands for the other.
+        for (which, key) in [(1u8, "demo/h/**"), (2, "demo/h/a")] {
+            let seen = seen.clone();
+            let session = EngineHold::downgrade(&engine);
+            engine
+                .declare_queryable_on_wire(
+                    key,
+                    WireKey::literal(),
+                    false,
+                    Locality::Remote,
+                    None,
+                    QueryableSink::shared(move |query, out, _holder| {
+                        let free = session
+                            .upgrade()
+                            .is_some_and(|engine| engine.session_is_free());
+                        seen.lock().unwrap().push((which, free));
+                        out.reply_keyed(query.keyexpr(), b"r")
+                            .expect("a reply on the query's own key");
+                    }),
+                )
+                .expect("the engine has queryables in this build");
+        }
+        sim.reads_until(&engine, "the router to see the queryables", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        assert_eq!(
+            engine.queries_handed_by_the_read(),
+            0,
+            "CONTROL: nothing is handed before the query"
+        );
+        router.send(Command::Query(3, "demo/h/a"));
+        sim.reads_until(&engine, "the replies and the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(1, true), (2, true)],
+            "each queryable in its order, the session free"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"]
+        );
+        assert_eq!(
+            engine.queries_handed_by_the_read(),
+            2,
+            "the query was held in the round"
+        );
     });
-    assert_eq!(
-        engine.queries_handed_by_the_read(),
-        0,
-        "CONTROL: nothing is handed before the query"
-    );
-    router.send(Command::Query(3, "demo/h/a"));
-    until(&engine, "the replies and the final", || {
-        router.seen(|s| s.answers.len()) >= 3
-    });
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(1, true), (2, true)],
-        "each queryable in its order, the session free"
-    );
-    assert_eq!(
-        router.seen(|s| s.answers.clone()),
-        vec!["reply", "reply", "final"]
-    );
-    assert_eq!(
-        engine.queries_handed_by_the_read(),
-        2,
-        "the query was held in the round"
-    );
 }
 
 /// Each sample of one frame is handed to its callback with the session's state free: a callback
@@ -186,33 +198,36 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// red by a read that hands a record out while it holds the session.
 #[test]
 fn a_callback_runs_with_the_session_free() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let free: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let free = free.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    free.lock().unwrap().push(engine.session_is_free());
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let free: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let free = free.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        free.lock().unwrap().push(engine.session_is_free());
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the batch", || {
+            free.lock().unwrap().len() == usize::from(COUNT)
+        });
+        assert_eq!(
+            *free.lock().unwrap(),
+            [true; COUNT as usize],
+            "a callback found the session held"
+        );
     });
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the batch", || {
-        free.lock().unwrap().len() == usize::from(COUNT)
-    });
-    assert_eq!(
-        *free.lock().unwrap(),
-        [true; COUNT as usize],
-        "a callback found the session held"
-    );
 }
 
 /// A callback that undeclares its own subscriber at the first sample of a frame of several is
@@ -221,42 +236,44 @@ fn a_callback_runs_with_the_session_free() {
 /// the first callback ran and reads no undeclaration after.
 #[test]
 fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    let id = engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            let own = own.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                received.fetch_add(1, Ordering::SeqCst);
-                let id = own.lock().unwrap().take();
-                if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                    engine.undeclare_subscriber(id);
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        let id = engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let received = received.clone();
+                let own = own.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    received.fetch_add(1, Ordering::SeqCst);
+                    let id = own.lock().unwrap().take();
+                    if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                        engine.undeclare_subscriber(id);
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber")
-        .id;
-    *own.lock().unwrap() = Some(id);
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber")
+            .id;
+        *own.lock().unwrap() = Some(id);
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the first sample", || {
+            received.load(Ordering::SeqCst) >= 1
+        });
+        // Whatever was still coming has come once the session rests.
+        sim.rest(&engine);
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            1,
+            "a record after the undeclaration reached the subscriber"
+        );
     });
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the first sample", || {
-        received.load(Ordering::SeqCst) >= 1
-    });
-    for _ in 0..10 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        1,
-        "a record after the undeclaration reached the subscriber"
-    );
 }
 
 /// A callback of the first sample of a frame puts on another key: the put reaches the router, and
@@ -265,52 +282,55 @@ fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
 /// by a frame whose records after the put are lost.
 #[test]
 fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let put: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let got = got.clone();
-            let put = put.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                got.lock().unwrap().push(sample.payload().to_vec());
-                if sample.payload() == [0] {
-                    if let Some(engine) = session.upgrade() {
-                        let sent = engine
-                            .publish_on_wire_all(
-                                "demo/out",
-                                &WireKey::literal(),
-                                b"v",
-                                &PublishOptions::put(),
-                            )
-                            .is_ok();
-                        put.lock().unwrap().push(sent);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open(sim.config());
+        let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let put: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let got = got.clone();
+                let put = put.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    got.lock().unwrap().push(sample.payload().to_vec());
+                    if sample.payload() == [0] {
+                        if let Some(engine) = session.upgrade() {
+                            let sent = engine
+                                .publish_on_wire_all(
+                                    "demo/out",
+                                    &WireKey::literal(),
+                                    b"v",
+                                    &PublishOptions::put(),
+                                )
+                                .is_ok();
+                            put.lock().unwrap().push(sent);
+                        }
                     }
-                }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the batch and the put", || {
+            got.lock().unwrap().len() == usize::from(COUNT)
+                && router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/out"))
+        });
+        assert_eq!(
+            *put.lock().unwrap(),
+            [true],
+            "the put from the callback was refused"
+        );
+        assert_eq!(
+            *got.lock().unwrap(),
+            (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
+            "the records after the put were handed on, in order"
+        );
     });
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the batch and the put", || {
-        got.lock().unwrap().len() == usize::from(COUNT)
-            && router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/out"))
-    });
-    assert_eq!(
-        *put.lock().unwrap(),
-        [true],
-        "the put from the callback was refused"
-    );
-    assert_eq!(
-        *got.lock().unwrap(),
-        (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
-        "the records after the put were handed on, in order"
-    );
 }
 
 /// A read a callback makes reads no record of the link: no callback runs inside another, the read
@@ -319,57 +339,59 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
 /// again while the link lends the frame being handed out.
 #[test]
 fn a_read_from_a_callback_reads_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let answers: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let depth = Arc::new(AtomicUsize::new(0));
-    let deepest = Arc::new(AtomicUsize::new(0));
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let got = got.clone();
-            let answers = answers.clone();
-            let depth = depth.clone();
-            let deepest = deepest.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                let now = depth.fetch_add(1, Ordering::SeqCst) + 1;
-                deepest.fetch_max(now, Ordering::SeqCst);
-                got.lock().unwrap().push(sample.payload().to_vec());
-                if let Some(engine) = session.upgrade() {
-                    let open = SessionDrive::read(&*engine, false).is_ok();
-                    answers.lock().unwrap().push(open);
-                }
-                depth.fetch_sub(1, Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let answers: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let depth = Arc::new(AtomicUsize::new(0));
+        let deepest = Arc::new(AtomicUsize::new(0));
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let got = got.clone();
+                let answers = answers.clone();
+                let depth = depth.clone();
+                let deepest = deepest.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    let now = depth.fetch_add(1, Ordering::SeqCst) + 1;
+                    deepest.fetch_max(now, Ordering::SeqCst);
+                    got.lock().unwrap().push(sample.payload().to_vec());
+                    if let Some(engine) = session.upgrade() {
+                        let open = SessionDrive::read(&*engine, false).is_ok();
+                        answers.lock().unwrap().push(open);
+                    }
+                    depth.fetch_sub(1, Ordering::SeqCst);
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the batch", || {
+            got.lock().unwrap().len() >= usize::from(COUNT)
+        });
+        // Whatever was still coming has come once the session rests.
+        sim.rest(&engine);
+        assert_eq!(
+            deepest.load(Ordering::SeqCst),
+            1,
+            "a callback ran inside another's read"
+        );
+        assert_eq!(
+            *answers.lock().unwrap(),
+            [true; COUNT as usize],
+            "a read from a callback answered the session closed"
+        );
+        assert_eq!(
+            *got.lock().unwrap(),
+            (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
+            "each record of the frame was handed out once, in order"
+        );
     });
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the batch", || {
-        got.lock().unwrap().len() >= usize::from(COUNT)
-    });
-    for _ in 0..4 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        deepest.load(Ordering::SeqCst),
-        1,
-        "a callback ran inside another's read"
-    );
-    assert_eq!(
-        *answers.lock().unwrap(),
-        [true; COUNT as usize],
-        "a read from a callback answered the session closed"
-    );
-    assert_eq!(
-        *got.lock().unwrap(),
-        (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
-        "each record of the frame was handed out once, in order"
-    );
 }
 
 /// A callback of the first sample of a frame closes the session: no callback runs after it, the
@@ -379,56 +401,55 @@ fn a_read_from_a_callback_reads_nothing() {
 /// sign of).
 #[test]
 fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let calls = calls.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                if let Some(engine) = session.upgrade() {
-                    SessionDrive::close(&*engine);
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let calls = calls.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if let Some(engine) = session.upgrade() {
+                        SessionDrive::close(&*engine);
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        assert_eq!(
+            engine.links_let_go(),
+            0,
+            "CONTROL: the open session holds its links"
+        );
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the batch", || calls.load(Ordering::SeqCst) > 0);
+        assert!(
+            SessionDrive::read(&*engine, false).is_err(),
+            "a read after the close answered the session open"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a callback ran after the close"
+        );
+        assert_eq!(
+            engine.links_let_go(),
+            1,
+            "the close let the links go other than once"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.links_let_go(),
+            1,
+            "a second close let the links go again"
+        );
     });
-    assert_eq!(
-        engine.links_let_go(),
-        0,
-        "CONTROL: the open session holds its links"
-    );
-    router.send(Command::PushBatch("demo/in", COUNT));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while calls.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "timed out waiting for the batch");
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        SessionDrive::read(&*engine, false).is_err(),
-        "a read after the close answered the session open"
-    );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "a callback ran after the close"
-    );
-    assert_eq!(
-        engine.links_let_go(),
-        1,
-        "the close let the links go other than once"
-    );
-    SessionDrive::close(&*engine);
-    assert_eq!(
-        engine.links_let_go(),
-        1,
-        "a second close let the links go again"
-    );
 }
 
 /// A callback that closes its session reads the key it was handed until it returns: the key, named
@@ -438,45 +459,41 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
 /// callback that closed holds a key read off them.
 #[test]
 fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let keys: Arc<Mutex<Vec<String>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/named", WireKey::literal(), Locality::Any, None, {
-            let keys = keys.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    SessionDrive::close(&*engine);
-                }
-                keys.lock().unwrap().push(sample.keyexpr().to_string());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let keys: Arc<Mutex<Vec<String>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/named", WireKey::literal(), Locality::Any, None, {
+                let keys = keys.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        SessionDrive::close(&*engine);
+                    }
+                    keys.lock().unwrap().push(sample.keyexpr().to_string());
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    router.send(Command::DeclarePushKeepAlivePush(
-        12,
-        "demo/named",
-        b"first",
-        b"second",
-    ));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while keys.lock().unwrap().is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for the sample"
-        );
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::DeclarePushKeepAlivePush(
+            12,
+            "demo/named",
+            b"first",
+            b"second",
+        ));
+        sim.reads_until(&engine, "the sample", || !keys.lock().unwrap().is_empty());
         let _ = SessionDrive::read(&*engine, false);
-    }
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        *keys.lock().unwrap(),
-        ["demo/named"],
-        "the key read after the close, or a callback after it"
-    );
+        assert_eq!(
+            *keys.lock().unwrap(),
+            ["demo/named"],
+            "the key read after the close, or a callback after it"
+        );
+    });
 }
 
 /// A read from a callback that the session's own put runs reads nothing and takes nothing of the
@@ -486,34 +503,37 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
 #[cfg(all(feature = "local-subscriber", not(wz_round)))]
 #[test]
 fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let reads: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    engine
-        .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
-            let reads = reads.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    let before = engine.takes.core.load(Ordering::SeqCst);
-                    let open = SessionDrive::read(&*engine, false).is_ok();
-                    let took = engine.takes.core.load(Ordering::SeqCst) - before;
-                    reads.lock().unwrap().push((open, took));
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let reads: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
+                let reads = reads.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        let before = engine.takes.core.load(Ordering::SeqCst);
+                        let open = SessionDrive::read(&*engine, false).is_ok();
+                        let took = engine.takes.core.load(Ordering::SeqCst) - before;
+                        reads.lock().unwrap().push((open, took));
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    assert_eq!(
-        engine.publish_on_wire_all("demo/own", &WireKey::literal(), b"v", &own),
-        Ok(1),
-        "CONTROL: the put reached the subscriber"
-    );
-    assert_eq!(
-        *reads.lock().unwrap(),
-        [(true, 0)],
-        "the read from the callback took the session, or answered it closed"
-    );
+            .expect("the session declares the subscriber");
+        let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+        assert_eq!(
+            engine.publish_on_wire_all("demo/own", &WireKey::literal(), b"v", &own),
+            Ok(1),
+            "CONTROL: the put reached the subscriber"
+        );
+        assert_eq!(
+            *reads.lock().unwrap(),
+            [(true, 0)],
+            "the read from the callback took the session, or answered it closed"
+        );
+    });
 }
 
 /// A put of the session's own hands every subscriber the one hold that read it found the sample,
@@ -525,50 +545,53 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
 #[cfg(all(feature = "local-subscriber", not(wz_round)))]
 #[test]
 fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
-    let later: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let second = EngineHold::downgrade(&engine);
-    engine
-        .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
-            let (seen, later) = (seen.clone(), later.clone());
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    seen.lock().unwrap().push((1, engine.session_is_free()));
-                    let id = later.lock().unwrap().take();
-                    if let Some(id) = id {
-                        engine.undeclare_subscriber(id);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
+        let later: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let second = EngineHold::downgrade(&engine);
+        engine
+            .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
+                let (seen, later) = (seen.clone(), later.clone());
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        seen.lock().unwrap().push((1, engine.session_is_free()));
+                        let id = later.lock().unwrap().take();
+                        if let Some(id) = id {
+                            engine.undeclare_subscriber(id);
+                        }
                     }
-                }
+                })
             })
-        })
-        .expect("the session declares the first subscriber");
-    let id = engine
-        .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
-            let seen = seen.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let free = second
-                    .upgrade()
-                    .is_some_and(|engine| engine.session_is_free());
-                seen.lock().unwrap().push((2, free));
+            .expect("the session declares the first subscriber");
+        let id = engine
+            .declare_subscriber_on_wire("demo/own", WireKey::literal(), Locality::Any, None, {
+                let seen = seen.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let free = second
+                        .upgrade()
+                        .is_some_and(|engine| engine.session_is_free());
+                    seen.lock().unwrap().push((2, free));
+                })
             })
-        })
-        .expect("the session declares the second subscriber")
-        .id;
-    *later.lock().unwrap() = Some(id);
-    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    assert_eq!(
-        engine.publish_on_wire_all("demo/own", &WireKey::literal(), b"v", &own),
-        Ok(2),
-        "the put passed over the row undeclared before its turn came"
-    );
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(1, true), (2, true)],
-        "a callback ran with the session held, or the undeclared row was not handed the put"
-    );
+            .expect("the session declares the second subscriber")
+            .id;
+        *later.lock().unwrap() = Some(id);
+        let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+        assert_eq!(
+            engine.publish_on_wire_all("demo/own", &WireKey::literal(), b"v", &own),
+            Ok(2),
+            "the put passed over the row undeclared before its turn came"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(1, true), (2, true)],
+            "a callback ran with the session held, or the undeclared row was not handed the put"
+        );
+    });
 }
 
 /// A session whose lease is short, read without a pause while the router streams samples at it
@@ -578,39 +601,45 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
 #[test]
 fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
     const LEASE_MS: u64 = 500;
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        lease_ms: LEASE_MS,
-        ..config(&router)
-    });
-    let received = Arc::new(AtomicUsize::new(0));
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                received.fetch_add(1, Ordering::SeqCst);
+    const STEP_MS: u64 = 10;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            lease_ms: LEASE_MS,
+            ..sim.config()
+        });
+        let received = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let received = received.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    let streaming = Instant::now() + Duration::from_millis(4 * LEASE_MS);
-    while Instant::now() < streaming {
-        router.send(Command::PushBatch("demo/in", COUNT));
-        for _ in 0..4 {
-            let _ = SessionDrive::read(&*engine, false);
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        // Four of its leases on the session's clock, a batch sent and four reads every 10 ms.
+        for _ in 0..4 * LEASE_MS / STEP_MS {
+            router.send(Command::PushBatch("demo/in", COUNT));
+            for _ in 0..4 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            sim.advance_ms(STEP_MS);
         }
-    }
-    assert!(
-        !SessionDrive::is_closed(&*engine),
-        "the router's lease of the session ran out while it streamed"
-    );
-    let before = received.load(Ordering::SeqCst);
-    router.send(Command::Push("demo/in", b"last"));
-    until(&engine, "the sample after the stream", || {
-        received.load(Ordering::SeqCst) > before
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "the router's lease of the session ran out while it streamed"
+        );
+        let before = received.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/in", b"last"));
+        sim.reads_until(&engine, "the sample after the stream", || {
+            received.load(Ordering::SeqCst) > before
+        });
     });
 }
 
@@ -625,87 +654,96 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::reply_sink::ReplyKind;
 
     const LEASE_MS: u64 = 500;
+    const STEP_MS: u64 = 10;
     const READS: usize = 10;
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        lease_ms: LEASE_MS,
-        ..config(&router)
-    });
-    let received = Arc::new(AtomicUsize::new(0));
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                received.fetch_add(1, Ordering::SeqCst);
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            lease_ms: LEASE_MS,
+            ..sim.config()
+        });
+        let received = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let received = received.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    super::get::settle(&router, &engine, Command::Silence);
-    engine.takes.input_held.store(true, Ordering::SeqCst);
-    let (clock_before, held_before) = (
-        engine.clock_reads(),
-        engine.takes.held_input_reads.load(Ordering::SeqCst),
-    );
-    for _ in 0..READS {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before,
-        READS,
-        "a read that found the link's input held worked out a wait"
-    );
-    assert_eq!(
-        engine.clock_reads() - clock_before,
-        READS,
-        "one reading of the clock for each look at the life, none for a wait"
-    );
-    let mut opts = super::get::remote_get();
-    opts.timeout_ms = 300;
-    let asked = Instant::now();
-    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None, None);
-    assert_eq!(issued, Ok(1));
-    let mut ended_at = None;
-    let mut open_halfway = None;
-    while asked.elapsed() < Duration::from_millis(4 * LEASE_MS) {
-        let _ = SessionDrive::read(&*engine, false);
-        let ended = leg.lock().unwrap().ended;
-        if open_halfway.is_none() && asked.elapsed() >= Duration::from_millis(150) {
-            open_halfway = Some(!ended);
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        super::get::settle(&sim, &router, &engine, Command::Silence);
+        engine.takes.input_held.store(true, Ordering::SeqCst);
+        let (clock_before, held_before) = (
+            engine.clock_reads(),
+            engine.takes.held_input_reads.load(Ordering::SeqCst),
+        );
+        for _ in 0..READS {
+            let _ = SessionDrive::read(&*engine, false);
         }
-        if ended && ended_at.is_none() {
-            ended_at = Some(asked.elapsed());
+        assert_eq!(
+            engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before,
+            READS,
+            "a read that found the link's input held worked out a wait"
+        );
+        assert_eq!(
+            engine.clock_reads() - clock_before,
+            READS,
+            "one reading of the clock for each look at the life, none for a wait"
+        );
+        let mut opts = super::get::remote_get();
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        let mut ended_at = None;
+        let mut open_halfway = None;
+        // Four of its leases on the session's clock, a read every 10 ms. A read that finds input
+        // held waits for nothing, so its wait turns no world: the test turns it, and the stand-in
+        // hears the session and keeps its lease as the router's thread did.
+        for _ in 0..4 * LEASE_MS / STEP_MS {
+            let _ = SessionDrive::read(&*engine, false);
+            let elapsed_us = sim.clock().now_us() - asked;
+            let ended = leg.lock().unwrap().ended;
+            if open_halfway.is_none() && elapsed_us >= 150_000 {
+                open_halfway = Some(!ended);
+            }
+            if ended && ended_at.is_none() {
+                ended_at = Some(elapsed_us);
+            }
+            sim.turn();
+            sim.advance_ms(STEP_MS);
         }
-    }
-    engine.takes.input_held.store(false, Ordering::SeqCst);
-    assert_eq!(
-        open_halfway,
-        Some(true),
-        "CONTROL: open before its deadline"
-    );
-    let ended_at = ended_at.expect("the get outlived its deadline while every read held input");
-    assert!(
-        ended_at >= Duration::from_millis(300),
-        "ended early: {ended_at:?}"
-    );
-    let replies = leg.lock().unwrap().replies.clone();
-    assert_eq!(replies.len(), 1, "{replies:?}");
-    assert_eq!(replies[0].0, ReplyKind::Err);
-    assert_eq!(replies[0].2, b"Timeout");
-    assert!(
-        !SessionDrive::is_closed(&*engine),
-        "the router's lease of the session ran out while every read held input"
-    );
-    let before = received.load(Ordering::SeqCst);
-    router.send(Command::Push("demo/in", b"last"));
-    until(&engine, "the sample after the reads", || {
-        received.load(Ordering::SeqCst) > before
+        engine.takes.input_held.store(false, Ordering::SeqCst);
+        assert_eq!(
+            open_halfway,
+            Some(true),
+            "CONTROL: open before its deadline"
+        );
+        let ended_at = ended_at.expect("the get outlived its deadline while every read held input");
+        assert!(ended_at >= 300_000, "ended early: {ended_at} us");
+        let replies = leg.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].0, ReplyKind::Err);
+        assert_eq!(replies[0].2, b"Timeout");
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "the router's lease of the session ran out while every read held input"
+        );
+        let before = received.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/in", b"last"));
+        sim.reads_until(&engine, "the sample after the reads", || {
+            received.load(Ordering::SeqCst) > before
+        });
     });
 }
 
@@ -715,33 +753,36 @@ fn reads_on_held_input_still_serve_what_falls_due() {
 /// declaration ahead of it is applied, or that loses what follows the KeepAlive.
 #[test]
 fn mixed_batch_is_dispatched_as_before() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/mixed", WireKey::literal(), Locality::Any, None, {
-            let got = got.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                got.lock().unwrap().push(sample.payload().to_vec());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/mixed", WireKey::literal(), Locality::Any, None, {
+                let got = got.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    got.lock().unwrap().push(sample.payload().to_vec());
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::DeclarePushKeepAlivePush(
+            11,
+            "demo/mixed",
+            b"first",
+            b"second",
+        ));
+        sim.reads_until(&engine, "both samples", || got.lock().unwrap().len() >= 2);
+        assert_eq!(
+            *got.lock().unwrap(),
+            [b"first".to_vec(), b"second".to_vec()],
+            "the samples around the KeepAlive, in order"
+        );
     });
-    router.send(Command::DeclarePushKeepAlivePush(
-        11,
-        "demo/mixed",
-        b"first",
-        b"second",
-    ));
-    until(&engine, "both samples", || got.lock().unwrap().len() >= 2);
-    assert_eq!(
-        *got.lock().unwrap(),
-        [b"first".to_vec(), b"second".to_vec()],
-        "the samples around the KeepAlive, in order"
-    );
 }
 
 /// A session whose link is up and settled, read while the router streams batches at it: the
@@ -751,38 +792,43 @@ fn mixed_batch_is_dispatched_as_before() {
 #[test]
 fn a_steady_stream_runs_no_bookkeeping_per_batch() {
     const BATCHES: usize = 100;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                received.fetch_add(1, Ordering::SeqCst);
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let received = received.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-    // One batch first: whatever the declaration left owed is serviced by its reads.
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the first batch", || {
-        received.load(Ordering::SeqCst) >= usize::from(COUNT)
-    });
-    let before = engine.services();
-    for batch in 2..=BATCHES + 1 {
-        router.send(Command::PushBatch("demo/in", COUNT));
-        until(&engine, "the next batch", || {
-            received.load(Ordering::SeqCst) >= usize::from(COUNT) * batch
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
         });
-    }
-    assert_eq!(
-        engine.services() - before,
-        0,
-        "the bookkeeping ran during a stream that changed nothing it follows"
-    );
+        // One batch first: whatever the declaration left owed is serviced by its reads.
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the first batch", || {
+            received.load(Ordering::SeqCst) >= usize::from(COUNT)
+        });
+        sim.rest(&engine);
+        let before = engine.services();
+        for batch in 2..=BATCHES + 1 {
+            router.send(Command::PushBatch("demo/in", COUNT));
+            sim.reads_until(&engine, "the next batch", || {
+                received.load(Ordering::SeqCst) >= usize::from(COUNT) * batch
+            });
+        }
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran during a stream that changed nothing it follows"
+        );
+    });
 }
 
 /// A session whose lease is short, read while nothing but keep-alives crosses its link: it sends
@@ -795,30 +841,36 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
 #[test]
 fn a_keep_alive_runs_no_bookkeeping() {
     const LEASE_MS: u64 = 600;
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        lease_ms: LEASE_MS,
-        ..config(&router)
+    const STEP_MS: u64 = 10;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            lease_ms: LEASE_MS,
+            ..sim.config()
+        });
+        // Whatever the open left owed is served by the reads right after it, half a lease of
+        // the session's clock, a read every 10 ms.
+        for _ in 0..LEASE_MS / 2 / STEP_MS {
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(STEP_MS);
+        }
+        let before = engine.services();
+        for _ in 0..4 * LEASE_MS / STEP_MS {
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(STEP_MS);
+        }
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "CONTROL: the router's lease of the session ran out"
+        );
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran at a keep-alive"
+        );
     });
-    // Whatever the open left owed is served by the reads right after it.
-    let settled = Instant::now() + Duration::from_millis(LEASE_MS / 2);
-    while Instant::now() < settled {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    let before = engine.services();
-    let quiet = Instant::now() + Duration::from_millis(4 * LEASE_MS);
-    while Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        !SessionDrive::is_closed(&*engine),
-        "CONTROL: the router's lease of the session ran out"
-    );
-    assert_eq!(
-        engine.services() - before,
-        0,
-        "the bookkeeping ran at a keep-alive"
-    );
 }
 
 /// A look that runs the bookkeeping for what the router declared, the link up and its replay told
@@ -829,24 +881,27 @@ fn a_keep_alive_runs_no_bookkeeping() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.reads_until(&engine, "the declarations to be told", || {
+            engine.declarations_synced()
+        });
+        let holds = || engine.takes.replay_holds.load(Ordering::SeqCst);
+        let (services, before) = (engine.services(), holds());
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(
+            &engine,
+            "CONTROL: the bookkeeping of the declaration",
+            || engine.services() > services,
+        );
+        assert_eq!(
+            holds() - before,
+            0,
+            "a look held the send places for a replay turn not due"
+        );
     });
-    let holds = || engine.takes.replay_holds.load(Ordering::SeqCst);
-    let (services, before) = (engine.services(), holds());
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(
-        &engine,
-        "CONTROL: the bookkeeping of the declaration",
-        || engine.services() > services,
-    );
-    assert_eq!(
-        holds() - before,
-        0,
-        "a look held the send places for a replay turn not due"
-    );
 }
 
 /// The records of one frame are read in one take of the link's input, each handed out as it is
@@ -856,44 +911,48 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_frame_of_n_records_is_read_in_one_take() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let got = got.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                got.lock().unwrap().push(sample.payload().to_vec());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let got = got.clone();
+                SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    got.lock().unwrap().push(sample.payload().to_vec());
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let (reads, passes) = (
+            engine.takes.pump_reads.load(Ordering::SeqCst),
+            engine.task_clock_reads(),
+        );
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the batch", || {
+            got.lock().unwrap().len() >= usize::from(COUNT)
+        });
+        assert_eq!(
+            *got.lock().unwrap(),
+            (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
+            "CONTROL: each record of the frame was handed out once, in order"
+        );
+        assert_eq!(
+            engine.takes.pump_reads.load(Ordering::SeqCst) - reads,
+            1,
+            "the frame was read in more than one take"
+        );
+        assert_eq!(
+            engine.task_clock_reads(),
+            passes,
+            "a pass of the session's tasks ran for the frame"
+        );
     });
-    let (reads, passes) = (
-        engine.takes.pump_reads.load(Ordering::SeqCst),
-        engine.task_clock_reads(),
-    );
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the batch", || {
-        got.lock().unwrap().len() >= usize::from(COUNT)
-    });
-    assert_eq!(
-        *got.lock().unwrap(),
-        (0..COUNT).map(|index| vec![index]).collect::<Vec<_>>(),
-        "CONTROL: each record of the frame was handed out once, in order"
-    );
-    assert_eq!(
-        engine.takes.pump_reads.load(Ordering::SeqCst) - reads,
-        1,
-        "the frame was read in more than one take"
-    );
-    assert_eq!(
-        engine.task_clock_reads(),
-        passes,
-        "a pass of the session's tasks ran for the frame"
-    );
 }
 
 /// A callback that undeclares its own subscriber from inside the read's step tells the router the
@@ -904,42 +963,44 @@ fn a_frame_of_n_records_is_read_in_one_take() {
 #[cfg(not(wz_round))]
 #[test]
 fn an_undeclaration_inside_the_reads_step_is_told_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    let declares_before = router.seen(|s| s.declares);
-    let id = engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let own = own.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let id = own.lock().unwrap().take();
-                if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                    engine.undeclare_subscriber(id);
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        let id = engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let own = own.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let id = own.lock().unwrap().take();
+                    if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                        engine.undeclare_subscriber(id);
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber")
-        .id;
-    *own.lock().unwrap() = Some(id);
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber")
+            .id;
+        *own.lock().unwrap() = Some(id);
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        let declared = router
+            .seen(|s| s.subscribers.last().copied())
+            .expect("the router was told the subscriber's id");
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the retraction", || {
+            router.seen(|s| !s.undeclared_subscribers.is_empty())
+        });
+        // Whatever was still coming has come once the session rests.
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.undeclared_subscribers.clone()),
+            [declared],
+            "the retraction made inside the read's step was told once"
+        );
     });
-    let declared = router
-        .seen(|s| s.subscribers.last().copied())
-        .expect("the router was told the subscriber's id");
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the retraction", || {
-        router.seen(|s| !s.undeclared_subscribers.is_empty())
-    });
-    for _ in 0..10 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        router.seen(|s| s.undeclared_subscribers.clone()),
-        [declared],
-        "the retraction made inside the read's step was told once"
-    );
 }
 
 /// A redeclare a callback asks for from inside the read's step tells the router the subscriber
@@ -949,42 +1010,46 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_redeclare_inside_the_reads_step_is_told() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let session = EngineHold::downgrade(&engine);
-    let handed = Arc::new(AtomicUsize::new(0));
-    let told: Arc<Mutex<Option<Result<usize, wz_capi_port::RedeclareRefusal>>>> = Arc::default();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let (handed, told) = (handed.clone(), told.clone());
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
-                if let (true, Some(engine)) = (first, session.upgrade()) {
-                    *told.lock().unwrap() = Some(SessionEngine::redeclare(&*engine));
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let session = EngineHold::downgrade(&engine);
+        let handed = Arc::new(AtomicUsize::new(0));
+        let told: Arc<Mutex<Option<Result<usize, wz_capi_port::RedeclareRefusal>>>> =
+            Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let (handed, told) = (handed.clone(), told.clone());
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
+                    if let (true, Some(engine)) = (first, session.upgrade()) {
+                        *told.lock().unwrap() = Some(SessionEngine::redeclare(&*engine));
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        let declared = router.seen(|s| s.subscribers.clone());
+        assert_eq!(declared.len(), 1, "CONTROL: the subscriber was told once");
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "the subscriber told again", || {
+            router.seen(|s| s.subscribers.len()) > declared.len()
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            Some(Ok(1)),
+            "the redeclare inside the step counted the one face"
+        );
+        assert_eq!(
+            router.seen(|s| s.subscribers.last().copied()),
+            declared.last().copied(),
+            "the replay told the same subscriber again"
+        );
     });
-    let declared = router.seen(|s| s.subscribers.clone());
-    assert_eq!(declared.len(), 1, "CONTROL: the subscriber was told once");
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "the subscriber told again", || {
-        router.seen(|s| s.subscribers.len()) > declared.len()
-    });
-    assert_eq!(
-        *told.lock().unwrap(),
-        Some(Ok(1)),
-        "the redeclare inside the step counted the one face"
-    );
-    assert_eq!(
-        router.seen(|s| s.subscribers.last().copied()),
-        declared.last().copied(),
-        "the replay told the same subscriber again"
-    );
 }
 
 /// An operation reaches each face that is up through the wire its hold of that face's place
@@ -998,13 +1063,16 @@ fn a_redeclare_inside_the_reads_step_is_told() {
 #[cfg(not(any(wz_round, wz_one_send_place)))]
 #[test]
 fn an_operation_reaches_each_face_through_the_wire_it_holds() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.faces_reached_by_an_operation(),
-        (1, 0),
-        "the one face that is up is the dial role's, reached through the held wire"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert_eq!(
+            engine.faces_reached_by_an_operation(),
+            (1, 0),
+            "the one face that is up is the dial role's, reached through the held wire"
+        );
+    });
 }
 
 /// Inside an operation, the place of every face that holds a link is held, so a send to any
@@ -1018,17 +1086,20 @@ fn an_operation_reaches_each_face_through_the_wire_it_holds() {
 #[cfg(not(any(wz_round, wz_one_send_place)))]
 #[test]
 fn an_operation_holds_the_place_of_every_face_with_a_link() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.places_held_by_an_operation(),
-        (1, 0),
-        "the dial role's place, which holds the link, is held by the operation"
-    );
-    assert!(
-        engine.send_place_is_free(),
-        "the operation let go of the place it held"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert_eq!(
+            engine.places_held_by_an_operation(),
+            (1, 0),
+            "the dial role's place, which holds the link, is held by the operation"
+        );
+        assert!(
+            engine.send_place_is_free(),
+            "the operation let go of the place it held"
+        );
+    });
 }
 
 /// Where the faces share the session's lock as their one send place (`wz_one_send_place`: a
@@ -1043,22 +1114,25 @@ fn an_operation_holds_the_place_of_every_face_with_a_link() {
 #[cfg(wz_one_send_place)]
 #[test]
 fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.faces_reached_by_an_operation(),
-        (0, 1),
-        "the one face that is up is reached by a try of its place, through no held wire"
-    );
-    assert_eq!(
-        engine.places_held_by_an_operation(),
-        (0, 1),
-        "the dial role's place, which holds the link, is free inside the operation"
-    );
-    assert!(
-        engine.send_place_is_free(),
-        "and free after it, as no operation took it"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert_eq!(
+            engine.faces_reached_by_an_operation(),
+            (0, 1),
+            "the one face that is up is reached by a try of its place, through no held wire"
+        );
+        assert_eq!(
+            engine.places_held_by_an_operation(),
+            (0, 1),
+            "the dial role's place, which holds the link, is free inside the operation"
+        );
+        assert!(
+            engine.send_place_is_free(),
+            "and free after it, as no operation took it"
+        );
+    });
 }
 
 /// An operation on a closed session runs nothing, and leaves the dial role's send place free:
@@ -1069,18 +1143,21 @@ fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
 #[cfg(not(wz_round))]
 #[test]
 fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert!(
-        engine.an_operation_runs(),
-        "CONTROL: an open session runs it"
-    );
-    SessionDrive::close(&*engine);
-    assert!(!engine.an_operation_runs(), "the closed session ran it");
-    assert!(
-        engine.send_place_is_free(),
-        "the place taken before the session was found closed is let go of"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert!(
+            engine.an_operation_runs(),
+            "CONTROL: an open session runs it"
+        );
+        SessionDrive::close(&*engine);
+        assert!(!engine.an_operation_runs(), "the closed session ran it");
+        assert!(
+            engine.send_place_is_free(),
+            "the place taken before the session was found closed is let go of"
+        );
+    });
 }
 
 /// A publish's walk of the faces hands one leg to each face whose place holds a link, each leg
@@ -1093,18 +1170,21 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    #[cfg(wz_face_places)]
-    let tried = engine.takes.place_tries.load(Ordering::Relaxed);
-    assert_eq!(
-        engine.legs_of_a_publish(),
-        (1, 1),
-        "one leg, for the dial role's face, which reaches that face"
-    );
-    // The face that is up is not at rest, and its place is tried for its leg.
-    #[cfg(wz_face_places)]
-    assert_eq!(engine.takes.place_tries.load(Ordering::Relaxed), tried + 1);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        #[cfg(wz_face_places)]
+        let tried = engine.takes.place_tries.load(Ordering::Relaxed);
+        assert_eq!(
+            engine.legs_of_a_publish(),
+            (1, 1),
+            "one leg, for the dial role's face, which reaches that face"
+        );
+        // The face that is up is not at rest, and its place is tried for its leg.
+        #[cfg(wz_face_places)]
+        assert_eq!(engine.takes.place_tries.load(Ordering::Relaxed), tried + 1);
+    });
 }
 
 /// A session that joined no group is handed no groups' leg by a publish, which would take the
@@ -1118,13 +1198,16 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 #[cfg(all(feature = "group", wz_face_places))]
 #[test]
 fn a_session_that_joined_no_group_hands_the_groups_no_leg() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.group_legs_of_a_publish(),
-        0,
-        "no leg reaches a group, the session having joined none"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        assert_eq!(
+            engine.group_legs_of_a_publish(),
+            0,
+            "no leg reaches a group, the session having joined none"
+        );
+    });
 }
 
 /// A callback of a record the read's step hands out finds the link's send place free: the step
@@ -1134,33 +1217,36 @@ fn a_session_that_joined_no_group_hands_the_groups_no_leg() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let session = EngineHold::downgrade(&engine);
-    let found: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let found = found.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                if let Some(engine) = session.upgrade() {
-                    found.lock().unwrap().push(engine.send_place_is_free());
-                }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let session = EngineHold::downgrade(&engine);
+        let found: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let found = found.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    if let Some(engine) = session.upgrade() {
+                        found.lock().unwrap().push(engine.send_place_is_free());
+                    }
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::PushBatch("demo/in", COUNT));
+        sim.reads_until(&engine, "a sample handed out", || {
+            !found.lock().unwrap().is_empty()
+        });
+        let found = found.lock().unwrap().clone();
+        assert!(
+            found.iter().all(|free| *free),
+            "every callback found the send place free: {found:?}"
+        );
     });
-    router.send(Command::PushBatch("demo/in", COUNT));
-    until(&engine, "a sample handed out", || {
-        !found.lock().unwrap().is_empty()
-    });
-    let found = found.lock().unwrap().clone();
-    assert!(
-        found.iter().all(|free| *free),
-        "every callback found the send place free: {found:?}"
-    );
 }
 
 /// A read turns every face of the session's table once, after one wait: the dial role's (unless
@@ -1172,24 +1258,28 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (rows, faces) = engine.direct_faces();
-    assert_eq!(
-        faces, 1,
-        "the dial role's face is the one face of the table"
-    );
-    assert!(
-        rows >= faces,
-        "CONTROL: the table keeps a row for each face it turns"
-    );
-    let before = engine.takes.face_turns.load(Ordering::SeqCst);
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        engine.takes.face_turns.load(Ordering::SeqCst) - before,
-        faces,
-        "one turn of each face"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let (rows, faces) = engine.direct_faces();
+        assert_eq!(
+            faces, 1,
+            "the dial role's face is the one face of the table"
+        );
+        assert!(
+            rows >= faces,
+            "CONTROL: the table keeps a row for each face it turns"
+        );
+        let before = engine.takes.face_turns.load(Ordering::SeqCst);
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            engine.takes.face_turns.load(Ordering::SeqCst) - before,
+            faces,
+            "one turn of each face"
+        );
+    });
 }
 
 /// A client reads its one face through a table of one row: the read slots' table holds the dial
@@ -1206,22 +1296,27 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
             "CONTROL: the build takes no face beside its dial role's"
         )
     };
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.direct_faces(),
-        (1, 1),
-        "one row, the dial role's, turned by every read"
-    );
-    for read in 1..=3 {
-        let before = engine.takes.face_turns.load(Ordering::SeqCst);
-        let _ = SessionDrive::read(&*engine, false);
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
         assert_eq!(
-            engine.takes.face_turns.load(Ordering::SeqCst) - before,
-            1,
-            "read {read} turns row 0 once"
+            engine.direct_faces(),
+            (1, 1),
+            "one row, the dial role's, turned by every read"
         );
-    }
+        for read in 1..=3 {
+            let before = engine.takes.face_turns.load(Ordering::SeqCst);
+            let _ = SessionDrive::read(&*engine, false);
+            assert_eq!(
+                engine.takes.face_turns.load(Ordering::SeqCst) - before,
+                1,
+                "read {read} turns row 0 once"
+            );
+        }
+    });
 }
 
 /// The faces' table lies where the build's bound puts it: inline in the engine's place where the
@@ -1234,18 +1329,21 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
 #[cfg(not(wz_round))]
 #[test]
 fn the_dial_roles_row_lies_where_the_faces_table_does() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (rows, turned) = engine.direct_faces();
-    assert!(
-        rows >= 1 && turned >= 1,
-        "CONTROL: the table holds the dial role's row, which a read turns"
-    );
-    assert_eq!(
-        engine.dial_row_lies_in_the_engine(),
-        !crate::arena::TAKES_FACES,
-        "the dial role's row lies inline exactly where the session has no place past it"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let (rows, turned) = engine.direct_faces();
+        assert!(
+            rows >= 1 && turned >= 1,
+            "CONTROL: the table holds the dial role's row, which a read turns"
+        );
+        assert_eq!(
+            engine.dial_row_lies_in_the_engine(),
+            !crate::arena::TAKES_FACES,
+            "the dial role's row lies inline exactly where the session has no place past it"
+        );
+    });
 }
 
 /// A read takes the read slot of the face it turns once, and holds it across its wait, exactly
@@ -1257,23 +1355,27 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    assert_eq!(
-        engine.direct_faces().1,
-        1,
-        "CONTROL: the dial role's face is the one face a read turns"
-    );
-    let tries = if crate::arena::TAKES_FACES { 2 } else { 1 };
-    for read in 1..=3 {
-        let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
-        let _ = SessionDrive::read(&*engine, false);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
         assert_eq!(
-            engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
-            tries,
-            "read {read} tries the slot as the build's table asks"
+            engine.direct_faces().1,
+            1,
+            "CONTROL: the dial role's face is the one face a read turns"
         );
-    }
+        let tries = if crate::arena::TAKES_FACES { 2 } else { 1 };
+        for read in 1..=3 {
+            let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+            let _ = SessionDrive::read(&*engine, false);
+            assert_eq!(
+                engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
+                tries,
+                "read {read} tries the slot as the build's table asks"
+            );
+        }
+    });
 }
 
 /// What a read waits for is the earliest due of the faces as their slots hold it: each turn of a
@@ -1286,14 +1388,17 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    for _ in 0..3 {
-        let _ = SessionDrive::read(&*engine, false);
-        let (waited, held) = engine.faces_due_waited_and_held();
-        assert_eq!(waited, held, "the due waited for is the due the slots hold");
-        assert_ne!(held, u64::MAX, "a link that is up is due at its keep-alive");
-    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        for _ in 0..3 {
+            let _ = SessionDrive::read(&*engine, false);
+            let (waited, held) = engine.faces_due_waited_and_held();
+            assert_eq!(waited, held, "the due waited for is the due the slots hold");
+            assert_ne!(held, u64::MAX, "a link that is up is due at its keep-alive");
+        }
+    });
 }
 
 /// A read hands out what its records left to hand out once, after every face it turned and every
@@ -1304,43 +1409,46 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_enters_the_deliveries_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let received = Arc::new(AtomicUsize::new(0));
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
-            let received = received.clone();
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                received.fetch_add(1, Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_subscriber_on_wire("demo/in", WireKey::literal(), Locality::Any, None, {
+                let received = received.clone();
+                SubscriberSink::shared(move |_: &dyn SampleView| {
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
             })
-        })
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.reads_until(&engine, "the declarations to be told", || {
+            engine.declarations_synced()
+        });
+        sim.rest(&engine);
+        let delivers = engine.takes.delivers.load(Ordering::SeqCst);
+        router.send(Command::PushBatch("demo/in", COUNT));
+        let mut reads = 0usize;
+        sim.reads_until(&engine, "the batch", || {
+            let arrived = received.load(Ordering::SeqCst) >= usize::from(COUNT);
+            reads += usize::from(!arrived);
+            arrived
+        });
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            usize::from(COUNT),
+            "CONTROL: the batch reached the subscriber"
+        );
+        assert_eq!(
+            engine.takes.delivers.load(Ordering::SeqCst) - delivers,
+            reads,
+            "one delivery a read"
+        );
     });
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
-    });
-    let delivers = engine.takes.delivers.load(Ordering::SeqCst);
-    router.send(Command::PushBatch("demo/in", COUNT));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut reads = 0usize;
-    while received.load(Ordering::SeqCst) < usize::from(COUNT) {
-        assert!(Instant::now() < deadline, "the batch did not arrive");
-        let _ = SessionDrive::read(&*engine, false);
-        reads += 1;
-    }
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        usize::from(COUNT),
-        "CONTROL: the batch reached the subscriber"
-    );
-    assert_eq!(
-        engine.takes.delivers.load(Ordering::SeqCst) - delivers,
-        reads,
-        "one delivery a read"
-    );
 }
 
 /// A read that finds a face's link holding input it already took from its stack waits for
@@ -1351,28 +1459,32 @@ fn a_read_enters_the_deliveries_once() {
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.reads_until(&engine, "the declarations to be told", || {
+            engine.declarations_synced()
+        });
+        sim.rest(&engine);
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let before = takes();
+        let _ = SessionDrive::read(&*engine, false);
+        let waiting = takes() - before;
+        engine.takes.input_held.store(true, Ordering::SeqCst);
+        let (before, held_before) = (
+            takes(),
+            engine.takes.held_input_reads.load(Ordering::SeqCst),
+        );
+        let _ = SessionDrive::read(&*engine, false);
+        let on_held = takes() - before;
+        let held = engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before;
+        engine.takes.input_held.store(false, Ordering::SeqCst);
+        assert_eq!(held, 1, "CONTROL: the read found the input held");
+        assert_eq!(
+            on_held + 1,
+            waiting,
+            "the read on held input took the session for its wait"
+        );
     });
-    let takes = || engine.takes.core.load(Ordering::SeqCst);
-    let before = takes();
-    let _ = SessionDrive::read(&*engine, false);
-    let waiting = takes() - before;
-    engine.takes.input_held.store(true, Ordering::SeqCst);
-    let (before, held_before) = (
-        takes(),
-        engine.takes.held_input_reads.load(Ordering::SeqCst),
-    );
-    let _ = SessionDrive::read(&*engine, false);
-    let on_held = takes() - before;
-    let held = engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before;
-    engine.takes.input_held.store(false, Ordering::SeqCst);
-    assert_eq!(held, 1, "CONTROL: the read found the input held");
-    assert_eq!(
-        on_held + 1,
-        waiting,
-        "the read on held input took the session for its wait"
-    );
 }

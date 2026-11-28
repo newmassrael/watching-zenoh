@@ -769,12 +769,13 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # behind `any(target_has_atomic = "64", feature = "no_std")`: one public
                 # site, compound, which rustc's note for a compound cfg does not name.
                 "no_std",
-                # R3291 -- `declare-undeclare` LEFT this list: S9a moved
-                # `mark_aggregate_announced` into an `impl` under a bare
-                # `#[cfg(feature = "declare-undeclare")]` (`pubsub.rs`), a site
-                # that is simple, so "every public item it gates is compound"
-                # became false. Every public item it gates is a METHOD, so it
-                # is listed with the other method-only features below.
+                # `declare-undeclare` is back on this list: what it gates in public is the
+                # retraction of an AGGREGATE answer (`mark_aggregate_announced`,
+                # `take_aggregate_retract` in `pubsub.rs`), which reads the peer's kept
+                # Interest row, so each site is behind `all(interest-future,
+                # declare-undeclare)`, with `declare-subscriber` where the registry wraps it.
+                # Under its bare name it gates fields and private code alone.
+                "declare-undeclare",
                 #
                 # `pubsub-delete` and `pubsub-put` were moved here from
                 # `NO_PUBLIC_PATH` (see the note there): the
@@ -856,7 +857,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
                 "declare-interest",
-                "declare-undeclare",
                 "multicast-declarations",
                 # The five metadata features of a publish join: `PublishOptions` moved here
                 # from `wz-runtime-tokio` (`publish_options.rs`), and what each gates is its
@@ -913,6 +913,18 @@ DEFERRED: dict[str, dict[str, str]] = {
         # `initial_sn::derive_initial_sn` is declared twice, once under the feature (a compact pure
         # function of the two zids) and once under `not` (zenoh's SHAKE128), so turning the feature
         # off swaps the body and leaves the path in place: nothing disappears for rustc to annotate.
+        # `face-departures` holds a face's departure for its watchers. What it gates in public
+        # under a simple cfg is METHODS: `link_life::Effects::departs`,
+        # `UnicastLink::read_departure` and `LinkIo::departure` (a provided method); the type
+        # and the dispatcher's readers it gates (`multicast_dispatch::RowsHeld`,
+        # `MulticastDispatcher::set_rows_held`, `join_refusals_held`, `Admission::Held`) are
+        # behind `all(face-departures, alloc)`, for which rustc's note names no feature.
+        "face-departures": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import, and the type and readers of the group "
+            "dispatcher it gates are behind an `all(..)` with `alloc`, for which rustc's note "
+            "names no feature"
+        ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "
             "twin, so the feature swaps an implementation rather than removing "

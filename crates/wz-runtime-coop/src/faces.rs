@@ -136,6 +136,22 @@ pub trait FaceRecord<N: CountKind = OneTask> {
     /// The life of the face's link, to give an input.
     fn life_mut(&mut self) -> &mut UnicastLink;
 
+    /// Whether the face's place holds the departure of its lost link untold to the session's
+    /// watchers of its faces: the dial role's face dials again only once it does not, so its one
+    /// place never holds the next arrival beside that departure. A record whose faces nothing
+    /// watches holds none, the provided answer.
+    #[cfg(feature = "connectivity")]
+    fn owes_departure(&self) -> bool {
+        false
+    }
+
+    /// What a look at the face reads of the departure of its lost link
+    /// ([`UnicastLink::read_departure`]): the input that dials the dial role's face again.
+    #[cfg(feature = "connectivity")]
+    fn read_departure(&self) -> LinkInput {
+        self.life().read_departure(|| self.owes_departure())
+    }
+
     /// The face's link while it is established: what the session's sends go through.
     fn up(&self) -> Option<&Self::Wire> {
         if self.life().phase() == LinkPhase::Up {
@@ -2937,6 +2953,12 @@ impl<
             .any(|face| face.link().wire().is_some_and(FaceWire::holds_input))
     }
 
+    /// Whether a face's link owes its stack the rest of a frame it was handed.
+    pub fn owes_write(&self) -> bool {
+        self.faces()
+            .any(|face| face.link().wire().is_some_and(FaceWire::owes_write))
+    }
+
     /// What the face at `at`, numbered `id`, holds: its role, and what its link came to since it
     /// was last read at `now_us`, as the input its life takes. The answer of a dial under way is
     /// asked here; once it answers, the dial is let go of, its answer written to `answer` and the
@@ -2956,8 +2978,7 @@ impl<
         answer: &mut DialAnswer<L::Pump, N>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceRead {
-        // A session that takes no face besides its dial has the dial role alone: a place past the
-        // first holds a departed face's tomb there, which never moves.
+        // A session that takes no face besides its dial has the dial role alone.
         #[cfg(feature = "listen")]
         let role = if at == 0 || !P::TAKES {
             LinkRole::Dial
@@ -3000,10 +3021,20 @@ impl<
         }
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
-        let LinkRead { input, over } = face.link().wire().map_or(LinkRead::NOTHING, |wire| {
-            face.life()
-                .read_link(now_us, || wire.established(), || wire.finished())
-        });
+        // A face that holds no link reads the departure of the one it lost, which the dial role's
+        // face waits for before it dials again where its departures are held for watchers.
+        let LinkRead { input, over } = match face.link().wire() {
+            Some(wire) => face
+                .life()
+                .read_link(now_us, || wire.established(), || wire.finished()),
+            #[cfg(feature = "connectivity")]
+            None => LinkRead {
+                input: face.read_departure(),
+                over: false,
+            },
+            #[cfg(not(feature = "connectivity"))]
+            None => LinkRead::NOTHING,
+        };
         #[cfg(feature = "listen")]
         let input = self.read_node(at, id, role, phase, input, over);
         #[cfg(not(feature = "listen"))]
@@ -3517,15 +3548,21 @@ mod tests {
 
     /// A life waiting until 5 ms to dial again: up once, lost, then both endpoints refused.
     fn backing_off() -> UnicastLink {
-        life_in(&[
+        let mut life = life_in(&[
             LinkInput::Open,
             LinkInput::DialMade,
             LinkInput::HandshakeBegun,
             LinkInput::Established,
             LinkInput::Ended,
-            LinkInput::DialRefused,
-            LinkInput::DialRefused,
-        ])
+        ]);
+        // Where departures are held the lost link waits for its own to be told; elsewhere the loss
+        // dialled again at once.
+        #[cfg(feature = "connectivity")]
+        let _ = life.input(LinkInput::DepartureTold, 0);
+        for input in [LinkInput::DialRefused, LinkInput::DialRefused] {
+            let _ = life.input(input, 0);
+        }
+        life
     }
 
     /// A life standing by for a node another face held when its handshake ended.
@@ -4273,6 +4310,34 @@ mod tests {
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
         faces.end_faces(|_| {});
         assert_eq!(aborted.get(), 1, "the handle ended the link");
+    }
+
+    /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
+    /// the link there owes nothing. The CONTROL is the dial role's link before, which owes nothing.
+    /// Turned red by a write owed read off anything but the faces' links.
+    #[test]
+    fn the_faces_owe_a_write_while_a_faces_link_owes_one() {
+        let aborted = Rc::new(Cell::new(0));
+        let apart = |owes| ApartWire {
+            holds: false,
+            owes,
+            finished: false,
+            aborted: Rc::clone(&aborted),
+            ended: alloc::sync::Arc::default(),
+        };
+        let dial = ApartFace {
+            id: 100,
+            link: Link::Wire(apart(false)),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, ApartFace> =
+            LinkSupervisor::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(!faces.owes_write(), "CONTROL: a link that owes nothing");
+        faces.put_link(0, Link::Wire(apart(true)));
+        assert!(faces.owes_write(), "the link's write owed read");
+        faces.put_link(0, Link::Wire(apart(false)));
+        assert!(!faces.owes_write(), "a link that owes nothing again");
+        faces.end_faces(|_| {});
     }
 
     /// A supervisor made over a wait room reserved before it holds that room, empty, and reserves
@@ -5519,6 +5584,35 @@ mod tests {
         let past = faces.read_face(9, 9, 0, &mut None, &mut None);
         assert_eq!(past.input, LinkInput::Tick, "past the table");
     }
+
+    /// The dial role's face whose link was lost reads the departure of that link told once its
+    /// place holds it no more, so its life dials again; a face that holds no link and waits for
+    /// nothing reads only the time. Turned red by a look that reads nothing for a face with no
+    /// link (`LinkRead::NOTHING`), which leaves the lost link's life departing for good.
+    #[cfg(feature = "connectivity")]
+    #[test]
+    fn a_face_whose_link_was_lost_reads_its_departure_told() {
+        let mut faces = supervisor(Link::Idle, 1);
+        set_life(
+            &mut faces,
+            life_in(&[
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+                LinkInput::Established,
+                LinkInput::Ended,
+            ]),
+        );
+        assert_eq!(
+            faces.face(0).map(|face| face.life.phase()),
+            Some(LinkPhase::Departing)
+        );
+        let read = faces.read_face(0, 100, 0, &mut None, &mut None);
+        assert_eq!(read.input, LinkInput::DepartureTold);
+        set_life(&mut faces, backing_off());
+        let read = faces.read_face(0, 100, 0, &mut None, &mut None);
+        assert_eq!(read.input, LinkInput::Tick, "a wait reads only the time");
+    }
     /// A face is read in the role of its row: the first, which the table never lets go of, is the
     /// dial role's, and any other, or one past the table, one taken besides. Turned red by a role
     /// read off anything but the row.
@@ -5546,8 +5640,8 @@ mod tests {
                 LinkRole::Taken
             );
         }
-        // Without `listen` no face is taken besides the dial: a place past the first holds only a
-        // departed face's tomb, read in the one role there is.
+        // Without `listen` no face is taken besides the dial: a place past the first is read in the
+        // one role there is.
         #[cfg(not(feature = "listen"))]
         {
             assert_eq!(

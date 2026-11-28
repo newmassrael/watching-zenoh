@@ -22,7 +22,10 @@ pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 const PAIR_SEPARATOR: u8 = b';';
 const KEY_SEPARATOR: u8 = b'=';
 
-/// Where the first `byte`, an ASCII byte, lies in `text`.
+/// Where the first `byte`, an ASCII byte, lies in `text`. Out of line: the search is one body
+/// every cut of a locator's or a config's text calls, read when a session opens and never on a
+/// frame, where in line it was a copy of its own in each reader.
+#[inline(never)]
 fn find_byte(text: &str, byte: u8) -> Option<usize> {
     text.bytes().position(|at| at == byte)
 }

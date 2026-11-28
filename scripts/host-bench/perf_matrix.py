@@ -153,7 +153,11 @@ pico ABI opens its tables at; the selftest counts the roles' declarations agains
          been handed when the first marker reached it, and it is given DRAIN_S to hand on its backlog first.
          On a reliable stream (STREAM_TRANSPORTS) a put under congestion control block is delivered or
          refused, so a marker that never came, or a count it was not handed, loses the cell (`delivery`):
-         a library that answers success for a put it dropped has its puts' CPU spent on nothing.
+         a library that answers success for a put it dropped has its puts' CPU spent on nothing. Throughput
+         is read as RFC 2544 reads it, the highest offered rate delivered whole: a run that loses nothing is
+         that rate, and a reference (REFERENCE_ARMS) that lost such puts is read again at paced rates
+         (perf_probe.c -r) bisected to the highest it delivers whole (`no_drop_rate`), the cell keeping its
+         saturating run's loss beside the figures (`no_drop`); wz losing one stays a lost repetition.
 
 A cell is VALID only when the pinned CPUs were used by nothing else while it ran (nodrop.py's rule: their
 busy time less the CPU of the two processes, over the CPU seconds the cell had, at most 10 percent); a
@@ -219,8 +223,9 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
-from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list  # noqa: E402
+from nodrop import FOREIGN_LIMIT, MAX_RUNS, RESOLUTION, busy_seconds, cpu_list  # noqa: E402
 from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
+from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import elf_facts  # noqa: E402
 
@@ -230,8 +235,10 @@ WORKLOADS = ("rtt", "thr")
 #: P zenoh-pico as the same build, W wz, X an external library of the pico API (when the environment names one).
 ARMS = ("P", "W", "X")
 DEFAULT_SIZES = (8, 64, 1024)
-#: The seconds a server side is given before the client side starts.
-SETTLE_S = 1.5
+#: The seconds the Windows runner (windows/perf_matrix.ps1, the plan's settle_s) gives a server side before the
+#: client side starts. A run here starts the client side once the kernel lists the server side's socket
+#: (readiness.py, `server_socket`); the Windows runner reads no listener table yet.
+WINDOWS_SETTLE_S = 1.5
 #: The seconds the publisher goes on putting after the subscriber's window should have ended.
 PUB_TAIL_S = 3
 #: The seconds a program waits for a peer before it gives up, and again for a match (perf_probe.c).
@@ -331,11 +338,46 @@ DRAIN_S = 20
 #: The same wait on a transport of datagrams, which may lose the marker as it loses any put: the figure is then
 #: not given, and the cell is not lost for it.
 MARK_WAIT_S = 2
+#: The arms that are references. A reference whose saturating run on a reliable stream answered success for puts it
+#: never delivered is read at the highest rate it delivers whole (`no_drop_rate`, RFC 2544's throughput); wz losing
+#: such a put is a lost repetition, a defect, as before.
+REFERENCE_ARMS = ("P", "X")
+#: A paced run offered its rate when no put failed, its puts took at most OVERRUN_SHARE of its loop and at least
+#: OFFERED_SHARE of the rate times the loop were put (nodrop.py's rule).
+OFFERED_SHARE = 0.98
+OVERRUN_SHARE = 1.02
+#: The search asks nothing below this share of what the saturating run delivered a second, and makes at most
+#: SEARCH_MAX_RUNS paced runs, each a whole cell, so a cell ends in bounded time; it bisects to nodrop.py's
+#: RESOLUTION.
+SEARCH_FLOOR_SHARE = 1 / 64
+SEARCH_MAX_RUNS = 8
 
 
 class Disturbed(Lost):
     """A cell whose pinned CPUs something else used in every run: the host's state at that time, which a
     later pass may not meet."""
+
+
+class Undelivered(Lost):
+    """A run on a reliable stream whose library answered success for puts that never reached the subscriber, or
+    whose end marker never came. It carries what the run offered and delivered a second, the bounds of a
+    reference's search for the highest rate it delivers whole."""
+
+    def __init__(self, why: str, offered: float = 0.0, delivered: float = 0.0, procs: tuple = ()):
+        # The base is named, not reached through super(): the Python selftest layer gate joins a bare
+        # `.__init__` to every __init__ of the modules this file imports, a thread pool's among them.
+        Lost.__init__(self, why)
+        self.offered = offered
+        self.delivered = delivered
+        self.procs = list(procs)
+
+
+class NotOffered(Lost):
+    """A paced run that did not offer the rate it was asked (`offered_shortfall`): the library could not take it."""
+
+    def __init__(self, why: str, procs: tuple = ()):
+        Lost.__init__(self, why)
+        self.procs = list(procs)
 
 
 def stall_note(pub: dict[str, str], sub_end: dict[str, str] | None) -> str:
@@ -966,24 +1008,88 @@ def delivery(transport: str, put: dict[str, str], mark: dict[str, str] | None) -
     """The puts that answered success and had not been handed to the subscriber when the publisher's first end
     marker reached it, or None when no marker did. On a reliable stream (STREAM_TRANSPORTS) a put under congestion
     control block is delivered or refused, so a put that answered success and was not delivered, or a marker that
-    never came, loses the cell (Lost); on a transport of datagrams the count is a figure of the cell."""
+    never came, loses the cell (Undelivered), and so does more delivered than put (Lost); on a transport of
+    datagrams the count is a figure of the cell."""
     sent = int(put["sent"])
     stream = transport in STREAM_TRANSPORTS
     if mark is None:
         if stream:
-            raise Lost(f"the publisher's end marker ({put.get('end_marks', '?')} put(s) of it answered success) did "
-                       f"not reach the subscriber in {DRAIN_S} s, on a reliable stream under congestion control "
-                       "block")
+            raise Undelivered(f"the publisher's end marker ({put.get('end_marks', '?')} put(s) of it answered "
+                              f"success) did not reach the subscriber in {DRAIN_S} s, on a reliable stream under "
+                              "congestion control block")
         return None
     if int(mark["pub_sent"]) != sent:
         raise Lost(f"the end marker carried {mark['pub_sent']} puts and the publisher said {sent}")
     missing = sent - int(mark["received_before_end"])
-    if stream and missing != 0:
-        raise Lost(f"{sent} puts answered success and {mark['received_before_end']} reached the subscriber before "
-                   "the publisher's end marker, on a reliable stream under congestion control block: "
-                   + (f"{missing} answered success and were never delivered" if missing > 0
-                      else f"{-missing} more were delivered than were put"))
+    said = (f"{sent} puts answered success and {mark['received_before_end']} reached the subscriber before the "
+            "publisher's end marker, on a reliable stream under congestion control block: ")
+    if stream and missing > 0:
+        raise Undelivered(said + f"{missing} answered success and were never delivered")
+    if stream and missing < 0:
+        raise Lost(said + f"{-missing} more were delivered than were put")
     return missing
+
+
+def no_drop_rules() -> dict:
+    """The rules of `no_drop_rate` and `offered_shortfall` as a plan states them to the Windows runner, which
+    searches as this module does."""
+    return {"arms": list(REFERENCE_ARMS), "offered_share": OFFERED_SHARE, "overrun_share": OVERRUN_SHARE,
+            "resolution": RESOLUTION, "floor_share": SEARCH_FLOOR_SHARE, "max_runs": SEARCH_MAX_RUNS}
+
+
+def offered_shortfall(put: dict[str, str], rate: float, seconds: float) -> str | None:
+    """Why a paced run did not offer `rate` puts a second over its loop of `seconds`, or None when it did: no put
+    failed, the puts took at most OVERRUN_SHARE of the loop, and at least OFFERED_SHARE of the rate times the loop
+    were put (nodrop.py's rule). A slot begun late is not a shortfall by itself: the slots after it put what was
+    owed."""
+    reasons = []
+    failed, sent, elapsed = int(put["failed"]), int(put["sent"]), int(put["elapsed_ns"]) / 1e9
+    if failed:
+        reasons.append(f"{failed} put(s) failed")
+    if elapsed > seconds * OVERRUN_SHARE:
+        reasons.append(f"the puts took {elapsed:.2f} s of {seconds:g}")
+    if sent < OFFERED_SHARE * rate * seconds:
+        reasons.append(f"{sent} put of {rate * seconds:.0f} offered")
+    return "; ".join(reasons) or None
+
+
+def no_drop_rate(paced, offered: float, delivered: float) -> tuple[float | None, object, list[str]]:
+    """RFC 2544's throughput of a reference whose saturating run, offering `offered` puts a second, delivered
+    `delivered` a second and lost some it answered success for: the highest rate at which a paced run delivers
+    every put it offered, bisected to RESOLUTION. `paced(rate)` runs the cell at that rate and returns what it
+    read; it raises Undelivered or NotOffered when the rate fails, and anything else it raises ends the search.
+    The first rate asked is just under what the saturating run delivered (or offered, when its subscriber was handed
+    nothing in its window), the likeliest bound; a rate that fails
+    is halved until one stands or SEARCH_FLOOR_SHARE of it is passed, and at most SEARCH_MAX_RUNS runs are made.
+    Returns the rate, what its run read and one line per run, or None and None when no rate stood."""
+    log: list[str] = []
+    failing = max(offered, delivered)
+    # A run whose subscriber was handed nothing in its window gives no delivered rate; its offered one bounds it.
+    base = delivered if delivered > 0 else offered
+    floor = base * SEARCH_FLOOR_SHARE
+    rate = base * (1 - RESOLUTION)
+    best: tuple[float, object] | None = None
+
+    def tried(at: float) -> bool:
+        nonlocal best, failing
+        try:
+            found = paced(at)
+        except (Undelivered, NotOffered) as why:
+            failing = at
+            log.append(f"{at:.0f} a second: {why}")
+            return False
+        best = (at, found)
+        log.append(f"{at:.0f} a second: delivered whole")
+        return True
+
+    while best is None:
+        if rate < floor or len(log) >= SEARCH_MAX_RUNS:
+            return None, None, log
+        if not tried(rate):
+            rate /= 2
+    while failing - best[0] > RESOLUTION * best[0] and len(log) < SEARCH_MAX_RUNS:
+        tried((failing + best[0]) / 2)
+    return best[0], best[1], log
 
 
 def endpoint_args(transport: str, port: int, name: str) -> tuple[list[str], list[str]]:
@@ -1002,6 +1108,19 @@ def endpoint_args(transport: str, port: int, name: str) -> tuple[list[str], list
         return ["-l", where], ["-l", where]
     if transport == "program":
         return ["-l", PROGRAM_LOCATOR, "-T", name], ["-e", PROGRAM_LOCATOR, "-T", name, "-M"]
+    raise ValueError(f"no transport {transport}")
+
+
+def server_socket(transport: str, port: int, name: str) -> tuple[str, str]:
+    """The socket the server side of `transport` binds, as readiness.py lists it: a TCP listener on the port, a UDP
+    socket on it (a group's member binds the group's port), or the program transport's listening AF_UNIX stream of
+    the abstract `name`. The client side is started once the kernel lists it, not after a lead of time."""
+    if transport == "tcp":
+        return "tcp", str(port)
+    if transport in ("udp", "multicast"):
+        return "udp", str(port)
+    if transport == "program":
+        return "unix", name
     raise ValueError(f"no transport {transport}")
 
 
@@ -1366,23 +1485,41 @@ class Matrix:
             program = traced_command(program, pathlib.Path(self.args.trace_text) / f"{tag}.{role}")
         return Process(program, cpus, self.run / f"{tag}.{role}.out", {})
 
-    def place(self, transport: str) -> tuple[list[str], list[str]]:
+    def place(self, transport: str) -> tuple[list[str], list[str], tuple[str, str]]:
+        """The server side's and the client side's arguments on a fresh port and name, and the socket the server side
+        binds (`server_socket`)."""
         self.serial += 1
-        return endpoint_args(transport, 20000 + random.randrange(20000),
-                             f"wz-perf-{os.getpid()}-{self.serial}")
+        port, name = 20000 + random.randrange(20000), f"wz-perf-{os.getpid()}-{self.serial}"
+        server, client = endpoint_args(transport, port, name)
+        return server, client, server_socket(transport, port, name)
 
-    def timed(self, body) -> tuple[dict, float]:
+    @staticmethod
+    def await_server(proc: Process, role: str, bound: tuple[str, str]) -> None:
+        """Returns once the kernel lists the server side's socket; raises Lost, with what the server said, when it
+        ended first or was not bound in readiness.BOUND_S."""
+        why = await_listed(lambda: not proc.reap(0), *bound)
+        if why is not None:
+            raise Lost(f"{role} was not ready: {why}; it said: {last_words(proc.text())}")
+
+    def timed(self, body, quiet_losses: tuple[type, ...] = ()) -> tuple[dict, float]:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
         runs): the figures and the share of those CPUs something else used. A Lost from the body ends the
-        cell at once."""
+        cell at once, but for one of `quiet_losses` (each carrying its run's processes as `procs`), which
+        stands only when the pinned CPUs were quiet too and is run again as a disturbed run otherwise."""
         shares = []
         for _ in range(MAX_RUNS):
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
-            figures, procs = body()
+            failed = None
+            try:
+                figures, procs = body()
+            except quiet_losses as why:
+                failed, procs = why, why.procs
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
             if foreign <= FOREIGN_LIMIT:
+                if failed is not None:
+                    raise failed
                 return figures, foreign
             shares.append(f"{foreign * 100:.0f}%")
             time.sleep(5)
@@ -1395,11 +1532,11 @@ class Matrix:
                     + (args.pings // 10 + 1) * args.timeout_ms / 1e3 + 30)
 
         def body():
-            server, client = self.place(transport)
+            server, client, bound = self.place(transport)
             pong = self.start(binary, "pong", ["-m", "peer", *server, *flags], "server", tag)
             ping = None
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(pong, "pong", bound)
                 ping = self.start(binary, "ping", ["-m", "peer", *client, "-s", str(size), "-n", str(args.pings),
                                                    "-w", str(args.warmup_ms), "-o", str(args.timeout_ms), *flags],
                                   "client", tag)
@@ -1421,21 +1558,25 @@ class Matrix:
 
         return self.timed(body)
 
-    def thr(self, binary: str, transport: str, batching: bool, size: int, tag: str) -> tuple[dict, float]:
+    def thr(self, binary: str, transport: str, batching: bool, size: int, tag: str,
+            rate: float = 0.0) -> tuple[dict, float]:
+        """A throughput cell, the publisher putting as fast as the session takes its puts, or offering `rate` puts a
+        second when it is given (perf_probe.c -r)."""
         args = self.args
         flags = ["-b"] if batching else []
+        paced = ["-r", f"{rate:.1f}"] if rate else []
         pub_s = math.ceil(args.warmup_ms / 1e3 + args.window_s) + PUB_TAIL_S
 
         def body():
-            server, client = self.place(transport)
+            server, client, bound = self.place(transport)
             sub = self.start(binary, "sub", ["-m", "peer", *server, "-w", str(args.warmup_ms),
                                              "-t", str(args.window_s)], "server", tag)
             pub = None
             ended = False
             try:
-                time.sleep(SETTLE_S)
-                pub = self.start(binary, "pub", ["-m", "peer", *client, "-s", str(size), "-t", str(pub_s), *flags],
-                                 "client", tag)
+                self.await_server(sub, "sub", bound)
+                pub = self.start(binary, "pub", ["-m", "peer", *client, "-s", str(size), "-t", str(pub_s), *paced,
+                                                 *flags], "client", tag)
                 # The publisher keeps its session after its result, so what it sent is not cut off by its close
                 # while the subscriber still reads it; both are stopped once the subscriber said what reached it.
                 if await_line(pub, "pub", PUB_KEYS, pub_s + READY_S + 30) is not None:
@@ -1453,16 +1594,61 @@ class Matrix:
                            else "pub did not finish in time")
             if got is None:
                 raise Lost(f"sub gave no window; it said: {last_words(sub.text())}")
+
+            def note() -> str:
+                return stall_note(put, fields(sub.text(), "sub", SUB_END_KEYS))
+
+            # The loss of puts is read first: a reference that lost some is searched even when its subscriber was
+            # handed nothing in its window.
+            try:
+                missing = delivery(transport, put, fields(sub.text(), "sub", SUB_MARK_KEYS))
+            except Undelivered as why:
+                elapsed_s, window_s = int(put["elapsed_ns"]) / 1e9, int(got["window_ns"]) / 1e9
+                offered = int(put["sent"]) / elapsed_s if elapsed_s > 0 else 0.0
+                delivered = int(got["received"]) / window_s if window_s > 0 else 0.0
+                raise Undelivered(f"{why}; {note()}", offered, delivered, (pub, sub)) from None
+            except Lost as why:
+                raise Lost(f"{why}; {note()}") from None
             try:
                 figures = thr_figures(put, got, usage_of(pub), usage_of(sub))
-                missing = delivery(transport, put, fields(sub.text(), "sub", SUB_MARK_KEYS))
             except Lost as why:
-                raise Lost(f"{why}; {stall_note(put, fields(sub.text(), 'sub', SUB_END_KEYS))}") from None
+                raise Lost(f"{why}; {note()}") from None
+            if rate:
+                short = offered_shortfall(put, rate, pub_s)
+                if short is not None:
+                    raise NotOffered(f"{rate:.0f} puts a second were not offered: {short}", (pub, sub))
             if missing is not None:
                 figures["undelivered"] = missing
             return figures, [pub, sub]
 
-        return self.timed(body)
+        # A paced run's verdict on its rate stands only on a quiet host, as its figures do.
+        return self.timed(body, (Undelivered, NotOffered) if rate else ())
+
+    def thr_whole(self, arm: str, binary: str, transport: str, batching: bool, size: int,
+                  tag: str) -> tuple[dict, float, dict]:
+        """A throughput cell read as RFC 2544 reads throughput, the highest offered rate delivered whole. A run
+        that puts as fast as the session takes its puts is that rate when it lost nothing, as a library that holds
+        a put back while its link is full does. A reference that answered success for puts it never delivered on
+        a reliable stream is read at the highest paced rate it delivers whole (`no_drop_rate`), and what its
+        saturating run lost is kept beside the figures; wz losing such a put stays a lost repetition."""
+        try:
+            figures, foreign = self.thr(binary, transport, batching, size, tag)
+            return figures, foreign, {}
+        except Undelivered as lost:
+            if arm not in REFERENCE_ARMS:
+                raise
+
+            def paced(rate: float) -> tuple[dict, float]:
+                return self.thr(binary, transport, batching, size, f"{tag}-paced{rate:.0f}", rate)
+
+            rate, found, log = no_drop_rate(paced, lost.offered, lost.delivered)
+            if found is None:
+                raise Lost(f"{lost}; no paced rate down to {SEARCH_FLOOR_SHARE:.4f} of it delivered whole "
+                           f"({'; '.join(log)})") from None
+            figures, foreign = found
+            return figures, foreign, {"no_drop": {"rate": rate, "saturated_offered_msgs_per_s": lost.offered,
+                                                  "saturated_msgs_per_s": lost.delivered,
+                                                  "saturated_lost": str(lost), "runs": log}}
 
     def cell(self, arm: str, transport: str, batching: bool, workload: str, size: int, rep: int) -> dict:
         cell = {"arm": arm, "transport": transport, "batching": batching, "workload": workload, "size": size,
@@ -1473,9 +1659,12 @@ class Matrix:
             return cell
         tag = f"r{rep}-{arm}-{transport}-{'b' if batching else 'n'}-{workload}-{size}"
         try:
-            run = self.rtt if workload == "rtt" else self.thr
-            figures, foreign = run(binary, transport, batching, size, tag)
-            cell.update(status="measured", figures=figures, foreign_share=foreign)
+            if workload == "rtt":
+                figures, foreign = self.rtt(binary, transport, batching, size, tag)
+                notes: dict = {}
+            else:
+                figures, foreign, notes = self.thr_whole(arm, binary, transport, batching, size, tag)
+            cell.update(status="measured", figures=figures, foreign_share=foreign, **notes)
         except Disturbed as why:
             cell.update(status="lost", why=str(why), figures={}, disturbed=True)
         except Lost as why:
@@ -2492,7 +2681,7 @@ def check_table(path: pathlib.Path) -> int:
 # -- a run on Windows ----------------------------------------------------------------------------------------
 
 #: What `windows-plan` writes and scripts/host-bench/windows/perf_matrix.ps1 reads.
-WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/4"
+WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/5"
 WINDOWS_PLATFORM = "windows-x64"
 #: The width of Windows a plan is made for, by the package's name for it (pico_windows_package.ARCHES).
 WINDOWS_ARCH = "x64"
@@ -2698,8 +2887,9 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "line_keys": {"ping": list(PING_KEYS), "pong": list(PONG_KEYS), "pub": list(PUB_KEYS),
                       "sub": list(SUB_KEYS), "sub_end": list(SUB_END_KEYS), "sub_mark": list(SUB_MARK_KEYS)},
         "stream_transports": list(STREAM_TRANSPORTS), "drain_s": DRAIN_S, "mark_wait_s": MARK_WAIT_S,
-        "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": SETTLE_S,
+        "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
         "pub_tail_s": PUB_TAIL_S, "ready_s": READY_S, "group": GROUP, "schema_of_result": SCHEMA,
+        "no_drop": no_drop_rules(),
     }
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"perf-matrix: the plan of a run on Windows: arm W {name} on the {plan['wz_engine']} engine, "
@@ -3045,6 +3235,76 @@ def cmd_selftest() -> int:
     expect("a marker that carries another count than the publisher's is a lost cell on any transport",
            lost(lambda: delivery("multicast", pub, dict(whole, pub_sent="999")))
            and lost(lambda: delivery("tcp", pub, dict(whole, pub_sent="999"))))
+
+    def undelivered(call) -> bool:
+        try:
+            call()
+        except Undelivered:
+            return True
+        except Lost:
+            return False
+        return False
+
+    expect("a reliable stream's loss of puts it answered success for is told apart from a count it cannot have",
+           undelivered(lambda: delivery("tcp", pub, dict(whole, received_before_end="900")))
+           and undelivered(lambda: delivery("tcp", pub, None))
+           and not undelivered(lambda: delivery("tcp", pub, dict(whole, received_before_end="1001")))
+           and not undelivered(lambda: delivery("tcp", pub, dict(whole, pub_sent="999"))))
+    paced_put = {"sent": "9800", "failed": "0", "elapsed_ns": "10000000000"}
+    expect("a paced run offered its rate when every put went out on time, near enough",
+           offered_shortfall(paced_put, 1000.0, 10) is None
+           and offered_shortfall(dict(paced_put, elapsed_ns="10100000000"), 1000.0, 10) is None)
+    expect("a paced run that put too few, overran its loop or had a put fail did not offer its rate",
+           "9700 put of 10000 offered" in (offered_shortfall(dict(paced_put, sent="9700"), 1000.0, 10) or "")
+           and "the puts took 10.30 s of 10" in (offered_shortfall(dict(paced_put, elapsed_ns="10300000000"),
+                                                                   1000.0, 10) or "")
+           and "1 put(s) failed" in (offered_shortfall(dict(paced_put, failed="1"), 1000.0, 10) or ""))
+
+    def paced_at(loses_above: float, refuses_above: float | None = None):
+        asked: list[float] = []
+
+        def paced(rate: float):
+            asked.append(rate)
+            if refuses_above is not None and rate > refuses_above:
+                raise NotOffered("not offered")
+            if rate > loses_above:
+                raise Undelivered("lost")
+            return {"msgs_per_s": rate}, 0.0
+        return paced, asked
+
+    paced, asked = paced_at(1_000_000.0)
+    rate, found, log = no_drop_rate(paced, 1_150_000.0, 1_100_000.0)
+    expect("the search reads the highest rate delivered whole to its resolution, in bounded runs",
+           rate is not None and 1_000_000.0 * (1 - RESOLUTION) <= rate <= 1_000_000.0
+           and found == ({"msgs_per_s": rate}, 0.0) and len(asked) == len(log) <= SEARCH_MAX_RUNS
+           and asked[0] == 1_100_000.0 * (1 - RESOLUTION))
+    paced, asked = paced_at(1_000_000.0, 900_000.0)
+    rate, found, log = no_drop_rate(paced, 1_150_000.0, 1_100_000.0)
+    expect("a rate the library could not offer fails as a lost one does",
+           rate is not None and 900_000.0 * (1 - RESOLUTION) <= rate <= 900_000.0
+           and any("not offered" in line for line in log))
+    paced, asked = paced_at(500_000.0)
+    rate, found, log = no_drop_rate(paced, 1_000_000.0, 0.0)
+    expect("a run whose subscriber was handed nothing is searched down from what it offered",
+           asked[0] == 1_000_000.0 * (1 - RESOLUTION) and rate is not None
+           and 500_000.0 * (1 - RESOLUTION) <= rate <= 500_000.0)
+    paced, asked = paced_at(1_000.0)
+    rate, found, log = no_drop_rate(paced, 1_150_000.0, 1_100_000.0)
+    expect("a reference that loses at every rate down to the floor has no rate",
+           rate is None and found is None and min(asked) >= 1_100_000.0 * SEARCH_FLOOR_SHARE
+           and len(asked) <= SEARCH_MAX_RUNS)
+
+    def busy_host(rate: float):
+        raise Disturbed(f"busy at {rate:.0f}")
+
+    def search_disturbed() -> bool:
+        try:
+            no_drop_rate(busy_host, 2_000.0, 1_000.0)
+        except Disturbed:
+            return True
+        return False
+
+    expect("a disturbed run ends the search, never a failed rate", search_disturbed())
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -3126,6 +3386,13 @@ def cmd_selftest() -> int:
            and all(f"/D{WZ_PROBE_SWITCH}" in windows_arms[arm][0] for arm in ("W", "Wudp"))
            and f"/D{WZ_PROBE_SWITCH}" not in windows_arms["P"][0]
            and any("$cl + $arm.Defines" in line for line in windows))
+
+    expect("the Windows runner reads the plan this module writes and every rule of its search",
+           any(f"'{WINDOWS_PLAN_SCHEMA}'" in line for line in windows)
+           and all(any(f"$rules.{rule}" in line or f".no_drop.{rule}" in line for line in windows)
+                   for rule in no_drop_rules()))
+    expect("the probe offers a rate when it is asked and says it on its publisher's line",
+           "o.rate = strtod(optarg, NULL);" in probe and "rate=%.1f" in probe and "late_slots=%llu" in probe)
 
     built = json.dumps({"reason": "build-script-executed", "package_id": "path+file:///x#zenoh-pico-sys@1.0",
                         "out_dir": "/o/one"})

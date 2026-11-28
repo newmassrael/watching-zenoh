@@ -12,8 +12,6 @@
 //! features of the same names, which it forwards to this crate.
 
 #[cfg(feature = "group")]
-use alloc::boxed::Box;
-#[cfg(feature = "group")]
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
@@ -39,9 +37,9 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::unicast_rx::RouterLend;
 
-#[cfg(feature = "group")]
-use super::GroupRecord;
 use super::{EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession, WalkRefusal};
+#[cfg(feature = "group")]
+use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
@@ -50,8 +48,6 @@ use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
     IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
 };
-#[cfg(feature = "group")]
-use crate::group_transport::GroupTransport;
 use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -424,20 +420,6 @@ impl<T: TransportFaces> TransportState<T> {
             .min()
     }
 
-    /// Write on its group what the answers to a query that came in under `generation` put on the
-    /// group's stage, on this thread, as a put on the group is written by the thread that puts it.
-    /// Nothing is done for a query that came in on a link.
-    #[cfg(all(feature = "queryable", feature = "group"))]
-    pub fn write_answers(&self, generation: u64) {
-        if let Some(group) = self
-            .groups
-            .iter()
-            .find(|group| group.answer_sink(generation).is_some())
-        {
-            group.write_staged();
-        }
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.
@@ -606,14 +588,22 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "group")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn open_group(&self, endpoint: &str) -> Result<Box<dyn GroupTransport>, TransportRefusal> {
+    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, TransportRefusal> {
         let refused = |why| TransportRefusal::Group(EndpointRefusal::new(endpoint, why));
         let group =
             parse_group_locator(endpoint).map_err(|why| refused(Refusal::GroupEndpoint(why)))?;
-        self.links
+        let mut transport = self
+            .links
             .links()
             .open_group(endpoint, &group)
-            .map_err(|why| refused(Refusal::Link(why)))
+            .map_err(|why| refused(Refusal::Link(why)))?;
+        // A group's session answers a member inside the read that delivered the ask, and a read
+        // that held the transport its answer is sent on would refuse the answer: a stack's group
+        // is joined with its two halves apart, as every stack of this engine gives them.
+        let receive = transport
+            .split_receive()
+            .ok_or_else(|| refused(Refusal::Link(LinkOpenError::Unsupported)))?;
+        Ok(GroupHalves { transport, receive })
     }
 
     /// Hold the group the session joined as the face whose id was the next (`group`).

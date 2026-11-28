@@ -20,7 +20,11 @@ here (five lanes work beside each other). The size case is `pico-client-coop-nos
 | 6b-3 | built (commit "Name a dial's endpoint by its face life's row") | section 6.3 |
 | 6b-4 | built in the direct read and the round (commits "Keep the walk's refusal with no text until it ends", "Carry the round's walk refusal with no text"), the refusal kept by L0, not the life | section 6.4 |
 | 6b-6 | built as designed in section 6.6 (commit "Read a face's link for its life in one place"): the life stays in the face's record; its reading of the link is L2's `UnicastLink::read_link` | section 6.6 |
-| 6c sending, 6d session state | not this lane's first steps | 6d goes with phase 4 (lane arch-l3-rows) |
+| 6c-1 | built (commit "Hold a face's send decisions and hand-off in L2") | section 7.1 |
+| 6c-2 | built (commit "Read who holds the session as the transport's") | section 7.2 |
+| 6c-3 | built (commit "Keep a dropped publish within its limit in L2") | section 7.3 |
+| 6c residue | open | section 7.4: the table of rooms' places and marks, and the fan-out's walk |
+| 6d session state | phase 4's (lane arch-l3-rows) | section 7.5 |
 
 ## 2. The layers that overlap in a face's lifecycle now
 
@@ -329,3 +333,85 @@ if `due_ms` leaves the session's deadline out) and
 `session_drive::tests::a_session_stepped_with_its_owners_transport_is_due_at_that_transports_timers`
 (red if `LinkSession::due_ms` leaves the transport it is handed out). The life's own behaviour
 stays held by `link_life::tests`.
+
+## 7. Step 6c, sending
+
+Section 5 step 6 gives L2 a face's send state (the held drop, `sending_on`) and the hand-off of
+a dropped publish to the other faces, kept in rows of the region; L3's routing names the faces.
+Read in the code before this step: the decisions were already a value with no I/O
+(`face_send`), and the hand-off already rows of the region or taken on use (`handed`), but both
+lay in the L0 crate (`wz-runtime-coop`), and the meaning of who holds the session (the mark's
+three reserved words, the room a droppable publish is told behind each holder) lay in the
+engine (`wz-capi-coop`, `engine.rs`). Nothing below was built, run or measured by this lane.
+
+| fact | before | after |
+|---|---|---|
+| what a droppable publish behind a held session does (`Room`, `Behind`, `DropSet`), the order of a fan-out (`Pass`, `order_key`, `PublishRun`), a probe's answer | `wz_runtime_coop::face_send` (L0 crate) | `wz_session_core::face_send` (L2) |
+| the publishes kept for other faces (`HandedLegs`, `FaceSlots`, `OwnPlaces`) | `wz_runtime_coop::handed` | `wz_session_core::handed` |
+| the per-priority bound on them (`HandedLimits`) and its check | `face_send`, asked by the engine's `hand_off` beside `keep` | `handed`, one call `HandedLegs::keep_within` |
+| who holds the session (`Holder`), its mark (`NOT_SENDING`, `PUBLISHING`, `WAITING`, a place), the room behind each holder where no face is asked, and whether a face is asked | the engine (`engine.rs`: the consts, `mark_of_place`, `place_of_mark`, `CoopEngine::holder`'s match, `LinkRooms::for_held`'s match) | `face_send`: `Holder::{mark, of_mark, room, asks_room}`, `mark_of_place`, `place_of_mark` |
+| the atomic word the session's holder writes, and the guard that puts the last word back (`SendingOn`) | the engine | the engine (L0: it is the session lock's), written as a `Holder` |
+| the waits a face is asked for room by (`LinkRooms::within`, `within_face`) | the engine over the stack's `LinkWaits` | unchanged (L0 I/O) |
+| `zeroed_bytes` (a kept publish's on-use place, a link's buffers) | `wz_runtime_coop::link_storage` | `wz_session_core::byte_cells`, re-exported by `link_storage` |
+
+### 7.1 6c-1, the two values in L2
+
+`face_send.rs` and `handed.rs` move whole into `wz-session-core`; `face_send` is gated on
+`session-unicast` as `link_life` is, `handed` on `alloc` as `publish_options` is, and the
+`session-slot` gates of the L0 crate go (the module is the heap profile's, where the on-use
+form is). The size ledger counts both modules as transport (`deploy/size_ledger.json` owners),
+and the census cites them in S1 (rows 87 and 88; S5's rows C13 and C14 go). Tests: the two
+modules' own, moved; `byte_cells::tests::zeroed_bytes_are_the_length_asked_each_zero_or_none_past_the_heap`
+(red if a byte is left unwritten or a refused allocation ends the program).
+
+Expected: total 0 on every case. On `pico-client-coop-nostd` the bytes `face_send`'s inlined
+bodies carried move from driver to transport (estimate: under 300 bytes, the pass and room
+matches inlined into `send_on_links` and `live_to_publish`); `zeroed_bytes` stays in driver
+(`byte_cells` is a driver owner). The transport row's ratchet may need the reading this moves.
+
+### 7.2 6c-2, who holds the session
+
+`Holder` and its mark are the transport's vocabulary; the word itself is the session lock's
+(L0), so `SendingOn::enter` takes a `Holder` and stores `Holder::mark`, and
+`CoopEngine::holder` is `Holder::of_mark` of the load. `LinkRooms::for_held` keeps the I/O
+(asking the faces within the wait, under `tx-held-wait`) and asks `Holder::asks_room` and
+`Holder::room` for the rest. Tests: `face_send::tests::each_holders_mark_reads_back_as_that_holder`
+(red if two holders share a mark), `behind_each_holder_a_publish_is_told_its_room` (red if a
+leg is dropped behind a send on another face), `only_the_profile_that_waits_asks_and_never_behind_a_reads_wait`;
+the engine's `sending_on_tests` and `tests::congestion` hold the driver's half unchanged.
+Expected: the case 0 to -50 (the same match, one copy); sessions down and transport up by it.
+
+### 7.3 6c-3, the bound kept with the table
+
+`HandedLimits` moves to `handed`, and `HandedLegs::keep_within` asks it and keeps in one
+call; the engine's `hand_off` calls it under the table's lock and writes `owed` there, as before.
+Test: `handed::tests::a_publish_past_its_prioritys_limit_is_not_kept` (red if the limit is read
+off the whole table, or a refused publish holds a place). Only the round with `listen` or
+`group` compiles the hand-off: the case moves no byte.
+
+### 7.4 What of 6c is left
+
+- The table of rooms (`LinkRooms`' `RoomTable`: each face's place and the mark it took it at,
+  `dropped_on`, `skips`) is L2's bookkeeping beside L0's waits. Its places are of the engine's
+  storage (`RoomPlaces`, `OnceRows` on use), so it moves with the region's rows of 6a's residue.
+- The fan-out's walk (`send_on_links`: the faces `core.up_wires_at()` names, each sent by
+  `Pass::face_send` and `publish_through`) is L3 naming the faces and L2 sending on each. The
+  split names the faces as L3's routing answer once the entity rows of phase 4 hold the routing.
+
+### 7.5 6d
+
+Session state and delivery (the entity tables, keys, the query plane, the round of deliveries,
+the declaration watches, the face reports, `replay`) are phase 4's, carried by lane
+arch-l3-rows; this lane writes none of it, so that one fact is moved by one lane.
+
+### 7.6 The logic census of the files 6c met
+
+The census coverage gate (`scripts/lib/logic_census_coverage_gate.py`) was red on the base of
+this lane, apart from 6c's own rows (`face_send.rs`, `handed.rs` in `files.md` and S1 rows 87
+and 88, landed with 6c-1): ten files had no row and two rows named the removed get plane.
+One commit places them. S7 rows 155 to 158 cite the cache ring, the on-use rows, the
+registry's descriptions and the tokens owed by faces that went; S2 row 72 cites a face's get
+legs; S5 row C19 cites the IP stack's closed link type; S1 row 24 cites the transmit state the
+conduits moved to, whose old `session_actions.rs` lines no longer held them; S5 row M1 cites a
+group's send driver. The two new test files are excluded as tests. What holds it: the gate's
+`--check`, which reads every file of a read crate against the rows of the slices named for it.

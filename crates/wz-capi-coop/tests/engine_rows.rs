@@ -121,7 +121,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         OpenKeyIds::none(),
         OpenStorage {
             memory,
-            plan: PlanFrom::Region(region),
+            plan: PlanFrom::Regions(region),
         },
     )
 }

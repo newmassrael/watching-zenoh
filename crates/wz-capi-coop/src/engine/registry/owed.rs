@@ -70,10 +70,9 @@ impl Owed {
     /// owed holds one of them at least, so the faces owing at once are never more; none for a
     /// session of one face, whose one face never goes.
     pub(super) const fn place(at: usize) -> SeqPlace {
-        SeqPlace::of::<FaceTokens>(
+        SeqPlace::of_room::<FaceTokens, { wz_session_core::caps::SESSION_MAX_REMOTE_DECLS }>(
             at.wrapping_add(core::mem::offset_of!(Self, 0)),
             0,
-            wz_session_core::caps::SESSION_MAX_REMOTE_DECLS,
         )
         .counted(RowCount::OwedTokens)
     }
@@ -135,13 +134,13 @@ impl Owed {
     }
 
     /// Whether nothing is owed.
-    #[cfg(any(not(wz_round), test))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The faces' tables owed.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
@@ -216,13 +215,13 @@ impl Owed {
     }
 
     /// Whether nothing is owed.
-    #[cfg(any(not(wz_round), test))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The tokens owed.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

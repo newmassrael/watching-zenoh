@@ -46,7 +46,8 @@
 //!
 //! Mirrors `wz_qos_congestion_express_to_pico_zsub.rs` (in-test wz acceptor +
 //! `Session::publish` + `select!` drive-vs-scenario + pico CLI dial-in with
-//! accept-retry + a subscriber-readiness gate + a 150 ms republish cadence).
+//! accept-retry + a readiness gate on the line pico prints once its subscriber
+//! is declared, then one Put).
 //! The only deltas: the `with_source_info` publish and the source_info
 //! assertion.
 
@@ -72,6 +73,9 @@ const SUB_KEYEXPR: &str = "demo/**";
 const PAYLOAD: &str = "source-info-hello-from-wz";
 const SRC_EID: u32 = 66;
 const SRC_SN: u32 = 153;
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: pubsub-source-info wz->pico partial
 // wz-proves: pubsub-put wz->pico
@@ -181,43 +185,40 @@ async fn wz_put_source_info_decoded_by_pico_zsub_attachment() {
     // line (the CLI guards on `z_sample_source_info != NULL`), so the exact
     // line discriminates propagated from dropped AND proves the VLE fields.
     let source_info_witness = "with source_info eid: 66 sn: 153";
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before the Put is made (the line it prints
+    // before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     // zid [0xAB,0xCD] is arbitrary + distinct from the wz session zid (self-echo
     // dedup is a receive-side concern; pico is the subscriber here, so the send
     // path encodes source_info verbatim).
     let source_info = SourceInfo::new(&[0xAB, 0xCD], SRC_EID, SRC_SN);
     let scenario = async {
-        // Gate the delivery budget on pico's subscriber-declared witness
-        // before publishing (no-flaky; pico open latency does not eat the
-        // delivery deadline). The drive loop keeps the session alive.
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not declare its subscriber within 10s.\n\
+                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Republish the source_info-bearing Put on a 150 ms cadence until pico
-        // prints the payload AND the exact source_info line (idempotent,
-        // byte-identical — one landing after the subscription is installed
-        // suffices; not flaky-masking retry).
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // One Put: pico's subscriber is installed and the link is a stream, so it
+        // arrives, and what is waited for below is pico's lines.
+        publisher
+            .publish(
+                PUBLISH_KEYEXPR,
+                PAYLOAD.as_bytes(),
+                PublishOptions::put().with_source_info(source_info.clone()),
+            )
+            .expect("source_info publish builds and routes through the send seam");
+        let stall = Instant::now() + STALL;
         loop {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    PAYLOAD.as_bytes(),
-                    PublishOptions::put().with_source_info(source_info.clone()),
-                )
-                .expect("source_info publish builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(150)).await;
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(received_witness)
                 && captured.contains(PAYLOAD)
@@ -225,14 +226,15 @@ async fn wz_put_source_info_decoded_by_pico_zsub_attachment() {
             {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not decode wz's source_info Put within 12s.\n\
+                    "stalled waiting for pico z_sub_attachment to decode wz's source_info Put.\n\
                      Expected '{received_witness}' + payload '{PAYLOAD}' + '{source_info_witness}' \
                      (a dropped source_info would print NO 'with source_info' line).\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

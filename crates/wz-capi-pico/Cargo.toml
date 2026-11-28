@@ -118,13 +118,17 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "ext-body-rules",
+    "outbound-key-canon",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
+    "multicast-send-hold",
     "advanced-source-retention",
     "advanced-node-clock",
     "udp-listen",
     "interest-answer",
+    "interest-future",
     "link-admission",
     "accept-cookie",
     "face-send-places",
@@ -233,9 +237,10 @@ os-host = [
 # ones with `udp-listen` below (`wz-capi-coop`'s `listen`, `docs/capi-pico-on-coop-engine.md`
 # step L4). What only the tokio engine has (a group, the secure and the other links, gossip)
 # selects it by its own feature.
-# A session that may listen is laid out from its config at the open (`wz-capi-coop`'s
-# `runtime-plan`); a client build's arena is the region the build lays out when it is compiled.
-peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen", "wz-capi-coop?/runtime-plan"]
+# Each shape of session a peer opens (the dial role, a listener that dials and one that does not, a
+# group's member) is a region the build lays out when it is compiled, as a client's dial role is;
+# only a config that may state a policy or a limit lays a session out at the open.
+peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
 # that group as the session's one transport, as pico's listen of a UDP endpoint with an
@@ -646,8 +651,8 @@ unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-inf
 # statement. Both engines take the policies the open hands them, so it selects neither. The doors
 # select policies after the build, so their domains keep every value the build does not leave out
 # (`wz-session-core/policy-selection`); without them each such policy is its build default alone.
-# A stated limit sizes the session's arena, so the cooperative engine lays it out from the config
-# at the open (`wz-capi-coop`'s `runtime-plan`) and not from the region the build lays out.
+# A stated limit sizes the session's arena, so the cooperative engine lays out at the open a session
+# no region the build lays out admits (`wz-capi-coop`'s `runtime-plan`).
 config-policy = [
     "wz-capi-core?/config-policy",
     "wz-capi-coop?/runtime-plan",
@@ -714,14 +719,38 @@ dial-address-reader = ["wz-capi-core?/dial-address-reader", "wz-capi-coop?/dial-
 # same name, through the cooperative engine's; the tokio engine's runtime reads them whatever is
 # named, so it selects neither.
 handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake-regions"]
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
+# (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
+# held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
+# a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
+# preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
+# The session core's feature of the same name, through the cooperative engine's; the tokio
+# engine's runtime takes the session core with its defaults, so it applies them whatever is named.
+ext-body-rules = ["wz-capi-core?/ext-body-rules", "wz-capi-coop?/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
+# or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
+# when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
+# as the session refuses it per face. On in a build that names nothing and off in the zenoh-pico
+# preset, which declares and sends the text a key holds. The session core's feature of the same
+# name, which the doors read (`keyexpr_canon::OUTBOUND_KEY_GATE`), so the doors' refusal and the
+# session's are one switch; the tokio engine's runtime takes the session core with its defaults,
+# so a build of that engine keeps the gate whatever is named.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-capi-core?/outbound-key-canon",
+    "wz-capi-coop?/outbound-key-canon",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
 # of the zenoh preset: on in a build that names nothing and off in the zenoh-pico preset, whose
 # config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
 # opens each table at the preset's bound (`session::opening_limits`). This crate reads the key on
-# either engine, so the core's feature only carries the name.
-config-limits = ["wz-capi-core?/config-limits"]
+# either engine, so the core's feature only carries the name. A stated limit sizes the session's
+# arena, so the cooperative engine lays out at the open a session whose limits no region the build
+# lays out was laid out under (`wz-capi-coop`'s `runtime-plan`); without the key no config states
+# one, and every session opens by a region.
+config-limits = ["wz-capi-core?/config-limits", "wz-capi-coop?/runtime-plan"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
 # a group's sockets keep the host's hop limit and carry no traffic class.
@@ -738,6 +767,16 @@ multicast-locator-keys = [
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",
+]
+# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in its slot and
+# the send returns, the next send offering it first and waiting for the socket within its own wait.
+# On in a build that names nothing and off in the zenoh-pico preset: there a send waits on the
+# socket until it takes the datagram, as zenoh-pico's group send blocks on its socket, and the
+# group's driver keeps no held slot. The tokio engine's group writes from a task of its own
+# whatever is named.
+multicast-send-hold = [
+    "wz-capi-core?/multicast-send-hold",
+    "wz-capi-coop?/multicast-send-hold",
 ]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
@@ -789,9 +828,23 @@ udp-listen = ["peer", "wz-capi-core?/udp-listen", "wz-capi-coop?/udp-listen"]
 # (`wz-capi-coop`'s `interest-answer`). Off, a peer's Interest on a unicast face is not answered,
 # as zenoh-pico's unicast session answers none, and a new peer is told the session's declarations
 # once, ended by the `DeclareFinal` of interest 0, as zenoh-pico's push to a new peer is. A build
-# that joins a group (`multicast-transport`) answers on every face, as zenoh-pico answers on its
-# multicast transport. The tokio engine's runtime answers whatever is named.
-interest-answer = ["peer", "wz-capi-core?/interest-answer", "wz-capi-coop?/interest-answer"]
+# that joins a group (`multicast-transport`) answers its members whatever is named, as zenoh-pico
+# answers on its multicast transport. A link's answer keeps what it is asked (`interest-future`).
+# The tokio engine's runtime answers whatever is named.
+interest-answer = [
+    "peer",
+    "interest-future",
+    "wz-capi-core?/interest-answer",
+    "wz-capi-coop?/interest-answer",
+]
+# `interest-future`: what the answer to a peer's subscriber Interest keeps, a row through which a
+# subscription declared later is announced to that peer and an aggregate Interest is answered under
+# its own key (`wz-capi-coop`'s `interest-future`). `interest-answer` turns it on for the links;
+# for a group's members it is this capability alone. Off, a group's member is answered what is
+# declared now, one declaration for each subscription and the `DeclareFinal`, and nothing of its
+# Interest is kept, as zenoh-pico's multicast answer is; a later declaration reaches the group as
+# every declaration does. The tokio engine's runtime keeps whatever is named.
+interest-future = ["peer", "wz-capi-core?/interest-future", "wz-capi-coop?/interest-future"]
 # `link-admission`: one link to a remote node when both dial, or one dials twice, the link the
 # node with the lower zid dialled being the one both ends keep, decided in the links' handshakes
 # (`wz-capi-coop`'s `link-admission`). Off, each link that ends its handshake is a face of its
@@ -862,10 +915,10 @@ rx-busy-poll = ["engine-tokio", "wz-capi-core/rx-busy-poll"]
 # fails.
 transport-link-unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-posix?/unixpipe"]
 
-# R311y406 — off-default `quic/` ACCEPT transport, forwarding wz-runtime-tokio's
-# `transport-link-quic`. Unlike unixpipe, quic IS a zenoh-pico-native link (though
-# stock zenoh-pico's quic is client-dial only); wz-capi-pico adds the LISTEN side
-# with a server cert threaded from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
+# Off-default `quic/` transport, forwarding wz-runtime-tokio's
+# `transport-link-quic`. Like unixpipe, quic is no zenoh-pico link: zenoh-pico has
+# no quic scheme to dial or accept, so both sides are wz's. The listener takes its
+# server cert from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
 # PRIVATE_KEY}_KEY` config values (zenoh feeds ONE tls block to both tls + quic).
 # With it, `z_open(listen="quic/..")` + those cert keys binds a mesh quic listener
 # (the --peer/--router/--router-hat demo twin, R311y405/y406); without it the
@@ -1167,12 +1220,14 @@ libc = "0.2"
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
 # `System_Memory` is the process heap the library's own memory comes from in a build
-# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`).
+# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
+# the process's random number generator `random_fill` draws from (`ProcessPrng`).
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",

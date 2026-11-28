@@ -4,22 +4,28 @@
 //! The requesting end of a query: the session asks the router, its replies reach the leg's
 //! callback outside the session's lock, and the leg ends when its Final comes, its deadline
 //! passes, its token is cancelled or its link goes, each time as the drop of its callback.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router is
+//! the world's stand-in, a deadline is the session's clock, which the test moves, and what a test
+//! finds absent it finds once the session rests (`Sim::rest`). The helpers that ask a get are of
+//! any engine, so the modules still on the host's links ask through them as well.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sink::SampleView;
 
-use super::{open, until, CatchAll, Command, Engine, Router};
-use crate::EngineHold;
+use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn};
+use super::{CatchAll, Command};
+use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
 /// What the callbacks of a get's legs saw: each reply as its kind, key and payload, and whether
 /// every callback has been dropped, which is when the get is over.
@@ -62,28 +68,59 @@ pub(super) fn remote_get() -> QueryOptions {
     opts
 }
 
-/// Ask a get on `keyexpr` with `opts`, its legs recorded in what is returned, each holding
-/// `registration` (the get's fan, which is its registration on its token) when there is one, as a
-/// C get's callbacks hold theirs. `step`, when given, is stepped from inside each reply callback.
-pub(super) fn ask(
-    engine: &Engine,
+/// What a reply callback runs from inside itself before it records the reply.
+type Inside = Arc<dyn Fn() + Send + Sync>;
+
+/// Ask a get on `keyexpr` with `opts` of `engine`, its legs recorded in what is returned, each
+/// holding `registration` (the get's fan, which is its registration on its token) when there is
+/// one, as a C get's callbacks hold theirs.
+pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
     fan: Option<&CancellableFan>,
     registration: Option<Strong<CancellableFan>>,
-    step: Option<EngineHold<Engine>>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_running(engine, keyexpr, opts, fan, registration, None)
+}
+
+/// [`ask`], each reply callback reading `step`'s session from inside itself, where the session's
+/// lock is free.
+#[cfg(feature = "local-queryable")]
+pub(super) fn ask_stepping<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    step: EngineHold<CoopEngine<L, C>>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>)
+where
+    EngineHold<CoopEngine<L, C>>: Send + Sync,
+{
+    let inside: Inside = Arc::new(move || {
+        let _ = SessionDrive::read(&*step, false);
+    });
+    ask_running(engine, keyexpr, opts, None, None, Some(inside))
+}
+
+/// [`ask`], each reply callback running `inside` from inside itself first, when there is one.
+fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    fan: Option<&CancellableFan>,
+    registration: Option<Strong<CancellableFan>>,
+    inside: Option<Inside>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let issued = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, fan, &mut || {
         let ends = Ends::mint(&seen);
         let registration = registration.clone();
-        let step = step.clone();
+        let inside = inside.clone();
         ReplyCallback::shared(move |view: &dyn ReplyView| {
             let _held = &registration;
-            if let Some(engine) = &step {
-                // A step from inside the callback: the session's lock is free.
-                let _ = SessionDrive::read(&**engine, false);
+            if let Some(inside) = &inside {
+                inside();
             }
             ends.0.lock().unwrap().replies.push((
                 view.kind(),
@@ -95,45 +132,143 @@ pub(super) fn ask(
     (issued, leg)
 }
 
-pub(super) fn settle(router: &Router, engine: &Engine, command: Command) {
+/// Have the world's stand-in carry out `command` and bring `engine`'s session to rest, so what
+/// the command declared has reached it.
+pub(super) fn settle<L: CoopLinks + 'static>(
+    sim: &Sim,
+    router: &StandIn,
+    engine: &CoopEngine<L, SetClock>,
+    command: Command,
+) {
     router.send(command);
-    until(engine, "the router to settle", || {
-        router.seen(|s| s.settled)
-    });
+    sim.rest(engine);
+}
+
+/// A session of the world dialling its stand-in, which has carried out `command`.
+fn opened(sim: &Sim, config: CoopConfig, command: Command) -> (StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(config);
+    settle(sim, &router, &engine, command);
+    (router, engine)
+}
+
+/// Whether `leg` has ended.
+fn ended(leg: &Arc<Mutex<Leg>>) -> bool {
+    leg.lock().unwrap().ended
+}
+
+/// The microseconds of the session's clock since `since`.
+fn since(sim: &Sim, since: u64) -> u64 {
+    sim.clock().now_us() - since
+}
+
+/// What a raw leg whose call reads its session from inside itself holds, lent to it as a C program
+/// lends its context: the session, each reply as its kind, key and payload, and its end.
+struct ReadsInside {
+    engine: *const SimEngine,
+    replies: Mutex<Vec<(ReplyKind, String, Vec<u8>)>>,
+    reads: AtomicUsize,
+    ended: AtomicUsize,
+}
+
+/// The raw leg's call: a read of its session from inside the callback, then the reply kept.
+unsafe fn read_inside(context: *mut core::ffi::c_void, reply: &dyn ReplyView) {
+    // SAFETY: the context is a `ReadsInside` the test leaked, and the session it names outlives
+    // every call of the leg, which the session makes.
+    let inside = unsafe { &*context.cast::<ReadsInside>() };
+    // SAFETY: as above.
+    let _ = SessionDrive::read(unsafe { &*inside.engine }, false);
+    inside.reads.fetch_add(1, Ordering::SeqCst);
+    inside.replies.lock().unwrap().push((
+        reply.kind(),
+        reply.keyexpr().to_owned(),
+        reply.payload().to_vec(),
+    ));
+}
+
+/// The raw leg's end.
+unsafe fn inside_ended(context: *mut core::ffi::c_void) {
+    // SAFETY: the context is a `ReadsInside` the test leaked.
+    unsafe { &*context.cast::<ReadsInside>() }
+        .ended
+        .fetch_add(1, Ordering::SeqCst);
 }
 
 /// The router's queryable answers, the reply reaches the leg's callback, and the Final ends the
-/// leg. The callback runs with nothing of the session held: it steps the session again from
-/// inside itself. The CONTROL is the leg before any step: nothing is delivered between two
-/// calls, and the leg is open.
+/// leg. The callback runs with nothing of the session held: it reads the session again from inside
+/// itself, through the context its raw leg is lent, as a C program's callback does. The CONTROL is
+/// the leg before any read: nothing is delivered between two calls, and the leg is open.
 #[test]
 fn a_get_is_answered_and_ends_with_its_final() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let (issued, leg) = ask(
-        &engine,
-        "demo/g/a",
-        &remote_get(),
-        None,
-        None,
-        Some(engine.clone()),
-    );
-    assert_eq!(issued, Ok(1), "one leg: the link's peer");
-    {
-        let leg = leg.lock().unwrap();
-        assert!(
-            leg.replies.is_empty() && !leg.ended,
-            "CONTROL: nothing is delivered before a step"
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        // Leaked, as a leg's end may come after the test returns and its context must outlive it.
+        let inside: &'static ReadsInside = Box::leak(Box::new(ReadsInside {
+            engine: core::ptr::from_ref::<SimEngine>(&engine),
+            replies: Mutex::default(),
+            reads: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+        }));
+        let context = core::ptr::from_ref(inside)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        let minted = AtomicUsize::new(0);
+        let issued = engine.get_on_wire(
+            "demo/g/a",
+            &WireKey::literal(),
+            &remote_get(),
+            None,
+            &mut || {
+                minted.fetch_add(1, Ordering::SeqCst);
+                // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
+                unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) }
+            },
         );
-    }
-    until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-    assert_eq!(
-        leg.lock().unwrap().replies,
-        vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
-    );
-    assert_eq!(leg.lock().unwrap().minted, 1, "one callback for the get");
-    assert_eq!(router.seen(|s| s.queries), 1);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        assert!(
+            inside.replies.lock().unwrap().is_empty() && inside.ended.load(Ordering::SeqCst) == 0,
+            "CONTROL: nothing is delivered before a read"
+        );
+        sim.reads_until(&engine, "the leg to end", || {
+            inside.ended.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(
+            *inside.replies.lock().unwrap(),
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(
+            inside.reads.load(Ordering::SeqCst),
+            1,
+            "the callback read its session from inside itself"
+        );
+        assert_eq!(minted.load(Ordering::SeqCst), 1, "one callback for the get");
+        assert_eq!(router.seen(|s| s.queries), 1);
+    });
+}
+
+/// A get's leg carries the request id of the get's row in the session's tables, and a get asked
+/// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
+/// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
+/// by the link's serial, or by an id that leaves out the row's generation.
+#[test]
+fn a_gets_leg_carries_the_id_of_its_row() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "CONTROL: the first get to end", || ended(&first));
+        let (issued, second) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the second get to end", || ended(&second));
+        // The first get takes the table's first row at its first generation, the second the same
+        // row at the next: the handle's word, its index in the low half and its generation above.
+        assert_eq!(
+            router.seen(|s| s.request_ids.clone()),
+            vec![1, (1 << 16) | 1]
+        );
+    });
 }
 
 /// A get of the link's peer alone reads the session's timestamp policy, holds its leg and finds that
@@ -143,21 +278,20 @@ fn a_get_is_answered_and_ends_with_its_final() {
 /// after the last leg only to find no face left.
 #[test]
 fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let takes = || engine.takes.core.load(Ordering::SeqCst);
-    let before = takes();
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None, None);
-    let held = takes() - before;
-    assert_eq!(issued, Ok(1), "one leg: the link's peer");
-    assert_eq!(
-        held,
-        1 + usize::from(cfg!(feature = "group")),
-        "one hold for the policy, the leg and the walk of the links"
-    );
-    until(&engine, "CONTROL: the leg to end", || {
-        leg.lock().unwrap().ended
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let before = takes();
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        let held = takes() - before;
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        assert_eq!(
+            held,
+            1 + usize::from(cfg!(feature = "group")),
+            "one hold for the policy, the leg and the walk of the links"
+        );
+        sim.reads_until(&engine, "CONTROL: the leg to end", || ended(&leg));
     });
 }
 
@@ -167,36 +301,39 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
 /// Turned red by the kind's arm left out of the link's dispatch, which offers both to every plane.
 #[test]
 fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let samples = Arc::new(AtomicUsize::new(0));
-    let count = samples.clone();
-    engine
-        .declare_subscriber_on_wire(
-            "demo/g/**",
-            WireKey::literal(),
-            Locality::Any,
-            None,
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("the session declares the subscriber");
-    settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let before = engine.reply_dispatches();
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1), "one leg: the link's peer");
-    until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-    assert_eq!(
-        leg.lock().unwrap().replies,
-        vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
-    );
-    assert_eq!(
-        engine.reply_dispatches() - before,
-        2,
-        "the Response and its Final, each to the gets alone"
-    );
-    assert_eq!(samples.load(Ordering::SeqCst), 0, "no sample of a reply");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let samples = Arc::new(AtomicUsize::new(0));
+        let count = samples.clone();
+        engine
+            .declare_subscriber_on_wire(
+                "demo/g/**",
+                WireKey::literal(),
+                Locality::Any,
+                None,
+                SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("the session declares the subscriber");
+        settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let before = engine.reply_dispatches();
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        assert_eq!(
+            leg.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(
+            engine.reply_dispatches() - before,
+            2,
+            "the Response and its Final, each to the gets alone"
+        );
+        assert_eq!(samples.load(Ordering::SeqCst), 0, "no sample of a reply");
+    });
 }
 
 /// A get that keeps the latest reply of each key holds its replies to its Final and hands each to
@@ -206,40 +343,41 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
 /// admits the room of one record where the Final releases three.
 #[test]
 fn a_latest_get_hands_each_key_it_held_after_its_final() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(
-        &router,
-        &engine,
-        Command::AnswerOnKeys(
-            "demo/m/**",
-            &["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"],
-            b"v",
-        ),
-    );
-    let opts =
-        remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
-    let (issued, leg) = ask(&engine, "demo/m/**", &opts, None, None, None);
-    assert_eq!(issued, Ok(1));
-    until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-    let leg = leg.lock().unwrap();
-    let mut keys: Vec<&str> = leg
-        .replies
-        .iter()
-        .map(|(kind, key, payload)| {
-            assert_eq!((*kind, payload.as_slice()), (ReplyKind::Put, &b"v"[..]));
-            key.as_str()
-        })
-        .collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"]);
-    // A build whose read hands each reply to its get itself keeps no round to refuse one a place.
-    #[cfg(wz_round)]
-    assert_eq!(
-        engine.round_counts().held_over,
-        0,
-        "no reply was refused a place"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(
+            &sim,
+            sim.config(),
+            Command::AnswerOnKeys(
+                "demo/m/**",
+                &["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"],
+                b"v",
+            ),
+        );
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
+        let (issued, leg) = ask(&engine, "demo/m/**", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        let leg = leg.lock().unwrap();
+        let mut keys: Vec<&str> = leg
+            .replies
+            .iter()
+            .map(|(kind, key, payload)| {
+                assert_eq!((*kind, payload.as_slice()), (ReplyKind::Put, &b"v"[..]));
+                key.as_str()
+            })
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"]);
+        // A build whose read hands each reply to its get itself keeps no round to refuse one a place.
+        #[cfg(wz_round)]
+        assert_eq!(
+            engine.round_counts().held_over,
+            0,
+            "no reply was refused a place"
+        );
+    });
 }
 
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
@@ -249,149 +387,223 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
 /// handed after the end.
 #[test]
 fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(
-        &router,
-        &engine,
-        Command::AnswerOnKeys("demo/o/**", &["demo/o/1", "demo/o/2", "demo/o/3"], b"v"),
-    );
-    let opts =
-        remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-    let (issued, leg) = ask(&engine, "demo/o/**", &opts, None, None, None);
-    assert_eq!(issued, Ok(1), "one leg: the link's peer");
-    until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-    let in_order = vec![
-        (ReplyKind::Put, "demo/o/1".to_owned(), b"v".to_vec()),
-        (ReplyKind::Put, "demo/o/2".to_owned(), b"v".to_vec()),
-        (ReplyKind::Put, "demo/o/3".to_owned(), b"v".to_vec()),
-    ];
-    assert_eq!(leg.lock().unwrap().replies, in_order);
-    // Reads past the end hand the ended leg nothing more: no second end's timeout, no reply.
-    for _ in 0..8 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        leg.lock().unwrap().replies,
-        in_order,
-        "nothing after the end"
-    );
-    assert_eq!(router.seen(|s| s.queries), 1);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(
+            &sim,
+            sim.config(),
+            Command::AnswerOnKeys("demo/o/**", &["demo/o/1", "demo/o/2", "demo/o/3"], b"v"),
+        );
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (issued, leg) = ask(&engine, "demo/o/**", &opts, None, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        let in_order = vec![
+            (ReplyKind::Put, "demo/o/1".to_owned(), b"v".to_vec()),
+            (ReplyKind::Put, "demo/o/2".to_owned(), b"v".to_vec()),
+            (ReplyKind::Put, "demo/o/3".to_owned(), b"v".to_vec()),
+        ];
+        assert_eq!(leg.lock().unwrap().replies, in_order);
+        // The session at rest past the end has handed the ended leg nothing more.
+        sim.rest(&engine);
+        assert_eq!(
+            leg.lock().unwrap().replies,
+            in_order,
+            "nothing after the end"
+        );
+        assert_eq!(router.seen(|s| s.queries), 1);
+    });
 }
 
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
-/// comes due, not one idle wait later. The CONTROL is the leg halfway: it is still open.
+/// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
+/// halfway: it is still open.
 #[test]
 fn a_get_nobody_answers_ends_at_its_deadline() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let mut opts = remote_get();
-    opts.timeout_ms = 300;
-    let asked = Instant::now();
-    let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None, None);
-    assert_eq!(issued, Ok(1));
-    while asked.elapsed() < Duration::from_millis(150) {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: open before its deadline"
-    );
-    until(&engine, "the deadline", || leg.lock().unwrap().ended);
-    let took = asked.elapsed();
-    assert!(took >= Duration::from_millis(300), "ended early: {took:?}");
-    let replies = leg.lock().unwrap().replies.clone();
-    assert_eq!(replies.len(), 1, "{replies:?}");
-    assert_eq!(replies[0].0, ReplyKind::Err);
-    assert_eq!(replies[0].2, b"Timeout");
-    assert_eq!(router.seen(|s| s.queries), 1, "the query went out");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "half the deadline", || {
+            since(&sim, asked) >= 150_000
+        });
+        assert!(!ended(&leg), "CONTROL: open before its deadline");
+        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
+        let took = since(&sim, asked);
+        assert!(took >= 300_000, "ended early: {took} us");
+        let replies = leg.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].0, ReplyKind::Err);
+        assert_eq!(replies[0].2, b"Timeout");
+        assert_eq!(router.seen(|s| s.queries), 1, "the query went out");
+    });
 }
 
 /// A get asked between two reads of a session whose reads wait long ends at its deadline, and a
 /// later get asked before it bounds the wait after it: the legs held lower the ledger a read's
-/// wait reads, and the service that sweeps the first settles it to the deadline left. The
-/// CONTROL is the wait before any get, which no deadline bounds. Turned red by a leg held without
-/// lowering the ledger, by a read whose wait does not read it (the get ends an idle wait late),
-/// or by a settling that keeps the deadline of the get swept.
+/// wait reads, and the service that sweeps the first settles it to the deadline left. The read
+/// after the gets asks a wait no longer than the earlier deadline, the get is still open 1 ms
+/// before it and ends at it. The CONTROL is the wait before any get, which no deadline bounds.
+/// Turned red by a leg held without lowering the ledger, by a read whose wait does not read it
+/// (the read asks the config's 2 s), or by a settling that keeps the deadline of the get swept.
 #[test]
 fn a_get_between_long_reads_ends_at_its_deadline() {
-    let router = Router::start(CatchAll::None);
-    let mut config = super::config(&router);
-    config.idle_wait_ms = 2_000;
-    let engine = super::open_with(config);
-    settle(&router, &engine, Command::Silence);
-    assert_eq!(
-        engine.get_wait_ms(),
-        None,
-        "CONTROL: no get bounds a read's wait"
-    );
-    let mut later = remote_get();
-    later.timeout_ms = 4_000;
-    let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None, None);
-    assert_eq!(issued, Ok(1));
-    let mut sooner = remote_get();
-    sooner.timeout_ms = 200;
-    let asked = Instant::now();
-    let (issued, leg) = ask(&engine, "demo/g/sooner", &sooner, None, None, None);
-    assert_eq!(issued, Ok(1));
-    let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
-    assert!(
-        wait <= 201,
-        "a read waits past the earlier leg's deadline: {wait} ms"
-    );
-    until(&engine, "the earlier deadline", || {
-        leg.lock().unwrap().ended
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(
+            &sim,
+            CoopConfig {
+                idle_wait_ms: 2_000,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        assert_eq!(
+            engine.get_wait_ms(),
+            None,
+            "CONTROL: no get bounds a read's wait"
+        );
+        let mut later = remote_get();
+        later.timeout_ms = 4_000;
+        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None);
+        assert_eq!(issued, Ok(1));
+        let mut sooner = remote_get();
+        sooner.timeout_ms = 200;
+        let (issued, leg) = ask(&engine, "demo/g/sooner", &sooner, None, None);
+        assert_eq!(issued, Ok(1));
+        let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
+        assert!(
+            wait <= 201,
+            "a read waits past the earlier leg's deadline: {wait} ms"
+        );
+        sim.take_waits();
+        let _ = SessionDrive::read(&*engine, false);
+        let waits = sim.take_waits();
+        assert!(
+            waits.first().is_some_and(|&first| first <= 201),
+            "the read asked a wait past the earlier leg's deadline: {waits:?}"
+        );
+        sim.advance_ms(199);
+        for _ in 0..8 {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert!(!ended(&leg), "ended early, before its 200 ms");
+        sim.advance_ms(1);
+        sim.reads_until(&engine, "the earlier deadline", || ended(&leg));
+        let replies = leg.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].2, b"Timeout");
+        let left = engine
+            .get_wait_ms()
+            .expect("the later leg still bounds a read's wait");
+        assert!(
+            left > 1_000 && left <= 4_001,
+            "the deadline left is not the later leg's: {left} ms"
+        );
+        assert!(!ended(&later_leg), "the later leg is open");
     });
-    let took = asked.elapsed();
-    assert!(took >= Duration::from_millis(200), "ended early: {took:?}");
-    assert!(
-        took < Duration::from_millis(1_500),
-        "ended an idle wait late: {took:?}"
-    );
-    let replies = leg.lock().unwrap().replies.clone();
-    assert_eq!(replies.len(), 1, "{replies:?}");
-    assert_eq!(replies[0].2, b"Timeout");
-    let left = engine
-        .get_wait_ms()
-        .expect("the later leg still bounds a read's wait");
-    assert!(
-        left > 1_000 && left <= 4_001,
-        "the deadline left is not the later leg's: {left} ms"
-    );
-    assert!(!later_leg.lock().unwrap().ended, "the later leg is open");
+}
+
+/// A run of gets the stand-in answers, each asked and read to its end, runs the session's
+/// bookkeeping at none of them: a leg held in a face's table of gets is the session's own ask, no
+/// write of what the face's peer declared, and its deadline is far off on a clock that stands
+/// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
+/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::gets_mut`),
+/// which owes the bookkeeping at the face's next look, once a get.
+#[cfg(not(wz_round))]
+#[test]
+fn a_run_of_answered_gets_runs_no_bookkeeping() {
+    const GETS: usize = 20;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+        sim.reads_until(&engine, "the first get to end", || ended(&first));
+        sim.rest(&engine);
+        let before = engine.services();
+        for n in 0..GETS {
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+            assert_eq!(issued, Ok(1), "get {n}: one leg");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "CONTROL: get {n} answered"
+            );
+        }
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran for a get"
+        );
+    });
+}
+
+/// The answers of a run of gets owe no drain of what the face's peer is owed: a Response is the
+/// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
+/// anything for that peer and no read settles the face for them (`Registry::settle`). CONTROL:
+/// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
+/// end of its frame (`after_pushes`, of `DirectSink`'s Final or of `FaceDispatch`'s replies),
+/// which settles the face once a get.
+#[test]
+fn a_run_of_answered_gets_settles_no_face() {
+    const GETS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let before = engine.settles();
+        for n in 0..GETS {
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+            assert_eq!(issued, Ok(1), "get {n}: one leg");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            let replies = leg.lock().unwrap().replies.clone();
+            assert_eq!(replies.len(), 1, "CONTROL: get {n} answered: {replies:?}");
+            assert_eq!(
+                replies[0].2, b"r",
+                "CONTROL: get {n} answered by the stand-in"
+            );
+        }
+        assert_eq!(
+            engine.settles() - before,
+            0,
+            "a get's answer settled the face"
+        );
+    });
 }
 
 /// A cancelled token ends the get's leg at once, though nothing steps the session: `cancel`
 /// returns only once the leg's callback is dropped.
 #[test]
 fn a_cancelled_get_ends_without_a_step() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let token = CancellationToken::new().expect("a token place is free");
-    let fan = register_fan(&token)
-        .expect("the test's heap")
-        .expect("a fresh token registers");
-    let (issued, leg) = ask(
-        &engine,
-        "demo/g/a",
-        &remote_get(),
-        Some(&fan),
-        Some(fan.clone()),
-        None,
-    );
-    drop(fan);
-    assert_eq!(issued, Ok(1));
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: open before the cancel"
-    );
-    token.cancel();
-    let leg = leg.lock().unwrap();
-    assert!(leg.ended, "cancel returns once the leg is over");
-    assert!(leg.replies.is_empty(), "{:?}", leg.replies);
-    assert_eq!(token.active(), 0);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        let (issued, leg) = ask(
+            &engine,
+            "demo/g/a",
+            &remote_get(),
+            Some(&fan),
+            Some(fan.clone()),
+        );
+        drop(fan);
+        assert_eq!(issued, Ok(1));
+        assert!(!ended(&leg), "CONTROL: open before the cancel");
+        token.cancel();
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "cancel returns once the leg is over");
+        assert!(leg.replies.is_empty(), "{:?}", leg.replies);
+        assert_eq!(token.active(), 0);
+    });
 }
 
 /// A get its token cancels before its peer's answer is read is handed nothing after the cancel
@@ -402,45 +614,43 @@ fn a_cancelled_get_ends_without_a_step() {
 /// or that hands a reply to a get other than the one it answers.
 #[test]
 fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let token = CancellationToken::new().expect("a token place is free");
-    let fan = register_fan(&token)
-        .expect("the test's heap")
-        .expect("a fresh token registers");
-    let (issued, cancelled) = ask(
-        &engine,
-        "demo/g/a",
-        &remote_get(),
-        Some(&fan),
-        Some(fan.clone()),
-        None,
-    );
-    drop(fan);
-    assert_eq!(issued, Ok(1));
-    token.cancel();
-    assert!(
-        cancelled.lock().unwrap().ended,
-        "cancel returns once the callback is dropped"
-    );
-    // The answer the router sent to the cancelled get is read with the later get's.
-    let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1));
-    until(&engine, "the later get to end", || {
-        later.lock().unwrap().ended
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        let (issued, cancelled) = ask(
+            &engine,
+            "demo/g/a",
+            &remote_get(),
+            Some(&fan),
+            Some(fan.clone()),
+        );
+        drop(fan);
+        assert_eq!(issued, Ok(1));
+        token.cancel();
+        assert!(
+            ended(&cancelled),
+            "cancel returns once the callback is dropped"
+        );
+        // The answer the router sent to the cancelled get is read with the later get's.
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the later get to end", || ended(&later));
+        assert!(
+            cancelled.lock().unwrap().replies.is_empty(),
+            "nothing after the cancel: {:?}",
+            cancelled.lock().unwrap().replies
+        );
+        assert_eq!(
+            later.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/b".to_owned(), b"r".to_vec())],
+            "the later get is handed its own answer alone"
+        );
+        assert_eq!(token.active(), 0);
     });
-    assert!(
-        cancelled.lock().unwrap().replies.is_empty(),
-        "nothing after the cancel: {:?}",
-        cancelled.lock().unwrap().replies
-    );
-    assert_eq!(
-        later.lock().unwrap().replies,
-        vec![(ReplyKind::Put, "demo/g/b".to_owned(), b"r".to_vec())],
-        "the later get is handed its own answer alone"
-    );
-    assert_eq!(token.active(), 0);
 }
 
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
@@ -451,61 +661,60 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// program's close, or by a loss that leaves the face's legs standing.
 #[test]
 fn a_get_ends_with_its_link() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let before = router.seen(|s| s.queries);
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1));
-    until(&engine, "the query to reach the router", || {
-        router.seen(|s| s.queries) == before + 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let before = router.seen(|s| s.queries);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == before + 1
+        });
+        assert!(!ended(&leg), "CONTROL: open while its link stands");
+        router.send(Command::Close);
+        sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
+        assert!(
+            SessionDrive::is_closed(&*engine),
+            "CONTROL: with nothing to dial, the loss ended the session"
+        );
+        assert!(leg.lock().unwrap().replies.is_empty());
     });
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: open while its link stands"
-    );
-    router.send(Command::Close);
-    until(&engine, "the leg to end with the link", || {
-        leg.lock().unwrap().ended
-    });
-    assert!(
-        SessionDrive::is_closed(&*engine),
-        "CONTROL: with nothing to dial, the loss ended the session"
-    );
-    assert!(leg.lock().unwrap().replies.is_empty());
 }
 
 /// A get whose link goes ends with it where the session outlives the loss and dials its router
 /// again: the read that read the loss hands the end out with the session open. The CONTROL is the
 /// session, open after the loss. Turned red by a loss that leaves the face's legs standing, where
-/// the leg would wait for its deadline, past the wait here.
+/// the leg would wait for its 10 s deadline, which the clock, standing still, never reaches.
 #[test]
 fn a_get_ends_with_its_link_where_the_session_dials_again() {
-    let router = Router::start(CatchAll::None);
-    let engine = super::open_with(crate::CoopConfig {
-        redial_ms: Some(50),
-        open_timeout_ms: 300,
-        ..super::config(&router)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(
+            &sim,
+            CoopConfig {
+                redial_ms: Some(50),
+                open_timeout_ms: 300,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        let before = router.seen(|s| s.queries);
+        let mut opts = remote_get();
+        opts.timeout_ms = 10_000;
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == before + 1
+        });
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "CONTROL: the session outlives its link"
+        );
+        assert!(leg.lock().unwrap().replies.is_empty());
     });
-    settle(&router, &engine, Command::Silence);
-    let before = router.seen(|s| s.queries);
-    let mut opts = remote_get();
-    opts.timeout_ms = 10_000;
-    let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None, None);
-    assert_eq!(issued, Ok(1));
-    until(&engine, "the query to reach the router", || {
-        router.seen(|s| s.queries) == before + 1
-    });
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the leg to end with the link", || {
-        leg.lock().unwrap().ended
-    });
-    assert!(
-        !SessionDrive::is_closed(&*engine),
-        "CONTROL: the session outlives its link"
-    );
-    assert!(leg.lock().unwrap().replies.is_empty());
 }
 
 /// A get cancelled before its deadline bounds a read's wait no longer, with no step between: the
@@ -515,48 +724,45 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
 /// (the read wakes at a deadline no get holds), or by a root answered without its table read.
 #[test]
 fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let mut later = remote_get();
-    later.timeout_ms = 4_000;
-    let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None, None);
-    assert_eq!(issued, Ok(1));
-    let token = CancellationToken::new().expect("a token place is free");
-    let fan = register_fan(&token)
-        .expect("the test's heap")
-        .expect("a fresh token registers");
-    let mut sooner = remote_get();
-    sooner.timeout_ms = 200;
-    let (issued, leg) = ask(
-        &engine,
-        "demo/g/sooner",
-        &sooner,
-        Some(&fan),
-        Some(fan.clone()),
-        None,
-    );
-    drop(fan);
-    assert_eq!(issued, Ok(1));
-    let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
-    assert!(
-        wait <= 201,
-        "CONTROL: the sooner get bounds the wait: {wait} ms"
-    );
-    token.cancel();
-    assert!(
-        leg.lock().unwrap().ended,
-        "cancel returns once the leg is over"
-    );
-    let left = engine
-        .get_wait_ms()
-        .expect("the later get still bounds a read's wait");
-    assert!(
-        left > 1_000 && left <= 4_001,
-        "the cancelled get's deadline still bounds the wait: {left} ms"
-    );
-    assert!(!later_leg.lock().unwrap().ended, "the later get is open");
-    assert_eq!(token.active(), 0);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut later = remote_get();
+        later.timeout_ms = 4_000;
+        let (issued, later_leg) = ask(&engine, "demo/g/later", &later, None, None);
+        assert_eq!(issued, Ok(1));
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        let mut sooner = remote_get();
+        sooner.timeout_ms = 200;
+        let (issued, leg) = ask(
+            &engine,
+            "demo/g/sooner",
+            &sooner,
+            Some(&fan),
+            Some(fan.clone()),
+        );
+        drop(fan);
+        assert_eq!(issued, Ok(1));
+        let wait = engine.get_wait_ms().expect("the legs bound a read's wait");
+        assert!(
+            wait <= 201,
+            "CONTROL: the sooner get bounds the wait: {wait} ms"
+        );
+        token.cancel();
+        assert!(ended(&leg), "cancel returns once the leg is over");
+        let left = engine
+            .get_wait_ms()
+            .expect("the later get still bounds a read's wait");
+        assert!(
+            left > 1_000 && left <= 4_001,
+            "the cancelled get's deadline still bounds the wait: {left} ms"
+        );
+        assert!(!ended(&later_leg), "the later get is open");
+        assert_eq!(token.active(), 0);
+    });
 }
 
 /// A raw leg's call: the tests of a get's cost read no reply.
@@ -568,51 +774,74 @@ pub(super) unsafe fn count_end(context: *mut core::ffi::c_void) {
     unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Where the tables take their memory on use, each table of the gets takes all its rows at its
+/// first value and keeps them (`wz_session_core::on_use::FirstUse`): a get asked here, left open,
+/// takes them, so the count of a get after it reads what every get takes, as a count elsewhere
+/// reads it of the first. Its query has reached the router when this returns.
+#[cfg(wz_on_use)]
+fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine>) {
+    let before = router.seen(|s| s.queries);
+    let (issued, _first) = ask(engine, "demo/g/first", &remote_get(), None, None);
+    assert_eq!(issued, Ok(1), "CONTROL: the first get is asked");
+    sim.reads_until(engine, "the first get's query to reach the router", || {
+        router.seen(|s| s.queries) == before + 1
+    });
+}
+
 /// A get whose fan is registered on a token lying in its owner's place, as a querier's is, is
 /// asked with no allocation: the fan is the token's registration and the engine tags the leg with
-/// the fan's key, keeping no undo of it. Cancelling the fan ends the leg at once, though nothing
-/// steps the session, and lets go of the token. The CONTROL is the leg open before the cancel.
+/// the fan's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
+/// the key its replies must match as an allocation of its own, counted against the session's key
+/// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
+/// takes once the gets' tables have their rows (`take_the_gets_rows`). Cancelling the fan ends
+/// the leg at once, though nothing steps the session, and lets go of the token. The CONTROL is the
+/// leg open before the cancel. The world's send of the query is left out of the count
+/// (`redial_heap::uncounted`).
 #[test]
 fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let token = CancellationToken::new().expect("a token place is free");
-    let fan = CancellableFan::new();
-    // SAFETY: the fan does not move until its drop below, and the token outlives it.
-    assert!(unsafe { fan.register(TokenRef::placed(&token)) });
-    let ended = AtomicUsize::new(0);
-    let context = core::ptr::from_ref(&ended)
-        .cast_mut()
-        .cast::<core::ffi::c_void>();
-    let opts = remote_get();
-    let mut issued = Ok(0);
-    let allocations = super::redial_heap::counted(|| {
-        issued = engine.get_on_wire(
-            "demo/g/a",
-            &WireKey::literal(),
-            &opts,
-            Some(&fan),
-            &mut || {
-                // SAFETY: the counter outlives the leg: the test reads its end below.
-                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
-            },
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        #[cfg(wz_on_use)]
+        take_the_gets_rows(&sim, &_router, &engine);
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = CancellableFan::new();
+        // SAFETY: the fan does not move until its drop below, and the token outlives it.
+        assert!(unsafe { fan.register(TokenRef::placed(&token)) });
+        let ended = AtomicUsize::new(0);
+        let context = core::ptr::from_ref(&ended)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        let opts = remote_get();
+        let mut issued = Ok(0);
+        let allocations = super::redial_heap::counted(|| {
+            issued = engine.get_on_wire(
+                "demo/g/a",
+                &WireKey::literal(),
+                &opts,
+                Some(&fan),
+                &mut || {
+                    // SAFETY: the counter outlives the leg: the test reads its end below.
+                    unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
+                },
+            );
+        });
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            allocations,
+            u64::from(cfg!(wz_on_use)),
+            "a cancellable get is asked with no allocation but its kept key's"
         );
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            0,
+            "CONTROL: open before the cancel"
+        );
+        fan.cancel();
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "the cancel ended the leg");
+        drop(fan);
+        assert_eq!(token.active(), 0);
     });
-    assert_eq!(issued, Ok(1));
-    assert_eq!(
-        allocations, 0,
-        "a cancellable get is asked with no allocation"
-    );
-    assert_eq!(
-        ended.load(Ordering::SeqCst),
-        0,
-        "CONTROL: open before the cancel"
-    );
-    fan.cancel();
-    assert_eq!(ended.load(Ordering::SeqCst), 1, "the cancel ended the leg");
-    drop(fan);
-    assert_eq!(token.active(), 0);
 }
 
 /// The legs of the get that accepts any key, ended: a counter of its own, as the leg may end after
@@ -621,27 +850,33 @@ static ANY_KEY_ENDS: AtomicUsize = AtomicUsize::new(0);
 
 /// A get that accepts replies on any key, its parameters lent, is asked with no allocation: the
 /// reply-keyexpr-any flag is written after the parameters where the query is written, so neither
-/// is copied. The CONTROL is the query reaching the router.
+/// is copied, and the get keeps no key, so where the tables take their memory on use it takes
+/// nothing either once the gets' tables have their rows (`take_the_gets_rows`). The CONTROL is the
+/// query reaching the router.
 #[test]
 fn a_get_that_accepts_any_key_allocates_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let opts = remote_get().with_parameters_lent_anyke(b"_sn=7..", true);
-    let context = core::ptr::from_ref(&ANY_KEY_ENDS)
-        .cast_mut()
-        .cast::<core::ffi::c_void>();
-    let mut issued = Ok(0);
-    let allocations = super::redial_heap::counted(|| {
-        issued = engine.get_on_wire("demo/g/a", &WireKey::literal(), &opts, None, &mut || {
-            // SAFETY: the counter is a static, which outlives every leg.
-            unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        #[cfg(wz_on_use)]
+        take_the_gets_rows(&sim, &router, &engine);
+        let before = router.seen(|s| s.queries);
+        let opts = remote_get().with_parameters_lent_anyke(b"_sn=7..", true);
+        let context = core::ptr::from_ref(&ANY_KEY_ENDS)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        let mut issued = Ok(0);
+        let allocations = super::redial_heap::counted(|| {
+            issued = engine.get_on_wire("demo/g/a", &WireKey::literal(), &opts, None, &mut || {
+                // SAFETY: the counter is a static, which outlives every leg.
+                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
+            });
         });
-    });
-    assert_eq!(issued, Ok(1));
-    assert_eq!(allocations, 0, "an any-key get is asked with no allocation");
-    until(&engine, "the query to reach the router", || {
-        router.seen(|s| s.queries) == 1
+        assert_eq!(issued, Ok(1));
+        assert_eq!(allocations, 0, "an any-key get is asked with no allocation");
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == before + 1
+        });
     });
 }
 
@@ -649,93 +884,102 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
 /// query sent. The CONTROL is a get asked after it with no fan, the one query the router sees.
 #[test]
 fn a_get_whose_fan_was_cancelled_asks_nobody() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let cancelled = CancellableFan::new();
-    cancelled.cancel();
-    let minted = AtomicUsize::new(0);
-    let refused = engine.get_on_wire(
-        "demo/g/a",
-        &WireKey::literal(),
-        &remote_get(),
-        Some(&cancelled),
-        &mut || {
-            minted.fetch_add(1, Ordering::SeqCst);
-            ReplyCallback::shared(|_view: &dyn ReplyView| {})
-        },
-    );
-    assert_eq!(refused, Ok(0));
-    assert_eq!(minted.load(Ordering::SeqCst), 0, "no leg was minted");
-    let (issued, _leg) = ask(&engine, "demo/g/b", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1), "CONTROL: a get with no fan is asked");
-    until(&engine, "the query to reach the router", || {
-        router.seen(|s| s.queries) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let cancelled = CancellableFan::new();
+        cancelled.cancel();
+        let minted = AtomicUsize::new(0);
+        let refused = engine.get_on_wire(
+            "demo/g/a",
+            &WireKey::literal(),
+            &remote_get(),
+            Some(&cancelled),
+            &mut || {
+                minted.fetch_add(1, Ordering::SeqCst);
+                ReplyCallback::shared(|_view: &dyn ReplyView| {})
+            },
+        );
+        assert_eq!(refused, Ok(0));
+        assert_eq!(minted.load(Ordering::SeqCst), 0, "no leg was minted");
+        let (issued, _leg) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "CONTROL: a get with no fan is asked");
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == 1
+        });
     });
 }
 
 /// The face's table of pending gets holds `MAX_PENDING_QUERIES` of them: a get past it is
 /// refused whole, before a leg's callback is minted or its query sent, and the row the first gives
-/// back at its deadline holds the next. The CONTROL is the first get, held and sent.
+/// back at its deadline holds the next. The CONTROL is the first get, held and sent. What was sent
+/// is read once the session rests, and the deadline comes as the clock moves 10 ms a step.
 #[test]
 fn a_get_past_its_table_is_refused_and_sends_nothing() {
-    let limits = super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
-    settle(&router, &engine, Command::Silence);
-    let mut opts = remote_get();
-    opts.timeout_ms = 300;
-    let (issued, first) = ask(&engine, "demo/g/a", &opts, None, None, None);
-    assert_eq!(issued, Ok(1), "CONTROL: the one row holds the first get");
-    until(&engine, "the first query to reach the router", || {
-        router.seen(|s| s.queries) == 1
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+        let (router, engine) = opened(
+            &sim,
+            CoopConfig {
+                limits,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let (issued, first) = ask(&engine, "demo/g/a", &opts, None, None);
+        assert_eq!(issued, Ok(1), "CONTROL: the one row holds the first get");
+        sim.reads_until(&engine, "the first query to reach the router", || {
+            router.seen(|s| s.queries) == 1
+        });
 
-    let minted = Arc::new(Mutex::new(0usize));
-    let counting = minted.clone();
-    let refused = engine.get_on_wire(
-        "demo/g/b",
-        &WireKey::literal(),
-        &remote_get(),
-        None,
-        &mut || {
-            *counting.lock().unwrap() += 1;
-            ReplyCallback::shared(|_view: &dyn ReplyView| {})
-        },
-    );
-    assert_eq!(
-        refused,
-        Err(Refusal::TableFull),
-        "refused whole, not answered as a get that reached nobody"
-    );
-    assert_eq!(*minted.lock().unwrap(), 0, "no leg was minted");
-    let quiet = Instant::now() + Duration::from_millis(100);
-    while Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(router.seen(|s| s.queries), 1, "nothing was sent");
+        let minted = Arc::new(Mutex::new(0usize));
+        let counting = minted.clone();
+        let refused = engine.get_on_wire(
+            "demo/g/b",
+            &WireKey::literal(),
+            &remote_get(),
+            None,
+            &mut || {
+                *counting.lock().unwrap() += 1;
+                ReplyCallback::shared(|_view: &dyn ReplyView| {})
+            },
+        );
+        assert_eq!(
+            refused,
+            Err(Refusal::TableFull),
+            "refused whole, not answered as a get that reached nobody"
+        );
+        assert_eq!(*minted.lock().unwrap(), 0, "no leg was minted");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.queries), 1, "nothing was sent");
 
-    until(&engine, "the first get to end at its deadline", || {
-        first.lock().unwrap().ended
+        sim.steps_with_time(&engine, 10, "the first get to end at its deadline", || {
+            ended(&first)
+        });
+        let (issued, _next) = ask(&engine, "demo/g/c", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "the row the first gave back holds the next");
     });
-    let (issued, _next) = ask(&engine, "demo/g/c", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1), "the row the first gave back holds the next");
 }
 
 /// A get asked of a closed session is refused as closed and mints no leg: it is not answered as
 /// a get that reached nobody. The CONTROL is the same get asked while the session is open.
 #[test]
 fn a_get_on_a_closed_session_is_refused_as_closed() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Silence);
-    let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None, None, None);
-    assert_eq!(issued, Ok(1), "CONTROL: the open session asks");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "CONTROL: the open session asks");
 
-    SessionDrive::close(&*engine);
-    let (issued, leg) = ask(&engine, "demo/g/b", &remote_get(), None, None, None);
-    assert_eq!(issued, Err(Refusal::Closed));
-    assert_eq!(leg.lock().unwrap().open, 0, "no leg was minted");
+        SessionDrive::close(&*engine);
+        let (issued, leg) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Err(Refusal::Closed));
+        assert_eq!(leg.lock().unwrap().open, 0, "no leg was minted");
+    });
 }
 
 /// A get that issued no leg is refused when its legs' requests went out on no link, with why the

@@ -183,6 +183,16 @@ impl SessionHandle {
         }
     }
 
+    /// Where the session's listeners can be dialled, as they bound: the registry's record or the
+    /// node's.
+    fn listen_locators(&self) -> Vec<String> {
+        match self {
+            Self::Registry(state) => state.shared.listen_locators(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.listen_locators().to_vec(),
+        }
+    }
+
     /// Where the transports and links of this session are read, and their coming and going is
     /// watched. Compiled where its one reader is (`events`, which the `nounstable` arms do not
     /// export).
@@ -310,6 +320,23 @@ pub(crate) unsafe fn not_a_registry(zs: *const z_loaned_session_t) -> ZResult {
         Some(SessionHandle::Node(_)) => Z_EUNAVAILABLE,
         _ => Z_ENULL,
     }
+}
+
+/// Where the listeners of `session` can be dialled, as upstream's `SessionInfo::locators` lists
+/// them: the locator each listener got when it bound. A listener stated with port 0 is listed with
+/// the port the system gave it, so a caller that binds port 0 learns the port after the bind and
+/// never chooses a number before it. A listener bound to one address is listed at that address;
+/// one bound to an unspecified address at the host's addresses other than the loopback ones.
+/// Empty for a session that listens on nothing, `None` where there is no session.
+///
+/// A Rust function of this library and not a C door: zenoh-c has no door for it, and its callers
+/// are the tests that link this library as a Rust crate.
+///
+/// # Safety
+/// `session` must be null or a valid loaned session.
+pub unsafe fn info_locators(session: *const z_loaned_session_t) -> Option<Vec<String>> {
+    // SAFETY: the caller's contract, delegated.
+    unsafe { session_handle(session) }.map(SessionHandle::listen_locators)
 }
 
 /// Construct and open a session, consuming the moved config (zenoh-c `z_open`).
@@ -1271,6 +1298,98 @@ mod policy_document_tests {
                     "{refused:?}: a refused open leaves the gravestone"
                 );
             }
+        }
+    }
+}
+
+/// The locators a session lists are where its listeners bound: a listener stated with port 0 is
+/// dialled at the port it was given, and a session that listens on nothing, or is not there,
+/// lists none.
+#[cfg(all(test, feature = "peer"))]
+mod locator_tests {
+    use std::ffi::CString;
+
+    use super::*;
+    use crate::abi::z_owned_config_t;
+    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+
+    /// Open a session from `entries`, one `zc_config_insert_json5` per key: the code of the open,
+    /// and the session it made.
+    unsafe fn open(entries: &[(&str, &str)]) -> (ZResult, z_owned_session_t) {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in entries {
+            let (k, v) = (CString::new(*key).unwrap(), CString::new(*value).unwrap());
+            assert_eq!(
+                zc_config_insert_json5(z_config_loan_mut(&mut cfg), k.as_ptr(), v.as_ptr()),
+                Z_OK,
+                "{key} = {value}"
+            );
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let code = z_open(
+            &mut session,
+            (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+            std::ptr::null(),
+        );
+        (code, session)
+    }
+
+    unsafe fn close(mut session: z_owned_session_t) {
+        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+    }
+
+    #[test]
+    fn a_listener_bound_to_port_zero_is_dialled_at_the_port_it_was_given() {
+        // SAFETY: sessions this test opens, reads through their loans and closes; each config is
+        // a local the open consumes.
+        unsafe {
+            let (code, listener) = open(&[
+                ("mode", r#""peer""#),
+                ("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#),
+                ("scouting/multicast/enabled", "false"),
+            ]);
+            assert_eq!(code, Z_OK);
+            let locators =
+                info_locators(z_session_loan(&listener)).expect("the open made a session");
+            assert_eq!(locators.len(), 1, "one listener, one locator: {locators:?}");
+            let port = locators[0]
+                .strip_prefix("tcp/127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+                .expect("a tcp locator on the address the listener was stated at");
+            assert_ne!(
+                port, 0,
+                "the locator names the port the system gave the listener"
+            );
+
+            // The port is the listener's: a client told only this locator opens, which a client
+            // does once it holds a session with what it dialled.
+            let connect = format!(r#"["{}"]"#, locators[0]);
+            let (code, client) = open(&[
+                ("mode", r#""client""#),
+                ("connect/endpoints", connect.as_str()),
+                ("scouting/multicast/enabled", "false"),
+            ]);
+            assert_eq!(code, Z_OK, "a client dialling {connect} opens");
+            assert_eq!(
+                info_locators(z_session_loan(&client)),
+                Some(Vec::new()),
+                "a session that listens on nothing lists no locator"
+            );
+            close(client);
+            close(listener);
+        }
+    }
+
+    #[test]
+    fn no_session_lists_no_locator() {
+        let gravestone = z_owned_session_t::null_value();
+        // SAFETY: a null loan, and the loan of a gravestone whose handle slot is null; neither is
+        // read past the slot.
+        unsafe {
+            assert!(info_locators(std::ptr::null()).is_none());
+            assert!(info_locators(z_session_loan(&gravestone)).is_none());
         }
     }
 }

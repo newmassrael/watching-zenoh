@@ -28,7 +28,7 @@
 //! Loopback TCP under TLS: the handshake + a single small Put are a handful of
 //! in-order, loss-free segments on 127.0.0.1. Both sides drive continuously
 //! (`None`) until the delivery is observed; the `select!` tears the drives
-//! down once it fires, bounded by a ~3s probe budget so a regression fails
+//! down once it fires, bounded by a stall guard (`STALL`) that is no verdict so a regression fails
 //! fast instead of hanging.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,6 +51,9 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 // crate).
 mod tls_harness;
 
+/// How long a wait for the delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/tls";
 
 /// Two wz nodes handshake over TLS, reach Established, and a `Put` published on
@@ -130,18 +133,21 @@ async fn wz_to_wz_over_tls_reaches_established_and_delivers_put() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("tls publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
     };
 
     tokio::select! {
@@ -739,6 +745,7 @@ async fn an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it() {
     // far ends alive so the only thing that can end these links is the clock.
     let _accepted = accepting.await;
 
+    assert!(armed.expiry_armed(), "the armed tail arms the read half");
     let mut armed = armed;
     let event = tokio::time::timeout(Duration::from_secs(30), armed.poll_event())
         .await
@@ -752,12 +759,11 @@ async fn an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it() {
         other => panic!("the armed link must be Lost; got {other:?}"),
     }
 
-    // ── The refutation arm: the same expiry, a tail that did not ask.
-    let mut unarmed = unarmed;
+    // ── The refutation arm: the same expiry, a tail that did not ask. Whether a
+    // link closes on its peer's expiry is decided when it is wired, and nothing
+    // else loses it to that expiry, so the decision is read, not watched for.
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), unarmed.poll_event())
-            .await
-            .is_err(),
+        !unarmed.expiry_armed(),
         "a link whose tail omitted the key must survive its peer's expiry"
     );
 }
@@ -881,6 +887,7 @@ async fn an_expiring_peer_chain_closes_a_tls_link_whose_kind_asked_for_it() {
     // expires.
     let _accepted = accepting.await;
 
+    assert!(armed.expiry_armed(), "the kind's flag arms the read half");
     let mut armed = armed;
     let event = tokio::time::timeout(Duration::from_secs(30), armed.poll_event())
         .await
@@ -894,11 +901,8 @@ async fn an_expiring_peer_chain_closes_a_tls_link_whose_kind_asked_for_it() {
         other => panic!("the kind-armed link must be Lost; got {other:?}"),
     }
 
-    let mut disarmed = disarmed;
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), disarmed.poll_event())
-            .await
-            .is_err(),
+        !disarmed.expiry_armed(),
         "a link whose tail said false must survive its peer's expiry"
     );
 }

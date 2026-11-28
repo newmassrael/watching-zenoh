@@ -943,21 +943,48 @@ mod tests {
         );
         // The pipe carries no key, so a narrowed grant does not reach it.
         assert_eq!(asked(None), Decision::Deny(Refusal::OutsideGrant));
-        let wide = Table {
-            grants: Vec::from([(Verb::Close, ADMIN, Some("@/a1b2/peer/session/close/*"))]),
+    }
+
+    /// The verdict of a Close by `ADMIN` on `asked` under one grant narrowed to `narrowed`.
+    fn closed_under(narrowed: &'static str, asked: &str) -> Decision {
+        let table = Table {
+            grants: Vec::from([(Verb::Close, ADMIN, Some(narrowed))]),
             ..Table::default()
         };
+        decide(
+            &table,
+            true,
+            &request(Commander::Verified(&ADMIN), Verb::Close, Some(asked)),
+        )
+    }
+
+    /// A grant narrowed to a pattern permits each literal key the pattern covers. Gated on the
+    /// single wildcard, without which `*` is a literal chunk. Turned red by a grant matched by its
+    /// text alone.
+    #[cfg(feature = "keyexpr-wildcard-single")]
+    #[test]
+    fn a_grant_narrowed_to_a_pattern_permits_each_key_it_covers() {
         assert_eq!(
-            decide(
-                &wide,
-                true,
-                &request(
-                    Commander::Verified(&ADMIN),
-                    Verb::Close,
-                    Some("@/a1b2/peer/session/close/e5f6")
-                )
+            closed_under(
+                "@/a1b2/peer/session/close/*",
+                "@/a1b2/peer/session/close/e5f6"
             ),
             Decision::Permit(Grounds::GrantedForKey)
+        );
+    }
+
+    /// Without the single wildcard a grant's `*` is a literal chunk, and an asked key is never a
+    /// pattern, so a grant narrowed to one permits no key: the build's matcher decides what a
+    /// grant covers. Turned red by a grant read with a wildcard the build does not carry.
+    #[cfg(not(feature = "keyexpr-wildcard-single"))]
+    #[test]
+    fn a_grant_narrowed_to_a_pattern_the_build_cannot_match_permits_no_key() {
+        assert_eq!(
+            closed_under(
+                "@/a1b2/peer/session/close/*",
+                "@/a1b2/peer/session/close/e5f6"
+            ),
+            Decision::Deny(Refusal::OutsideGrant)
         );
     }
 

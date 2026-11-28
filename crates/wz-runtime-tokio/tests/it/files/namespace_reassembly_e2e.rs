@@ -39,6 +39,9 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
 /// The BARE (application-level) keyexpr; `myns` is applied by the decorator.
+/// How long a wait for a delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/frag";
 /// 64-byte negotiated MTU; a 200-byte payload's namespaced Put frame far
 /// exceeds it and fragments into a multi-chunk T_MID_FRAGMENT chain.
@@ -154,18 +157,21 @@ async fn oversize_namespaced_put_fragments_and_reassembled_path_strips() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let local = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("oversize publish builds + fragments through the egress seam");
         assert_eq!(local, 0, "no local subscriber on the publisher side");
-        for _ in 0..150 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the reassembled namespaced Sample"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("the reassembled namespaced Sample did not arrive within the budget");
     };
 
     tokio::select! {

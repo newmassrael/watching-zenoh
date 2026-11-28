@@ -181,7 +181,7 @@ reverted when its row does not move by its expectation.
 | D5 | H4 | landed (6.5) | the port's `KeyAnchor` as a type of no size where no ABI keeps an anchor | -100 to -200 text, 32 bytes a row of the region | 0 | the anchor test of `tests/liveliness.rs` kept on the build that keeps anchors; a size assertion of the row on one that does not |
 | D6 | H5 | landed | `wz-capi-coop/src/engine.rs` (`LatchedRow<S, A>`, `RowCall<S, A>`, one `RowCallback` impl), `engine/query.rs` and `engine/liveliness.rs` (`QueryableRow`, `LivelinessRow` its instances); the subscriber's timestamp choice is the row's `shown` field, so its row is laid out as before | 0: the measured case builds the subscriber's instance alone, whose layout, constructor (out of line) and calls are unchanged; the api case 0 (each kind is still its own instance) | 0 | `closure_drops`, `queryable`, `liveliness`, `round` unchanged |
 | D7 | H6 | read (6.6): its premise does not hold on this tree; read again on one that holds peer-rows R3b | the registry becomes the session core's (`wz-session-core`: the table set and the faces' sets, a face named by its set's handle) | -300 to -800; `pico-peer-coop` and the api case to be read (7,938 and 18,542 held now) | to be read: the receive's one look at its face's set is kept, and no call is added | the registry's tests move with it; `direct_receive`, `in_place` |
-| D8 | H7 (H8 read as not held twice, 6.2) | designed (6.3, 6.7); H7a, H7b, H7c1, H7c2a landed, H7c2b in part; the rest of H7c2b, H7c2c, H7d to come | the note of each leg, then a callback for each leg, then the faces' copies of the get, then the snapshot's | 0; the api case by step (6.3) | 0; H7c read on the reply's receive | `get`, `local_query`, `queryable`, `snapshot`, `cancel` |
+| D8 | H7 (H8 read as not held twice, 6.2) | designed (6.3, 6.7); H7a to H7c2b landed (6.7), H7c2c for the peers' legs (6.9); the session's own leg's id and H7d to come | the note of each leg, then a callback for each leg, then the faces' copies of the get, then the snapshot's | 0; the api case by step (6.3) | 0; H7c read on the reply's receive | `get`, `local_query`, `queryable`, `snapshot`, `cancel` |
 | D9a | H9: the answering apart from the holder | landed | `local_token.rs` (`TokenAnswers`), `peer_tables.rs` (`PeerTables::token_answers`), the observer's answer and drain | 0 (no liveliness); the api case 0 to -100 (the observer's sum of refusals and its `try_from`, read on `dispatch_event_among` and `answer_iteration_event`) | 0 (an Interest's path only) | `local_token::tests` (the staging's tests now stage through `TokenAnswers`, and `a_chain_that_does_not_fit_whole_is_refused_and_stages_nothing` reads the refusal it counts), `peer_tables::lent_tests::a_lent_peer_holds_a_liveliness_answer` (the refusal counted by the lent row's staging), `limits::tests::max_pending_declares_stated_refuses_the_next_chain_whole` (the quota reaches the staging through `PeerTables::limit_to`, and the observer reads the refusal off it) |
 | D9b | H9: one holder | landed | `slot_observer.rs` (`RegistryTables::local_tokens`, `RegistryRows::local_tokens`, `ObserverTables::held_tokens` and `init_empty_at`; `ObserverRows` and the observer's field, region rows and line gone), `observer.rs` (the heap view reads the tables' registry), `local_token.rs` (the registry's region and counted forms gone), the coop engine's three callers of the observer's lent and counted forms and its region rows | 0 (no liveliness); the api case -100 to -400 (the observer's `LocalTokenRegistry<Region>` state, its region line, its lend of no row, its two `limit_*` calls, and the `HeldTokens` of `LocalTokenRegistry<Lent>`, whose vtable the `unwrap_or` named) | 0 | `slot_observer::lent_tests::a_lent_observers_tokens_are_a_registry_of_its_tables_lent_their_own_rows`; `limits::tests::max_local_tokens_*` (the token quota reaches the registry through `RegistryTables::hold_to`); `liveliness` |
 | D10 | H10 | the MCU matrix | a lock per value on a target without 64-bit atomics (the kernel's), so no `threads` form keeps the round | 0 on a host; the MCU images' to be read | to be read on the MCU matrix | `one_thread`, `round` until they go |
@@ -1166,6 +1166,55 @@ it (a merge, not a rebase). Each conflict keeps what the switch does in main's s
 
 Expected size and Ir: the region's and the plan's lines of a face's legs are the ones the switch
 laid out, now read through one description; no receive body moves.
+
+### 6.9 Step 4 read again on `b5a09705b1`, and one id a get
+
+**What is left of step 4.** No entity kind: the subscriber, the queryable, the liveliness
+subscriber, the token, the matching listener, the write filter and the get are rows of
+`SessionTables`, and `wz-capi-coop` names none of `TargetKey`, `Resolved`, `KexprEntry`,
+`QblEntry`, `TokenEntry`, `LiveSubEntry`, `MatchEntry`, `FilterEntry`, `InterestHold` or
+`SharedLane`; the session's declared keys are the tables' (`SessionTables::keyexprs`). What is
+left is H6's rest, H7c2c's last part, H7d and H10:
+
+- H6 in the client case is no longer a kilobyte item. Integration k's explain of
+  `pico-client-coop-nostd` (sessions area) holds 403 B in `wz_capi_coop::engine::registry`
+  (`dispatch_to` 102 of them, `rowless_over_zero`, `let_go`) against the 1,101 of section 2:
+  R3a took the holders' composition out. The application's half reaches the tables through
+  `SessionParts::tables` and has no body of its own; what remains is the faces' sets as a second
+  table beside the face table, which is `peer-rows.md` R3b's. D7 stays with R3b.
+- The engine's own sessions bodies in that case are the open (`assemble` 3,095), the put
+  (`put_on_links` 1,643), `lend_session` (1,103) and the declarations' announcements: the per-body
+  size of section 3.2, not a second holder.
+
+**H7c2c, the peers' legs** (two commits).
+
+- `refactor(session-core): Name a get's request by its row's handle`. A get's request id is its
+  handle's word (`session_tables::request_of`: the index in the low half, the generation above),
+  so `next_request` and `mint_request`'s walk go and `pending_get` is one look with the
+  generation compared. A row held again is named by another id, so an answer to the get it held
+  before finds none; an id is held again only when its row's generation wraps. Tests:
+  `session_tables::tests::a_request_id_names_its_get_and_no_later_get_of_its_row` (red if
+  `request_of` drops the generation or `pending_get` ignores it),
+  `a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row`.
+- `refactor(capi-coop): Carry a get's one request id on every leg`. Every leg to a peer, a
+  link's or a group's, carries the get's id (`LegRid::OfGet`); the link's `alloc_next_request_id`
+  is no longer read by a get, and the group's counter (`GroupFace::next_request`,
+  `alloc_request_id`) goes. A peer's Response is read through its face's key gate and then found
+  in the tables by its id (`SessionTables::pending_query`), whatever face it came by, as
+  zenoh-pico finds a reply's query among the session's by its id alone; a snapshot's row is never
+  a Response's. A face's legs keep the id for its Finals and for the loss of the face. Tests:
+  `tests::get::a_gets_leg_carries_the_id_of_its_row` (the router stand-in records each Request's
+  id: red if a leg carries an id its face counts), `session_tables::tests::a_responses_id_names_its_query`,
+  `a_responses_id_never_names_a_snapshot` (red if `pending_query` reads no kind).
+- Left: the session's own queryables' leg keeps its id (`local_requests`, `LegRid::Taken`),
+  since the plane's hold of its Final is taken before the get's row is begun, so that a session
+  with no Final free refuses the get whole; it moves when the row is begun ahead of that hold.
+  A Final still finds its leg in the face's table by the id, now a walk of that face's legs (each
+  get has at most one there), as the id no longer carries the face's row.
+- Expected: the api case a few hundred bytes (the face's serial read and the group's counter, the
+  walk `mint_request` made on every get, a word of every get's row); the client and peer cases
+  0 (`query` not built). Receive: a Response is one look in the tables where it was one look in
+  the face's legs; a Final a walk of the face's legs where it was one look.
 
 ## 7. The receive
 

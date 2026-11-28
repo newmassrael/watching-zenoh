@@ -82,6 +82,30 @@ fn a_row_built_in_its_slot_is_not_built_when_the_table_is_full() {
     assert_eq!(map.len(), 2);
 }
 
+/// A slot taken for a row and dropped unwritten is free again, at its next generation: the table
+/// holds no row more and refuses nothing more, and the next row takes the slot, written where its
+/// handle finds it. Turned red by a dropped `Vacant` that leaves its slot counted (`len`,
+/// `is_full`), or frees it at the generation it was taken at (the handle compared last).
+#[test]
+fn a_slot_taken_and_dropped_unwritten_is_free_again() {
+    let mut map = Map::<1>::new();
+    let vacant = map.vacant().expect("a table of one has a slot");
+    drop(vacant);
+    assert_eq!(map.len(), 0);
+    assert!(!map.is_full());
+    let (first, row) = map.vacant().expect("the slot is free again").insert(7);
+    assert_eq!(*row, 7);
+    assert_eq!(map.get(first), Some(&7));
+    assert!(map.vacant().is_none(), "a full table has no slot to take");
+    let mut fresh = Map::<1>::new();
+    let unskipped = fresh.insert(7).unwrap();
+    assert_eq!(first.place(), unskipped.place());
+    assert_ne!(
+        first, unskipped,
+        "the dropped slot came back at its next generation"
+    );
+}
+
 #[test]
 fn a_limit_under_the_build_bound_refuses_at_the_limit() {
     let mut map = Map::<4>::new();
@@ -1196,4 +1220,194 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     let mut map = ContractMap::<crate::bounded::Heap>::new();
     map.limit_to(CONTRACT_ROWS);
     keeps_the_table_contract(&mut map);
+}
+
+/// The lent and the region policies hand their two columns to the bodies every lent table shares,
+/// and the fixed policy keeps its own: what a lookup chooses its body by (`SlotMap::find`). A
+/// region table placed no rows finds no row through that body. Turned red by a lent column that
+/// answers no lent table, which sends every lookup of a lent table back to the typed path, by an
+/// inline column that answers one, or by `first_erased` reading a row of a table lent none.
+#[test]
+fn the_lent_policies_alone_hand_their_columns_to_the_lent_bodies() {
+    let mut arena = arena(SlotMap::<Test, u32, 4, Lent>::arena_bytes(2).unwrap());
+    let lent = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 2).unwrap();
+    assert!(lent.meta.as_lent_ref().is_some() && lent.rows.lent_seq().is_some());
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert!(region.meta.as_lent_ref().is_some() && region.rows.lent_seq().is_some());
+    let mut fixed = Map::<4>::new();
+    assert!(fixed.meta.as_lent_ref().is_none() && fixed.rows.lent_seq().is_none());
+    let elsewhere = fixed.insert(1).unwrap();
+    assert_eq!(
+        region.get(elsewhere),
+        None,
+        "a table placed no rows finds none"
+    );
+}
+
+/// A lookup of a lent table finds its row through the one body every lent table shares, by the
+/// row's stride: rows of a narrow and of a wide type read back and change where they lie, a stale
+/// handle and a retired row find nothing, and a pinned row is found by its pin while retired.
+/// Turned red by `find_lent_row` reading the rows at a stride other than the table's, by its
+/// finding a row whose generation moved, or by its finding a retired row for a lookup by handle.
+#[test]
+fn a_lent_tables_lookup_finds_its_rows_by_their_stride() {
+    let narrow_bytes = SlotMap::<Test, u8, 4, Lent>::arena_bytes(3).unwrap();
+    let wide_bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(narrow_bytes + wide_bytes);
+    let mut narrow = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
+    let mut wide = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let n2 = narrow.insert(3).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    assert_eq!(
+        (narrow.get(n0), narrow.get(n1), narrow.get(n2)),
+        (Some(&1), Some(&2), Some(&3))
+    );
+    assert_eq!((wide.get(w0), wide.get(w1)), (Some(&[1; 4]), Some(&[2; 4])));
+
+    *wide.get_mut(w1).unwrap() = [5, 6, 7, 8];
+    *narrow.get_mut(n2).unwrap() = 9;
+    assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
+    assert_eq!(wide.get(w0), Some(&[1; 4]), "its neighbour is unchanged");
+    assert_eq!((narrow.get(n1), narrow.get(n2)), (Some(&2), Some(&9)));
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    assert_eq!(narrow.get(n0), None);
+    assert!(narrow.get_mut(n0).is_none());
+    let again = narrow.insert(4).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert_eq!(narrow.get(n0), None, "a stale handle names nothing");
+    assert_eq!(narrow.get(again), Some(&4));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert_eq!(wide.get(w0), None);
+    assert!(wide.get_mut(w0).is_none());
+    assert_eq!(wide.pinned(&pin), Some(&[1; 4]));
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+    assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
+}
+
+/// An insert into a lent table takes its slot through the one body every lent table shares: a
+/// freed slot before a new one, a new one added at the rows' stride while the rows lent last, and
+/// none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
+/// `is_full` answers what the next insert does at each step. Turned red by `take_lent_slot`
+/// adding a slot while one is free, adding one past the rows lent or the limit, or by
+/// `lent_is_full` answering other than the insert after it.
+#[test]
+fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    assert!(!map.is_full());
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    assert_eq!(map.meta.len(), 2, "a slot is added only when none is free");
+    assert_eq!(map.remove(a), Some(Removal::Taken([1; 4])));
+    let c = map.insert([3; 4]).unwrap();
+    assert_eq!(c.place(), a.place(), "the freed slot is taken first");
+    assert_eq!(map.meta.len(), 2);
+
+    let vacant = map.vacant().expect("a third slot is added");
+    assert_eq!(vacant.handle.place(), 2);
+    drop(vacant);
+    assert!(!map.is_full(), "a slot dropped unwritten is free again");
+    let d = map.insert([4; 4]).unwrap();
+    assert_eq!(d.place(), 2, "the slot dropped unwritten is taken next");
+    assert_eq!(map.meta.len(), 3);
+    assert!(map.is_full());
+    assert!(map.vacant().is_none(), "no slot past the rows lent");
+    assert!(map.insert([5; 4]).is_err());
+    assert_eq!(
+        (map.get(b), map.get(c), map.get(d)),
+        (Some(&[2; 4]), Some(&[3; 4]), Some(&[4; 4]))
+    );
+
+    map.limit_to(2);
+    assert!(map.remove(d).is_some());
+    assert!(map.is_full(), "a slot is free and the limit holds");
+    assert!(map.insert([6; 4]).is_err());
+    assert!(map.remove(c).is_some());
+    assert!(!map.is_full());
+    assert_eq!(
+        map.insert([7; 4]).ok().map(|again| again.place()),
+        Some(c.place())
+    );
+}
+
+/// A walk of a lent table steps through the one body every lent table shares, by the rows'
+/// stride: the live walk finds each live row once in slot order and passes a removed and a retired
+/// one, the retired walk finds the retired row alone, and either walk ends with its cursor past the
+/// last slot. Turned red by `next_lent_row` reading the rows at a stride other than the table's,
+/// handing a slot of another state, or not moving the cursor past the slot it hands.
+#[test]
+fn a_lent_tables_walk_steps_by_its_rows_stride() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(4).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 4).unwrap();
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    let c = map.insert([3; 4]).unwrap();
+    let d = map.insert([4; 4]).unwrap();
+    assert!(map.remove(b).is_some());
+    let pin = map.pin(c).unwrap();
+    assert_eq!(map.remove(c), Some(Removal::AfterCalls));
+
+    let mut cursor = 0;
+    let mut live = std::vec::Vec::new();
+    while let Some((handle, row)) = map.next_from(&mut cursor) {
+        live.push((handle, *row));
+    }
+    assert_eq!(live, std::vec![(a, [1; 4]), (d, [4; 4])]);
+    assert_eq!(cursor, 4, "the walk ends past the last slot");
+
+    let mut cursor = 0;
+    assert_eq!(map.next_retired_from(&mut cursor), Some((c, &[3; 4])));
+    assert_eq!(cursor, 3);
+    assert_eq!(map.next_retired_from(&mut cursor), None);
+    assert_eq!(map.unpin(pin), Some([3; 4]));
+    assert_eq!(
+        map.next_retired_from(&mut 0),
+        None,
+        "given back, it is gone"
+    );
+}
+
+/// An entry of a lent table keeps the place of its row that the one lookup of every lent table
+/// found, and reads, changes, takes and drops the row there: the neighbour of a wide row is
+/// untouched, a removal hands the row back and frees its slot, a pinned row removed waits for its
+/// release, and a discard drops the row where it lies. Turned red by an entry that keeps another
+/// row's place than its handle's, or that takes the row out of a slot still pinned.
+#[test]
+fn a_lent_tables_entry_works_on_the_place_its_look_found() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    let c = map.insert([3; 4]).unwrap();
+
+    let mut entry = map.entry(b).expect("a live row");
+    assert_eq!(entry.get(), Some(&[2; 4]));
+    *entry.get_mut().expect("the row") = [5, 6, 7, 8];
+    assert_eq!(entry.get(), Some(&[5, 6, 7, 8]));
+    assert_eq!(entry.remove(), Some(Removal::Taken([5, 6, 7, 8])));
+    assert!(map.entry(b).is_none(), "a removed row has no entry");
+    assert_eq!((map.get(a), map.get(c)), (Some(&[1; 4]), Some(&[3; 4])));
+
+    let mut pinned = map.entry(a).expect("a live row");
+    assert!(pinned.pin());
+    assert_eq!(pinned.remove(), Some(Removal::AfterCalls));
+    assert_eq!(map.get(a), None);
+    assert!(map.holds_slot(a), "a pinned row keeps its slot");
+    assert_eq!(map.release(a), Some([1; 4]));
+
+    assert_eq!(
+        map.entry(c).expect("a live row").discard(),
+        Some(Discarded::Now)
+    );
+    assert!(map.is_empty());
 }

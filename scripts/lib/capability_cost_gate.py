@@ -135,8 +135,16 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
   Windows package job, since only a Windows host builds them. The rule of a row is
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
-  of both (`ceiling_cases`), so a Windows row is checked for its shape on every tree, wherever it
-  is graded.
+  of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
+  checked for its shape on every tree, wherever it is graded.
+- TARGETS. Every case of this gate but `pico-default` is held to WIN as above (`Case.ceiling_target`).
+  `pico-default` carries every extension door and the release DLL whole carries work zenoh-pico
+  does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
+  debt and no lock. Each door over the like-for-like library has none either: it is held to a size
+  budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
+  reading until it is within the budget and then by a lock at the budget; and each of wz's
+  behaviours over it is a ratchet that only refuses growth, as the release DLL whole is
+  (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
 
@@ -223,8 +231,8 @@ from artifact_root import artifact  # noqa: E402  (a sibling: where products are
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
-    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, ceil_ratio,
-    ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
+    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_BUDGET, TARGET_RATCHET,
+    TARGET_WIN, ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
     row_findings, table_findings,
 )
 
@@ -408,14 +416,38 @@ LOG_FACADE = r"(?<![\w])log::"
 # build links it.
 HEAP_ABORT = r"handle_alloc_error"
 # The one body every table of a session whose tables take their memory on use takes its rows
-# through (`wz_session_core::on_use::take_rows`, out of line by `#[inline(never)]`): a library of
-# that form links it, and one whose tables are laid out at the open calls it from nowhere.
-ON_USE_ROWS = r"wz_session_core::on_use::take_rows"
+# through (`wz_session_core::on_use::take_column`, out of line by `#[inline(never)]`): a library of
+# that form links it, and one whose tables are laid out at the open calls it from nowhere. The
+# allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
+# folds it into its one caller in one build and not in the next.
+ON_USE_ROWS = r"wz_session_core::on_use::take_column"
+# The count of the process pools' takes by size class, kept only where the doors that report the
+# pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
+# take and refusal ends in there. A library without those doors hands a take back as it was, so it
+# links no counting body.
+POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
+# The cooperative engine's answer to a link's peer's Interest (`interest-answer`,
+# docs/c-abi-migration/feature-parity.md FP-M1a): the settle of the links' Interests after a
+# declaration, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, a link drops a
+# peer's Interest unread even where the session core answers a group's, so none of it is linked.
+LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
+# The cooperative engine's reconcile of a face's kept Interests with what the application declared
+# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), out of line by
+# `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
+# now and nothing of its Interest is kept, so none of it is linked.
+KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
 # control.
-CONTROL_PENDING: dict[str, str] = {}
+CONTROL_PENDING: dict[str, str] = {
+    POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
+                 "pools: the first such case requires the counting body",
+    LINK_INTEREST_ANSWER: "no case builds the pico library with `interest-answer`: the first such "
+                          "case requires the links' settle",
+    KEPT_INTEREST_RECONCILE: "no case builds the pico library with `interest-future`: the first "
+                             "such case requires the reconcile of the kept Interests",
+}
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
 # operation, which docs/c-abi-migration/peer-rows.md R6 took out of the source: an operation runs in
@@ -481,9 +513,21 @@ ROUTER_NODE = r"drive::router_node::"
 # carries, which only a session that takes another's Init writes. A build that listens has it; a
 # client opens and never accepts, so the half is a plane it leaves out like the accept loop.
 ACCEPT_HANDSHAKE = r"accept_cookie::encode_accept_cookie"
+# The MAC that seals that cookie (`accept-cookie`): HMAC-SHA-256 over the state the cookie carries
+# (`signing_key::compute_hmac_sha256_full`) and the SHA-256 compression under it, 13,651 bytes of
+# text on the preset's first run before SHA-256 was compiled small (docs/win-budget/rss.md section
+# 5.2). Nothing else of a pico build without a TLS link hashes, so a listening build that holds each
+# accept, as zenoh-pico's peer does, links neither.
+COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
 # wz's own doors that judge, emit and cost a configuration without opening it (`config-verdict`,
 # on by default): the emitter and the validators behind them are linked through these alone.
 CONFIG_VERDICT = r"^wz_capi_c_config_(validate|to_json5|device_requires|verdict_)"
+# The reader of the numbered key a config states its session's limits by (`config-limits`,
+# docs/c-abi-migration/base-doors.md W1): the one body the insert's judgement and the open's read
+# share, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the key is held
+# unread and the open composes nothing over `Stated::OPENING`, so no build without the capability
+# links it.
+CONFIG_LIMITS = r"wz_capi_pico::config_limits::state_over"
 
 
 @dataclass(frozen=True)
@@ -516,6 +560,10 @@ class Case:
     # library another lane builds from a profile reads the list where that lane does and holds no
     # copy of it.
     features_from: str | None = None
+    # What the ceiling holds the case to (docs/upstream-parity.md D9 rule 10): WIN for zenoh-pico's
+    # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
+    # no switch of.
+    ceiling_target: str = TARGET_WIN
     note: str = field(default="", compare=False)
 
 
@@ -988,7 +1036,7 @@ CASES: tuple[Case, ...] = (
          242_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1020,7 +1068,7 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,tables-on-use", 245_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
@@ -1237,8 +1285,10 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
          "os-host,link-udp,peer", 1_208_400,
+         # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
+         # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE,
+                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1254,15 +1304,23 @@ CASES: tuple[Case, ...] = (
               "session nothing between its handshake and the decision (+888), the budget "
               "moved to that reading and 5,500 again"),
     # The like-for-like library of the Windows release (`pico_windows_package.LIKE_PROFILE`, the
-    # release profile without wz's own doors, whose rows are `pico-api-windows-<width>`) built on
-    # Linux in the release client's form, so its bytes are read area by area by the size ledger,
-    # where a DLL's are not. Its features are that profile's, resolved when it is built:
-    # zenoh-pico's default build (the peer role, the multicast transport, the multi-threaded arm)
-    # with the advanced plane, the unstable API and connectivity, so its planes are held as
-    # pico-default's are.
+    # release's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the release
+    # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
+    # Its features are that profile's, resolved when it is built: zenoh-pico's default build (the
+    # peer role, the multicast transport, the multi-threaded arm) with the advanced plane, the
+    # unstable API and connectivity, and none of wz's own doors or behaviours (the owner's
+    # delegated ruling of 2026-11-28, docs/c-abi-migration/api-size.md section 4.1), so it is
+    # zenoh-pico's preset bundle and its planes are held as pico-default's are.
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
+         # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
+         # as zenoh-pico's peer holds it, so no cookie MAC is linked.
+         # Without `interest-answer`: a link answers no peer's Interest while the group's members
+         # are answered, so the links' settle is not linked. Without `interest-future`: a
+         # member's Interest is answered and not kept, so no reconcile of kept Interests is.
+         # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
+         # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME,
+                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE, CONFIG_LIMITS,
                  *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
@@ -1306,8 +1364,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
+         # Without `accept-cookie`, as pico-peer-coop: no cookie codec and no MAC.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, KECCAK,
+                 MULTICAST, TOKIO_ENGINE, KECCAK, ACCEPT_HANDSHAKE, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1357,8 +1416,13 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
+         # The crate's defaults state a session's limits through the key (`config-limits`): the
+         # control that holds every other case's absence of its reader to a symbol that exists.
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
+         # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
+         ceiling_target=TARGET_RATCHET,
          # 814 exports: `zext_session_step`, the step of a session opened without its read task,
          # which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
          # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
@@ -1724,7 +1788,7 @@ CASES: tuple[Case, ...] = (
     # budget is that reading and 3,500, to the hundred.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, 11_336_200,
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
-                  MULTICAST, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
+                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT),
          exports=838,
          note="838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
@@ -2841,15 +2905,15 @@ def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[s
 # gate's is the population of its own cases, how a case is read, and the command that reads one.
 
 
-def ceiling_cases() -> list[str]:
-    """The cases the ceiling holds: every pico case of this gate, the ones `case_reference`
-    builds a reference for, and the release DLL of each width of Windows with the like-for-like
-    library and each door over it, which the Windows package lane builds and grades
-    (`pico_windows_package.CEILING_CASES`, `pico_windows_package.FEATURE_CASES`). This gate holds
-    the table to all of them, so a row of either lane is checked on every tree whichever host
-    builds it."""
-    return ([c.id for c in CASES if c.package == "wz-capi-pico"]
-            + list(pico_windows_package.CEILING_CASES) + list(pico_windows_package.FEATURE_CASES))
+def ceiling_cases() -> dict[str, str]:
+    """The cases the ceiling holds, each with the target it is held to: every pico case of this
+    gate, the ones `case_reference` builds a reference for, each held to WIN, and the release DLL
+    of each width of Windows with the like-for-like library and each door over it, which the
+    Windows package lane builds, grades and declares the target of
+    (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
+    either lane is checked on every tree whichever host builds it."""
+    return ({c.id: c.ceiling_target for c in CASES if c.package == "wz-capi-pico"}
+            | pico_windows_package.CASE_TARGETS)
 
 
 def measure_command(case_id: str) -> str:
@@ -3152,8 +3216,8 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             row = rows.get(case.id)
             if reading is not None:
                 debt = row.get("debt") if isinstance(row, dict) else None
-                measured_rows[case.id] = ceiling_row(reading,
-                                                     debt if isinstance(debt, str) else None)
+                measured_rows[case.id] = ceiling_row(reading, debt if isinstance(debt, str) else None,
+                                                     case.ceiling_target)
             if measure_only:
                 continue
             for finding in grade(case, got, stated, door):
@@ -3165,7 +3229,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
                 print(f"  capability-cost: {case.id}: the row to add: "
                       f"{format_row(case.id, measured_rows[case.id])}")
                 continue
-            if row_findings(case.id, row):
+            if row_findings(case.id, row, case.ceiling_target):
                 continue  # named by table_findings above
             ceilinged += 1
             findings, notes = grade_ceiling(case.id, row, reading, measure_command(case.id))
@@ -3636,8 +3700,12 @@ def cmd_selftest() -> int:
                (TOKIO_ENGINE, "wz_capi_core::faces::SharedSession::publish_on_wire_all"),
                (COOP_ENGINE, "wz_capi_coop::engine::CoopEngine<L,C>::open"),
                (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
+               (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
+               (COOKIE_MAC, "sha2::sha256::compress256"),
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
+               (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+               (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
                (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),
@@ -3900,6 +3968,91 @@ def cmd_selftest() -> int:
     blank, _ = grade_ceiling("t", unfilled, set_from, measure_command("t"))
     expect("an unfilled row fails, saying how to fill it with this run's row",
            len(blank) == 1 and "--measure t" in blank[0] and '"ratio_at_most": 2.52' in blank[0])
+    # A case with no win target (D9 rule 10): a ratchet that only refuses growth, no debt, no lock.
+    held = ceiling_row(set_from, debt, TARGET_RATCHET)
+    expect("a case with no win target sets a ratchet with no debt, even from a WIN",
+           held == {"target": TARGET_RATCHET, "ratio_at_most": 2.52, "reading": set_from}
+           and ceiling_row(win, debt, TARGET_RATCHET) == {"target": TARGET_RATCHET,
+                                                          "ratio_at_most": 0.99, "reading": win}
+           and row_findings("t", held, TARGET_RATCHET) == []
+           and row_findings("t", ceiling_row(win, None, TARGET_RATCHET), TARGET_RATCHET) == [])
+    expect("a case with no win target over pico at its ratchet passes, and inside the tolerance",
+           grade_ceiling("t", held, rd(2_520_000, 1_000_000)) == ([], [])
+           and grade_ceiling("t", held, rd(2_582_000, 1_000_000)) == ([], []))
+    grew, _ = grade_ceiling("t", held, rd(2_584_000, 1_000_000))
+    expect("a case with no win target that grew past the tolerance fails, saying its row refuses growth",
+           len(grew) == 1 and "over its ratchet 2.52" in grew[0] and "refuses growth" in grew[0])
+    passed, tighter_held = grade_ceiling("t", held, rd(999_999, 1_000_000))
+    expect("a case with no win target that reads WIN passes and is asked for no lock, only the "
+           "tighter ratchet",
+           passed == [] and len(tighter_held) == 1 and '"target": "ratchet"' in tighter_held[0]
+           and '"verdict"' not in tighter_held[0])
+    blank_held, _ = grade_ceiling("t", {"target": TARGET_RATCHET, "ratio_at_most": None, "reading": None},
+                                  set_from)
+    expect("an unfilled row of a case with no win target fails and asks for no debt",
+           len(blank_held) == 1 and '"target": "ratchet"' in blank_held[0] and "debt" not in blank_held[0])
+    expect("a row whose target is not its lane's is a finding, either way, and so is a stated win",
+           row_findings("t", held, TARGET_WIN) != [] and row_findings("t", ratchet, TARGET_RATCHET) != []
+           and row_findings("t", {**ratchet, "target": TARGET_WIN}, TARGET_WIN) != []
+           and row_findings("t", {**held, "target": "none"}, TARGET_RATCHET) != [])
+    expect("a row with no win target that states a debt or a lock is a finding",
+           row_findings("t", {**held, "debt": debt}, TARGET_RATCHET) != []
+           and row_findings("t", {**held, "verdict": "win"}, TARGET_RATCHET) != []
+           and row_findings("t", {"target": TARGET_RATCHET, "reading": set_from}, TARGET_RATCHET) != []
+           and row_findings("t", {**held, "ratio_at_most": 2.6}, TARGET_RATCHET) != [])
+    # A door (D9 rule 10): with no budget approved, a ratchet at its reading; with one, a ratchet
+    # until what the door adds is within the budget, then locked at the budget.
+    def drd(wz: int, door_bytes: int | None) -> dict:
+        return ceiling_reading(wz, 1_000_000, "e1ab223a28aa", "cc 1", "2026-11-21", door_bytes)
+
+    door = ceiling_row(set_from, None, TARGET_BUDGET)
+    door_grew, _ = grade_ceiling("t", door, rd(2_584_000, 1_000_000))
+    expect("a door with no budget approved holds its reading as a ratchet",
+           door == {"target": TARGET_BUDGET, "budget": None, "ratio_at_most": 2.52, "reading": set_from}
+           and row_findings("t", door, TARGET_BUDGET) == []
+           and row_findings("t", door, TARGET_RATCHET) != [] and row_findings("t", held, TARGET_BUDGET) != []
+           and grade_ceiling("t", door, rd(2_520_000, 1_000_000))[0] == []
+           and len(door_grew) == 1 and "budget of its own" in door_grew[0])
+    budgeted = ceiling_row(drd(2_520_000, 30_000), None, TARGET_BUDGET, 20_000)
+    over_found, over_said = grade_ceiling("t", budgeted, drd(2_510_000, 25_000))
+    expect("a door under its ratchet but over its budget passes and prints the distance",
+           budgeted == {"target": TARGET_BUDGET, "budget": 20_000, "ratio_at_most": 2.52,
+                        "reading": drd(2_520_000, 30_000)}
+           and row_findings("t", budgeted, TARGET_BUDGET) == []
+           and over_found == [] and len(over_said) == 1
+           and "5000 over its budget of 20000" in over_said[0])
+    reached, _ = grade_ceiling("t", budgeted, drd(2_530_000, 20_000))
+    expect("a door that reaches its budget is to be locked at it, whatever its ratio",
+           len(reached) == 1 and '"verdict": "budget"' in reached[0] and '"budget": 20000' in reached[0])
+    locked_door = ceiling_row(drd(2_530_000, 19_000), None, TARGET_BUDGET, 20_000)
+    expect("a door's reading within its budget sets the row locked at it",
+           locked_door == {"target": TARGET_BUDGET, "verdict": "budget", "budget": 20_000,
+                           "reading": drd(2_530_000, 19_000)}
+           and row_findings("t", locked_door, TARGET_BUDGET) == [])
+    held_in, held_said = grade_ceiling("t", locked_door, drd(3_000_000, 20_000))
+    broke, _ = grade_ceiling("t", locked_door, drd(2_530_000, 20_001))
+    blind, _ = grade_ceiling("t", locked_door, rd(2_530_000, 1_000_000))
+    expect("a locked door holds its budget: within it passes whatever its ratio, over it or unread fails",
+           held_in == [] and len(held_said) == 1
+           and len(broke) == 1 and "1 over its budget of 20000" in broke[0]
+           and len(blind) == 1 and "not known" in blind[0])
+    expect("each malformed door row is a finding, and so is a budget on a row of another target",
+           all(row_findings("t", r, TARGET_BUDGET) for r in (
+               {k: v for k, v in budgeted.items() if k != "budget"},  # no budget stated
+               {**budgeted, "budget": 0},  # a budget that is no byte count
+               {**budgeted, "debt": debt},  # a debt
+               {**locked_door, "budget": None},  # a lock with no approved budget
+               {**locked_door, "budget": 18_000},  # a lock on a reading over its budget
+               {**locked_door, "verdict": "win"},  # a door locked at WIN
+               {**budgeted, "reading": drd(2_520_000, 19_000)},  # a ratchet already within budget
+           ))
+           and row_findings("t", {**held, "budget": 1}, TARGET_RATCHET) != []
+           and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
+    expect("pico-default carries every door and is held to a growth-only ratchet, the other cases "
+           "of this gate to WIN",
+           all(target == (TARGET_RATCHET if case_id == "pico-default" else TARGET_WIN)
+               for case_id, target in ceiling_cases().items()
+               if case_id in {c.id for c in CASES}))
     # A ratio is read only from two libraries that hold no build path.
     clean_ref = Reference(text=1_000_000, pin="e1ab223a28aa", toolchain="cc 1", refused=())
     clean_got = Measured(text=2_520_000, symbols=[], exports=0)
@@ -3924,14 +4077,16 @@ def cmd_selftest() -> int:
            and case_reading(unpacked_got, packed_ref, "2026-11-20") is None
            and case_reading(packed_got, unpacked_ref, "2026-11-20") is None)
     # The table's shape, static: the population, the two row forms and their readings.
-    good = {"schema": HOST_CEILING_SCHEMA, "cases": {"a": ratchet, "b": locked, "c": unfilled}}
-    expect("a table with one well-formed row per case passes",
-           table_findings(good, ["a", "b", "c"]) == [])
-    expect("a case with no row, and a row for no case, are findings",
-           len(table_findings(good, ["a", "b", "c", "d"])) == 1
-           and len(table_findings(good, ["a", "b"])) == 1
-           and len(table_findings(None, ["a"])) == 1
-           and len(table_findings({"schema": 0, "cases": {}}, [])) == 1)
+    good = {"schema": HOST_CEILING_SCHEMA, "cases": {"a": ratchet, "b": locked, "c": unfilled, "r": held}}
+    targets = {"a": TARGET_WIN, "b": TARGET_WIN, "c": TARGET_WIN, "r": TARGET_RATCHET}
+    expect("a table with one well-formed row per case, each of its lane's target, passes",
+           table_findings(good, targets) == [])
+    expect("a case with no row, a row for no case, and a row of another target are findings",
+           len(table_findings(good, {**targets, "d": TARGET_WIN})) == 1
+           and len(table_findings(good, {k: v for k, v in targets.items() if k != "c"})) == 1
+           and len(table_findings(good, {**targets, "r": TARGET_WIN})) == 1
+           and len(table_findings(None, {"a": TARGET_WIN})) == 1
+           and len(table_findings({"schema": 0, "cases": {}}, {})) == 1)
     bad_rows = (
         {**ratchet, "verdict": "win"},  # both forms
         {"debt": debt, "reading": set_from},  # neither

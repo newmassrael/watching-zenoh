@@ -800,7 +800,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             return Z_EINVAL;
         };
         let served = format!("{key}{suffix}");
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&served).is_err() {
+        if crate::keyexpr::pico_safe_key(&served).is_err() {
             return Z_ERR_INVALID;
         }
         let mut queryable = locked(&handle.queryable);

@@ -1,0 +1,1373 @@
+{
+  "about": "The inline copies of the pico C ABI's release libraries (docs/c-abi-migration/base-sessions.md section 6; the gate is scripts/lib/inline_copies_gate.py, Layer C1cs). For each case of scripts/lib/capability_cost_gate.py `cases` names, read from the build that keeps its debug sections, a build with line tables only: per inlined FAMILY, its COPIES (inlined calls, one per DW_TAG_inlined_subroutine entry however many ranges it has) and their BYTES outside its own body (each byte once, a closure handed to a copy counted as the function's it is written in). A function such a build names by its DW_AT_name alone is the family of that name, its generic arguments taken off, in the module its code is written in (`wz_session_core::slot_map::get`), the file read from the line table: every instantiation of one function is one family, and the functions of one name in one file are one family. A function named by its linkage name is that name demangled, every generic argument list taken off and an inherent impl's brackets dropped. A function written in a file of the language runtime is no family: its inlined code is its caller's. A family with at least `threshold.copies` copies and `threshold.bytes` bytes is over the threshold and has a row in its case, the reading it was set from: a ratchet, moving down only. A family over the threshold with no row fails with 'outline it: one body, or name it hot with the reason'; a family over its row fails; a reading under its row prints the tighter row. `hot` names the families the receive, the delivery or the put keeps in line for their instructions, each with its reason; a hot family has its row like any other, raised only in the commit that says why the hot path needs the copies. A row not named hot is carried under `debt`. A case whose rows are null is unfilled and fails with the rows the run reads; `--measure` prints every row.",
+  "schema": 1,
+  "threshold": {
+    "copies": 4,
+    "bytes": 600
+  },
+  "debt": "debt-pico-host-size-ceiling",
+  "hot": {
+    "wz_session_core::key_arena::as_str": "the key text the put and the delivery read in place, KeyRef::as_str and the KeyBacking form that inlines it (base-sessions.md 6.2: put_on_links, decide_alone, keep_plan, event, pin_subscribers, lent_key)",
+    "wz_session_core::slot_map::get": "SlotMap::get, whose work is find_row already, out of line; what is copied is the call's arguments and the row's None, on the delivery and the put (base-sessions.md 6.2)",
+    "wz_session_core::slot_map::next_in": "the fan's walk over the rows a delivery hands a sample to (base-sessions.md 6.2: deliver, pin_subscribers, hand_row_by_row)",
+    "wz_session_core::slot_map::next_from": "the fan's walk over the rows a delivery hands a sample to (base-sessions.md 6.2: deliver, pin_subscribers, hand_row_by_row)",
+    "wz_session_core::session_tables::text": "the key text the put reads (base-sessions.md 6.2)",
+    "wz_session_core::session_tables::write_filter_row_open": "the put's write filter (base-sessions.md 6.2: put_on_links, decide_alone)",
+    "wz_capi_coop::engine::direct::drop_pump": "the receive's own slot, DirectSlot::drop_pump (base-sessions.md 6.2: read_direct)",
+    "wz_capi_coop::engine::direct::let_go": "the receive's own slot, DirectSlot::let_go (base-sessions.md 6.2: read_direct)"
+  },
+  "cases": {
+    "pico-client-coop-nostd": {
+      "wz_session_core::lent_control::declaration": {
+        "copies": 7,
+        "bytes": 2070
+      },
+      "sce_forge_runtime::reader::read_frame": {
+        "copies": 15,
+        "bytes": 1850
+      },
+      "wz_session_core::slot_map::get": {
+        "copies": 39,
+        "bytes": 1632
+      },
+      "wz_session_core::key_arena::as_str": {
+        "copies": 68,
+        "bytes": 1169
+      },
+      "wz_codecs::declare::encode_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "wz_codecs::declare::write_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "sce_forge_runtime::reader::take_array": {
+        "copies": 19,
+        "bytes": 1106
+      },
+      "wz_session_core::slot_map::find": {
+        "copies": 31,
+        "bytes": 1028
+      },
+      "wz_session_core::ext_admit::judge_entries": {
+        "copies": 5,
+        "bytes": 1013
+      },
+      "wz_session_core::bounded::drop": {
+        "copies": 25,
+        "bytes": 950
+      },
+      "wz_session_core::ext_admit::judge_one": {
+        "copies": 7,
+        "bytes": 918
+      },
+      "wz_session_core::ext_admit::judge_ext_entries": {
+        "copies": 5,
+        "bytes": 861
+      },
+      "wz_session_core::bounded::rows": {
+        "copies": 58,
+        "bytes": 847
+      },
+      "wz_session_core::bounded::drop_from": {
+        "copies": 22,
+        "bytes": 846
+      },
+      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+        "copies": 9,
+        "bytes": 838
+      },
+      "wz_capi_pico::ffi::boundary::guarded": {
+        "copies": 5,
+        "bytes": 773
+      },
+      "wz_session_core::ext_admit::judge_chain": {
+        "copies": 4,
+        "bytes": 693
+      },
+      "sce_forge_runtime::algorithm::at": {
+        "copies": 56,
+        "bytes": 685
+      },
+      "sce_forge_runtime::bounded::next": {
+        "copies": 9,
+        "bytes": 685
+      },
+      "wz_host_sync::in_place::drop": {
+        "copies": 25,
+        "bytes": 660
+      },
+      "wz_session_core::session_tables::release_keyexpr": {
+        "copies": 4,
+        "bytes": 625
+      },
+      "wz_capi_coop::engine::direct::drop_pump": {
+        "copies": 6,
+        "bytes": 614
+      },
+      "wz_capi_pico::keyexpr::lent_of": {
+        "copies": 5,
+        "bytes": 607
+      }
+    },
+    "pico-client-coop-nostd-on-use": {
+      "wz_session_core::slot_map::get": {
+        "copies": 36,
+        "bytes": 2454
+      },
+      "wz_session_core::on_use::base": {
+        "copies": 162,
+        "bytes": 2109
+      },
+      "wz_session_core::lent_control::declaration": {
+        "copies": 7,
+        "bytes": 2070
+      },
+      "wz_session_core::on_use::drop": {
+        "copies": 54,
+        "bytes": 2020
+      },
+      "wz_session_core::slot_map::find": {
+        "copies": 31,
+        "bytes": 1916
+      },
+      "sce_forge_runtime::reader::read_frame": {
+        "copies": 15,
+        "bytes": 1850
+      },
+      "wz_session_core::bounded::deref": {
+        "copies": 96,
+        "bytes": 1787
+      },
+      "wz_session_core::on_use::as_slice": {
+        "copies": 122,
+        "bytes": 1455
+      },
+      "wz_capi_pico::__rust_dealloc": {
+        "copies": 121,
+        "bytes": 1149
+      },
+      "wz_capi_pico::os::no_std_host::dealloc": {
+        "copies": 121,
+        "bytes": 1149
+      },
+      "wz_codecs::declare::encode_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "wz_codecs::declare::write_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "wz_session_core::on_use::push": {
+        "copies": 13,
+        "bytes": 1143
+      },
+      "sce_forge_runtime::reader::take_array": {
+        "copies": 19,
+        "bytes": 1106
+      },
+      "wz_session_core::on_use::make": {
+        "copies": 4,
+        "bytes": 1019
+      },
+      "wz_session_core::ext_admit::judge_entries": {
+        "copies": 5,
+        "bytes": 1013
+      },
+      "wz_session_core::ext_admit::judge_one": {
+        "copies": 7,
+        "bytes": 918
+      },
+      "wz_session_core::bounded::push": {
+        "copies": 12,
+        "bytes": 913
+      },
+      "wz_session_core::on_use::room_for": {
+        "copies": 23,
+        "bytes": 897
+      },
+      "wz_session_core::ext_admit::judge_ext_entries": {
+        "copies": 5,
+        "bytes": 861
+      },
+      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+        "copies": 9,
+        "bytes": 838
+      },
+      "wz_session_core::id_map::release": {
+        "copies": 12,
+        "bytes": 800
+      },
+      "wz_capi_pico::ffi::boundary::guarded": {
+        "copies": 5,
+        "bytes": 773
+      },
+      "wz_session_core::ext_admit::judge_chain": {
+        "copies": 4,
+        "bytes": 693
+      },
+      "sce_forge_runtime::algorithm::at": {
+        "copies": 56,
+        "bytes": 685
+      },
+      "sce_forge_runtime::bounded::next": {
+        "copies": 9,
+        "bytes": 685
+      },
+      "wz_session_core::id_map::reset": {
+        "copies": 9,
+        "bytes": 679
+      },
+      "wz_session_core::byte_cells::drop": {
+        "copies": 22,
+        "bytes": 662
+      },
+      "wz_host_sync::in_place::drop": {
+        "copies": 25,
+        "bytes": 652
+      },
+      "wz_capi_coop::engine::direct::drop_pump": {
+        "copies": 6,
+        "bytes": 610
+      },
+      "wz_capi_pico::keyexpr::lent_of": {
+        "copies": 5,
+        "bytes": 607
+      }
+    },
+    "pico-peer-coop": {
+      "sce_forge_runtime::reader::read_frame": {
+        "copies": 16,
+        "bytes": 2392
+      },
+      "wz_session_core::lent_control::declaration": {
+        "copies": 7,
+        "bytes": 2070
+      },
+      "wz_session_core::slot_map::get": {
+        "copies": 39,
+        "bytes": 1696
+      },
+      "wz_session_core::bounded::rows": {
+        "copies": 100,
+        "bytes": 1569
+      },
+      "wz_runtime_coop::faces::get": {
+        "copies": 60,
+        "bytes": 1371
+      },
+      "sce_forge_runtime::reader::take_array": {
+        "copies": 22,
+        "bytes": 1289
+      },
+      "wz_session_core::bounded::drop": {
+        "copies": 30,
+        "bytes": 1213
+      },
+      "wz_session_core::bounded::drop_from": {
+        "copies": 30,
+        "bytes": 1195
+      },
+      "wz_codecs::declare::encode_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "wz_codecs::declare::write_source": {
+        "copies": 7,
+        "bytes": 1143
+      },
+      "wz_runtime_coop::faces::get_at": {
+        "copies": 39,
+        "bytes": 1104
+      },
+      "wz_session_core::slot_map::find": {
+        "copies": 31,
+        "bytes": 1093
+      },
+      "wz_session_core::key_arena::as_str": {
+        "copies": 68,
+        "bytes": 1083
+      },
+      "wz_session_core::bounded::deref": {
+        "copies": 58,
+        "bytes": 1050
+      },
+      "wz_session_core::session_zid::new": {
+        "copies": 8,
+        "bytes": 1026
+      },
+      "wz_session_core::row_pool::lent_space": {
+        "copies": 37,
+        "bytes": 1025
+      },
+      "wz_session_core::ext_admit::judge_entries": {
+        "copies": 5,
+        "bytes": 1013
+      },
+      "wz_runtime_coop::faces::face": {
+        "copies": 21,
+        "bytes": 993
+      },
+      "wz_session_core::row_pool::next": {
+        "copies": 16,
+        "bytes": 979
+      },
+      "wz_session_core::byte_cells::in_use": {
+        "copies": 8,
+        "bytes": 966
+      },
+      "wz_session_core::bounded::as_slice": {
+        "copies": 59,
+        "bytes": 950
+      },
+      "wz_session_core::ext_admit::judge_one": {
+        "copies": 7,
+        "bytes": 918
+      },
+      "wz_capi_pico::os::no_std_host::dealloc": {
+        "copies": 101,
+        "bytes": 909
+      },
+      "wz_capi_pico::__rust_dealloc": {
+        "copies": 100,
+        "bytes": 900
+      },
+      "wz_session_core::scouting_host::locator": {
+        "copies": 8,
+        "bytes": 877
+      },
+      "wz_session_core::ext_admit::judge_ext_entries": {
+        "copies": 5,
+        "bytes": 861
+      },
+      "wz_capi_coop::engine::direct::let_go": {
+        "copies": 5,
+        "bytes": 855
+      },
+      "sce_forge_runtime::bounded::from_slice": {
+        "copies": 10,
+        "bytes": 843
+      },
+      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+        "copies": 9,
+        "bytes": 838
+      },
+      "wz_session_core::bounded::push": {
+        "copies": 19,
+        "bytes": 816
+      },
+      "wz_capi_pico::ffi::boundary::guarded": {
+        "copies": 5,
+        "bytes": 813
+      },
+      "wz_session_core::byte_cells::claim": {
+        "copies": 13,
+        "bytes": 811
+      },
+      "wz_host_sync::in_place::drop": {
+        "copies": 28,
+        "bytes": 795
+      },
+      "wz_capi_coop::engine::direct::drop_pump": {
+        "copies": 7,
+        "bytes": 790
+      },
+      "wz_runtime_coop::link_storage::claim": {
+        "copies": 6,
+        "bytes": 769
+      },
+      "sce_forge_runtime::bounded::copied": {
+        "copies": 10,
+        "bytes": 757
+      },
+      "wz_host_sync::unlock": {
+        "copies": 25,
+        "bytes": 737
+      },
+      "wz_runtime_coop::faces::node": {
+        "copies": 5,
+        "bytes": 716
+      },
+      "sce_forge_runtime::bounded::next": {
+        "copies": 9,
+        "bytes": 701
+      },
+      "wz_session_core::bounded::deref_mut": {
+        "copies": 33,
+        "bytes": 701
+      },
+      "wz_session_core::ext_admit::judge_chain": {
+        "copies": 4,
+        "bytes": 693
+      },
+      "sce_forge_runtime::algorithm::at": {
+        "copies": 56,
+        "bytes": 685
+      },
+      "wz_session_core::id_map::lend": {
+        "copies": 19,
+        "bytes": 670
+      },
+      "wz_runtime_coop::faces::try_session": {
+        "copies": 4,
+        "bytes": 664
+      },
+      "wz_session_core::session_tables::release_keyexpr": {
+        "copies": 4,
+        "bytes": 663
+      },
+      "sce_forge_runtime::storage::from_slice": {
+        "copies": 19,
+        "bytes": 657
+      },
+      "wz_session_core::slot_map::next_in": {
+        "copies": 5,
+        "bytes": 644
+      },
+      "wz_session_core::bounded::as_mut_slice": {
+        "copies": 34,
+        "bytes": 637
+      },
+      "wz_capi_pico::bytes::try_box_in": {
+        "copies": 13,
+        "bytes": 625
+      },
+      "wz_capi_pico::bytes::try_box": {
+        "copies": 12,
+        "bytes": 611
+      },
+      "wz_capi_pico::keyexpr::lent_of": {
+        "copies": 5,
+        "bytes": 607
+      },
+      "wz_capi_pico::string_array::view": {
+        "copies": 8,
+        "bytes": 606
+      },
+      "sce_rust_runtime::engine::get_current_state": {
+        "copies": 38,
+        "bytes": 604
+      }
+    },
+    "pico-api-coop-nostd": {
+      "wz_host_sync::in_place::drop": {
+        "copies": 262,
+        "bytes": 6979
+      },
+      "wz_host_sync::unlock": {
+        "copies": 177,
+        "bytes": 5568
+      },
+      "wz_session_core::bounded::rows": {
+        "copies": 274,
+        "bytes": 4243
+      },
+      "wz_host_sync::lock": {
+        "copies": 118,
+        "bytes": 4066
+      },
+      "wz_host_sync::in_place::lock": {
+        "copies": 113,
+        "bytes": 4056
+      },
+      "heapless::vec::clone": {
+        "copies": 31,
+        "bytes": 3932
+      },
+      "wz_session_core::slot_map::get": {
+        "copies": 89,
+        "bytes": 3784
+      },
+      "heapless::vec::push_unchecked": {
+        "copies": 68,
+        "bytes": 3578
+      },
+      "wz_capi_coop::engine::decide_put": {
+        "copies": 4,
+        "bytes": 3512
+      },
+      "wz_capi_pico::os::no_std_host::dealloc": {
+        "copies": 367,
+        "bytes": 3359
+      },
+      "wz_capi_pico::__rust_dealloc": {
+        "copies": 364,
+        "bytes": 3332
+      },
+      "wz_session_core::lent_control::declaration": {
+        "copies": 13,
+        "bytes": 3316
+      },
+      "wz_session_core::face::clone": {
+        "copies": 10,
+        "bytes": 3219
+      },
+      "sce_forge_runtime::reader::read_frame": {
+        "copies": 26,
+        "bytes": 3202
+      },
+      "wz_session_core::bounded::deref": {
+        "copies": 194,
+        "bytes": 3134
+      },
+      "wz_session_core::key_arena::as_str": {
+        "copies": 174,
+        "bytes": 2853
+      },
+      "wz_session_mcu::group_drive::stage::admit_reply_body": {
+        "copies": 11,
+        "bytes": 2786
+      },
+      "wz_session_core::multicast_dispatch::init_in": {
+        "copies": 33,
+        "bytes": 2784
+      },
+      "wz_capi_coop::engine::with": {
+        "copies": 32,
+        "bytes": 2765
+      },
+      "wz_session_core::bounded::as_slice": {
+        "copies": 197,
+        "bytes": 2735
+      },
+      "wz_session_core::text_out::push_str": {
+        "copies": 59,
+        "bytes": 2710
+      },
+      "wz_capi_coop::engine::direct::live_on_link": {
+        "copies": 24,
+        "bytes": 2681
+      },
+      "wz_session_core::face::of": {
+        "copies": 9,
+        "bytes": 2584
+      },
+      "wz_session_core::bounded::push": {
+        "copies": 75,
+        "bytes": 2498
+      },
+      "wz_session_core::slot_map::find": {
+        "copies": 69,
+        "bytes": 2486
+      },
+      "wz_capi_port::lodge::drop": {
+        "copies": 86,
+        "bytes": 2426
+      },
+      "wz_session_core::bounded::drop_from": {
+        "copies": 71,
+        "bytes": 2371
+      },
+      "sce_forge_runtime::bounded::clone": {
+        "copies": 23,
+        "bytes": 2365
+      },
+      "heapless::vec::extend_from_slice": {
+        "copies": 22,
+        "bytes": 2354
+      },
+      "wz_session_core::bounded::deref_mut": {
+        "copies": 93,
+        "bytes": 2314
+      },
+      "wz_session_mcu::group_drive::stage::admit_reply": {
+        "copies": 8,
+        "bytes": 2246
+      },
+      "wz_capi_pico::ffi::drop": {
+        "copies": 97,
+        "bytes": 2234
+      },
+      "wz_session_core::ext_view::last_of_each_in": {
+        "copies": 17,
+        "bytes": 2227
+      },
+      "wz_session_core::row_pool::next": {
+        "copies": 27,
+        "bytes": 2209
+      },
+      "wz_session_core::session_tables::undeclare_retracted": {
+        "copies": 4,
+        "bytes": 2163
+      },
+      "wz_session_core::bounded::drop": {
+        "copies": 60,
+        "bytes": 2115
+      },
+      "wz_session_core::keyexpr_match::generated::key_facts::key_facts": {
+        "copies": 6,
+        "bytes": 2079
+      },
+      "wz_capi_port::sync::with": {
+        "copies": 66,
+        "bytes": 2068
+      },
+      "wz_host_sync::in_place::with_called": {
+        "copies": 66,
+        "bytes": 2062
+      },
+      "wz_session_mcu::group_drive::stage::enqueue_declaration_reply": {
+        "copies": 5,
+        "bytes": 2055
+      },
+      "wz_session_core::bounded::as_mut_slice": {
+        "copies": 94,
+        "bytes": 2049
+      },
+      "wz_runtime_coop::faces::get": {
+        "copies": 90,
+        "bytes": 2011
+      },
+      "wz_session_core::sample::extract_source_info_in": {
+        "copies": 5,
+        "bytes": 1963
+      },
+      "wz_session_core::face::lent": {
+        "copies": 5,
+        "bytes": 1952
+      },
+      "heapless::string::try_from": {
+        "copies": 5,
+        "bytes": 1928
+      },
+      "wz_session_core::row_pool::lent_space": {
+        "copies": 64,
+        "bytes": 1924
+      },
+      "sce_forge_runtime::codec::write_vle_inner": {
+        "copies": 19,
+        "bytes": 1848
+      },
+      "wz_session_core::bounded::retain": {
+        "copies": 20,
+        "bytes": 1791
+      },
+      "wz_ext_pubsub::advanced_subscriber::state::sources::entry": {
+        "copies": 5,
+        "bytes": 1778
+      },
+      "wz_session_core::ext_admit::judge_ext_entries": {
+        "copies": 9,
+        "bytes": 1759
+      },
+      "sce_forge_runtime::codec::write_vle_u64": {
+        "copies": 17,
+        "bytes": 1743
+      },
+      "wz_session_core::keyexpr_match::of": {
+        "copies": 5,
+        "bytes": 1741
+      },
+      "sce_forge_runtime::reader::take_array": {
+        "copies": 31,
+        "bytes": 1739
+      },
+      "wz_session_core::slot_map::next_in": {
+        "copies": 14,
+        "bytes": 1734
+      },
+      "wz_ext_pubsub::advanced_cache::ring::each_record": {
+        "copies": 13,
+        "bytes": 1723
+      },
+      "wz_capi_coop::engine::registry::split_unwritten": {
+        "copies": 17,
+        "bytes": 1684
+      },
+      "wz_capi_coop::engine::deliveries::within": {
+        "copies": 6,
+        "bytes": 1676
+      },
+      "wz_runtime_coop::cs::with": {
+        "copies": 63,
+        "bytes": 1656
+      },
+      "wz_session_core::session_tables::release_keyexpr": {
+        "copies": 10,
+        "bytes": 1654
+      },
+      "heapless::string::push_str": {
+        "copies": 10,
+        "bytes": 1638
+      },
+      "wz_session_core::transport_tx::send_at_once": {
+        "copies": 10,
+        "bytes": 1633
+      },
+      "wz_codecs::vle::zint_len": {
+        "copies": 36,
+        "bytes": 1629
+      },
+      "wz_capi_port::drop": {
+        "copies": 25,
+        "bytes": 1617
+      },
+      "wz_session_core::sample::decode_source_info_payload": {
+        "copies": 4,
+        "bytes": 1600
+      },
+      "wz_session_core::ext_admit::judge_one": {
+        "copies": 13,
+        "bytes": 1598
+      },
+      "wz_capi_pico::ffi::boundary::guarded": {
+        "copies": 7,
+        "bytes": 1583
+      },
+      "wz_runtime_coop::faces::get_at": {
+        "copies": 61,
+        "bytes": 1549
+      },
+      "wz_capi_coop::engine::direct::faces_due_us": {
+        "copies": 5,
+        "bytes": 1517
+      },
+      "wz_capi_coop::engine::lock": {
+        "copies": 43,
+        "bytes": 1516
+      },
+      "heapless::vec::retain": {
+        "copies": 6,
+        "bytes": 1509
+      },
+      "heapless::vec::retain_mut": {
+        "copies": 6,
+        "bytes": 1509
+      },
+      "wz_host_sync::try_lock": {
+        "copies": 134,
+        "bytes": 1504
+      },
+      "wz_codecs::declare::encode_source": {
+        "copies": 11,
+        "bytes": 1499
+      },
+      "wz_codecs::declare::write_source": {
+        "copies": 11,
+        "bytes": 1499
+      },
+      "heapless::string::clone": {
+        "copies": 7,
+        "bytes": 1497
+      },
+      "wz_runtime_coop::sync::with": {
+        "copies": 99,
+        "bytes": 1476
+      },
+      "wz_session_core::session_tables::put": {
+        "copies": 5,
+        "bytes": 1472
+      },
+      "wz_session_core::session_tables::text": {
+        "copies": 47,
+        "bytes": 1466
+      },
+      "wz_session_core::byte_cells::in_use": {
+        "copies": 10,
+        "bytes": 1462
+      },
+      "wz_runtime_coop::faces::up": {
+        "copies": 25,
+        "bytes": 1436
+      },
+      "wz_runtime_coop::runtime_impl::with_mutex_mut": {
+        "copies": 51,
+        "bytes": 1434
+      },
+      "wz_session_core::slot_map::next_from": {
+        "copies": 10,
+        "bytes": 1427
+      },
+      "heapless::vec::push": {
+        "copies": 27,
+        "bytes": 1403
+      },
+      "wz_session_core::session_zid::new": {
+        "copies": 11,
+        "bytes": 1396
+      },
+      "wz_capi_pico::object_slot::release_entity": {
+        "copies": 13,
+        "bytes": 1380
+      },
+      "wz_capi_pico::os::no_std_host::alloc": {
+        "copies": 101,
+        "bytes": 1365
+      },
+      "wz_session_core::ext_view::next": {
+        "copies": 12,
+        "bytes": 1364
+      },
+      "wz_session_core::row_pool::iter": {
+        "copies": 13,
+        "bytes": 1362
+      },
+      "wz_capi_coop::form::lock": {
+        "copies": 36,
+        "bytes": 1323
+      },
+      "sce_forge_runtime::view::next": {
+        "copies": 18,
+        "bytes": 1279
+      },
+      "wz_session_core::text_out::push_u64": {
+        "copies": 13,
+        "bytes": 1274
+      },
+      "wz_session_core::session_tables::wire_form": {
+        "copies": 7,
+        "bytes": 1271
+      },
+      "wz_runtime_coop::faces::face": {
+        "copies": 27,
+        "bytes": 1255
+      },
+      "wz_session_core::slot_map::iter": {
+        "copies": 69,
+        "bytes": 1254
+      },
+      "wz_session_core::id_map::lend": {
+        "copies": 31,
+        "bytes": 1244
+      },
+      "heapless::vec::process_loop": {
+        "copies": 12,
+        "bytes": 1241
+      },
+      "sce_forge_runtime::bounded::from_slice": {
+        "copies": 16,
+        "bytes": 1228
+      },
+      "wz_ext_pubsub::advanced_cache::ring::record_u32": {
+        "copies": 52,
+        "bytes": 1218
+      },
+      "wz_capi_coop::engine::reach::reach": {
+        "copies": 10,
+        "bytes": 1211
+      },
+      "wz_session_core::ext_admit::judge_entries": {
+        "copies": 8,
+        "bytes": 1208
+      },
+      "wz_host_sync::in_place::lock_called": {
+        "copies": 90,
+        "bytes": 1195
+      },
+      "wz_ext_pubsub::advanced_cache::ring::let_go": {
+        "copies": 6,
+        "bytes": 1188
+      },
+      "wz_capi_pico::__rust_alloc": {
+        "copies": 97,
+        "bytes": 1184
+      },
+      "wz_ext_pubsub::advanced_cache::ring::live": {
+        "copies": 7,
+        "bytes": 1181
+      },
+      "wz_session_core::lent_response::byte": {
+        "copies": 31,
+        "bytes": 1156
+      },
+      "wz_capi_coop::engine::registry::place": {
+        "copies": 18,
+        "bytes": 1155
+      },
+      "wz_session_core::link_life::phase": {
+        "copies": 56,
+        "bytes": 1155
+      },
+      "wz_session_core::plane_lock::with": {
+        "copies": 14,
+        "bytes": 1151
+      },
+      "wz_capi_coop::engine::hold::upgrade": {
+        "copies": 14,
+        "bytes": 1134
+      },
+      "wz_session_core::session_tables::wire_of": {
+        "copies": 6,
+        "bytes": 1134
+      },
+      "wz_session_core::session_tables::admit": {
+        "copies": 4,
+        "bytes": 1132
+      },
+      "wz_capi_coop::engine::ticker::stop": {
+        "copies": 4,
+        "bytes": 1110
+      },
+      "wz_capi_coop::engine::registry::held_mut": {
+        "copies": 8,
+        "bytes": 1109
+      },
+      "wz_session_core::multicast_tx::multicast_tx_declaration": {
+        "copies": 10,
+        "bytes": 1109
+      },
+      "sce_rust_runtime::engine::get_current_state": {
+        "copies": 70,
+        "bytes": 1102
+      },
+      "wz_session_core::link::write_locator": {
+        "copies": 4,
+        "bytes": 1088
+      },
+      "wz_capi_coop::engine::let_go_of_drained": {
+        "copies": 4,
+        "bytes": 1080
+      },
+      "wz_session_core::lent_control::new": {
+        "copies": 5,
+        "bytes": 1078
+      },
+      "wz_session_core::id_map::into_entries": {
+        "copies": 10,
+        "bytes": 1075
+      },
+      "heapless::vec::as_slice": {
+        "copies": 101,
+        "bytes": 1070
+      },
+      "sce_forge_runtime::bounded::copied": {
+        "copies": 15,
+        "bytes": 1064
+      },
+      "wz_session_core::slot_map::find_mut": {
+        "copies": 31,
+        "bytes": 1048
+      },
+      "wz_session_core::bounded::push_heap_bytes": {
+        "copies": 10,
+        "bytes": 1046
+      },
+      "wz_session_core::lent_response::direct_view": {
+        "copies": 4,
+        "bytes": 1034
+      },
+      "wz_session_core::slot_map::insert": {
+        "copies": 11,
+        "bytes": 1034
+      },
+      "wz_capi_coop::engine::deliveries::delivers": {
+        "copies": 11,
+        "bytes": 1032
+      },
+      "wz_ext_pubsub::advanced_cache::ring::take_back": {
+        "copies": 6,
+        "bytes": 1032
+      },
+      "wz_session_core::row_pool::start": {
+        "copies": 16,
+        "bytes": 1021
+      },
+      "wz_session_core::bounded::len": {
+        "copies": 125,
+        "bytes": 1015
+      },
+      "wz_session_core::byte_cells::claim": {
+        "copies": 15,
+        "bytes": 1006
+      },
+      "wz_session_core::session_tables::write_filter_row_open": {
+        "copies": 5,
+        "bytes": 1000
+      },
+      "wz_session_core::key_arena::text": {
+        "copies": 78,
+        "bytes": 999
+      },
+      "wz_capi_pico::keyexpr::lent": {
+        "copies": 8,
+        "bytes": 973
+      },
+      "wz_capi_coop::engine::group::publish": {
+        "copies": 4,
+        "bytes": 972
+      },
+      "wz_codecs::ext_entry::clone": {
+        "copies": 45,
+        "bytes": 968
+      },
+      "wz_capi_coop::engine::registry::held::holds": {
+        "copies": 18,
+        "bytes": 965
+      },
+      "wz_capi_coop::engine::send_through": {
+        "copies": 7,
+        "bytes": 960
+      },
+      "wz_capi_coop::engine::stop_ticker": {
+        "copies": 4,
+        "bytes": 958
+      },
+      "wz_session_core::bounded::remove": {
+        "copies": 27,
+        "bytes": 955
+      },
+      "wz_ext_pubsub::advanced_subscriber::host::now_ms": {
+        "copies": 4,
+        "bytes": 949
+      },
+      "wz_capi_coop::engine::group::rows_held": {
+        "copies": 4,
+        "bytes": 940
+      },
+      "sce_forge_runtime::storage::from_slice": {
+        "copies": 26,
+        "bytes": 935
+      },
+      "wz_ext_pubsub::advanced_subscriber::state::sources::slot_of": {
+        "copies": 7,
+        "bytes": 931
+      },
+      "wz_session_core::locator_grammar::split_once_byte": {
+        "copies": 21,
+        "bytes": 931
+      },
+      "wz_runtime_coop::link_storage::claim": {
+        "copies": 6,
+        "bytes": 908
+      },
+      "wz_capi_coop::engine::registry::held::split": {
+        "copies": 17,
+        "bytes": 899
+      },
+      "wz_session_core::scouting_host::locator": {
+        "copies": 8,
+        "bytes": 883
+      },
+      "wz_session_core::lent_response::bytes": {
+        "copies": 18,
+        "bytes": 879
+      },
+      "wz_session_core::id_map::lend_ref": {
+        "copies": 26,
+        "bytes": 873
+      },
+      "wz_capi_pico::keyexpr::share": {
+        "copies": 6,
+        "bytes": 869
+      },
+      "wz_ext_pubsub::advanced_subscriber::state::held": {
+        "copies": 5,
+        "bytes": 865
+      },
+      "sce_forge_runtime::bounded::next": {
+        "copies": 11,
+        "bytes": 863
+      },
+      "wz_session_core::ext_admit::judge_chain": {
+        "copies": 5,
+        "bytes": 861
+      },
+      "wz_session_core::slot_map::discard": {
+        "copies": 11,
+        "bytes": 861
+      },
+      "wz_session_core::runtime_cell::load": {
+        "copies": 71,
+        "bytes": 857
+      },
+      "wz_session_core::sample::new": {
+        "copies": 22,
+        "bytes": 848
+      },
+      "wz_capi_coop::engine::direct::held_of": {
+        "copies": 15,
+        "bytes": 845
+      },
+      "wz_session_core::slot_map::remove": {
+        "copies": 7,
+        "bytes": 842
+      },
+      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+        "copies": 9,
+        "bytes": 838
+      },
+      "wz_capi_coop::engine::registry::settle": {
+        "copies": 4,
+        "bytes": 834
+      },
+      "sce_forge_runtime::reader::take_slice": {
+        "copies": 14,
+        "bytes": 817
+      },
+      "wz_capi_port::names_in": {
+        "copies": 10,
+        "bytes": 816
+      },
+      "wz_capi_coop::engine::registry::held::place_of": {
+        "copies": 12,
+        "bytes": 812
+      },
+      "wz_capi_coop::engine::registry::held_at": {
+        "copies": 12,
+        "bytes": 812
+      },
+      "wz_session_core::row_pool::lay": {
+        "copies": 20,
+        "bytes": 809
+      },
+      "wz_session_core::multicast_dispatch::matches_src": {
+        "copies": 7,
+        "bytes": 807
+      },
+      "wz_session_core::session_tables::planned_put": {
+        "copies": 4,
+        "bytes": 800
+      },
+      "wz_ext_pubsub::advanced_subscriber::plans::push": {
+        "copies": 7,
+        "bytes": 798
+      },
+      "wz_capi_coop::engine::direct::held_wire": {
+        "copies": 12,
+        "bytes": 796
+      },
+      "sce_forge_runtime::codec::new": {
+        "copies": 34,
+        "bytes": 789
+      },
+      "wz_session_core::id_map::release": {
+        "copies": 17,
+        "bytes": 789
+      },
+      "wz_session_core::id_map::find": {
+        "copies": 15,
+        "bytes": 783
+      },
+      "wz_session_core::wireexpr_resolve::literal": {
+        "copies": 5,
+        "bytes": 780
+      },
+      "wz_runtime_coop::link_storage::claimable": {
+        "copies": 16,
+        "bytes": 776
+      },
+      "wz_session_core::pubsub::spaces_over": {
+        "copies": 9,
+        "bytes": 773
+      },
+      "wz_capi_coop::engine::direct::read_ends": {
+        "copies": 4,
+        "bytes": 771
+      },
+      "wz_capi_coop::engine::deliveries::with_others": {
+        "copies": 26,
+        "bytes": 770
+      },
+      "wz_capi_pico::session::session_handle": {
+        "copies": 26,
+        "bytes": 770
+      },
+      "wz_session_core::multicast_tx::encoded_size": {
+        "copies": 19,
+        "bytes": 766
+      },
+      "portable_atomic::imp::core_atomic::load": {
+        "copies": 87,
+        "bytes": 765
+      },
+      "portable_atomic::load": {
+        "copies": 87,
+        "bytes": 765
+      },
+      "wz_session_core::query_plane::with_holds": {
+        "copies": 9,
+        "bytes": 748
+      },
+      "wz_runtime_coop::faces::face_mut": {
+        "copies": 16,
+        "bytes": 743
+      },
+      "wz_runtime_coop::faces::node": {
+        "copies": 5,
+        "bytes": 743
+      },
+      "wz_capi_pico::keyexpr::lent_of": {
+        "copies": 10,
+        "bytes": 734
+      },
+      "sce_forge_runtime::codec::put": {
+        "copies": 34,
+        "bytes": 722
+      },
+      "wz_capi_port::lodge::release_place": {
+        "copies": 34,
+        "bytes": 717
+      },
+      "wz_session_core::ext_admit::of": {
+        "copies": 13,
+        "bytes": 717
+      },
+      "wz_ext_pubsub::advanced_cache::ring::pop_tail": {
+        "copies": 4,
+        "bytes": 709
+      },
+      "sce_forge_runtime::bounded::refill": {
+        "copies": 6,
+        "bytes": 708
+      },
+      "wz_ext_pubsub::advanced_cache::ring::clear": {
+        "copies": 5,
+        "bytes": 706
+      },
+      "wz_capi_pico::ffi::enter": {
+        "copies": 8,
+        "bytes": 704
+      },
+      "wz_capi_port::lodge::lodge_in": {
+        "copies": 7,
+        "bytes": 701
+      },
+      "wz_session_core::multicast_peer::build": {
+        "copies": 33,
+        "bytes": 698
+      },
+      "wz_session_core::multicast_peer::new_with_checked_session_id": {
+        "copies": 33,
+        "bytes": 698
+      },
+      "wz_session_core::slot_map::get_mut": {
+        "copies": 14,
+        "bytes": 696
+      },
+      "sce_forge_runtime::storage::as_slice": {
+        "copies": 26,
+        "bytes": 692
+      },
+      "wz_session_core::reassembly_dispatch::abort_channel": {
+        "copies": 9,
+        "bytes": 692
+      },
+      "wz_capi_pico::keyexpr::wire": {
+        "copies": 6,
+        "bytes": 691
+      },
+      "wz_session_core::slot_map::entry": {
+        "copies": 17,
+        "bytes": 686
+      },
+      "sce_forge_runtime::algorithm::at": {
+        "copies": 56,
+        "bytes": 685
+      },
+      "wz_capi_coop::engine::put_on_groups": {
+        "copies": 5,
+        "bytes": 685
+      },
+      "wz_ext_pubsub::advanced_cache::ring::record_head": {
+        "copies": 47,
+        "bytes": 685
+      },
+      "wz_session_core::session_tables::release_drained_by": {
+        "copies": 4,
+        "bytes": 680
+      },
+      "wz_session_core::key_arena::peer_rows": {
+        "copies": 62,
+        "bytes": 678
+      },
+      "wz_session_core::network_message::body_read::entry": {
+        "copies": 4,
+        "bytes": 676
+      },
+      "wz_runtime_coop::link_storage::starved": {
+        "copies": 4,
+        "bytes": 671
+      },
+      "wz_session_core::face_plane::watched": {
+        "copies": 9,
+        "bytes": 668
+      },
+      "wz_capi_coop::engine::group::holds_untold": {
+        "copies": 4,
+        "bytes": 667
+      },
+      "wz_capi_pico::pubsub::take_moved_bytes": {
+        "copies": 6,
+        "bytes": 663
+      },
+      "wz_capi_pico::encoding::view": {
+        "copies": 30,
+        "bytes": 655
+      },
+      "wz_runtime_coop::kept::drop": {
+        "copies": 79,
+        "bytes": 655
+      },
+      "wz_session_core::vle::read_vle_u64": {
+        "copies": 12,
+        "bytes": 653
+      },
+      "wz_session_core::lent_response::store": {
+        "copies": 40,
+        "bytes": 651
+      },
+      "wz_capi_coop::engine::group::finished": {
+        "copies": 30,
+        "bytes": 647
+      },
+      "sce_rust_runtime::engine::enqueue": {
+        "copies": 7,
+        "bytes": 643
+      },
+      "sce_rust_runtime::engine::enqueue_queued": {
+        "copies": 7,
+        "bytes": 639
+      },
+      "wz_capi_pico::bytes::try_box_in": {
+        "copies": 13,
+        "bytes": 636
+      },
+      "wz_capi_coop::engine::direct::walked": {
+        "copies": 19,
+        "bytes": 627
+      },
+      "wz_session_core::unicast_link::state_of": {
+        "copies": 63,
+        "bytes": 622
+      },
+      "wz_capi_pico::bytes::try_box": {
+        "copies": 12,
+        "bytes": 621
+      },
+      "wz_ext_pubsub::advanced_cache::ring::head_u32": {
+        "copies": 77,
+        "bytes": 614
+      },
+      "wz_session_core::get_legs::row_of": {
+        "copies": 8,
+        "bytes": 614
+      },
+      "wz_capi_pico::ffi::wait_at_most": {
+        "copies": 6,
+        "bytes": 612
+      },
+      "wz_session_core::wireexpr_resolve::resolve_wireexpr_view": {
+        "copies": 7,
+        "bytes": 610
+      },
+      "wz_capi_port::query::drop": {
+        "copies": 18,
+        "bytes": 609
+      },
+      "wz_session_core::wireexpr_resolve::resolve_wireexpr_view_over": {
+        "copies": 8,
+        "bytes": 607
+      },
+      "wz_capi_pico::string_array::view": {
+        "copies": 8,
+        "bytes": 606
+      },
+      "wz_session_core::reassembly_dispatch::stage": {
+        "copies": 4,
+        "bytes": 603
+      }
+    }
+  }
+}

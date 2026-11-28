@@ -190,9 +190,11 @@ its own, a capability of `deploy/wz-config.toml` with `upstream_off = ["zenoh-pi
 build that names nothing and in the host profiles, off in the zenoh-pico preset, whose library then
 links none of it. The send's four behaviours are the first such switches (`tx-probe`,
 `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`); the three items of the query planes follow
-them, one switch each. A switch is a behaviour of every session and no door, so `host-peer` and
-`host-peer-ext` keep each on, as they keep the send's: `pico-api-coop-nostd` is read with them
-on, and moves by the steps of section 3 alone; the zenoh-pico preset is read with them off.
+them, one switch each. A switch is a behaviour of every session and no door, so `host-peer-ext`
+keeps each on, as it keeps the send's. `host-peer` kept them too, and `pico-api-coop-nostd` was
+read with them on, until D-API-1 (`api-size.md` section 4.1, 2026-11-28): the twin is now read
+with them off, as the zenoh-pico preset is, and each one the release keeps is a row of its own
+over it.
 
 | item | switch | on: what wz does | off: what the build does, as zenoh-pico does | bytes (`query` / `queryable` steps) | lands |
 |---|---|---|---|---|---|

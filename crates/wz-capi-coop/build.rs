@@ -37,15 +37,24 @@
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
-//! can turn the core's on while this crate's stays off; the core's build script says what it built
-//! (`links = "wz_session_core"`), handed to this direct dependent as
-//! `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`.
+//! can turn the core's on while this crate's stays off (a group's `session-multicast` does, to answer
+//! the group's members); the core's build script says what it built (`links = "wz_session_core"`),
+//! handed to this direct dependent as `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`. Where the core answers
+//! and this crate's feature is off, the engine answers its groups and drops its links' Interests.
+//! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
+//! is stated the same way, as the cfg `wz_interest_future`, from
+//! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
+//! the application declared only where the core keeps them.
 
 /// The environment word that withholds the value locks a host lock would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 
 /// The session core's statement of whether it answers a peer's Interest (`1` it does).
 const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
+
+/// The session core's statement of whether it keeps a peer's Interest to answer what is declared
+/// later (`1` it does).
+const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_round)");
@@ -90,18 +99,27 @@ fn main() {
     if std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1") {
         println!("cargo:rustc-cfg=wz_interest_answer");
     }
+    println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
+    println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
+    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
+        println!("cargo:rustc-cfg=wz_interest_future");
+    }
 }
 
 /// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by two
-/// facts the features state apart: where the tables' counts come from, the region the build lays
-/// out or the config the open lays its plan out from (`runtime-plan`), and when the tables take
-/// their memory, at the open or at each table's first row (`tables-on-use`). `src/lib.rs` names
-/// the policy's type by the cfg of its name, and every item that differs by the policy reads that
-/// cfg, so where the counts come from and when the memory is taken are read apart.
+/// facts the features state apart: where the tables lie, fields of the region the build lays out
+/// or tables lent from the session's arena, which a plan laid out at the open needs
+/// (`runtime-plan`) and so does a session that takes faces beside its dial role's (`listen`,
+/// `group`), whose faces' sets come from pools the arena lends; and when the tables take their
+/// memory, at the open or at each table's first row (`tables-on-use`). `src/lib.rs` names the
+/// policy's type by the cfg of its name, and every item that differs by where the tables lie
+/// reads that cfg (`wz_lent`, `wz_on_use`) and not a feature: a plan the build lays out when it
+/// is compiled may be lent from the arena as well as one laid out at the open.
 enum TablePolicy {
     /// Placed in the region the build lays out, at the open (`Region`): neither feature.
     Region,
-    /// Lent from the arena the open lays out from its config, at the open (`Lent`, `wz_lent`).
+    /// Lent from the session's arena at the open, its plan the build's region's or the config's
+    /// (`Lent`, `wz_lent`).
     Lent,
     /// Taken from the allocator at each table's first row (`OnUse`, `wz_on_use`).
     OnUse,
@@ -110,12 +128,13 @@ enum TablePolicy {
 /// The policy this build's features choose. `tables-on-use` takes the tables on use whichever way
 /// their counts come, the build's region or the config, and whatever faces the session takes: the
 /// sets of the faces beside its dial role's (`listen`, `group`) are counted with the dial face's
-/// and built as each face first comes. Both turn `runtime-plan` on, so a build that names neither
-/// is the region's.
+/// and built as each face first comes. A build that names none of the four is the region's.
 fn table_policy() -> TablePolicy {
-    let planned = set("CARGO_FEATURE_RUNTIME_PLAN");
+    let lent = set("CARGO_FEATURE_RUNTIME_PLAN")
+        || set("CARGO_FEATURE_LISTEN")
+        || set("CARGO_FEATURE_GROUP");
     let on_use = set("CARGO_FEATURE_TABLES_ON_USE");
-    match (planned, on_use) {
+    match (lent, on_use) {
         (_, true) => TablePolicy::OnUse,
         (true, false) => TablePolicy::Lent,
         (false, false) => TablePolicy::Region,

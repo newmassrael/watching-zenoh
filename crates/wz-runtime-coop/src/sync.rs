@@ -552,6 +552,90 @@ impl<K: HoldKind> HoldKind for LinksOnHeap<K> {
     }
 }
 
+/// `K`, each part of its links made of the tables its session lent and of nothing else
+/// ([`OnLent`](crate::link_cells::OnLent)): the kind of a session that lends its links every table
+/// at its open, before any link opens, so neither its stacks nor its transport name the heap for a
+/// link's cell or buffers. Every other item is `K`'s.
+#[cfg(all(
+    feature = "runtime",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
+
+#[cfg(all(
+    feature = "runtime",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+impl<K: LockKind> LockKind for LinksLent<K> {
+    type Mutex<T>
+        = K::Mutex<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
+        K::wrap(value)
+    }
+
+    #[inline]
+    fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with(mutex, f)
+    }
+
+    #[inline]
+    fn try_with<T: Send + 'static, U>(
+        mutex: &Self::Mutex<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with(mutex, f)
+    }
+
+    const WAITS: bool = K::WAITS;
+
+    type LinkCount = crate::link_cells::OnLent<K::LinkCount>;
+    type SharedCount = K::SharedCount;
+    type Halves = K::Halves;
+    type Flag = K::Flag;
+    type Word = K::Word;
+    type Local<T>
+        = K::Local<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
+        K::new_local(value)
+    }
+
+    #[inline]
+    fn with_local<T: Send + 'static, U>(
+        local: &Self::Local<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Result<U, wz_session_core::link::LocalHeld> {
+        K::with_local(local, f)
+    }
+}
+
+/// A hold through a kind whose links' parts are the lent tables' is a hold of `K`'s.
+#[cfg(all(
+    feature = "runtime",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+impl<K: HoldKind> HoldKind for LinksLent<K> {
+    type Hold<'a, T>
+        = K::Hold<'a, T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> Self::Hold<'_, T> {
+        K::hold(mutex)
+    }
+}
+
 /// A value of a session reached only under the lock of the engine `O` that owns the session, and
 /// so taking no lock of its own: [`Self::with`] is the closure called on the value.
 ///
@@ -1053,6 +1137,37 @@ pub(crate) mod tests {
         let again = link.clone();
         assert_eq!(CellRc::handles(&again), 2, "counted as one task's");
         assert_eq!(*again, 7);
+    }
+
+    /// A kind whose links' parts are the lent tables' is the kind it wraps in all else, and its
+    /// links' cells come of a lent table alone: none is made while no table is lent. Turned red by
+    /// an item of `LinksLent` that is not the wrapped kind's, or a cell its source makes of the
+    /// heap.
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[test]
+    fn a_kind_whose_links_parts_are_the_lent_tables_is_its_kind_in_all_else() {
+        use crate::link_cells::{CellRc, CountKind};
+        type Lent = super::LinksLent<Held>;
+        type Count = <Lent as LockKind>::LinkCount;
+        let value = Lent::wrap(1u32);
+        assert_eq!(
+            Lent::with(&value, |held| {
+                *held += 1;
+                *held
+            }),
+            2
+        );
+        assert_eq!(Lent::try_with(&value, |held| *held), Some(2));
+        assert_eq!(
+            <Lent as LockKind>::WAITS,
+            <Held as LockKind>::WAITS,
+            "it waits as the kind it wraps"
+        );
+        let unlent: <Count as CountKind>::Cells = Default::default();
+        assert!(
+            matches!(CellRc::<u32, Count>::in_cells_of(&unlent, 7), Err(7)),
+            "no cell of the heap while no table is lent"
+        );
     }
 
     /// Each closure runs on the value and sees what the one before it left, and two values nest,

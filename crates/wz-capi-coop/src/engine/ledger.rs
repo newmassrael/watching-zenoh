@@ -41,6 +41,11 @@ pub(super) struct Ledger {
     /// Owed whatever the time and the counts: something that no deadline or count says came,
     /// or the last service left something that moves on by what each step reads.
     owed: bool,
+    /// What wakes a read's wait when a get asked from another thread lowers the due time
+    /// (`Ledger::watching`): the read's wait was bounded by the due time it read, so a lower one
+    /// would otherwise be read only once that wait ends.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    read: Option<core::task::Waker>,
 }
 
 impl Ledger {
@@ -53,13 +58,31 @@ impl Ledger {
                 written: 0,
             },
             owed: true,
+            #[cfg(all(feature = "query", feature = "threads"))]
+            read: None,
         }
+    }
+
+    /// A ledger owed at once that wakes `read`, where there is one, whenever a held leg lowers
+    /// the due time.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn watching(read: Option<core::task::Waker>) -> Self {
+        let mut ledger = Self::new();
+        ledger.read = read;
+        ledger
     }
 
     /// Whether the bookkeeping is owed at `now_us`, the counts standing at `seen`.
     #[inline]
     pub(super) fn owes(&self, now_us: u64, seen: Seen) -> bool {
-        self.owed || now_us >= self.next_due_us || seen != self.seen
+        self.owed || now_us >= self.next_due_us || self.counts_moved(seen)
+    }
+
+    /// Whether a count the bookkeeping follows stands elsewhere than the last service left it, at
+    /// `seen`: owed whatever the time.
+    #[inline]
+    pub(super) fn counts_moved(&self, seen: Seen) -> bool {
+        seen != self.seen
     }
 
     /// The bookkeeping is owed at the next step, whatever the time and the counts.
@@ -69,12 +92,24 @@ impl Ledger {
     }
 
     /// A leg of a get was held, with its deadline at `deadline_ms` when it has one: the
-    /// bookkeeping that sweeps the get falls due by then, never later than it was.
+    /// bookkeeping that sweeps the get falls due by then, never later than it was. Where that
+    /// lowered the due time, the read watching the ledger is woken, so its wait ends by the new
+    /// due; a leg whose deadline is no earlier than the due standing wakes nothing, so a run of
+    /// gets asked within one deadline wakes the read once.
     #[cfg(feature = "query")]
     #[inline]
     pub(super) fn owe_leg_due(&mut self, deadline_ms: Option<u64>) {
-        if let Some(due_ms) = deadline_ms {
-            self.next_due_us = self.next_due_us.min(due_ms.saturating_mul(1000));
+        let Some(due_ms) = deadline_ms else {
+            return;
+        };
+        let due_us = due_ms.saturating_mul(1000);
+        if due_us >= self.next_due_us {
+            return;
+        }
+        self.next_due_us = due_us;
+        #[cfg(feature = "threads")]
+        if let Some(read) = self.read.as_ref() {
+            read.wake_by_ref();
         }
     }
 
@@ -185,6 +220,39 @@ mod tests {
         );
     }
 
+    /// The counts are read apart from the time and from the owing a service left: a ledger past
+    /// its due time and told it is owed has no count moved while the counts stand, and a move of
+    /// the faces' table or a write of their tables is one whatever the time. Turned red by a
+    /// reading of the counts that reads the due time or the owing told, or that misses a count.
+    #[test]
+    fn the_counts_moved_are_read_apart_from_the_time() {
+        let mut ledger = Ledger::new();
+        ledger.settle(links(1_000), SEEN);
+        ledger.owe();
+        assert!(
+            ledger.owes(1_000, SEEN),
+            "CONTROL: owed by its time and told"
+        );
+        assert!(
+            !ledger.counts_moved(SEEN),
+            "the time or the owing told read as a count"
+        );
+        assert!(
+            ledger.counts_moved(Seen {
+                moves: SEEN.moves + 1,
+                ..SEEN
+            }),
+            "a move of the faces' table was missed"
+        );
+        assert!(
+            ledger.counts_moved(Seen {
+                written: SEEN.written + 1,
+                ..SEEN
+            }),
+            "a write of the faces' tables was missed"
+        );
+    }
+
     /// A ledger told it is owed stays owed until the next service settles it. Turned red by an
     /// owing that a reading of the ledger spends, or that a settling leaves standing.
     #[test]
@@ -218,6 +286,47 @@ mod tests {
         ledger.owe_leg_due(None);
         assert!(ledger.owes(5_000, SEEN), "a leg with no deadline raised it");
         assert!(!ledger.owes(4_999, SEEN));
+    }
+
+    /// A watching ledger wakes its read each time a held leg lowers the due time, and for no leg
+    /// whose deadline is no earlier than the due standing, nor for one with none. The CONTROL is
+    /// the lowering itself, read off the ledger. Turned red by a lowering that wakes no read, or a
+    /// wake for a leg that lowered nothing.
+    #[cfg(all(feature = "query", feature = "threads", feature = "std"))]
+    #[test]
+    fn a_held_leg_wakes_the_read_only_when_it_lowers_the_due_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        /// A read's waker that counts its wakes.
+        struct Count(AtomicUsize);
+
+        impl std::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let woken = || count.0.load(Ordering::SeqCst);
+        let mut ledger = Ledger::watching(Some(core::task::Waker::from(count.clone())));
+        ledger.settle(links(u64::MAX), SEEN);
+        assert_eq!(woken(), 0, "a settling woke the read");
+        ledger.owe_leg_due(Some(5));
+        assert_eq!(woken(), 1, "the first lowering woke no read");
+        ledger.owe_leg_due(Some(9));
+        assert_eq!(woken(), 1, "a later deadline woke the read");
+        ledger.owe_leg_due(Some(5));
+        assert_eq!(woken(), 1, "the deadline standing woke the read");
+        ledger.owe_leg_due(None);
+        assert_eq!(woken(), 1, "a leg with no deadline woke the read");
+        ledger.owe_leg_due(Some(3));
+        assert!(ledger.owes(3_000, SEEN), "CONTROL: the due time lowered");
+        assert_eq!(woken(), 2, "the second lowering woke the read once more");
     }
 
     /// A service settles the due time to what the index of the gets' deadlines holds, so a get

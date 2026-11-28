@@ -129,12 +129,12 @@ ledger's `--explain` of `pico-client-coop-nostd`; the capability cost gate's `pi
 
 | step | part | kind | expected, a cell | the checks | state |
 |---|---|---|---:|---|---|
-| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | branch `rss-2` (`2fa657f50e`, `8d968c5da5`), not on origin/main: `run-text.ld`, `run --trace-text`, `run-text`; the list is empty until its cell R6 is read |
+| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | landed: the tools, their two checks of a stale list and the list made from a traced run (section 8) |
 | L2 executed text cut | text | work and form | 4 KiB in each of the two processes for each page of executed code taken out; before L1, for each page of any code | the size lane's (`size.md`) | the size lane |
-| L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | R5's report first (M4) |
-| L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | design |
+| L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | carried by the preset's `on-use` storage (`heap-native.md` N5; section 8) |
+| L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | carried by `sz-open.md` O3 and the on-use open (section 8) |
 | L5 `rss.md` R2 and R3 | `.rodata`, RELRO | form | up to -16 | `rss.md` 5.3.2's rule: no row that grows the size ledger's text | designed there |
-| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | design |
+| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | landed as the capability `accept-cookie`; its facts pinned (section 8) |
 | L7 `.bss` past the file | anonymous | form | 0 to -8 | | A3 landed; R0 reads it |
 
 **L1 decides the lane.** Laid together, E executed bytes span at most ceil(E / 64 KiB) + 1 windows, and
@@ -171,7 +171,8 @@ No step is certain without a reading, so none is implemented here:
   cannot run.
 - L3, L4, L5 and L7 each wait on a page reading (R5, R0).
 
-The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-2` lands.
+The first step is the readings: M1 to M5 on the current tree, whose library is laid out by L1's list,
+so M2's `resident-text` is read with them (section 8).
 
 ## 7. The readings the main session runs
 
@@ -204,6 +205,102 @@ The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-
   each program's peak bytes and the count of blocks it obtained; the run's `heap_peak_pubsub` is the
   pair's peak. Neither counts the allocator's own overhead, which M1's `[heap]` and malloc arena
   mappings show.
-- **M6, the executed text (after `rss-2` lands).** Its cell R6: `perf_matrix.py run --trace-text`,
+- **M6, the executed text.** Its cell R6: `perf_matrix.py run --trace-text`,
   `run-text` of `lib-P` (E of P, nothing written) and of `lib-W` (E of W, the list written), then M1
   and M2 again on the library linked by the list.
+
+## 8. The steps as they land
+
+Each step below records what landed, the test that holds its fact, and what it is expected to move;
+nothing here was built or run by this lane, and M1 reads every expectation.
+
+### L1: the run's code in one place
+
+**What landed.** The layout and its tools (`run-text.ld`, `crates/.cargo/capi-run-text.toml`,
+`perf_matrix.py run --trace-text`, `run-text` and `run-text-order`, `scripts/pico-compare.sh run-text`), and
+the list cell R6 made (`080a170732`): 746 functions, 427,147 bytes, the code every tcp, udp and multicast
+cell of the matrix executed in either role. The size gate builds the release form with it
+(`capability_cost_gate.NOSTD_RELEASE_FORM`), and arm W of the perf matrix is built as that form's case
+(`perf_matrix.bench_case`), so the run M1 reads is the laid-out library.
+
+**What holds its fact.** Two checks a stale list cannot pass: the size gate refuses a library linked by
+a list that names functions and holds no `.text.run` (`link_findings`), and `perf_matrix.py
+resident-text` exits 1 when a process holds a present page of the library's text past the window that
+holds `.text.run`'s last byte. The second is the one that reads RSS: exit 0 says every page a run holds
+lies in the laid-out run's windows.
+
+**Expected.** E of W is 427,147 bytes, 6.5 windows of 64 KiB: laid together, at most
+ceil(427,147 / 65,536) + 1 = 8 windows, 512 KiB a process, where R0 held 764 KiB of text whole. If the
+text is still R0's size, the library's text row falls by at least 252 KiB a process, 504 KiB a cell, from
+1,528 to at most 1,024. That is less than the 752 a cell section 5 needs: E is above the 320 KiB that
+L1 alone would need, so the rest falls to L2 (executed code taken out, each page of it 4 KiB a
+process) and to the parts beside the text. The list predates the commits that landed after it, and a
+function renamed since is placed by no line; `resident-text`'s exit on M1's run says whether the list
+is made again before the figure is read.
+
+### L6: zenoh-pico's cookie in its preset
+
+**What landed, and in which form.** The behaviour got its switch as the capability `accept-cookie`
+(`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`, `CONFIG_WZ_CAP_ACCEPT_COOKIE=n` in
+`configs/zenoh-pico_defconfig`), not as a zenoh-pico value of the `handshake-cookie` policy as section
+5 designed it: one switch per behaviour, and the stateless acceptor is the behaviour, while the policy
+keeps choosing between the two forms in a build that has both. Without the capability the session core
+compiles no `accept_cookie` module, `CookieKey::draw` draws nothing, and every accept is held as under
+`fixed` whatever the policy states (`SessionActions::fixed_cookie`): the InitAck carries the configured
+cookie, empty, and an OpenSyn is admitted only while the accept is marked pending and only with that
+cookie (`fixed_cookie_echoed`).
+
+**What holds its facts.**
+
+- The bytes. The size gate's `pico-peer-coop` and `pico-peer` (`scripts/lib/capability_cost_gate.py`),
+  both listening builds without `accept-cookie`, forbid the cookie codec (`ACCEPT_HANDSHAKE`) and its
+  MAC (`COOKIE_MAC`: `signing_key::compute_hmac` or `sha2::sha256::`); `capic-default`, whose
+  acceptor mints, requires both as their control. The path the forbid holds, by the code: `sha2`
+  reaches the pico library through `wz-session-core` alone (`cargo tree -i sha2` of the case's
+  features), whose callers are `signing_key` (the MAC, and the hash of a key longer than a block),
+  `credential_identity::zid_from_spki_der` (a TLS or QUIC link's credential, none in these builds) and
+  the test stand-in of `sealed_command::witness` (`sealed-commands`, which these builds leave out). Turned red by any symbol of the cookie's sealing linked back into a
+  build that holds its accepts.
+- The refusal. `an_acceptor_without_the_stateless_cookie_holds_its_accept_from_another_cookie`
+  (`wz-session-core`, `session_actions::bundle_tests`): a held accept, marked pending, refuses an
+  OpenSyn whose cookie is one byte it never sent; under `stateless` with a dry source the same OpenSyn
+  is refused for want of a nonce. The non-default leg of the held build (`nondefault-tests-gate.sh`)
+  filters by `an_acceptor_without_the_stateless_cookie_holds_its_accept`, which runs both tests.
+
+**Expected.** The gate's two cases read no symbol of either pattern. Against a build with
+`accept-cookie`, the text a listening preset library loses is the MAC (1,108 B) and the rolled
+compression with its round constants (about 0.5 to 1 KB and 256 B, after C1), with the cookie codec,
+less the held state's compare: under one page of the library's text in each process, up to -8 KiB a
+cell, read by M1 on a run whose listener is the preset's. No anonymous row, stack frame of the
+receive or instruction of it changes.
+
+### L2 to L5 and L7: where each is carried
+
+No step of these four is implemented by this lane: each is held by another lane, or waits on a
+reading its own rule names.
+
+- **L2** stays the size lane's (`size.md`). After L1 its resident gain is the executed code it takes:
+  4 KiB a process for each page of the laid-out run it removes.
+- **L3** is carried, for the zenoh-pico preset, by the heap lanes' tables taken on use: the owner's
+  ruling of 2026-11-27 gives that preset the `on-use` storage, which `heap-native.md` N5 writes into
+  its defconfig after R2 to R4. Its section 5 estimates, a pubsub pair: the session arena 160 to 0,
+  the brk heap +12 to +24 (the state, the rows used, two batch buffers a link, the keys), and the read
+  thread's own malloc arena +8 to +16 where it allocates (a peer's key, a first fragment's buffer).
+  The last undoes section 3's `-12` (W allocated nothing after the open, so glibc gave its read thread
+  no arena) and is what M1 reads first on the on-use run; the net is about -120 to -140 a cell. Inside
+  D12 (the release profiles' `at-open`), L3 is the heap lanes' own (`heap.md` H1 to H7, to about
+  17 KiB of arena) and `heap-native.md` 6.2 weighed a table allocated at the open as no lever.
+- **L4** is carried by the open's own lanes: `sz-open.md` O3 (`Core` built where the engine lies,
+  each lent group written there once, held until the case reads it) and, on use, `heap-native.md` 3.1
+  (`lend_session`'s frame and part of `assemble`'s gone): about 56 to 64 KiB of main stack a pair
+  against R0's 76, -12 to -20.
+- **L5** keeps `rss.md` 5.3.2's rule: R2.2, R2.3 and the scout table landed; R2.1, R3.2, R3.3 and the
+  pool stage come back only with a page reading their text is weighed against; R3.1 (a), the links
+  dispatched over the build's closed set, is a structural step of the link drivers
+  (`wz-runtime-coop`, `wz-capi-coop`) and is measured on the size ledger before it lands.
+- **L7** is A3, landed before this note; R0's `rw-p` mapping of `lib-W` reads it.
+
+**What is left, by the expectations.** Against R0's +752 a cell: L1 at least -504, L3 on use about
+-120 to -140, L4 -12 to -20, L6 up to -8: about -644 to -672, leaving some 80 to 110 KiB a cell to L2,
+L5 and what M1 finds in the parts R0 did not read (loader, probe, kernel). Every term is an estimate
+from the code or from R0; M1 on the merged tree replaces them.

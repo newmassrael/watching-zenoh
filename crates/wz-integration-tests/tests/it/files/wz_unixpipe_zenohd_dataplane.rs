@@ -124,8 +124,8 @@ fn wz_put_over_unixpipe_routes_through_zenohd_to_pico_zsub() {
     });
     let tcp_endpoint = format!("tcp/127.0.0.1:{tcp_port}");
 
-    // pico z_sub over TCP — returns once it logs "Declaring Subscriber on", i.e.
-    // the route is installed on zenohd, so the wz Put lands on a present route.
+    // pico z_sub over TCP — returns once its subscriber is declared, so the
+    // declaration is on its link to zenohd before wz is even spawned.
     let (mut z_sub_child, mut z_sub_reader) =
         spawn_subscribed_zsub(&z_sub, SUB_FILTER, &tcp_endpoint, "zenohd-unixpipe", || {
             tempfile::tempfile().expect("tempfile for z_sub stdout")

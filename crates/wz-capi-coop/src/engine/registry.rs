@@ -304,7 +304,7 @@ impl FaceTables {
     /// `Self::lend` lends it rows, or until the on-use form counts them (`counted`), the peer's
     /// held to `limits`. Not inlined: the peer's tables, nearly all of the set, are written where
     /// they lie by `init_in`, and of the set only its gets are a value in this frame.
-    #[cfg(any(feature = "runtime-plan", feature = "tables-on-use"))]
+    #[cfg(any(wz_lent, wz_on_use))]
     #[inline(never)]
     fn rowless_in<'p>(place: &'p mut MaybeUninit<Self>, limits: &SessionLimits) -> &'p mut Self {
         let at = place.as_mut_ptr();
@@ -327,7 +327,7 @@ impl FaceTables {
     ///
     /// # Safety
     /// `place` holds all zero bytes, and nothing else reaches it.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     #[inline(never)]
     unsafe fn rowless_over_zero<'p>(
         place: &'p mut MaybeUninit<Self>,
@@ -368,8 +368,8 @@ impl FaceTables {
 /// (`LinkSupervisor::next_face_id`), so no face is known by it.
 const NO_FACE: FaceId = FaceId::MAX;
 
-/// The mark of a place a face that went keeps, its set emptied, while a replaying listener is
-/// still owed its departure (`told`): neither a face's nor free.
+/// The mark of a place a face that went keeps, its set emptied, while its watchers are not told
+/// its departure yet (`told`): neither a face's nor free.
 #[cfg(feature = "connectivity")]
 const KEPT: FaceId = FaceId::MAX - 1;
 
@@ -411,14 +411,14 @@ mod owed;
 // their first row, and the sets of the faces that come counted as each comes.
 #[cfg(wz_on_use)]
 mod counted;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) mod placed;
 
 /// The sets of face tables a session whose shape the build fixes holds: the dial role's face's
-/// alone, a build of that form taking no face beside it (`listen` and `group` each name
-/// `runtime-plan`). What its region keeps the sets and a place of each face's room for
+/// alone, a build of that form taking no face beside it (`listen` and `group` each lend their
+/// tables, `wz_lent`). What its region keeps the sets and a place of each face's room for
 /// (`RegistryRegion`, `StatePlaces`).
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
 
 /// A face as the dispatch of its link or group names it: the place of its set and its id, read
@@ -666,8 +666,8 @@ pub(super) struct Registry {
     /// memory for its set as it comes. A set no face holds is kept, emptied, for the next face.
     sets: ManuallyDrop<BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>>,
     /// The face that holds each place, by the place, [`NO_FACE`] for a place no face holds, and
-    /// `KEPT` for one a departed face's tomb keeps: the dial role's face holds the first for the
-    /// table's life. The place is the face's in every table of the session (its set's, its
+    /// `KEPT` for one a departed face keeps for its departure untold: the dial role's face holds
+    /// the first for the table's life. The place is the face's in every table of the session (its set's, its
     /// link's, its room's). Every walk over the faces and every lookup of one reads this and the
     /// held sets alone; the open lends a mark for each place the config admits past the dial
     /// role's, most of them free at any time, and every place past the sets built is free or kept.
@@ -724,6 +724,10 @@ pub(super) struct Registry {
     /// it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     drains_within_frames: usize,
+    /// How often what a face's peer is owed was settled outside the dispatch of a record
+    /// ([`Self::settle`]): what a test of what a reply owes counts.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    settles: usize,
 }
 
 /// The faces as the session's state reaches them (`SessionState`): what a lost face's peer
@@ -874,6 +878,8 @@ impl Registry {
             replies_alone: 0,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             drains_within_frames: 0,
+            #[cfg(all(test, feature = "std", feature = "query"))]
+            settles: 0,
         };
         // Lent whole and given up whole: a refused table leaves the ones after it rowless, and the
         // registry goes at once with what it was lent.
@@ -975,6 +981,12 @@ impl Registry {
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(super) fn drains_within_frames(&self) -> usize {
         self.drains_within_frames
+    }
+
+    /// How often what a face's peer is owed was settled outside the dispatch of a record.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    pub(super) fn settles(&self) -> usize {
+        self.settles
     }
 
     /// One more lent Push handed to the subscribers' plane alone, the face lookups since
@@ -1107,14 +1119,18 @@ impl Registry {
     }
 
     /// The pending gets of the face `id` names, or the session's own for [`LOCAL_FACE`], while it
-    /// holds them.
+    /// holds them. Not a write of the face's peer tables ([`Self::faces_written`]): a leg is the
+    /// session's own ask, which no answer read off the peers' declarations depends on, so holding
+    /// or forgetting one owes neither the session's bookkeeping, nor a read of the matching
+    /// listeners, nor a new send epoch; its deadline owes the bookkeeping by time instead
+    /// (`Ledger::owe_leg_due`).
     #[cfg(feature = "query")]
     pub(super) fn gets_mut(&mut self, id: FaceId) -> Option<&mut Gets> {
         #[cfg(feature = "local-queryable")]
         if id == LOCAL_FACE {
             return Some(&mut self.local);
         }
-        self.face_mut(id).map(|face| &mut face.gets)
+        self.held_mut(id).map(|face| &mut face.gets)
     }
 
     /// How many places the open holds for the faces' sets, each set built when a face first takes
@@ -1132,23 +1148,15 @@ impl Registry {
     }
 
     /// The tables of `face`, gone with the face as [`Self::remove_face`] takes them, its place
-    /// kept for the tomb a replaying listener is still owed the departure of: no face takes it
-    /// until [`Self::free_kept`]. Only a face taken besides the dial (`listen`) departs.
+    /// kept for its departure, which its watchers are not told yet: no face takes it until
+    /// [`Self::free_kept`]. Only a face taken besides the dial (`listen`) departs.
     #[cfg(all(feature = "connectivity", feature = "listen"))]
     pub(super) fn depart(&mut self, face: HeldFace) {
         self.let_go(face, KEPT);
     }
 
-    /// A free place kept for a tomb of a face whose place holds another (`told`): where it lies,
-    /// `None` when every place is held or kept.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn keep_place(&mut self) -> Option<usize> {
-        let at = self.holders.free()?;
-        *self.holders.mark_mut(at)? = KEPT;
-        Some(at)
-    }
-
-    /// The place at `at` a tomb kept is free again; a place a face holds is left as it is.
+    /// The place at `at` a departed face kept is free again; a place a face holds is left as it
+    /// is.
     #[cfg(feature = "connectivity")]
     pub(super) fn free_kept(&mut self, at: usize) {
         if let Some(row) = self.holders.mark_mut(at).filter(|row| **row == KEPT) {
@@ -1198,7 +1206,7 @@ impl Registry {
     }
 
     /// The tables of every face but the dial role's, gone with their faces and left, emptied,
-    /// where they lie, and every place free but the dial role's, a tomb's among them.
+    /// where they lie, and every place free but the dial role's, a departed face's among them.
     pub(super) fn remove_accepted_faces(&mut self) {
         self.writing();
         let Self {
@@ -1208,8 +1216,6 @@ impl Registry {
             peer_aliases,
             ..
         } = self;
-        #[cfg(feature = "connectivity")]
-        let built = sets.len();
         // A session of its dial role's face alone has no row to write, and so no set to give back.
         for (set, holder) in sets
             .iter_mut()
@@ -1223,24 +1229,8 @@ impl Registry {
             }
             *holder = NO_FACE;
         }
-        // A place no set was built at holds no face, though a tomb may keep it (`keep_place`).
-        #[cfg(feature = "connectivity")]
-        for holder in holders
-            .past_dial_mut()
-            .iter_mut()
-            .skip(built.saturating_sub(1))
-        {
-            *holder = NO_FACE;
-        }
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         self.owed.clear();
-    }
-
-    /// The tables of face `id`, while the session holds it.
-    #[cfg(feature = "query")]
-    pub(super) fn face_mut(&mut self, id: FaceId) -> Option<&mut FaceTables> {
-        self.writing();
-        self.held_mut(id)
     }
 
     /// State the answer face `id`'s session gives a query of its peer whose key the face's tables
@@ -1333,15 +1323,19 @@ impl Registry {
         }) = self.split(self.place(face))
         {
             match planes {
+                // The session says nothing of a push no subscription took, so the count the
+                // fan returns of them is not kept.
                 #[cfg(wz_round)]
-                Planes::All => app.dispatch_event_among(
-                    delivery,
-                    &mut set.peer,
-                    &mut set.gets,
-                    event,
-                    &others,
-                    READ_TAKES,
-                ),
+                Planes::All => {
+                    app.dispatch_event_among(
+                        delivery,
+                        &mut set.peer,
+                        &mut set.gets,
+                        event,
+                        &others,
+                        READ_TAKES,
+                    );
+                }
                 // The read that hands each record out as it is read hands every sample out
                 // itself, one subscriber at a time (`pinned`), so the planes hand none to the
                 // round.
@@ -1489,9 +1483,9 @@ impl Registry {
     /// registered after the peer's interest is owed, and the retraction of an aggregate
     /// declaration the last matching subscription stood for. An observer that held the peer's
     /// side beside the table staged both as it was told; the table that serves one peer or many
-    /// leaves each peer to read the table's epoch, and nothing else reads it. Only a build that
-    /// answers its peers' Interests keeps any to reconcile.
-    #[cfg(wz_interest_answer)]
+    /// leaves each peer to read the table's epoch, and nothing else reads it. Only a build whose
+    /// session core keeps its peers' Interests (`interest-future`) has any to reconcile.
+    #[cfg(wz_interest_future)]
     fn reconcile_subscribers(&mut self, face: HeldFace) {
         // Handed out to be written, as `Self::split` hands a face's tables out.
         self.writing();
@@ -1509,7 +1503,7 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        #[cfg(wz_interest_answer)]
+        #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         if let Some(Split { app, face, .. }) = self.split(self.place(face)) {
             app.flush_pending_replies(&mut face.peer, &mut face.gets, actions);
@@ -1518,7 +1512,10 @@ impl Registry {
 
     /// The `Final`s the queries of face `id` owe its peer, each with the QoS of its query, taken
     /// so the caller sends them once the last callback that may still answer has.
+    // Out of line: its callers are compiled once for each kind of face (a link's records and a
+    // group's), and the face's lookup and the stage's move are the same for every kind.
     #[cfg(feature = "queryable")]
+    #[inline(never)]
     pub(super) fn take_pending_final_rids(&mut self, face: HeldFace) -> FinalStage<Static> {
         self.writing();
         self.place(face)
@@ -1556,9 +1553,10 @@ impl Registry {
 
     /// A Response or a ResponseFinal of face `face` lent where its frame lies
     /// ([`super::lent_reply`]), handed to the face's pending gets alone, the one plane that reads
-    /// a reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]):
-    /// what follows the dispatch is put off to the end of the run of such records
-    /// ([`Self::settle`]). A face the session no longer holds hears nothing.
+    /// a reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]).
+    /// The legs and the gets' rows it writes are the session's own asks, so it stages nothing for
+    /// the face's peer and no drain follows it ([`Self::settle`]). A face the session no longer
+    /// holds hears nothing.
     #[cfg(feature = "query")]
     pub(super) fn dispatch_reply(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         self.take_lent_answer(face, record);
@@ -1898,7 +1896,12 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        let get = face.gets.legs.reply_to(reply)?;
+        // The face's key gate, then the get the id names in the tables: every leg to a peer
+        // carries its get's one id, so no face's table of legs is read for a reply.
+        if !face.gets.legs.receive_mut().admits_key(reply) {
+            return None;
+        }
+        let get = app.tables.pending_query(reply.rid())?;
         admit_to(&mut app.tables, get, reply)
     }
 
@@ -2058,8 +2061,12 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
+        #[cfg(all(test, feature = "std", feature = "query"))]
+        {
+            self.settles += 1;
+        }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
-            #[cfg(wz_interest_answer)]
+            #[cfg(wz_interest_future)]
             reconcile_face(app, face);
             app.flush_pending_replies(&mut face.peer, &mut face.gets, actions);
             // No `Final` is owed here: only a Request's dispatch owes one
@@ -2093,7 +2100,7 @@ impl Registry {
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
         self.dispatch_event_to(face, event, planes);
-        #[cfg(wz_interest_answer)]
+        #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         if let Some(Split { app, face, .. }) = self.split(self.place(face)) {
             app.flush_pending(&mut face.peer, &mut face.gets, actions);
@@ -2109,8 +2116,12 @@ impl Registry {
     where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
+        #[cfg(all(test, feature = "std", feature = "query"))]
+        {
+            self.settles += 1;
+        }
         if let Some(Split { app, face, .. }) = self.split_unwritten(self.place(face)) {
-            #[cfg(wz_interest_answer)]
+            #[cfg(wz_interest_future)]
             reconcile_face(app, face);
             app.flush_pending(&mut face.peer, &mut face.gets, actions);
         }
@@ -2331,8 +2342,9 @@ impl Registry {
 
 /// Stage for `face`'s peer what the application did to its subscriptions since the peer last looked
 /// ([`Registry::reconcile_subscribers`]): one body for every caller, not one for each that inlines
-/// it. Only a build that answers its peers' Interests keeps any to reconcile.
-#[cfg(wz_interest_answer)]
+/// it. Only a build whose session core keeps its peers' Interests (`interest-future`) has any to
+/// reconcile.
+#[cfg(wz_interest_future)]
 #[inline(never)]
 fn reconcile_face(app: &App, face: &mut FaceTables) {
     face.peer.subscribers.reconcile(&app.tables);
@@ -2922,7 +2934,7 @@ mod tests {
     /// dial face and on a face that takes a lent set as it comes (a group's): the interest's row
     /// holds its key, so the answer staged for it names what it asked. A side whose rows were lent
     /// after it was handed the key arena keeps it.
-    #[cfg(all(wz_interest_answer, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_interest_future, any(feature = "listen", feature = "group")))]
     #[test]
     fn a_faces_peer_interest_keeps_its_key_in_the_sessions_key_arena() {
         use wz_session_core::key_arena::block_bytes;
@@ -3618,42 +3630,6 @@ mod tests {
         );
     }
 
-    /// A tomb keeps the first free place whether or not a set lies there: kept where none was
-    /// built, it is freed with the accepted faces; a face that comes past it builds the set of the
-    /// kept place on the way to its own, and once the tomb is freed the next face takes that set,
-    /// rows and all. Turned red by a removal of the accepted faces that leaves a kept place past
-    /// the sets built, or by a face that takes a place past the sets built without building them.
-    #[cfg(all(feature = "connectivity", any(feature = "listen", feature = "group")))]
-    #[test]
-    fn a_place_kept_where_no_set_lies_is_freed_and_passed() {
-        let mut held = held(3);
-        assert_eq!(held.registry.keep_place(), Some(1), "the first free place");
-        assert_eq!(held.registry.sets.len(), 1, "a kept place builds no set");
-        held.registry.remove_accepted_faces();
-        assert_eq!(
-            marks(&held.registry),
-            &[DIAL_FACE, NO_FACE, NO_FACE],
-            "the kept place is free again"
-        );
-        assert_eq!(held.registry.keep_place(), Some(1));
-        let taken = held
-            .registry
-            .add_face(5)
-            .expect("a place is free past the kept one");
-        assert_eq!(taken.at(), 2);
-        assert_eq!(
-            held.registry.sets.len(),
-            3,
-            "the kept place's set is built on the way"
-        );
-        held.registry.free_kept(1);
-        held.registry
-            .add_face(6)
-            .expect("the kept place is free again");
-        assert_eq!(held.registry.held_at(6), Some(1));
-        holds_one_final(face(&mut held.registry, 6));
-    }
-
     /// A free place's mark names no face: a lookup of the id it reads
     /// finds no set while sets are free, and one removed by it removes none. Turned red by a
     /// lookup that matches a free set's row.
@@ -3684,9 +3660,9 @@ mod tests {
         );
     }
 
-    /// A place a tomb keeps is taken by no face that comes and named by no walk until it is freed,
-    /// and a face that departs keeps its place the same way. Turned red by a kept row read as
-    /// free (the face that comes takes the kept place) or as a face's (the walk names it).
+    /// A place a face that departs keeps is taken by no face that comes and named by no walk until
+    /// it is freed. Turned red by a kept row read as free (the face that comes takes the kept
+    /// place) or as a face's (the walk names it).
     #[cfg(all(feature = "connectivity", feature = "listen"))]
     #[test]
     fn a_kept_place_is_taken_by_no_face_until_it_is_freed() {
@@ -3696,27 +3672,25 @@ mod tests {
             .add_face(5)
             .expect("the open lent a set for the face");
         assert_eq!(five.at(), 1);
+        let six = held.registry.add_face(6).expect("a place is free");
+        assert_eq!(six.at(), 2);
         held.registry.depart(five);
-        assert_eq!(marks(&held.registry), &[DIAL_FACE, KEPT, NO_FACE, NO_FACE]);
-        assert_eq!(
-            held.registry.keep_place(),
-            Some(2),
-            "a tomb apart takes the first free place"
-        );
+        held.registry.depart(six);
+        assert_eq!(marks(&held.registry), &[DIAL_FACE, KEPT, KEPT, NO_FACE]);
         assert_eq!(
             face_ids(&held.registry),
             vec![DIAL_FACE],
             "no walk names a kept place"
         );
         assert_eq!(held.registry.held_at(KEPT), None);
-        let six = held.registry.add_face(6).expect("one place is free");
-        assert_eq!(six.at(), 3, "the kept places are passed over");
+        let eight = held.registry.add_face(8).expect("one place is free");
+        assert_eq!(eight.at(), 3, "the kept places are passed over");
         assert_eq!(held.registry.add_face(7), Err(FacesFull));
         held.registry.free_kept(1);
         held.registry.free_kept(3);
         assert_eq!(
             marks(&held.registry)[3],
-            6,
+            8,
             "a face's place is not freed as a kept one"
         );
         assert_eq!(
@@ -3728,7 +3702,7 @@ mod tests {
         assert_eq!(
             marks(&held.registry),
             &[DIAL_FACE, NO_FACE, NO_FACE, NO_FACE],
-            "a tomb's place goes with the faces'"
+            "a kept place goes with the faces'"
         );
     }
 
@@ -4195,8 +4169,6 @@ mod tests {
             registry.split(Some(1)).is_none(),
             "one set lies at the first place"
         );
-        #[cfg(feature = "connectivity")]
-        assert_eq!(registry.keep_place(), None, "no place is free to keep");
         declare_on(registry, DIAL_FACE, 1, "demo/dial/one");
         let dial = registry.held(DIAL_FACE);
         registry.remove_face(dial);

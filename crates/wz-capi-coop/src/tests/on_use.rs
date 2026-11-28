@@ -506,7 +506,7 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
         config,
         OpenStorage {
             memory: &BLOCK,
-            plan: PlanFrom::Region(region),
+            plan: PlanFrom::Regions(region),
         },
     );
     assert_eq!(

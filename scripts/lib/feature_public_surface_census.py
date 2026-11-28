@@ -464,15 +464,18 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "lends and `tests::arena` holds to the lent rows; "
         "`resource-snapshot` gates `CoopEngine::message_reading`, what the receive paths of the "
         "session's links and groups counted, which `tests::congestion` and `tests::group` read; "
-        "`tables-on-use` gates off `region`, the state of a session whose shape the build fixes, "
-        "which a session whose tables take their memory on use holds apart instead "
-        "(`engine::state_places::OwnState`), and the crate's own tests run both forms: "
-        "`tests::region` the region and `tests::on_use` the on-use form, through the leg "
-        "`nondefault-tests-gate.sh` gives `tables-on-use`",
+        "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the "
+        "shapes of a session that listens on `udp/` and of a group's member, by which the pico "
+        "ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those "
+        "sessions when they are compiled (`session::preset_shapes`), and which the crate's own "
+        "`tests::arena` holds to the shape of the config each stands for "
+        "(`a_listeners_shape_is_the_shape_of_its_config`, "
+        "`a_group_members_shape_is_the_shape_of_its_config`)",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "group",
                 "group-host",
                 "listen",
                 "query",
@@ -482,10 +485,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "scout",
                 "scout-datagram",
                 "shared-key-ids",
-                "tables-on-use",
                 "time-base",
                 "tls-mbedtls",
                 "transport-stats",
+                "udp-listen",
             }
         ),
     ),
@@ -524,6 +527,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "Rust API and the cooperative engine's `liveliness` tests make and this crate's own "
         "`tests::a_kept_` run; without it `KeyAnchor` is of no size, which "
         "`tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` holds. "
+        "`owned-key-rests` gates `WireKey::aliased`, a key whose rest is a copy of its own, which "
+        "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
+        "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
+        "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
         "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
         "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
         "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
@@ -534,6 +541,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "event-ring",
                 "key-anchors",
                 "os-sys",
+                "owned-key-rests",
                 "resource-snapshot",
                 "shared-key-ids",
                 "shared-sinks",
@@ -935,7 +943,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `SessionPeers` and the listening methods of `LinkSupervisor` and `TransportState`
         # (`listen`, `accept_at`, `next_accepted`); `resource-snapshot` gates
         # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
-        # the derivation reads. `group` gates the group methods of `TransportState`
+        # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
+        # `pub mod transport` the derivation probes, and the group methods of `TransportState`
         # (`open_group`, `add_group`, `groups_due_ms` and the rest), `query` and `queryable`
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
@@ -1152,6 +1161,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # of the group drive's types, selected by the cooperative C engine's
                 # `resource-snapshot`, which no MCU image selects.
                 "resource-snapshot",
+                # The rows a group session's host keeps for departures not told yet
+                # (`MulticastSessionSeed::with_rows_held`): a method of the group drive's seed
+                # under an `all(..)` with `alloc`, selected by the cooperative C engine's
+                # `connectivity`, which no MCU image selects.
+                "face-departures",
                 "session-slot",
                 "test-support",
                 "transport-multicast",
@@ -1161,6 +1175,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # the group drive's types, selected by the cooperative C engine's
                 # `transport-stats`, which no MCU image selects.
                 "transport-stats",
+                # The group's batch window (`GroupTxStage::batch_start`, `batch_flush`,
+                # `batch_stop`): methods of the group drive's transmission stage, selected by
+                # the cooperative C engine, whose every build compiles the window.
+                "transport-batching",
             }
         ),
     ),
@@ -1220,8 +1238,21 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
         "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
         "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
-        "which this crate's own tests run",
-        frozenset({"host-multicast", "raweth", "serial", "session-slot", "unixpipe", "ws"}),
+        "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
+        "window reads the scouting group by (`multicast::bind_scout_group`, "
+        "`scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset "
+        "leaves off, which the cooperative engine's `scout` opens and this crate's own tests run",
+        frozenset(
+            {
+                "host-multicast",
+                "raweth",
+                "scout-group-socket",
+                "serial",
+                "session-slot",
+                "unixpipe",
+                "ws",
+            }
+        ),
     ),
     "wz-tls-record": (
         "`publish = false`, and the only workspace edge that turns `fixtures` "
@@ -1596,8 +1627,10 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
     # root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
     # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
-    # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group`,
-    # `query`, `queryable` and `shared-key-ids` join the same way: every site is a method of
+    # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
+    # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
+    # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
+    # and `shared-key-ids` join as `group`'s methods do: every site is a method of
     # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
     "wz-runtime-coop": frozenset(
         {
@@ -1674,10 +1707,16 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             # group drive (`MulticastPump::attach_meter`, `MulticastSessionSeed::with_meter`),
             # which the second clause reads off the sites.
             "resource-snapshot",
+            # `face-departures` joins with its OFF_AXIS row: its site is a method of the group
+            # drive's seed under an `all(..)`, which the second clause reads off the sites.
+            "face-departures",
             "session-slot",
             "test-support",
             "transport-multicast",
             "transport-stats",
+            # `transport-batching` joins with its OFF_AXIS row: its sites are methods of the group
+            # drive's transmission stage, which the second clause reads off the sites.
+            "transport-batching",
         }
     ),
     # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation
@@ -1689,8 +1728,19 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
     # the axis could take it for free. `raweth` gates one crate-root `pub mod raweth` behind
     # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
+    # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
+    # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
+    # submodule derivation names with `host-multicast` as its extra.
     "wz-runtime-posix": frozenset(
-        {"host-multicast", "raweth", "serial", "session-slot", "unixpipe", "ws"}
+        {
+            "host-multicast",
+            "raweth",
+            "scout-group-socket",
+            "serial",
+            "session-slot",
+            "unixpipe",
+            "ws",
+        }
     ),
     # Fixed-memory step S9c -- `wz-mcu-session-acceptor` joins. Its one row,
     # `fixed-memory`, gates `pub mod fixed` and its re-export behind

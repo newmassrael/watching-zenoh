@@ -751,9 +751,35 @@ impl NamespaceIngress {
 /// decorator and the driver loop: the AP `drive_session_until_terminal` calls
 /// it on the direct outcome, `report_outcome_reassembling` on the reassembled
 /// completion (the two distinct owned-outcome mint points).
-pub fn strip_outcome(ing: &mut NamespaceIngress, outcome: &mut DriverLoopOutcome) {
+///
+/// Returns how many of the records it dropped were pushes: the data a publisher
+/// sent, which the session's own exchanges (its declarations and interests) never
+/// are, so a count of them names a put the namespace refused apart from the
+/// session's traffic it refused with it.
+pub fn strip_outcome(ing: &mut NamespaceIngress, outcome: &mut DriverLoopOutcome) -> usize {
+    let mut dropped_pushes: usize = 0;
     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
-        messages.retain_mut(|m| ing.apply(m));
+        messages.retain_mut(|m| {
+            let kept = ing.apply(m);
+            if !kept && is_push(m) {
+                dropped_pushes = dropped_pushes.saturating_add(1);
+            }
+            kept
+        });
+    }
+    dropped_pushes
+}
+
+/// Whether `msg` is a push; a build without the push codec decodes none.
+const fn is_push(msg: &NetworkMessage) -> bool {
+    #[cfg(feature = "codec-push")]
+    {
+        matches!(msg, NetworkMessage::Push(_))
+    }
+    #[cfg(not(feature = "codec-push"))]
+    {
+        let _ = msg;
+        false
     }
 }
 

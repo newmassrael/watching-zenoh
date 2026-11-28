@@ -94,6 +94,7 @@ default = [
     "south-subregions",
     "handshake-regions",
     "interest-answer",
+    "interest-future",
     "accept-cookie",
     "policy-selection",
     "tx-probe",
@@ -106,6 +107,9 @@ default = [
     "declaration-sync-watch",
     "link-admission",
     "publish-statements",
+    "ext-body-rules",
+    "outbound-key-canon",
+    "key-matching-listener",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -149,6 +153,36 @@ south-subregions = ["alloc", "handshake-regions"]
 # zenoh-pico preset leaves off.
 handshake-regions = []
 
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
+# (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
+# stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
+# bytes, and the bytes a body's fields leave over refused. The first five are zenoh's readers'; the
+# last is wz's own. Without it a chain is read as zenoh-pico's reader reads it (`ext_admit`), the
+# refusals it does not make are not made. On by default; the pico ABI turns it on through its
+# capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
+ext-body-rules = []
+
+# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a session declares, by
+# an entity's row or by a keyexpr declaration, is refused when it is not in canon form or when a
+# zenoh-pico peer's canonizer aborts on it (`keyexpr_canon::check_outbound_keyexpr_pico_safe`),
+# judged once where a row keeps the key (`NamedKey::check_outbound`). zenoh refuses a key not in
+# canon form where it is made; zenoh-pico sends the key its program holds. Without it every key is
+# sent as it is held and a row keeps no judgement of it. On by default; a crate that takes this one
+# without its defaults and sends declarations names it (`wz-session-mcu`), and the pico ABI turns
+# it on through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico
+# preset leaves off. A C ABI's doors read `keyexpr_canon::OUTBOUND_KEY_GATE`, so their up-front
+# refusal is this switch too.
+outbound-key-canon = []
+
+# `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
+# filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
+# its own, held to the key listeners' rows apart from the publishers' and the queriers' bounds, and
+# taken with it. zenoh-pico's listener is a callback of its entity's filter alone. Without it a
+# filter's row and a listener's keep no column for such an owner, and neither the bound nor the
+# undeclaration of its filter is linked. On by default; the cooperative engine names it through its
+# own `key-matching-listener`, which the pico C ABI leaves off.
+key-matching-listener = []
+
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
 # publish that found no room (`publisher-admission-retry`) and the all-or-none form
@@ -159,6 +193,18 @@ handshake-regions = []
 # one without its defaults and has a door that states one names it (the zenoh-c ABI, the Rust API
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
+
+# `face-departures`: a face's departure is held for the session's watchers of its faces until it is
+# told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
+# the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
+# rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
+# members those rows turn away. Without it no departure is held, as in a build with no watcher of
+# its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
+# `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
+# admits by the members that stand alone. Off by default, so a build that watches no face pays
+# nothing for it: the crates whose builds tell faces to watchers name it (the cooperative engine's
+# and the coop runtime's `connectivity`, the MCU shell's forward).
+face-departures = []
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that
@@ -1098,15 +1144,28 @@ query-reply = ["codec-response"]
 # `codec-declare`-gated and this feature pulls `codec-declare`, so the
 # dependency held without ever being declared. Now it is declared.
 declare-subscriber = ["codec-declare", "declare-final", "rx-push", "rx-control"]
-# The answering end of a peer's Interest: the declarations of this session that the Interest
-# reaches (subscribers, queryables, tokens) and its `DeclareFinal`, and for a FUTURE Interest the
-# ones declared later. A node a peer asks is one that takes the sessions others open
-# (`session-unicast-accept`, beside which each crate whose node answers names it) or joins a group
-# (`session-multicast`, which turns it on), and so does `default`. A node that only dials leaves
-# it out, and so does the zenoh-pico preset's peer, as zenoh-pico's unicast session does
-# (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`): it keeps no row
-# of a peer's Interest, stages no answer and owes no `DeclareFinal`. Gate-only.
+# The answering end of a peer's Interest: the declarations of this session that a CURRENT Interest
+# reaches (subscribers, queryables, tokens), one for each, and its `DeclareFinal`, as zenoh-pico
+# answers on a multicast transport (`vendor/zenoh-pico/src/session/interest.c` @
+# `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`). A node a peer asks is one that takes the
+# sessions others open (`session-unicast-accept`, beside which each crate whose node answers names
+# it) or joins a group (`session-multicast`, which turns it on), and so does `default`. A node that
+# only dials leaves it out, and so does the zenoh-pico preset's peer that joins no group, as
+# zenoh-pico's unicast session does (`vendor/zenoh-pico/src/session/interest.c` @
+# `// Nothing to do on unicast`): it stages no answer and owes no `DeclareFinal`. Alone it keeps
+# nothing of an Interest: what is kept is `interest-future`'s. Gate-only.
 interest-answer = []
+# What the answer keeps of a peer's subscriber Interest: a row of it, through which a subscription
+# declared after a FUTURE Interest is announced to the peer as its answer, an AGGREGATE Interest is
+# answered once under its own keyexpr and that declaration retracted when the last subscription it
+# stood for goes, and a cancellation retires the row. zenoh's peer keeps them
+# (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest(`); zenoh-pico keeps none, its
+# answer reads neither the FUTURE nor the AGGREGATE flag (`vendor/zenoh-pico/src/session/interest.c`
+# @ `z_result_t _z_interest_process_interest(`), and a later declaration reaches its group as every
+# declaration does. Every crate that names `interest-answer` for a node's links names this beside
+# it; a group's `session-multicast` does not, so the zenoh-pico preset's group answers what is
+# declared now and keeps no row. Gate-only.
+interest-future = ["interest-answer"]
 declare-queryable = ["codec-declare"]
 # R311jf — keyexpr matching composition toggles (§5.6). Gate-only (no
 # dep): each strips a branch in `keyexpr_match.rs` (an always-compiled

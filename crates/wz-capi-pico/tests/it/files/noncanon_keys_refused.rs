@@ -4,8 +4,10 @@
 //! Every door that declares or sends a key a program hands it refuses a key not in canon form
 //! with `Z_EINVAL`, the code the checked view constructor answers, through the exported `z_*`
 //! symbols. Only an unchecked view can hold such a key; zenoh-pico declares and sends whatever
-//! text it holds, and wz does not follow that gap. The CONTROL of each door is the same key in
-//! canon form, made the same way, so a refusal is the text's and not the view's.
+//! text it holds, and wz does not follow that gap where the build has the outbound key gate
+//! (`outbound-key-canon`). A build without it, as the zenoh-pico preset builds the library, takes
+//! such a key at every door, as zenoh-pico does. The CONTROL of each door is the same key in canon
+//! form, made the same way, so a refusal is the text's and not the view's.
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --features object-pool --test it files::noncanon_keys_refused::
@@ -78,9 +80,14 @@ unsafe fn unchecked(text: &CStr) -> z_view_keyexpr_t {
 }
 
 /// Each key of [`NOT_CANON`], which the checked view refuses, is refused by `door` with
-/// `Z_EINVAL`; the CONTROL, [`CANON`] made the same way, is taken. `door` answers its code and
-/// lets go of whatever it made.
+/// `Z_EINVAL`, and taken in a build without the outbound key gate; the CONTROL, [`CANON`] made
+/// the same way, is taken. `door` answers its code and lets go of whatever it made.
 unsafe fn refuses_unless_canon(name: &str, door: impl Fn(&z_view_keyexpr_t) -> ZResult) {
+    let refused = if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+        Z_EINVAL
+    } else {
+        Z_OK
+    };
     for text in NOT_CANON {
         let mut checked: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
@@ -88,7 +95,7 @@ unsafe fn refuses_unless_canon(name: &str, door: impl Fn(&z_view_keyexpr_t) -> Z
             Z_EINVAL,
             "{text:?}: the checked view refuses it"
         );
-        assert_eq!(door(&unchecked(text)), Z_EINVAL, "{name}: {text:?}");
+        assert_eq!(door(&unchecked(text)), refused, "{name}: {text:?}");
     }
     assert_eq!(door(&unchecked(CANON)), Z_OK, "{name}: CONTROL {CANON:?}");
 }

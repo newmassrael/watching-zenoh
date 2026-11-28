@@ -375,7 +375,7 @@ impl QueryView for OwnGet<'_> {
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
 /// ask one, which a build that plans at the open runs, or one whose tables take their memory on
 /// use.
-#[cfg(all(test, any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(all(test, any(wz_lent, wz_on_use)))]
 pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
     let holds = leaked_holds(rows);
     let mut place = Box::<QueryPlane>::new_uninit();

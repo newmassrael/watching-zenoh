@@ -37,6 +37,12 @@ nothing else: their busy time (kernel less idle, interrupts and DPCs, plus user;
 interrupts out on Linux alike) less the CPU of the two processes, over the CPU seconds the cell had, at
 most the plan's limit; a disturbed cell is run again, and once more after the last repetition.
 
+A throughput cell of a reference (the plan's no_drop.arms) that answered success on a reliable stream for
+puts it never delivered is read, as perf_matrix.py reads it, at the highest paced rate it delivers whole
+(RFC 2544's throughput; perf_probe.c -r): Invoke-NoDropSearch bisects by the plan's no_drop rules, and the
+cell keeps the saturating run's loss beside the figures (no_drop). A paced run's verdict on its rate stands
+only on a quiet host, as its figures do.
+
 Multicast joins the plan's group on the adapter of the default route (-GroupInterface names another by
 its GUID), since the loopback adapter of Windows carries no group. Before the matrix each arm is asked
 for a short round trip on it; when neither arm forms a group, the host does not carry one to its own
@@ -514,26 +520,46 @@ function Get-Or($words, [string]$key, [string]$default) {
     return $default
 }
 
-# delivery of perf_matrix.py: a string (why the cell is lost), $null (no end marker came, on a transport of
-# datagrams), or the puts that answered success and had not reached the subscriber by the publisher's end marker.
+# delivery of perf_matrix.py: @{ Lost = why; Undelivered = whether puts that answered success never arrived } when
+# the cell is lost, $null (no end marker came, on a transport of datagrams), or the puts that answered success and
+# had not reached the subscriber by the publisher's end marker.
 function Get-Delivery([string]$transport, $pub, $mark) {
     $sent = [long]$pub['sent']
     $stream = @($script:PlanDoc.stream_transports) -contains $transport
     if ($null -eq $mark) {
         if ($stream) {
-            return ("the publisher's end marker ({0} put(s) of it answered success) did not reach the subscriber in {1} s, " +
+            $why = ("the publisher's end marker ({0} put(s) of it answered success) did not reach the subscriber in {1} s, " +
                     "on a reliable stream under congestion control block") -f (Get-Or $pub 'end_marks' '?'), $script:PlanDoc.drain_s
+            return @{ Lost = $why; Undelivered = $true }
         }
         return $null
     }
-    if ([long]$mark['pub_sent'] -ne $sent) { return "the end marker carried $($mark['pub_sent']) puts and the publisher said $sent" }
+    if ([long]$mark['pub_sent'] -ne $sent) {
+        return @{ Lost = "the end marker carried $($mark['pub_sent']) puts and the publisher said $sent"; Undelivered = $false }
+    }
     $missing = $sent - [long]$mark['received_before_end']
     if ($stream -and $missing -ne 0) {
-        $tail = if ($missing -gt 0) { "$missing answered success and were never delivered" } else { "$(-$missing) more were delivered than were put" }
-        return ("$sent puts answered success and $($mark['received_before_end']) reached the subscriber before the " +
-                "publisher's end marker, on a reliable stream under congestion control block: $tail")
+        $said = ("$sent puts answered success and $($mark['received_before_end']) reached the subscriber before the " +
+                 "publisher's end marker, on a reliable stream under congestion control block: ")
+        if ($missing -gt 0) { return @{ Lost = $said + "$missing answered success and were never delivered"; Undelivered = $true } }
+        return @{ Lost = $said + "$(-$missing) more were delivered than were put"; Undelivered = $false }
     }
     return $missing
+}
+
+# offered_shortfall of perf_matrix.py: why a paced run did not offer $rate puts a second over its loop of $seconds,
+# or $null when it did.
+function Get-OfferedShortfall($pub, [double]$rate, [double]$seconds) {
+    $rules = $script:PlanDoc.no_drop
+    $reasons = New-Object System.Collections.Generic.List[string]
+    $failed = [long]$pub['failed']
+    $sent = [long]$pub['sent']
+    $elapsed = [double]$pub['elapsed_ns'] / 1e9
+    if ($failed -ne 0) { $reasons.Add("$failed put(s) failed") }
+    if ($elapsed -gt $seconds * [double]$rules.overrun_share) { $reasons.Add(("the puts took {0:F2} s of {1}" -f $elapsed, $seconds)) }
+    if ($sent -lt [double]$rules.offered_share * $rate * $seconds) { $reasons.Add(("{0} put of {1:F0} offered" -f $sent, ($rate * $seconds))) }
+    if ($reasons.Count -eq 0) { return $null }
+    return ($reasons -join '; ')
 }
 
 # stall_note of perf_matrix.py: which side stopped, in a throughput cell that delivered nothing.
@@ -618,9 +644,12 @@ $LF = [string][char]10
 $CRLF = [string][char]13 + [string][char]10
 $Q = '"'
 
-# One run of a cell: @{ Lost = why } or @{ Figures }, and the CPU seconds its two processes had (Own).
+# One run of a cell: @{ Lost = why } or @{ Figures }, and the CPU seconds its two processes had (Own). A throughput
+# run with $rate above 0 offers that many puts a second (perf_probe.c -r). A loss of puts that answered success on a
+# reliable stream says Undelivered, with what the run offered and delivered a second; a paced run that did not offer
+# its rate says NotOffered.
 function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [string]$workload, [int]$size,
-                         [string]$tag) {
+                         [string]$tag, [double]$rate = 0) {
     $flags = @()
     if ($batching) { $flags = @('-b') }
     $endpoints = Get-Endpoints $transport
@@ -663,8 +692,10 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
         $ended = $false
         try {
             Start-Sleep -Milliseconds $settleMs
+            $paced = @()
+            if ($rate -gt 0) { $paced = @('-r', $rate.ToString('F1', [Globalization.CultureInfo]::InvariantCulture)) }
             $client = Start-ProbeProcess $binary 'pub' (@('-m', 'peer') + $endpoints.Client +
-                @('-s', "$size", '-t', "$pubSeconds") + $flags) 'client' $tag
+                @('-s', "$size", '-t', "$pubSeconds") + $paced + $flags) 'client' $tag
             # The publisher keeps its session after its result, so what it sent is not cut off by its close while
             # the subscriber still reads it; both are stopped once the subscriber said what reached it.
             $said = Wait-Line $client 'pub' $script:PlanDoc.line_keys.pub ($pubSeconds + [double]$script:PlanDoc.ready_s + 30)
@@ -691,14 +722,28 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
         } elseif ($null -eq $got) {
             $result = @{ Lost = "sub gave no window; it said: $(Get-LastWords $serverText)" }
         } else {
+            # The loss of puts is read first, as perf_matrix.py reads it: a reference that lost some is searched even
+            # when its subscriber was handed nothing in its window.
+            $missing = Get-Delivery $transport $put (Get-Fields $serverText 'sub' $script:PlanDoc.line_keys.sub_mark)
             $figures = Get-ThrFigures $put $got (Get-Usage $client) (Get-Usage $server)
-            if ($figures -isnot [string]) {
-                $missing = Get-Delivery $transport $put (Get-Fields $serverText 'sub' $script:PlanDoc.line_keys.sub_mark)
-                if ($missing -is [string]) { $figures = $missing } elseif ($null -ne $missing) { $figures['undelivered'] = $missing }
+            $short = $null
+            if ($missing -isnot [hashtable] -and $figures -isnot [string]) {
+                if ($null -ne $missing) { $figures['undelivered'] = $missing }
+                if ($rate -gt 0) { $short = Get-OfferedShortfall $put $rate $pubSeconds }
             }
-            if ($figures -is [string]) {
+            if ($missing -is [hashtable]) {
+                $note = Get-StallNote $put (Get-Fields $serverText 'sub' $script:PlanDoc.line_keys.sub_end)
+                $elapsed = [double]$put['elapsed_ns'] / 1e9
+                $window = [double]$got['window_ns'] / 1e9
+                $offered = if ($elapsed -gt 0) { [double]$put['sent'] / $elapsed } else { 0.0 }
+                $delivered = if ($window -gt 0) { [double]$got['received'] / $window } else { 0.0 }
+                $result = @{ Lost = "$($missing.Lost); $note"; Undelivered = $missing.Undelivered; Offered = $offered;
+                             Delivered = $delivered }
+            } elseif ($figures -is [string]) {
                 $note = Get-StallNote $put (Get-Fields $serverText 'sub' $script:PlanDoc.line_keys.sub_end)
                 $result = @{ Lost = "$figures; $note" }
+            } elseif ($null -ne $short) {
+                $result = @{ Lost = ("{0:F0} puts a second were not offered: {1}" -f $rate, $short); NotOffered = $true }
             } else {
                 $result = @{ Figures = $figures }
             }
@@ -718,16 +763,22 @@ function Invoke-CellOnce([string]$binary, [string]$transport, [bool]$batching, [
 
 # Matrix.timed of perf_matrix.py: run until the cell gave figures while the pinned CPUs were used by nothing
 # else, up to the plan's runs; a lost run ends the cell at once.
+# A paced run's loss of puts, or its rate not offered, stands only when the pinned CPUs were quiet, as its figures do.
 function Invoke-Timed([string]$binary, [string]$transport, [bool]$batching, [string]$workload, [int]$size,
-                      [string]$tag) {
+                      [string]$tag, [double]$rate = 0) {
     $shares = New-Object System.Collections.Generic.List[string]
     $runs = [int]$script:PlanDoc.max_runs
     for ($run = 0; $run -lt $runs; $run++) {
         $before = Get-CpuBusy
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $result = Invoke-CellOnce $binary $transport $batching $workload $size $tag
+        $result = Invoke-CellOnce $binary $transport $batching $workload $size $tag $rate
         $wall = $clock.Elapsed.TotalSeconds
-        if ($result.ContainsKey('Lost')) { return @{ Status = 'lost'; Why = $result.Lost } }
+        $lost = $null
+        if ($result.ContainsKey('Lost')) {
+            $lost = @{ Status = 'lost'; Why = $result.Lost; Undelivered = [bool]$result.Undelivered;
+                       NotOffered = [bool]$result.NotOffered; Offered = $result.Offered; Delivered = $result.Delivered }
+            if (-not ($rate -gt 0 -and ($lost.Undelivered -or $lost.NotOffered))) { return $lost }
+        }
         $after = Get-CpuBusy
         $span = $wall * $script:PinnedCpus.Count
         $foreign = [math]::Max(0.0, $after.Busy - $before.Busy - $result.Own) / $span
@@ -735,12 +786,58 @@ function Invoke-Timed([string]$binary, [string]$transport, [bool]$batching, [str
         # pinned CPU delay a side as another process's time does.
         $irq = [math]::Max(0.0, $after.Irq - $before.Irq) / $span
         if ($foreign -le [double]$script:PlanDoc.foreign_limit) {
+            if ($null -ne $lost) { return $lost }
             return @{ Status = 'measured'; Figures = $result.Figures; Foreign = $foreign; Irq = $irq }
         }
         $shares.Add(("{0:F0}%" -f ($foreign * 100)))
         Start-Sleep -Seconds 5
     }
     return @{ Status = 'disturbed'; Why = "the pinned CPUs were used by something else in $runs runs ($($shares -join ', '))" }
+}
+
+# no_drop_rate of perf_matrix.py: the highest paced rate at which a reference whose saturating run ($lost, from
+# Invoke-Timed) lost puts it answered success for delivers every put it offered, by the plan's rules; the paced
+# run's result with the search beside it (NoDrop), or a lost result when no rate stood. A disturbed run, or a loss of
+# another kind, ends the search with it.
+function Invoke-NoDropSearch([string]$binary, [string]$transport, [bool]$batching, [int]$size, [string]$tag, $lost) {
+    $rules = $script:PlanDoc.no_drop
+    $resolution = [double]$rules.resolution
+    $limit = [int]$rules.max_runs
+    $log = New-Object System.Collections.Generic.List[string]
+    $failing = [math]::Max([double]$lost.Offered, [double]$lost.Delivered)
+    # A run whose subscriber was handed nothing in its window gives no delivered rate; its offered one bounds it.
+    $base = if ([double]$lost.Delivered -gt 0) { [double]$lost.Delivered } else { [double]$lost.Offered }
+    $floor = $base * [double]$rules.floor_share
+    $rate = $base * (1 - $resolution)
+    $best = $null
+    $bestRate = 0.0
+    while ($true) {
+        if ($null -eq $best) {
+            if ($rate -lt $floor -or $log.Count -ge $limit) {
+                return @{ Status = 'lost'; Why = ("{0}; no paced rate down to {1:F4} of it delivered whole ({2})" -f
+                                                  $lost.Why, [double]$rules.floor_share, ($log -join '; ')) }
+            }
+            $asked = $rate
+        } else {
+            if (($failing - $bestRate) -le $resolution * $bestRate -or $log.Count -ge $limit) { break }
+            $asked = ($failing + $bestRate) / 2
+        }
+        $tried = Invoke-Timed $binary $transport $batching 'thr' $size ("{0}-paced{1:F0}" -f $tag, $asked) $asked
+        if ($tried.Status -eq 'measured') {
+            $best = $tried
+            $bestRate = $asked
+            $log.Add(("{0:F0} a second: delivered whole" -f $asked))
+        } elseif ($tried.Status -eq 'lost' -and ($tried.Undelivered -or $tried.NotOffered)) {
+            $failing = $asked
+            $log.Add(("{0:F0} a second: {1}" -f $asked, $tried.Why))
+            if ($null -eq $best) { $rate = $asked / 2 }
+        } else {
+            return $tried
+        }
+    }
+    $best['NoDrop'] = [ordered]@{ rate = $bestRate; saturated_offered_msgs_per_s = $lost.Offered;
+                                  saturated_msgs_per_s = $lost.Delivered; saturated_lost = $lost.Why; runs = @($log) }
+    return $best
 }
 
 function Get-NotApplicable([string]$arm, [string]$transport) {
@@ -765,10 +862,15 @@ function Invoke-MatrixCell([string]$arm, [string]$transport, [bool]$batching, [s
     }
     $mark = if ($batching) { 'b' } else { 'n' }
     $tag = "r$rep-$arm-$transport-$mark-$workload-$size"
-    $result = Invoke-Timed (Get-ProbeBinary $arm $transport) $transport $batching $workload $size $tag
+    $binary = Get-ProbeBinary $arm $transport
+    $result = Invoke-Timed $binary $transport $batching $workload $size $tag
+    if ($result.Status -eq 'lost' -and $result.Undelivered -and (@($script:PlanDoc.no_drop.arms) -contains $arm)) {
+        $result = Invoke-NoDropSearch $binary $transport $batching $size $tag $result
+    }
     if ($result.Status -eq 'measured') {
         $cell['status'] = 'measured'; $cell['figures'] = $result.Figures; $cell['foreign_share'] = $result.Foreign
         $cell['irq_share'] = $result.Irq
+        if ($result.ContainsKey('NoDrop')) { $cell['no_drop'] = $result.NoDrop }
     } else {
         $cell['status'] = 'lost'; $cell['why'] = $result.Why; $cell['figures'] = [ordered]@{}
         if ($result.Status -eq 'disturbed') { $cell['disturbed'] = $true }
@@ -1395,7 +1497,7 @@ if ($Mode -eq 'idle-cpus') {
 if (-not $Plan -or -not (Test-Path -LiteralPath $Plan)) { Fail "-Plan names no plan ('$Plan'); make one with perf_matrix.py windows-plan" }
 if (-not $Work) { Fail '-Work names no directory' }
 $script:PlanDoc = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
-if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/4') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/4; make it again with perf_matrix.py windows-plan" }
+if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/5') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/5; make it again with perf_matrix.py windows-plan" }
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $script:BinDir = Join-Path $script:WorkDir 'bin'

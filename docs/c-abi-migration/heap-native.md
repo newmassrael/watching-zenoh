@@ -1772,6 +1772,36 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   The budget's margin is 2 percent over a reading of `33bd90da25`; what main's merged-in work
   adds to the D12 client is read by the first `--measure` of the merged tree.
 
+### 7.40 The reds of the on-use form's whole suite
+
+- Since `9202b73407` each on-use leg of `scripts/lib/nondefault-tests-gate.sh` runs the crate's
+  whole suite, not only the tests whose path names `on_use`. Two tests written for the forms that
+  lay their tables out at the open read the on-use form wrong; neither was a defect of the code.
+- `161463890f`: `tests::get::a_cancellable_get_allocates_nothing_and_its_fan_ends_it` and
+  `tests::get::a_get_that_accepts_any_key_allocates_nothing`
+  (`liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use`) counted the
+  session's first get. On use a table takes all its rows at its first value and keeps them
+  (`FirstUse`, 2.2), so the four allocations the red read are those the first get takes: the
+  rows of each table it is the first value of, and, for a get whose replies must match its key,
+  that key, which on use is an allocation of its own counted against the session's key budget
+  (`HeapKey`) where the lent forms take a block of the key arena. Every get after the first takes
+  none of the rows again. The tests now ask a first get before the count where the tables take
+  their memory on use (`take_the_gets_rows`, left open, its query seen by the router), then hold
+  the cancellable get to one allocation on use, its key, and none in the other forms, and the
+  any-key get, which keeps no key, to none in every form; the any-key test counts the router's
+  queries from after that first get. Red if a get takes a table's rows again after the first, or
+  keeps on the heap anything but its key.
+- `44e90f2555`: `tests::arena::a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one`
+  (`link-admission,tables-on-use`) expected the plan to lay the admission out wherever the build
+  has one. Since 7.13 an on-use session holds it in an allocation of its own and the plan lays
+  none out (`ADMISSION_ROWS` is `all(feature = "link-admission", not(wz_on_use))`); that is the
+  contract, and the test now expects the plan's row exactly there. Red if a plan on use lays the
+  admission out, or a lent form with the capability leaves it out. The on-use admission itself is
+  read from the open session by
+  `tests::admission_heap::a_listening_sessions_admission_takes_no_memory_once_it_is_open`.
+- D12 and the on-use cases: no code changed, only tests, so neither the size cases nor the
+  receive Ir of the pico-compare subprofile move.
+
 ## 8. What the main session runs
 
 - The merge of integration j and the D12 budget (`2437f25819`, `26fa754c65`), not built or run
@@ -2337,7 +2367,7 @@ unless a feature brings `wz-capi-coop/runtime-plan` (`peer`, `multicast-transpor
 | `pico-peer-coop` | `os-host,link-udp,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-peer` | `PICO_BASE,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-default` | the crate's defaults (`peer`, `multicast-transport`, `config-policy`, ...) | cooperative | `Lent` | at open (D12) |
-| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity) | cooperative | `Lent` | at open (D12) |
+| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity; none of wz's own behaviours since D-API-1, `api-size.md` section 4.1) | cooperative | `Lent` | at open (D12) |
 | `capic-client` to `capic-default-lean` | `wz-capi-c`'s lists and defaults | tokio | `Heap` | as it grows, each limit bound at open (`binding_heap = "open"`) |
 
 Every pico case is the D12 form, and so is every case of the size ledger (C1cs:
@@ -2353,7 +2383,7 @@ Every pico case is the D12 form, and so is every case of the size ledger (C1cs:
   as its D12 twin (the moment is no capability). It has no budget until its first reading, which the
   gate's own rule fails `--check` with and `--measure` prints, and its row of
   `deploy/pico_host_ceiling.json` is set from that reading.
-- Presence and absence: a body only the on-use form links (`wz_session_core::on_use::take_rows`,
+- Presence and absence: a body only the on-use form links (`wz_session_core::on_use::take_column`,
   out of line by `#[inline(never)]`) is REQUIRED of the on-use case and FORBIDDEN in every D12 pico
   case; a body of the D12 open's lay-out (`wz_capi_coop::region::StateRegion::place` for the
   client form) is REQUIRED of `pico-client-coop-nostd` and FORBIDDEN in the on-use case. Each is the
@@ -2700,7 +2730,7 @@ every budget and ceiling row it fixes are the main session's:
    "os-host,link-udp,tables-on-use", <the measured budget>, forbid=<pico-client-coop-nostd's>,
    require=<its> + (ON_USE_ROWS,), exports=443, **NOSTD_RELEASE_FORM, note=...)`, the client of the
    zenoh-pico preset in the form that preset ships, divided by the same reference (10.2). Its
-   patterns: `ON_USE_ROWS = r"wz_session_core::on_use::take_rows"` (`#[inline(never)]`,
+   patterns: `ON_USE_ROWS = r"wz_session_core::on_use::take_column"` (`#[inline(never)]`,
    `crates/wz-session-core/src/on_use.rs`), REQUIRED of the on-use case and FORBIDDEN in every D12
    pico case; and a body of the D12 open's lay-out, REQUIRED of `pico-client-coop-nostd` and
    FORBIDDEN in the on-use case. Neither `StateRegion::place` nor `RegistryRegion::bind` is out of

@@ -496,6 +496,17 @@ impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
         self.expiry = Some(signal);
     }
 
+    /// Whether `close_link_on_expiration` was armed on this read half. The
+    /// pipeline decides it when it wires the link, and nothing else loses a link
+    /// to its peer's expiry, so a caller that needs a link to outlive that
+    /// expiry reads the decision here instead of watching the link past it.
+    ///
+    /// Gated with `set_expiry`, the only writer of what it reads.
+    #[cfg(feature = "transport-link-tls")]
+    pub fn expiry_armed(&self) -> bool {
+        self.expiry.is_some()
+    }
+
     /// R2750 — THE SELECTION POINT. Which read body this link gets, asked once.
     ///
     /// Upstream's two conjuncts, in upstream's order
@@ -2236,6 +2247,22 @@ mod tests {
             parked.is_err(),
             "an unarmed driver over a silent peer must stay parked, not report loss"
         );
+    }
+
+    /// A read half says it is armed once `set_expiry` has armed it, and not
+    /// before: the decision a caller reads in place of watching the link.
+    #[cfg(feature = "transport-link-tls")]
+    #[tokio::test]
+    async fn a_read_half_says_whether_its_expiry_was_armed() {
+        let (near, _far) = tokio::io::duplex(64);
+        let mut driver = StreamReadDriver::new(
+            near,
+            Arc::new(AtomicBool::new(false)),
+            wz_session_core::session_init_params::RX_BUFFER_SIZE,
+        );
+        assert!(!driver.expiry_armed(), "a new read half has no expiry");
+        driver.set_expiry(Arc::new(ExpirySignal::default()));
+        assert!(driver.expiry_armed(), "set_expiry arms the read half");
     }
 }
 

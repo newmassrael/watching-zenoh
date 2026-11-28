@@ -6,7 +6,7 @@
 // once against zenoh-pico and once against libwz_capi_pico, so the two counts are of the libraries.
 //
 //   op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] [-s SIZE]
-//            [-k KEY] [-d SECONDS] [-a START] [-g MS]
+//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]
 //
 // OP is one of
 //   put          a publisher's put of SIZE bytes (the publisher declared once, before the count);
@@ -20,6 +20,18 @@
 // Every OP but open and queryable opens one session first and waits -w SECONDS (1) for the peer's
 // declarations before the count; a key is KEY (thr, which count_sub listens on).
 //
+// A get begins its count only once the queryable's declaration has reached the session: a querier on KEY
+// is declared beside the gets, and the count waits until its matching status (the write filter both
+// libraries keep for a querier) says that a queryable matches, told by a listener and not polled, up to
+// -r SECONDS (60). Without that fact a get could be asked of a session that knows no queryable yet. The
+// querier asks nothing and is undeclared once it has told it, before the count, which it takes no part in.
+// With -a -, every other OP but open is ready only once the peer's subscriber on KEY has reached the session
+// in the same way: a put's own publisher, or for the others a publisher declared for the purpose and
+// undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
+// no declaration of the peer lands in the count and no put goes to a session that knows no subscriber. On a
+// multicast group, whose members the default build's write filter never learns, it waits for a member's
+// JOIN heard instead.
+//
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
 // the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
 // session does by the clock (its lease, its keep-alives) is the same in both. The waits sleep: a spin
@@ -30,21 +42,34 @@
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds; scripts/host-bench/bench_window.h) the
 // count begins at START instead of after -w: the session is opened at once, a put's publisher declared,
 // and the program waits until START, so that a receiver given the same instant counts the same window;
-// one that is not ready by then says so and exits 1. -g MS keeps the session open MS past the end of
+// one that is not ready by then says so and exits 1. With -a - the instant is not known at the start:
+// the program gets ready (its session open, a put's publisher declared, a get's queryable known, a
+// queryable declared), says so and reads the instant from its standard input (bench_window.h, the start
+// on readiness), so that the one who starts it gives the instant once every process is ready, and no
+// time set in advance can run out under a slow host. -g MS keeps the session open MS past the end of
 // SECONDS, so that it outlasts the receiver's window. The queryable with -a counts a window: it calls
 // bench_window_open() at START less -g MS and bench_window_close() at START + SECONDS plus -g MS, and
-// in_window= says how many queries it answered between the two. The last line is
+// in_window= says how many queries it answered between the two. With -a - it then keeps its session until
+// a second line on its standard input (or the input's end), which the one who started it writes once the
+// querier has ended (bench_window.h says why a line). The last line is
 //
 //   op_probe op=<OP> done=<operations that returned 0> failed=<that did not> late=<n> replies=<n>
-//            [open_lead_ms=<how long before START the session was open, with -a>]
+//            [first_error=<the code of the first that failed>] [peers_at_end=<the peers the session
+//            lists after the count>] [open_lead_ms=<how long before START the session was open, with -a>]
 //
-// or, for queryable, op_probe op=queryable answered=<queries answered> [in_window=<n>, with -a].
+// or, for queryable, op_probe op=queryable answered=<queries answered> refused=<replies the library
+// refused> [in_window=<n>, with -a].
+//
+// Every other way out says why on standard output before it exits 1: a refusal, with the library's code;
+// a wait that ran out; the start instant missed or not given; and a stop by SIGTERM (the harness's
+// timeout), with what the program was doing and how many operations it had begun.
 //
 // The wait of a get and the counters use POSIX threads and C11 atomics, not the library's own mutex and
 // condition variable, so the library under test pays for neither. It needs a library of more than one
 // thread (Z_FEATURE_MULTI_THREAD 1): a single-threaded one has no task that would read the reply.
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,7 +82,7 @@
 #include "bench_window.h"
 
 #if Z_FEATURE_MULTI_THREAD == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && \
-    Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1
+    Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_MATCHING == 1
 
 static const char *mode = "peer";
 static const char *connect_to = NULL;
@@ -68,14 +93,75 @@ static size_t size = 8;
 static z_owned_session_t session;
 static z_view_keyexpr_t key;
 static z_owned_publisher_t publisher;
+static z_owned_querier_t querier;
 static z_owned_bytes_t payload;
 static uint8_t *reply_data;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t final_seen = PTHREAD_COND_INITIALIZER;
+// Waited on with a deadline, so its clock is the monotonic one (main sets it before any wait).
+static pthread_cond_t match_seen;
 static int final_done;
+static int matched;
 static _Atomic unsigned long replies;
 static _Atomic unsigned long answered;
+static _Atomic unsigned long refused;
+
+// Where the program stands, for the line a SIGTERM leaves: the harness's timeout is the one way out the
+// program does not choose, and its line names what the program was waiting for.
+enum phase {
+    PHASE_OPENING,
+    PHASE_DECLARING,
+    PHASE_AWAITING_QUERYABLE,
+    PHASE_AWAITING_SUBSCRIBER,
+    PHASE_AWAITING_START,
+    PHASE_COUNTING,
+    PHASE_HOLDING,
+    PHASE_SERVING,
+    PHASE_AWAITING_END_LINE,
+};
+static const char *const PHASE_TEXT[] = {
+    "opening the session",
+    "declaring its entities",
+    "waiting for the queryable's declaration",
+    "waiting for the subscriber's declaration",
+    "waiting for the start instant",
+    "doing the operations",
+    "keeping the session past the span",
+    "answering queries",
+    "waiting for its end line on standard input",
+};
+static volatile sig_atomic_t phase = PHASE_OPENING;
+static _Atomic unsigned long begun;
+
+static void put_text(char *line, size_t room, size_t *n, const char *text) {
+    while (*text != '\0' && *n < room) line[(*n)++] = *text++;
+}
+
+static void put_number(char *line, size_t room, size_t *n, unsigned long value) {
+    char digits[24];
+    size_t at = sizeof digits;
+    do {
+        digits[--at] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (at < sizeof digits && *n < room) line[(*n)++] = digits[at++];
+}
+
+// Async-signal-safe: the line is put together by hand and written with write(2), then _exit(2).
+static void on_term(int signo) {
+    char line[160];
+    size_t n = 0;
+    put_text(line, sizeof line, &n, "op_probe: stopped by signal ");
+    put_number(line, sizeof line, &n, (unsigned long)signo);
+    put_text(line, sizeof line, &n, " while ");
+    put_text(line, sizeof line, &n, PHASE_TEXT[phase]);
+    put_text(line, sizeof line, &n, ", operations begun ");
+    put_number(line, sizeof line, &n, atomic_load_explicit(&begun, memory_order_relaxed));
+    put_text(line, sizeof line, &n, "\n");
+    (void)!write(STDOUT_FILENO, line, n);
+    _exit(1);
+}
 
 static int make_config(z_owned_config_t *config) {
     z_config_default(config);
@@ -106,10 +192,12 @@ static void on_query_ignored(z_loaned_query_t *query, void *context) {
 static void on_query(z_loaned_query_t *query, void *context) {
     (void)context;
     z_owned_bytes_t reply;
-    if (z_bytes_copy_from_buf(&reply, reply_data, size) < 0) return;
-    if (z_query_reply(query, z_query_keyexpr(query), z_move(reply), NULL) == 0) {
-        atomic_fetch_add_explicit(&answered, 1, memory_order_relaxed);
+    if (z_bytes_copy_from_buf(&reply, reply_data, size) < 0 ||
+        z_query_reply(query, z_query_keyexpr(query), z_move(reply), NULL) != 0) {
+        atomic_fetch_add_explicit(&refused, 1, memory_order_relaxed);
+        return;
     }
+    atomic_fetch_add_explicit(&answered, 1, memory_order_relaxed);
 }
 
 static void on_reply(z_loaned_reply_t *reply, void *context) {
@@ -125,12 +213,22 @@ static void on_reply_final(void *context) {
     pthread_mutex_unlock(&lock);
 }
 
+static void on_matching(const z_matching_status_t *status, void *context) {
+    (void)context;
+    if (!status->matching) return;
+    pthread_mutex_lock(&lock);
+    matched = 1;
+    pthread_cond_signal(&match_seen);
+    pthread_mutex_unlock(&lock);
+}
+
+// Each operation answers the library's code: 0 when it was done, the code of its refusal otherwise.
 static int op_none(void) { return 0; }
 
 static int op_put(void) {
     z_owned_bytes_t p;
     z_bytes_clone(&p, z_loan(payload));
-    return z_publisher_put(z_loan(publisher), z_move(p), NULL) == 0 ? 0 : -1;
+    return z_publisher_put(z_loan(publisher), z_move(p), NULL);
 }
 
 static int op_get(void) {
@@ -141,7 +239,8 @@ static int op_get(void) {
     pthread_mutex_lock(&lock);
     final_done = 0;
     pthread_mutex_unlock(&lock);
-    if (z_get(z_loan(session), z_loan(key), "", z_move(callback), &options) < 0) return -1;
+    const z_result_t rc = z_get(z_loan(session), z_loan(key), "", z_move(callback), &options);
+    if (rc < 0) return rc;
     pthread_mutex_lock(&lock);
     while (!final_done) pthread_cond_wait(&final_seen, &lock);
     pthread_mutex_unlock(&lock);
@@ -152,31 +251,35 @@ static int op_declare_sub(void) {
     z_owned_closure_sample_t callback;
     z_closure(&callback, on_sample, NULL, NULL);
     z_owned_subscriber_t sub;
-    if (z_declare_subscriber(z_loan(session), &sub, z_loan(key), z_move(callback), NULL) < 0) return -1;
-    return z_undeclare_subscriber(z_move(sub)) == 0 ? 0 : -1;
+    const z_result_t rc = z_declare_subscriber(z_loan(session), &sub, z_loan(key), z_move(callback), NULL);
+    if (rc < 0) return rc;
+    return z_undeclare_subscriber(z_move(sub));
 }
 
 static int op_declare_pub(void) {
     z_publisher_options_t options;
     z_publisher_options_default(&options);
     z_owned_publisher_t pub;
-    if (z_declare_publisher(z_loan(session), &pub, z_loan(key), &options) < 0) return -1;
-    return z_undeclare_publisher(z_move(pub)) == 0 ? 0 : -1;
+    const z_result_t rc = z_declare_publisher(z_loan(session), &pub, z_loan(key), &options);
+    if (rc < 0) return rc;
+    return z_undeclare_publisher(z_move(pub));
 }
 
 static int op_declare_qbl(void) {
     z_owned_closure_query_t callback;
     z_closure(&callback, on_query_ignored, NULL, NULL);
     z_owned_queryable_t queryable;
-    if (z_declare_queryable(z_loan(session), &queryable, z_loan(key), z_move(callback), NULL) < 0) return -1;
-    return z_undeclare_queryable(z_move(queryable)) == 0 ? 0 : -1;
+    const z_result_t rc = z_declare_queryable(z_loan(session), &queryable, z_loan(key), z_move(callback), NULL);
+    if (rc < 0) return rc;
+    return z_undeclare_queryable(z_move(queryable));
 }
 
 static int op_open(void) {
     z_owned_config_t config;
     if (make_config(&config) < 0) return -1;
     z_owned_session_t opened;
-    if (z_open(&opened, z_move(config), NULL) < 0) return -1;
+    const z_result_t rc = z_open(&opened, z_move(config), NULL);
+    if (rc < 0) return rc;
     z_drop(z_move(opened));
     return 0;
 }
@@ -197,32 +300,124 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START] [-g MS]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS]\n");
     return 2;
 }
 
+static uint64_t ms_since(uint64_t then_ns) { return (bench_now_ns() - then_ns) / 1000000ULL; }
+
+// The queryable's declaration known to the session, as a querier on KEY tells it (see the header): 0 once
+// it matches, -1, with the reason printed, when the querier was refused or no queryable matched in
+// bound_s seconds. The current status is read after the listener is declared, because a queryable that
+// already matched changes no status and calls the listener no more.
+static int await_queryable(unsigned bound_s) {
+    z_querier_options_t options;
+    z_querier_options_default(&options);
+    z_result_t rc = z_declare_querier(z_loan(session), &querier, z_loan(key), &options);
+    if (rc < 0) {
+        printf("op_probe: unable to declare the querier that waits for the queryable (%d)\n", (int)rc);
+        return -1;
+    }
+    z_owned_closure_matching_status_t callback;
+    z_closure_matching_status(&callback, on_matching, NULL, NULL);
+    rc = z_querier_declare_background_matching_listener(z_querier_loan(&querier),
+                                                        z_closure_matching_status_move(&callback));
+    if (rc < 0) {
+        printf("op_probe: unable to declare the querier's matching listener (%d)\n", (int)rc);
+        return -1;
+    }
+    z_matching_status_t status;
+    rc = z_querier_get_matching_status(z_querier_loan(&querier), &status);
+    if (rc < 0) {
+        printf("op_probe: unable to read the querier's matching status (%d)\n", (int)rc);
+        return -1;
+    }
+    const uint64_t deadline_ns = bench_now_ns() + (uint64_t)bound_s * 1000000000ULL;
+    const struct timespec deadline = {(time_t)(deadline_ns / 1000000000ULL), (long)(deadline_ns % 1000000000ULL)};
+    pthread_mutex_lock(&lock);
+    if (status.matching) matched = 1;
+    int waited = 0;
+    while (!matched && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
+    const int known = matched;
+    pthread_mutex_unlock(&lock);
+    if (!known) {
+        printf("op_probe: no queryable on %s matched the querier in %u s\n", keyexpr, bound_s);
+        return -1;
+    }
+    return 0;
+}
+
+// The peer's subscriber known to the session (see the header): 0 once the put's publisher, or one declared
+// for the purpose and undeclared after, matches, or on a multicast group once a member was heard (bench_api.h);
+// -1, with the reason printed, when none did in bound_s.
+static int await_subscriber(int puts, unsigned bound_s) {
+    const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
+    int found;
+    if (puts) {
+        found = bench_wait_matching(z_loan(session), z_loan(publisher), bound_s, on_group);
+    } else {
+        z_publisher_options_t options;
+        z_publisher_options_default(&options);
+        z_owned_publisher_t watcher;
+        const z_result_t rc = z_declare_publisher(z_loan(session), &watcher, z_loan(key), &options);
+        if (rc < 0) {
+            printf("op_probe: unable to declare the publisher that waits for the subscriber (%d)\n", (int)rc);
+            return -1;
+        }
+        found = bench_wait_matching(z_loan(session), z_loan(watcher), bound_s, on_group);
+        z_drop(z_move(watcher));
+    }
+    if (found == BENCH_MATCHED || found == BENCH_MEMBER_HEARD) return 0;
+    if (found == BENCH_LISTENER_REFUSED) {
+        printf("op_probe: the publisher's matching listener was refused\n");
+    } else if (on_group) {
+        printf("op_probe: no member of the group on %s was heard in %u s\n", keyexpr, bound_s);
+    } else {
+        printf("op_probe: no subscriber on %s matched the publisher in %u s\n", keyexpr, bound_s);
+    }
+    return -1;
+}
+
 // The queryable: answers for -d SECONDS from its declaration, and with -a counts the window around START.
-static int serve(unsigned listen_s, uint64_t start_ns, unsigned seconds, unsigned margin_ms) {
+static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
+                 uint64_t begin_ns) {
     reply_data = (uint8_t *)malloc(size);
-    if (reply_data == NULL) return 1;
+    if (reply_data == NULL) {
+        printf("op_probe: no memory for a reply of %zu bytes\n", size);
+        return 1;
+    }
     memset(reply_data, 1, size);
+    phase = PHASE_DECLARING;
     z_owned_closure_query_t callback;
     z_closure(&callback, on_query, NULL, NULL);
     z_owned_queryable_t queryable;
-    if (z_declare_queryable(z_loan(session), &queryable, z_loan(key), z_move(callback), NULL) < 0) {
-        printf("op_probe: unable to declare the queryable\n");
+    const z_result_t rc = z_declare_queryable(z_loan(session), &queryable, z_loan(key), z_move(callback), NULL);
+    if (rc < 0) {
+        printf("op_probe: unable to declare the queryable (%d)\n", (int)rc);
         return 1;
     }
     const uint64_t listen_end = bench_now_ns() + (uint64_t)listen_s * 1000000000ULL;
+    if (start_on_input) {
+        printf("op_probe: the queryable declared %llu ms after the start of the program\n",
+               (unsigned long long)ms_since(begin_ns));
+        phase = PHASE_AWAITING_START;
+        start_ns = bench_await_start("op_probe", begin_ns);
+        if (start_ns == 0) return 1;
+    }
+    phase = PHASE_SERVING;
     if (start_ns == 0) {
         bench_sleep_until_ns(listen_end);
-        printf("op_probe op=queryable answered=%lu\n", atomic_load_explicit(&answered, memory_order_relaxed));
+        printf("op_probe op=queryable answered=%lu refused=%lu\n",
+               atomic_load_explicit(&answered, memory_order_relaxed),
+               atomic_load_explicit(&refused, memory_order_relaxed));
     } else {
         const uint64_t margin_ns = (uint64_t)margin_ms * 1000000ULL;
         const uint64_t open_ns = start_ns - margin_ns;
         const uint64_t close_ns = start_ns + (uint64_t)seconds * 1000000000ULL + margin_ns;
-        if (bench_now_ns() >= open_ns) {
-            printf("op_probe: the queryable was declared after its window opened\n");
+        const uint64_t now = bench_now_ns();
+        if (now >= open_ns) {
+            printf("op_probe: the start instant came %llu ms after the queryable's window was to open\n",
+                   (unsigned long long)((now - open_ns) / 1000000ULL));
             return 1;
         }
         bench_sleep_until_ns(open_ns);
@@ -231,9 +426,15 @@ static int serve(unsigned listen_s, uint64_t start_ns, unsigned seconds, unsigne
         bench_sleep_until_ns(close_ns);
         bench_window_close();
         const unsigned long in_window = atomic_load_explicit(&answered, memory_order_relaxed) - before;
-        if (listen_end > close_ns) bench_sleep_until_ns(listen_end);
-        printf("op_probe op=queryable answered=%lu in_window=%lu\n",
-               atomic_load_explicit(&answered, memory_order_relaxed), in_window);
+        if (start_on_input) {
+            phase = PHASE_AWAITING_END_LINE;
+            bench_await_end_line();
+        } else if (listen_end > close_ns) {
+            bench_sleep_until_ns(listen_end);
+        }
+        printf("op_probe op=queryable answered=%lu refused=%lu in_window=%lu\n",
+               atomic_load_explicit(&answered, memory_order_relaxed),
+               atomic_load_explicit(&refused, memory_order_relaxed), in_window);
     }
     fflush(stdout);
     z_undeclare_queryable(z_move(queryable));
@@ -243,15 +444,18 @@ static int serve(unsigned listen_s, uint64_t start_ns, unsigned seconds, unsigne
 }
 
 int main(int argc, char **argv) {
+    const uint64_t begin_ns = bench_now_ns();
     const char *op = NULL;
     unsigned long count = 1000;
     unsigned seconds = 10;
     unsigned settle = 1;
     unsigned listen_s = 10;
+    unsigned ready_s = 60;
     uint64_t start_ns = 0;
+    int start_on_input = 0;
     unsigned margin_ms = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -284,11 +488,18 @@ int main(int argc, char **argv) {
                 listen_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             case 'a':
-                start_ns = bench_parse_instant(optarg);
-                if (start_ns == 0) return usage();
+                if (bench_start_is_input(optarg)) {
+                    start_on_input = 1;
+                } else {
+                    start_ns = bench_parse_instant(optarg);
+                    if (start_ns == 0) return usage();
+                }
                 break;
             case 'g':
                 margin_ms = (unsigned)strtoul(optarg, NULL, 10);
+                break;
+            case 'r':
+                ready_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
                 return usage();
@@ -305,39 +516,79 @@ int main(int argc, char **argv) {
         printf("op_probe: %s is not a key expression\n", keyexpr);
         return 1;
     }
+    struct sigaction term;
+    memset(&term, 0, sizeof term);
+    term.sa_handler = on_term;
+    sigemptyset(&term.sa_mask);
+    pthread_condattr_t monotonic;
+    if (sigaction(SIGTERM, &term, NULL) != 0 || pthread_condattr_init(&monotonic) != 0 ||
+        pthread_condattr_setclock(&monotonic, CLOCK_MONOTONIC) != 0 ||
+        pthread_cond_init(&match_seen, &monotonic) != 0) {
+        printf("op_probe: unable to set up its signal handler or its condition variable: %s\n", strerror(errno));
+        return 1;
+    }
+    pthread_condattr_destroy(&monotonic);
 
     const int opens = run == op_open;
     uint64_t opened_ns = 0;
     if (!opens) {
         z_owned_config_t config;
-        if (make_config(&config) < 0 || z_open(&session, z_move(config), NULL) < 0) {
-            printf("op_probe: unable to open the session\n");
+        if (make_config(&config) < 0) {
+            printf("op_probe: the configuration refused mode %s or its endpoint\n", mode);
+            return 1;
+        }
+        const z_result_t rc = z_open(&session, z_move(config), NULL);
+        if (rc < 0) {
+            printf("op_probe: unable to open the session (%d) after %llu ms\n", (int)rc,
+                   (unsigned long long)ms_since(begin_ns));
             return 1;
         }
         opened_ns = bench_now_ns();
     }
-    if (serves) return serve(listen_s, start_ns, seconds, margin_ms);
+    if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, begin_ns);
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
-    if (!opens && start_ns == 0) sleep(settle);
+    if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
+    phase = PHASE_DECLARING;
     if (run == op_put) {
         z_publisher_options_t options;
         z_publisher_options_default(&options);
-        if (z_declare_publisher(z_loan(session), &publisher, z_loan(key), &options) < 0) {
-            printf("op_probe: unable to declare the publisher\n");
+        const z_result_t rc = z_declare_publisher(z_loan(session), &publisher, z_loan(key), &options);
+        if (rc < 0) {
+            printf("op_probe: unable to declare the publisher (%d)\n", (int)rc);
             return 1;
         }
         uint8_t *value = (uint8_t *)z_malloc(size);
-        if (value == NULL) return 1;
+        if (value == NULL) {
+            printf("op_probe: no memory for a payload of %zu bytes\n", size);
+            return 1;
+        }
         memset(value, 1, size);
         z_bytes_from_buf(&payload, value, size, free_with_context, NULL);
+    }
+    if (run == op_get) {
+        phase = PHASE_AWAITING_QUERYABLE;
+        if (await_queryable(ready_s) < 0) return 1;
+        z_drop(z_move(querier));
+    } else if (start_on_input && !opens) {
+        phase = PHASE_AWAITING_SUBSCRIBER;
+        if (await_subscriber(run == op_put, ready_s) < 0) return 1;
+    }
+    if (start_on_input) {
+        if (!opens) {
+            printf("op_probe: the session open %llu ms after the start of the program\n",
+                   (unsigned long long)((opened_ns - begin_ns) / 1000000ULL));
+        }
+        phase = PHASE_AWAITING_START;
+        start_ns = bench_await_start("op_probe", begin_ns);
+        if (start_ns == 0) return 1;
     }
 
     uint64_t t0;
     if (start_ns != 0) {
         const uint64_t ready = bench_now_ns();
         if (ready >= start_ns) {
-            printf("op_probe: ready %llu ms after the start instant\n",
-                   (unsigned long long)((ready - start_ns) / 1000000ULL));
+            printf("op_probe: ready %llu ms after the start instant, %llu ms after the start of the program\n",
+                   (unsigned long long)((ready - start_ns) / 1000000ULL), (unsigned long long)ms_since(begin_ns));
             return 1;
         }
         bench_sleep_until_ns(start_ns);
@@ -345,7 +596,9 @@ int main(int argc, char **argv) {
     } else {
         t0 = bench_now_ns();
     }
+    phase = PHASE_COUNTING;
     unsigned long done = 0, failed = 0, late = 0;
+    int first_error = 0;
     const uint64_t span = (uint64_t)seconds * 1000000000ULL;
     const uint64_t slot = count > 0 ? span / count : span;
     for (unsigned long i = 0; i < count; i++) {
@@ -356,15 +609,21 @@ int main(int argc, char **argv) {
         } else if (now - target >= slot) {
             late++;
         }
-        if (run() == 0) {
+        atomic_store_explicit(&begun, i + 1, memory_order_relaxed);
+        const int rc = run();
+        if (rc == 0) {
             done++;
         } else {
+            if (failed == 0) first_error = rc;
             failed++;
         }
     }
     bench_sleep_until_ns(t0 + span);
+    phase = PHASE_HOLDING;
     printf("op_probe op=%s done=%lu failed=%lu late=%lu replies=%lu", op, done, failed, late,
            atomic_load_explicit(&replies, memory_order_relaxed));
+    if (failed != 0) printf(" first_error=%d", first_error);
+    if (!opens) printf(" peers_at_end=%d", bench_members(z_loan(session)));
     if (start_ns != 0 && !opens) {
         printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
     }
@@ -382,8 +641,8 @@ int main(int argc, char **argv) {
 
 #else
 int main(void) {
-    printf("op_probe: this library is built without one of multi-threading, publication, subscription, query and "
-           "queryable\n");
+    printf("op_probe: this library is built without one of multi-threading, publication, subscription, query, "
+           "queryable and matching\n");
     return 1;
 }
 #endif

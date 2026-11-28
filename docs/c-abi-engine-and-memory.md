@@ -86,8 +86,11 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
 - **E6. The end state is WIN, held by gates, approached by ratchets** (owner addition,
   2026-11-21: the cooperative engine must beat zenoh-pico in size AND in performance; a ratio of 2
   is not acceptable). Two end-state gates, both existing:
-  1. **Size:** every pico-ABI case built the cooperative way reads a D9 ratio at most 1.0, and
-     the row is locked at WIN (`deploy/pico_host_ceiling.json`, `docs/upstream-parity.md` D9).
+  1. **Size:** every pico-ABI case held to WIN reads a D9 ratio at most 1.0, and the row is
+     locked at WIN (`deploy/pico_host_ceiling.json`, `docs/upstream-parity.md` D9). The cases held
+     to WIN are zenoh-pico's own preset feature bundle, like for like (D9 rule 10, owner
+     2026-11-28); the release DLL whole and `pico-default` are held by a ratchet that only
+     refuses growth, and each door over the like-for-like library by a budget of its own.
   2. **Performance:** every cell of the host performance matrix reads WIN and its row is locked
      (`deploy/pico_perf_ceiling.json`, `scripts/host-bench/perf_matrix.py --gate`, D10).
 
@@ -107,8 +110,8 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   `no_std`, no-heap form wins all three axes, size (D9), performance (D10) and the allocations
   after open (D12); then the `std` form and the other feature combinations are refactored to win
   in turn, one at a time. The end state is gated, each gate locked once met: D9, every pico-ABI
-  case at a ratio of at most 1.0, locked at WIN; D10, every cell of the host performance matrix
-  WIN, locked; D12, the allocations a session makes after its open,
+  case held to WIN (D9 rule 10) at a ratio of at most 1.0, locked at WIN; D10, every cell of the
+  host performance matrix WIN, locked; D12, the allocations a session makes after its open,
   0 in every family of the P2 ratchet and locked there.
 
 ## 3. Consequences

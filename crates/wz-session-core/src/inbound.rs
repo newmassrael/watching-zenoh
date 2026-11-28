@@ -2883,7 +2883,9 @@ mod mandatory_ext_tests {
     /// (as a unit, so the analyzer sees it) and is a framing error for a
     /// participant, as zenoh 1.10.2 refuses the message
     /// (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`).
-    /// Before this rule the same frame reached the data path.
+    /// Before this rule the same frame reached the data path. The rule is one zenoh-pico's reader
+    /// does not have, so a build without `ext-body-rules` admits the frame, as zenoh-pico does.
+    #[cfg(feature = "ext-body-rules")]
     #[test]
     fn a_frame_carrying_a_reserved_encoding_extension_is_a_framing_error() {
         // id 0xF, encoding 0b11, M clear, chain terminator.

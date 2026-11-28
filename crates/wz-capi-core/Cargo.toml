@@ -100,10 +100,17 @@ default = [
     "dial-address-reader",
     # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
     "handshake-regions",
+    # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
+    "ext-body-rules",
+    # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
+    "outbound-key-canon",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
+    # A group's send socket that holds the datagram it had no room for (deploy/wz-config.toml,
+    # `multicast-send-hold`).
+    "multicast-send-hold",
     # The advanced subscriber's sweep of the sources that went away (deploy/wz-config.toml,
     # `advanced-source-retention`).
     "advanced-source-retention",
@@ -115,9 +122,10 @@ default = [
     "scout-rx-verdicts",
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
-    # `interest-answer`).
+    # `interest-answer`, `interest-future`).
     "udp-listen",
     "interest-answer",
+    "interest-future",
     # One link to a remote node when both dial (`link-admission`), the stateless acceptor
     # (`accept-cookie`) and each face's own send place (`face-send-places`).
     "link-admission",
@@ -368,6 +376,14 @@ dial-address-reader = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
+# The extension rules zenoh-pico's reader does not have (`wz-capi-pico/ext-body-rules`): this
+# engine's runtime takes the session core with its defaults, which apply them, so the feature only
+# carries the capability's name.
+ext-body-rules = []
+# The outbound key gate (`wz-capi-pico/outbound-key-canon`): this engine's runtime takes the
+# session core with its defaults, which hold the gate, so the feature only carries the
+# capability's name.
+outbound-key-canon = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -379,6 +395,10 @@ multicast-locator-keys = []
 # the tokio engine's runtime takes the session core with its defaults, which hold a query's
 # replies for its Final, so the feature only carries the capability's name.
 query-replies-with-final = []
+# A group's send socket that holds the datagram it had no room for
+# (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
+# is named, so the feature only carries the capability's name.
+multicast-send-hold = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime runs it with `advanced`
 # whatever is named, so the feature only carries the capability's name.
@@ -402,6 +422,10 @@ udp-listen = []
 # runtime takes the session core with the answer named, so the feature only carries the
 # capability's name.
 interest-answer = []
+# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`): this
+# engine's runtime takes the session core with it named, so the feature only carries the
+# capability's name.
+interest-future = []
 # One link to a remote node when both dial (`wz-capi-pico/link-admission`): this engine's runtime
 # admits its links through its own registry whatever is named, so the feature only carries the
 # capability's name.

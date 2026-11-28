@@ -64,7 +64,7 @@ use crate::quic_config::{client_offering, datagram_alpn, server_offering};
 // reads datagrams too.
 use crate::quic_pipeline::{
     accept_quic_connection, connect_quic_client, frame_of_datagram, quic_server_endpoint,
-    tls_client_crypto, tls_server_crypto, StreamAllowance,
+    tls_client_crypto, tls_server_crypto, ExpiryWatchers, StreamAllowance,
 };
 use crate::writer_queue::{OutboundQueue, WriterHandle};
 use crate::{LinkDriver, LinkEvent, LostCause, Reliability, TxFrame};
@@ -93,6 +93,8 @@ pub struct QuicDatagramLink {
     pub endpoint: Endpoint,
     /// The QUIC connection. A `Clone` handle; datagrams are sent/received on it.
     pub connection: Connection,
+    /// The expiry watchers armed on the connection ([`ExpiryWatchers`]).
+    pub expiry: ExpiryWatchers,
 }
 
 /// Inbound read driver of a QUIC datagram link — owns a [`Connection`] clone for
@@ -394,6 +396,7 @@ pub async fn dial_quic_datagram(
     Ok(QuicDatagramLink {
         endpoint,
         connection,
+        expiry: ExpiryWatchers::default(),
     })
 }
 
@@ -440,6 +443,7 @@ pub async fn accept_quic_datagram_on(endpoint: &Endpoint) -> io::Result<QuicData
     Ok(QuicDatagramLink {
         endpoint: endpoint.clone(),
         connection,
+        expiry: ExpiryWatchers::default(),
     })
 }
 
@@ -461,6 +465,7 @@ pub async fn complete_quic_datagram_accept(
     Ok(QuicDatagramLink {
         endpoint,
         connection,
+        expiry: ExpiryWatchers::default(),
     })
 }
 
@@ -484,9 +489,11 @@ pub fn wire_quic_datagram(
     Arc<QuicDatagramWriteDriver>,
     WriterHandle,
 ) {
+    // The expiry watchers hold what they need of the connection themselves.
     let QuicDatagramLink {
         endpoint,
         connection,
+        expiry: _,
     } = link;
     let mtu = connection
         .max_datagram_size()

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5296690ee81dadd3761bbd63102408397ac78e7dd56e8093dbc40f32e8c984e7
+// source-hash: 4da14ff7ac407dfe856184b4b3110d94a6ee3d3643eb979128101c63af186a81
 // source: session_fsm_unicast.scxml
 
 
@@ -1433,6 +1433,8 @@ compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which th
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
+compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
@@ -1505,6 +1507,8 @@ compile_error!("feature `routing-namespace` requires `keyexpr-prefix`, which thi
 compile_error!("feature `rx-in-place` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "rx-shared-bytes", not(feature = "alloc")))]
 compile_error!("feature `rx-shared-bytes` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sealed-commands", not(feature = "query-attachment")))]
+compile_error!("feature `sealed-commands` requires `query-attachment`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extauth", not(feature = "alloc")))]
 compile_error!("feature `session-extauth` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extcompression", not(feature = "codec-frame")))]

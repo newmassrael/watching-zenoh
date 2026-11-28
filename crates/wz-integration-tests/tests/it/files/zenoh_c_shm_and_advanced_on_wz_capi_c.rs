@@ -81,7 +81,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedRun, Stall};
 use wz_integration_tests::common::{
@@ -190,7 +190,7 @@ fn observe_publisher(
     key: &str,
     payload: &str,
     arm: Arm,
-    settle: Duration,
+    samples: usize,
 ) -> String {
     let label = arm.label();
     let stderr = tempfile::tempfile().expect("tempfile for observer stderr");
@@ -230,28 +230,47 @@ fn observe_publisher(
             .expect("spawn the upstream publisher"),
     );
 
-    let observed = wait_for_substring(&mut reader, "SUBSCRIBER FIRED", EXCHANGE_TIMEOUT);
-    // A settle window AFTER the first sample, and it is load-bearing rather than
-    // padding: the callers assert the ABSENCE of `@adv` traffic, and the beacon
-    // an advanced publisher emits arrives at its own cadence rather than with
-    // the first data sample. Reading the capture the instant the first line lands
-    // would let that assertion pass because nothing had had time to arrive —
-    // which is exactly how the first draft of this file passed on the reference
-    // arm while the wz arm was leaking.
-    if observed.is_ok() {
-        std::thread::sleep(settle);
-    }
+    // The capture is read once `samples` samples arrived, and the count is load-bearing: the
+    // callers assert the ABSENCE of `@adv` traffic, and the beacon an advanced publisher emits
+    // comes at its own cadence rather than with the first data sample. Reading the capture the
+    // instant the first line lands let that assertion pass because nothing had had time to
+    // arrive, which is how the first draft of this file passed on the reference arm while the wz
+    // arm was leaking. A count spans the publisher's own seconds, not this host's.
+    let observed = wait_for_lines(&mut reader, "SUBSCRIBER FIRED", samples, EXCHANGE_TIMEOUT);
     let full = read_captured(&mut reader);
     graceful_terminate(publisher.child_mut(), TERMINATE_TIMEOUT);
     graceful_terminate(observer.child_mut(), TERMINATE_TIMEOUT);
     if observed.is_err() {
         panic!(
-            "the wz observer never received a sample from the {label} arm\n\
+            "the wz observer did not receive {samples} sample(s) from the {label} arm\n\
              --- program stdout+stderr ---\n{}\n--- observer ---\n{full}",
             read_captured(&mut prog_out)
         );
     }
     full
+}
+
+/// Read `file` until `count` of its lines hold `needle`, or `timeout` runs out: `Ok` with the
+/// capture then, `Err` with what it held. A continuous publisher's `count`th sample has arrived
+/// by then, and with it what the publisher sent before it on the same link. The timeout only
+/// names a stall.
+fn wait_for_lines(
+    file: &mut std::fs::File,
+    needle: &str,
+    count: usize,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let captured = read_captured(file);
+        if captured.lines().filter(|l| l.contains(needle)).count() >= count {
+            return Ok(captured);
+        }
+        if Instant::now() >= deadline {
+            return Err(captured);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The first `SUBSCRIBER FIRED` line's keyexpr and payload length.
@@ -356,16 +375,9 @@ fn upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms() {
         "demo/example/shm",
         "REF",
         Arm::Reference,
-        Duration::from_millis(500),
+        1,
     );
-    let wz_log = observe_publisher(
-        &on_wz,
-        &libdir_wz,
-        "demo/example/shm",
-        "WZX",
-        Arm::Wz,
-        Duration::from_millis(500),
-    );
+    let wz_log = observe_publisher(&on_wz, &libdir_wz, "demo/example/shm", "WZX", Arm::Wz, 1);
 
     let (ref_ke, ref_len) = fired(&ref_log).expect("the reference arm's FIRED line parses");
     let (wz_ke, wz_len) = fired(&wz_log).expect("the wz arm's FIRED line parses");
@@ -425,16 +437,9 @@ fn upstream_z_advanced_pub_on_wz_capi_c_puts_the_same_sample_and_no_adv_leak() {
         "demo/example/adv",
         "REF",
         Arm::Reference,
-        Duration::from_secs(3),
+        4,
     );
-    let wz_log = observe_publisher(
-        &on_wz,
-        &libdir_wz,
-        "demo/example/adv",
-        "WZX",
-        Arm::Wz,
-        Duration::from_secs(3),
-    );
+    let wz_log = observe_publisher(&on_wz, &libdir_wz, "demo/example/adv", "WZX", Arm::Wz, 4);
 
     let (ref_ke, ref_len) = fired(&ref_log).expect("the reference arm's FIRED line parses");
     let (wz_ke, wz_len) = fired(&wz_log).expect("the wz arm's FIRED line parses");
@@ -467,7 +472,7 @@ fn drive_subscriber(
     arm: Arm,
     pico_cli: &str,
     pico_args: impl Fn(&str) -> Vec<String>,
-    settle: Duration,
+    reports: usize,
 ) -> String {
     drive_subscriber_against(
         program,
@@ -477,7 +482,7 @@ fn drive_subscriber(
         &zenoh_pico_cli_binary(pico_cli),
         &format!("real zenoh-pico {pico_cli}"),
         pico_args,
-        settle,
+        reports,
     )
 }
 
@@ -494,7 +499,7 @@ fn drive_subscriber_against(
     driver: &Path,
     driver_label: &str,
     driver_args: impl Fn(&str) -> Vec<String>,
-    settle: Duration,
+    reports: usize,
 ) -> String {
     let label = arm.label();
     let reservation = PortReservation::pick();
@@ -549,19 +554,18 @@ fn drive_subscriber_against(
             .expect("spawn the driver"),
     );
 
-    // The wait is on the CAPTURE, not on a sleep: the barrier is the first
-    // report line the example prints.
-    let captured = wait_for_substring(&mut sub_out, ">>", EXCHANGE_TIMEOUT);
-    // A short settle AFTER the first line, so a leg asserting the ABSENCE of
-    // extra lines gives them a chance to arrive rather than racing them.
-    std::thread::sleep(settle);
+    // The wait is on the CAPTURE, not on a sleep: the barrier is the `reports`th report line
+    // the example prints, so a leg asserting the ABSENCE of other lines reads what the driver
+    // sent before that many of its samples.
+    let captured = wait_for_lines(&mut sub_out, ">>", reports, EXCHANGE_TIMEOUT);
     let full = read_captured(&mut sub_out);
     graceful_terminate(driver.child_mut(), TERMINATE_TIMEOUT);
     graceful_terminate(sub.child_mut(), TERMINATE_TIMEOUT);
     if captured.is_err() {
         let driver_log = read_captured(&mut driver_out);
         panic!(
-            "the {label} subscriber printed no report line\n--- capture ---\n{full}\n--- \
+            "the {label} subscriber printed fewer than {reports} report line(s)\n--- capture \
+             ---\n{full}\n--- \
              {driver_label} ---\n{driver_log}"
         );
     }
@@ -631,9 +635,8 @@ fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms() {
             payload.to_string(),
         ]
     };
-    let settle = Duration::from_millis(500);
-    let ref_log = drive_subscriber(&on_ref, &libdir_r, Arm::Reference, "z_pub", args, settle);
-    let wz_log = drive_subscriber(&on_wz, &libdir_wz, Arm::Wz, "z_pub", args, settle);
+    let ref_log = drive_subscriber(&on_ref, &libdir_r, Arm::Reference, "z_pub", args, 1);
+    let wz_log = drive_subscriber(&on_wz, &libdir_wz, Arm::Wz, "z_pub", args, 1);
 
     let tags = |log: &str| -> Vec<(String, String)> {
         let mut seen: Vec<(String, String)> = report_lines(log)
@@ -717,7 +720,7 @@ fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_mem
             "--enable-shm".to_string(),
         ]
     };
-    let settle = Duration::from_millis(1500);
+    let reports = 2;
     let drive = |program: &Path, libdir: &Path, arm: Arm| {
         drive_subscriber_against(
             program,
@@ -727,7 +730,7 @@ fn upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_mem
             &z_pub_shm,
             "upstream z_pub_shm",
             args,
-            settle,
+            reports,
         )
     };
     let ref_log = drive(&on_ref, &libdir_r, Arm::Reference);
@@ -779,7 +782,7 @@ fn observe_with_z_sub_shm(
     libdir: &Path,
     arm: Arm,
     publisher_args: impl Fn(&str) -> Vec<String>,
-    settle: Duration,
+    samples: usize,
 ) -> String {
     let label = arm.label();
     let reservation = PortReservation::pick();
@@ -836,18 +839,15 @@ fn observe_with_z_sub_shm(
             .expect("spawn the publisher"),
     );
 
-    let observed = wait_for_substring(&mut sub_out, "Received", EXCHANGE_TIMEOUT);
-    // A settle window after the first sample, so the tags of a few more are read and a
-    // sample that changed its buffer type between the first and the third would show.
-    if observed.is_ok() {
-        std::thread::sleep(settle);
-    }
+    // Read once `samples` samples arrived, so the tags of more than one are read and a sample
+    // that changed its buffer type between the first and the last would show.
+    let observed = wait_for_lines(&mut sub_out, "Received", samples, EXCHANGE_TIMEOUT);
     let full = read_captured(&mut sub_out);
     graceful_terminate(publisher.child_mut(), TERMINATE_TIMEOUT);
     graceful_terminate(subscriber.child_mut(), TERMINATE_TIMEOUT);
     if observed.is_err() {
         panic!(
-            "upstream's z_sub_shm never received a sample from the {label} arm\n\
+            "upstream's z_sub_shm did not receive {samples} sample(s) from the {label} arm\n\
              --- publisher stdout+stderr ---\n{}\n--- subscriber ---\n{full}",
             read_captured(&mut prog_out)
         );
@@ -916,7 +916,7 @@ fn upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory() {
 
     let key = "demo/example/zenoh-c-pub-shm";
     let payload = "SHM-FROM-C";
-    let settle = Duration::from_millis(2500);
+    let samples = 3;
     let args = |endpoint: &str| {
         vec![
             "-e".to_string(),
@@ -928,9 +928,15 @@ fn upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory() {
             "--no-multicast-scouting".to_string(),
         ]
     };
-    let ref_log =
-        observe_with_z_sub_shm(&z_sub_shm, &on_ref, &libdir_r, Arm::Reference, args, settle);
-    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, settle);
+    let ref_log = observe_with_z_sub_shm(
+        &z_sub_shm,
+        &on_ref,
+        &libdir_r,
+        Arm::Reference,
+        args,
+        samples,
+    );
+    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, samples);
 
     let (wz_tags, ref_tags) = (received_tags(&wz_log), received_tags(&ref_log));
     assert!(
@@ -1048,11 +1054,17 @@ fn a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_o
     );
 
     let key = "demo/example/declared-shm";
-    let settle = Duration::from_millis(2500);
+    let samples = 3;
     let args = |endpoint: &str| vec![endpoint.to_string(), key.to_string()];
-    let ref_log =
-        observe_with_z_sub_shm(&z_sub_shm, &on_ref, &libdir_r, Arm::Reference, args, settle);
-    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, settle);
+    let ref_log = observe_with_z_sub_shm(
+        &z_sub_shm,
+        &on_ref,
+        &libdir_r,
+        Arm::Reference,
+        args,
+        samples,
+    );
+    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, samples);
 
     let (wz_tags, ref_tags) = (received_tags(&wz_log), received_tags(&ref_log));
     assert!(
@@ -1127,19 +1139,18 @@ fn upstream_z_advanced_sub_on_wz_capi_c_receives_the_same_samples_from_real_pico
             payload.to_string(),
         ]
     };
-    // pico's advanced publisher puts once a second, so the settle window is
-    // sized to admit the beacons that a regression would leak — an absence
-    // assertion over a window too short to carry them would pass vacuously.
-    let settle = Duration::from_secs(3);
+    // pico's advanced publisher puts once a second, so four of its samples span the beacons
+    // a regression would leak: an absence assertion read at the first would pass vacuously.
+    let reports = 4;
     let ref_log = drive_subscriber(
         &on_ref,
         &libdir_r,
         Arm::Reference,
         "z_advanced_pub",
         args,
-        settle,
+        reports,
     );
-    let wz_log = drive_subscriber(&on_wz, &libdir_wz, Arm::Wz, "z_advanced_pub", args, settle);
+    let wz_log = drive_subscriber(&on_wz, &libdir_wz, Arm::Wz, "z_advanced_pub", args, reports);
 
     for (arm, log) in [("reference", &ref_log), ("wz", &wz_log)] {
         let data = report_lines(log)
@@ -2643,11 +2654,17 @@ fn a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c() {
     );
 
     let key = "demo/example/cache-only";
-    let settle = Duration::from_millis(2500);
+    let samples = 3;
     let args = |endpoint: &str| vec![endpoint.to_string(), key.to_string()];
-    let ref_log =
-        observe_with_z_sub_shm(&z_sub_shm, &on_ref, &libdir_r, Arm::Reference, args, settle);
-    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, settle);
+    let ref_log = observe_with_z_sub_shm(
+        &z_sub_shm,
+        &on_ref,
+        &libdir_r,
+        Arm::Reference,
+        args,
+        samples,
+    );
+    let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, samples);
     let (wz_tags, ref_tags) = (received_tags(&wz_log), received_tags(&ref_log));
     assert!(
         !ref_tags.is_empty() && ref_tags.iter().all(|(ke, tag)| ke == key && tag == "RAW"),
@@ -2711,12 +2728,18 @@ fn a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_
     );
 
     let key = "demo/example/advanced-shm";
-    let settle = Duration::from_millis(2500);
+    let samples = 3;
     for (mode, expected) in [("chunk", "SHM"), ("bytes", "RAW")] {
         let args = |endpoint: &str| vec![endpoint.to_string(), key.to_string(), mode.to_string()];
-        let ref_log =
-            observe_with_z_sub_shm(&z_sub_shm, &on_ref, &libdir_r, Arm::Reference, args, settle);
-        let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, settle);
+        let ref_log = observe_with_z_sub_shm(
+            &z_sub_shm,
+            &on_ref,
+            &libdir_r,
+            Arm::Reference,
+            args,
+            samples,
+        );
+        let wz_log = observe_with_z_sub_shm(&z_sub_shm, &on_wz, &libdir_wz, Arm::Wz, args, samples);
         let (wz_tags, ref_tags) = (received_tags(&wz_log), received_tags(&ref_log));
         assert!(
             !ref_tags.is_empty() && ref_tags.iter().all(|(_, tag)| tag.starts_with(expected)),
@@ -2972,7 +2995,7 @@ fn upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzeno
             "--no-multicast-scouting".to_string(),
         ]
     };
-    let settle = Duration::from_millis(2500);
+    let samples = 3;
     let drive = |program: &Path, libdir: &Path, arm: Arm| {
         drive_subscriber_against(
             program,
@@ -2982,7 +3005,7 @@ fn upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzeno
             &publisher,
             "libzenohc publisher of two shared-memory slices",
             args,
-            settle,
+            samples,
         )
     };
     let ref_log = drive(&on_ref, &libdir_r, Arm::Reference);

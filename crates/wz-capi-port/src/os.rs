@@ -59,7 +59,7 @@ pub use system::*;
 // The host's lock and condition variable, with `std` and without (`os-sys`): the one that takes no
 // memory on any host.
 #[cfg(any(feature = "std", feature = "os-sys"))]
-pub use wz_host_sync::{Condvar, Mutex, MutexGuard};
+pub use wz_host_sync::{CalledGuard, Condvar, Mutex, MutexGuard};
 
 // The same names are a host's own calls' (`std` or `os-sys`) or, in an image, a kernel's through
 // the functions it links: the feature chooses how the names are answered, not which names there
@@ -315,6 +315,12 @@ mod kernel {
             MutexGuard { mutex: self }
         }
 
+        /// [`Self::lock`], as a host's lock answers a take its caller makes at many sites off
+        /// the receive's path: the kernel's take and release are calls already.
+        pub fn lock_called(&self) -> CalledGuard<'_, T> {
+            self.lock()
+        }
+
         /// The mutex, when the kernel gives it at once: `None` without waiting when another
         /// thread holds it.
         pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
@@ -389,6 +395,10 @@ mod kernel {
             }
         }
     }
+
+    /// What [`Mutex::lock_called`] hands back: the kernel's guard, whose take and release are
+    /// the image's functions.
+    pub type CalledGuard<'a, T> = MutexGuard<'a, T>;
 
     /// What [`Mutex::lock`] hands back; the mutex is released when it is dropped.
     pub struct MutexGuard<'a, T> {

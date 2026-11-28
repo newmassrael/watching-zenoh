@@ -915,12 +915,21 @@ impl wz_runtime_tokio::LinkDriver for SilentLink {
 /// that delivers nothing, so the loop is PARKED — its next wake is the
 /// keepalive deadline, a quarter of the 10 s lease away. The request is made
 /// from outside, the way the ingress makes it, and the Close frame must leave
-/// long before that wake: the loop is woken by the request and raises it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// with no deadline come due: the loop is woken by the request and raises it.
+///
+/// The runtime has one thread and its clock is paused (`start_paused`), so the
+/// clock moves only once every task is idle: a sleep of the test returns once the
+/// loop has parked, and the yields after the request move no clock at all, so
+/// nothing but the request can bring the loop round to send the frame.
+#[tokio::test(start_paused = true)]
 async fn a_close_request_reaches_a_running_drive_loop() {
     use std::time::Duration;
     use wz_runtime_tokio::session_glue::drive_session_until_terminal;
     use wz_session_core::session_timeouts::SessionTimeouts;
+
+    /// How many turns the test gives the woken loop to send the frame: a guard
+    /// on a count, never on a clock.
+    const WAKE_TURNS: usize = 64;
 
     let (actions, mut engine) = established_session();
     let loop_actions = actions.clone();
@@ -939,7 +948,8 @@ async fn a_close_request_reaches_a_running_drive_loop() {
         .await
     });
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Returns only once every task is idle: the loop has parked.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(
         actions.trace_snapshot().send_close_frame_with_reason,
         0,
@@ -947,15 +957,16 @@ async fn a_close_request_reaches_a_running_drive_loop() {
     );
 
     actions.request_close();
-    let closed = tokio::time::timeout(Duration::from_millis(500), async {
-        while actions.trace_snapshot().send_close_frame_with_reason == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    for _ in 0..WAKE_TURNS {
+        if actions.trace_snapshot().send_close_frame_with_reason > 0 {
+            break;
         }
-    })
-    .await;
+        tokio::task::yield_now().await;
+    }
+    let sent = actions.trace_snapshot().send_close_frame_with_reason;
     session.abort();
     assert!(
-        closed.is_ok(),
+        sent > 0,
         "the running loop did not raise the close request: it was staged and \
          never reached the session"
     );

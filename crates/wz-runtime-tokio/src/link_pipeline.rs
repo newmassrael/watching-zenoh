@@ -25,7 +25,7 @@
 //!   `(TcpReadDriver, Arc<`[`StreamWriteDriver`]`>, writer-task handle)`
 //!   triple, building on the shared [`crate::stream_link`] drivers.
 //! - [`TcpReadDriver`] — a type alias for the shared
-//!   [`StreamReadDriver`]`<OwnedReadHalf>` (the framing `LinkDriver` impl lives
+//!   [`StreamReadDriver`]`<TcpRead>` (the framing `LinkDriver` impl lives
 //!   once in [`crate::stream_link`]).
 //!
 //! ## Candidate-walk contract (open-debt 732)
@@ -46,7 +46,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use tokio::net::tcp::OwnedReadHalf;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{lookup_host, TcpListener, TcpSocket, TcpStream};
 
 use crate::link_interfaces::{ip_link_ends, ip_link_subject};
@@ -63,15 +63,19 @@ use wz_session_core::session_init_params::{LinkRxConf, TcpLinkMtu, TcpMss};
 /// sibling over a `ReadHalf<TlsStream<TcpStream>>`.
 pub type TcpReadDriver = StreamReadDriver<TcpRead>;
 
-/// The read half of a TCP link: tokio's owned half, until
-/// [`TcpRead::rebind_to_current_runtime`] gives the socket to the reactor of the thread that
-/// reads it.
+/// The read half of a TCP link: on unix the socket itself, whose registration is the reader's
+/// alone (the writer holds one of its own that asks for writability only, `TcpWrite`), until
+/// [`TcpRead::rebind_to_current_runtime`] gives it to the reactor of the thread that reads it.
+/// A socket that could not be given two registrations is tokio's owned half, which shares one
+/// with the writer, as every platform but unix does.
 ///
 /// A stream is registered with the reactor of the runtime it was made in. A reader driven by
 /// another thread (a face's own thread, which polls the read with `block_on`) is then woken
 /// by the reactor's thread, which finds the socket readable and wakes it through a futex:
 /// a thread hop on every message received, about two microseconds measured. A reader that
-/// has its own reactor sleeps in `epoll_wait` itself and reads when the socket is.
+/// has its own reactor sleeps in `epoll_wait` itself and reads when the socket is, and the
+/// reactor that made the link is woken by a received segment only while a registration that
+/// asks for readability is still held there.
 ///
 /// ## Receive busy-poll
 ///
@@ -132,17 +136,18 @@ impl SpinGate {
 }
 
 enum TcpReadInner {
-    /// The half `into_split` made, registered where the link was made.
+    /// The half `into_split` made, whose registration the write half shares.
     Half(OwnedReadHalf),
-    /// The socket, registered with the reactor of the runtime that rebound it.
+    /// The socket, registered for the reader alone: with the reactor of the runtime that made
+    /// the link, or of the one that rebound it.
     #[cfg(unix)]
-    Rebound(TcpStream),
+    Own(TcpStream),
 }
 
 impl TcpRead {
-    pub(crate) fn new(half: OwnedReadHalf) -> Self {
+    fn of(inner: TcpReadInner) -> Self {
         Self(
-            TcpReadInner::Half(half),
+            inner,
             #[cfg(unix)]
             None,
             #[cfg(unix)]
@@ -166,7 +171,7 @@ impl TcpRead {
         if self.1.is_none() {
             let owned = match &self.0 {
                 TcpReadInner::Half(half) => half.as_ref().as_fd().try_clone_to_owned(),
-                TcpReadInner::Rebound(stream) => stream.as_fd().try_clone_to_owned(),
+                TcpReadInner::Own(stream) => stream.as_fd().try_clone_to_owned(),
             };
             self.1 = owned.ok().map(std::net::TcpStream::from);
         }
@@ -177,6 +182,10 @@ impl TcpRead {
     /// that a read polled by this thread is woken by this thread's own wait. A duplicate of
     /// the descriptor is registered and the old registration let go of, so a failure leaves
     /// the half as it was. Called from inside a runtime with I/O enabled.
+    ///
+    /// A reader that owned its registration drops it here, which takes the socket off the old
+    /// reactor's wait set. A half of `into_split` cannot: its registration lives on in the
+    /// write half, and the old reactor keeps being woken by what arrives.
     ///
     /// What was read and what is waiting in the socket are untouched: the driver's partial
     /// frame is its own, and the kernel's buffer is the socket's.
@@ -189,13 +198,143 @@ impl TcpRead {
         use std::os::fd::AsFd;
         let owned = match &self.0 {
             TcpReadInner::Half(half) => half.as_ref().as_fd().try_clone_to_owned()?,
-            TcpReadInner::Rebound(stream) => stream.as_fd().try_clone_to_owned()?,
+            TcpReadInner::Own(stream) => stream.as_fd().try_clone_to_owned()?,
         };
         let std = std::net::TcpStream::from(owned);
         std.set_nonblocking(true)?;
-        self.0 = TcpReadInner::Rebound(TcpStream::from_std(std)?);
+        self.0 = TcpReadInner::Own(TcpStream::from_std(std)?);
         Ok(())
     }
+}
+
+/// The write half of a TCP link, the one its [`writer_task`] writes on.
+enum TcpWrite {
+    /// The half `into_split` made, whose registration the read half shares.
+    Half(OwnedWriteHalf),
+    /// A duplicate of the socket, registered for writability alone.
+    #[cfg(unix)]
+    Writable(WritableSocket),
+}
+
+/// A duplicate of a link's socket, registered with the reactor of the runtime that made the link
+/// for writability alone. The kernel wakes a wait set for an event its registration asks for,
+/// and an arriving segment is an event of readability, so this registration wakes its reactor
+/// when the send buffer has room again after a write that found none, and not for each message
+/// the link receives.
+#[cfg(unix)]
+struct WritableSocket(
+    tokio::io::unix::AsyncFd<std::net::TcpStream>,
+    /// The interest the registration was made with, for a test to read.
+    #[cfg(test)]
+    tokio::io::Interest,
+);
+
+#[cfg(unix)]
+impl WritableSocket {
+    /// The writable registration of `stream`'s socket, in the runtime the caller runs in.
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the descriptor duplicated is the one the link was
+    // wired with, whose options the seam already applied; a duplicate shares the socket.
+    // TCP-TUNING-NOT-A-LINK: a second descriptor of the link's own socket, written by the
+    // link's writer. It carries TCP_NODELAY and the buffer sizes the link's dial or accept set,
+    // because they belong to the socket, and it is no link of its own.
+    fn of(stream: &TcpStream) -> io::Result<Self> {
+        use std::os::fd::AsFd;
+        let duplicate = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
+        let interest = tokio::io::Interest::WRITABLE;
+        let registered = tokio::io::unix::AsyncFd::with_interest(duplicate, interest)?;
+        Ok(Self(
+            registered,
+            #[cfg(test)]
+            interest,
+        ))
+    }
+
+    fn poll_write(
+        &self,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        loop {
+            let mut ready = std::task::ready!(self.0.poll_write_ready(cx))?;
+            if let Ok(written) = ready.try_io(|socket| io::Write::write(&mut socket.get_ref(), buf))
+            {
+                return std::task::Poll::Ready(written);
+            }
+        }
+    }
+
+    fn shutdown(&self) -> io::Result<()> {
+        self.0.get_ref().shutdown(std::net::Shutdown::Write)
+    }
+}
+
+/// The stream's write side ends with its writer, as tokio's write half's does, so the peer
+/// reads the end of the stream from a writer that stopped without shutting it.
+#[cfg(unix)]
+impl Drop for WritableSocket {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+impl tokio::io::AsyncWrite for TcpWrite {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        match self.get_mut() {
+            TcpWrite::Half(half) => {
+                tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(half), cx, buf)
+            }
+            #[cfg(unix)]
+            TcpWrite::Writable(socket) => socket.poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            TcpWrite::Half(half) => tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(half), cx),
+            // A write to the socket keeps nothing in the process to flush.
+            #[cfg(unix)]
+            TcpWrite::Writable(_) => std::task::Poll::Ready(Ok(())),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            TcpWrite::Half(half) => {
+                tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(half), cx)
+            }
+            #[cfg(unix)]
+            TcpWrite::Writable(socket) => std::task::Poll::Ready(socket.shutdown()),
+        }
+    }
+}
+
+/// The two halves of a connected TCP link. On unix each has a registration of its own, so a
+/// received segment wakes the reactor of the reader alone, wherever the reader is taken; a socket
+/// that cannot be duplicated, or whose duplicate cannot be registered, is split as tokio splits
+/// it, its halves sharing one registration, as they do on every other platform.
+fn split_tcp(stream: TcpStream) -> (TcpRead, TcpWrite) {
+    #[cfg(unix)]
+    if let Ok(writer) = WritableSocket::of(&stream) {
+        return (
+            TcpRead::of(TcpReadInner::Own(stream)),
+            TcpWrite::Writable(writer),
+        );
+    }
+    let (reader, writer) = stream.into_split();
+    (
+        TcpRead::of(TcpReadInner::Half(reader)),
+        TcpWrite::Half(writer),
+    )
 }
 
 impl tokio::io::AsyncRead for TcpRead {
@@ -208,7 +347,7 @@ impl tokio::io::AsyncRead for TcpRead {
         let polled = match &mut this.0 {
             TcpReadInner::Half(half) => std::pin::Pin::new(half).poll_read(cx, buf),
             #[cfg(unix)]
-            TcpReadInner::Rebound(stream) => std::pin::Pin::new(stream).poll_read(cx, buf),
+            TcpReadInner::Own(stream) => std::pin::Pin::new(stream).poll_read(cx, buf),
         };
         #[cfg(unix)]
         if polled.is_pending() {
@@ -294,7 +433,7 @@ impl crate::link_ring_fd::RingReadable for TcpRead {
         use std::os::fd::AsRawFd;
         let fd = match &self.0 {
             TcpReadInner::Half(half) => half.as_ref().as_raw_fd(),
-            TcpReadInner::Rebound(stream) => stream.as_raw_fd(),
+            TcpReadInner::Own(stream) => stream.as_raw_fd(),
         };
         (fd >= 0).then_some(fd)
     }
@@ -835,16 +974,12 @@ pub fn wire_tcp_stream_with_lowlatency(
     // duplicate of the socket, taken before the split while the stream still has its socket.
     #[cfg(unix)]
     let inline_write = crate::stream_link::inline_write_of(&stream);
-    let (reader, writer) = stream.into_split();
+    let (reader, writer) = split_tcp(stream);
     // What the reader takes off the wire, which tells a sender's own write a turn of a
     // conversation from a stream (`crate::writer_queue::LinkHearing`).
     let hearing = crate::writer_queue::LinkHearing::default();
-    let inbound = StreamReadDriver::new(
-        TcpRead::new(reader),
-        lowlatency.clone(),
-        link_rx.buffer_size,
-    )
-    .hearing(hearing.clone());
+    let inbound = StreamReadDriver::new(reader, lowlatency.clone(), link_rx.buffer_size)
+        .hearing(hearing.clone());
     let (tx, rx) = crate::stream_link::stream_outbound_channel();
     tx.set_hearing(hearing);
     #[cfg(unix)]
@@ -881,6 +1016,102 @@ pub(crate) fn tcp_link_mtu(stream: &TcpStream, rule: TcpLinkMtu) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connected TCP pair of std streams: the client end, blocking, and the accepted end,
+    /// non-blocking as a stream registered with a reactor must be.
+    #[cfg(unix)]
+    fn tcp_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client =
+            std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (accepted, _) = listener.accept().expect("accept");
+        accepted.set_nonblocking(true).expect("non-blocking");
+        (client, accepted)
+    }
+
+    #[cfg(unix)]
+    fn current_thread_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// The write half asks its reactor for writability and nothing else. An arriving segment is
+    /// an event of readability, so a registration that asked for it too would wake the reactor
+    /// the link was made on for every segment, wherever the reader is read. Red on `split_tcp`
+    /// falling back to tokio's split, or on `WritableSocket::of` asking for readability.
+    #[cfg(unix)]
+    #[test]
+    fn the_write_half_of_a_tcp_link_is_registered_for_writability_alone() {
+        let made_on = current_thread_runtime();
+        let (_client, accepted) = tcp_pair();
+        let _made_here = made_on.enter();
+        let (reader, writer) = split_tcp(TcpStream::from_std(accepted).expect("register"));
+        assert!(
+            matches!(reader.0, TcpReadInner::Own(_)),
+            "the read half owns the stream and its registration"
+        );
+        let TcpWrite::Writable(writer) = &writer else {
+            panic!("the write half fell back to tokio's split, sharing the reader's registration");
+        };
+        assert_eq!(writer.1, tokio::io::Interest::WRITABLE);
+    }
+
+    /// A rebound reader waits on its own reactor and on no other: the runtime the link was made
+    /// on is shut down after the rebind and before a byte is sent, and the reader still takes
+    /// every byte. A read left registered there would end in tokio's error of a reactor gone.
+    /// The writer, registered on a runtime that lives on, still writes and still ends the
+    /// stream: the registration that asks for writability alone is a working write half. Red on
+    /// `rebind_to_current_runtime` keeping the old registration, or on `split_tcp` falling back
+    /// to halves that share the registration of the runtime shut down.
+    #[cfg(unix)]
+    #[test]
+    fn a_rebound_reader_reads_on_after_the_runtime_that_made_the_link_is_gone() {
+        use std::io::{Read as _, Write as _};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        const BYTES: usize = 40;
+        let made_on = current_thread_runtime();
+        let writes_on = current_thread_runtime();
+        let (mut client, accepted) = tcp_pair();
+        let stream = {
+            let _made_here = made_on.enter();
+            TcpStream::from_std(accepted).expect("register")
+        };
+        let (reader, mut writer) = {
+            let _writes_here = writes_on.enter();
+            split_tcp(stream)
+        };
+        let (rebound, is_rebound) = std::sync::mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            current_thread_runtime().block_on(async move {
+                let mut reader = reader;
+                reader.rebind_to_current_runtime().expect("rebind");
+                rebound.send(()).expect("rebound");
+                let mut byte = [0u8; 1];
+                for _ in 0..BYTES {
+                    reader.read_exact(&mut byte).await.expect("a byte");
+                }
+            });
+        });
+        is_rebound.recv().expect("the reader was rebound");
+        drop(made_on);
+        for _ in 0..BYTES {
+            client.write_all(&[7]).expect("send");
+        }
+        reading
+            .join()
+            .expect("the reader took every byte on its own reactor");
+
+        writes_on.block_on(async {
+            writer.write_all(b"ok").await.expect("write");
+            writer.shutdown().await.expect("shutdown");
+        });
+        let mut back = Vec::new();
+        client.read_to_end(&mut back).expect("read to the end");
+        assert_eq!(back, b"ok");
+    }
 
     /// A non-blocking connected pair: the reader (as `busy_read` is handed it) and the writer.
     /// A socket pair of the OS, not a TCP connection: the read is the same `read(2)` on a
@@ -937,12 +1168,15 @@ mod tests {
         assert!(gate.should_spin(), "after a find the next wait spins");
     }
 
-    /// The busy read takes bytes that arrive inside its budget, and answers `None` when
-    /// nothing does, an end of stream as a finished read of nothing, and an empty buffer
-    /// without reading.
+    /// The busy read takes what is in the socket when it reads, and only that: bytes written
+    /// before the read are taken whole, and bytes written after it returned are left in the
+    /// socket for the next read. Nothing written and the budget spent is `None`, an end of
+    /// stream is a finished read of nothing, and an empty buffer is not read at all.
     ///
-    /// The control is the three non-arrival cases: a busy read that returned `Some` for
-    /// every call would pass the arrival leg alone.
+    /// Each leg is ordered by the test itself, not by a clock: the budget is never what ends
+    /// a read that finds bytes, and the leg with nothing to read is given a spent budget.
+    /// Red on a read that keeps reading past the first bytes, that answers `Some` with
+    /// nothing read, or that reads into an empty buffer.
     #[cfg(unix)]
     #[test]
     fn busy_read_takes_what_arrives_inside_its_budget_and_nothing_else() {
@@ -950,29 +1184,25 @@ mod tests {
         let budget = std::time::Duration::from_secs(5);
         let (reader, mut writer) = loopback_pair();
 
-        // Nothing sent, a short budget: spent, `None`, and it did wait for the budget.
+        // Nothing written and a spent budget: `None`, and nothing in the buffer.
         let mut storage = [0u8; 16];
         let mut buf = tokio::io::ReadBuf::new(&mut storage);
-        let began = std::time::Instant::now();
-        assert!(busy_read(&reader, &mut buf, std::time::Duration::from_millis(5)).is_none());
-        assert!(began.elapsed() >= std::time::Duration::from_millis(5));
+        assert!(busy_read(&reader, &mut buf, std::time::Duration::ZERO).is_none());
         assert!(buf.filled().is_empty());
 
-        // Bytes that arrive while it spins are taken, long before the budget is spent.
-        let sender = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            writer.write_all(b"ab").expect("write");
-            writer
-        });
-        let began = std::time::Instant::now();
-        let read = busy_read(&reader, &mut buf, budget).expect("the bytes arrived in the budget");
+        // Written before the read starts: the read takes exactly that.
+        writer.write_all(b"ab").expect("write");
+        let read = busy_read(&reader, &mut buf, budget).expect("the written bytes are read");
         assert!(read.is_ok());
         assert_eq!(buf.filled(), b"ab");
-        assert!(
-            began.elapsed() < budget,
-            "it returned on the bytes, not on the budget"
-        );
-        let writer = sender.join().expect("sender");
+
+        // Written only after the read returned: left in the socket, and the next read's.
+        writer.write_all(b"cd").expect("write");
+        let mut later = [0u8; 16];
+        let mut next = tokio::io::ReadBuf::new(&mut later);
+        let read = busy_read(&reader, &mut next, budget).expect("the later bytes wait for a read");
+        assert!(read.is_ok());
+        assert_eq!(next.filled(), b"cd");
 
         // An empty buffer reads nothing and does not claim an end of stream.
         let mut none: [u8; 0] = [];

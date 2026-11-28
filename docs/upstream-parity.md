@@ -435,10 +435,10 @@ derived from the declaration and never chosen by hand:
      ratchet by more than the tolerance passes and prints the tighter row, which the round commits:
      every gain is kept. A ratchet case that reads WIN fails until its row is locked (the gate
      prints the locked row), so a case that reaches WIN is held there from that commit on.
-  5. **The debt loop (D5).** Every case that is not locked is an open-debt item, paid largest
-     ratio first, each paid in its own round with the ratio read again in that round and the row
-     tightened by the reading. A row without a registered item fails. The loop ends when every row
-     is locked. What the host libraries carry that zenoh-pico does not, plane by plane, and the
+  5. **The debt loop (D5).** Every case held to WIN (rule 10) that is not locked is an open-debt
+     item, paid largest ratio first, each paid in its own round with the ratio read again in that
+     round and the row tightened by the reading. A row without a registered item fails. The loop
+     ends when every row held to WIN is locked. What the host libraries carry that zenoh-pico does not, plane by plane, and the
      order the planes are paid in: `docs/host-size-debt.md`.
   6. **The byte budget stays.** A case's text budget in the gate still holds its own size, with
      its reason, as before. The ceiling adds the reference to it; it does not replace it.
@@ -474,30 +474,89 @@ derived from the declaration and never chosen by hand:
      neither does, where Linux discards it on both sides. The release DLL is measured as shipped,
      with the debug directory its `/DEBUG` link writes, about a hundred bytes the reference has no
      counterpart of and which count against wz. Until a reading fills them, both rows are unfilled
-     and the job's ceiling step fails with the row to paste; the rows then move only down, under
-     `debt-pico-host-size-ceiling`, until each reads WIN and is locked. The Linux client without
-     `std` (`pico-client-coop-nostd`, 1.4025) is the reading the size work starts from.
+     and the job's ceiling step fails with the row to paste; the rows then move only down. They
+     hold the release DLL so that it does not grow, and no more (rule 10): it carries wz's own
+     doors, which zenoh-pico has no switch of, so its ratio is no verdict of like against like, no
+     debt, and no condition of a release.
   9. **The like-for-like verdict of the release DLL, and its doors apart.** The release DLL is
      `host-peer-ext`: zenoh-pico's features with the peer role, the advanced plane, the unstable
      API and connectivity, whose switches the reference turns on with them, and wz's own doors
      (`zext_*`), which zenoh-pico has no switch of. A door's bytes therefore count on wz's side
      alone, and rule 8's row is the release DLL whole, held so that it does not grow, and no
      verdict of like against like. The verdict is `pico-api-windows-x64` and
-     `pico-api-windows-x86`: the release profile without its doors
-     (`configs/profiles/host-peer.conf`), built as the release DLL is (without `std`, the
+     `pico-api-windows-x86`: the release DLL's twin (`configs/profiles/host-peer.conf`), the
+     zenoh-pico preset with the four switches of zenoh-pico's the release turns on and none of
+     wz's own doors or behaviours (owner's delegated ruling of 2026-11-28, D-API-1 form (a),
+     `docs/c-abi-migration/api-size.md` section 4.1), built as the release DLL is (without `std`, the
      `capi-nostd` profile and configuration, the same link), against the same reading's
      zenoh-pico. Each door is held apart by a row of that library and the door alone,
      `pico-api-windows-<width>-with-<door>`, as Layer C1cs pairs a capability with the build
      without it; the judge prints the door's bytes over the library without it, and zenoh-pico's
-     are none. `pico_windows_package.py --size-features` builds and grades them in the job that
+     are none; each door is held to a size budget of its own (rule 10), not to WIN. Each of wz's
+     own behaviours of every session that the release keeps and the zenoh-pico defconfig turns
+     off (`RELEASE_BEHAVIOURS`) is held apart the same way, by
+     `pico-api-windows-<width>-with-<behaviour>`, a ratchet (rule 10).
+     `pico_windows_package.py --size-features` builds and grades them in the job that
      reads rule 8's row, against the reference that step built: it fails a library whose derived
      zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
      reference of its own), and fails when `host-peer-ext`'s features are not `host-peer`'s and
-     exactly the doors that have rows (`RELEASE_DOORS`), so a door added to the release has its
-     rows from the commit that adds it. The library with `std` is no release form (the release
+     exactly the doors and behaviours that have rows (`RELEASE_DOORS`, `RELEASE_BEHAVIOURS`), so
+     a feature added to the release has its rows from the commit that adds it. The library with `std` is no release form (the release
      workflow ships the one library without it, and `--release` refuses a set with `std`), so no
      row reads it: its sizes are printed by the package job and gate nothing. The rows start
      unfilled, as rule 7 says, and are filled from the hosted run that first reads them.
+  10. **What a row is held to (owner, 2026-11-28).** The win target is zenoh-pico's own preset
+     feature bundle (`configs/zenoh-pico_defconfig`), compared like for like on Linux and on
+     Windows: `pico-api-windows-x64` and `pico-api-windows-x86` (rule 9), `pico-api-coop-nostd`,
+     and the client and peer cases of Layer C1cs; the performance cells are judged on the same
+     basis (D10, whose arm W is that preset). This is the owner's delegated ruling of 2026-11-27
+     carried to the rows: the release profiles keep wz's own behaviours on, the same work is
+     compared on the zenoh-pico preset, and what each of wz's own features costs is read apart, in
+     the size ledger's per-feature cost table (`scripts/lib/size_ledger_gate.py --per-feature`). A
+     library that does work zenoh-pico does not is therefore no case of the win target. Each row is
+     held to one of three targets, which the lane that grades it declares and the row states
+     (`target`); a row that states another than its lane declares fails, so no case leaves the
+     win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
+     - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
+       like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
+       open-debt item of the case.
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`, and
+       `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
+       library of the crate's default, which carries every extension door and is no zenoh-pico
+       bundle, so that holding it to WIN would contradict the target's own definition, and each of
+       wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
+       not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row
+       only refuses growth. A reading over `ratio_at_most` by more than the tolerance fails; a
+       reading under it by more passes and prints the tighter row to commit; a reading that is a
+       WIN passes and is not locked.
+     - **budget** (`pico-api-windows-<width>-with-<door>`, the 32 single-door rows of rule 9): one
+       door over the like-for-like library. No win target: every extension door, at both widths,
+       is held to a size budget of its own, the bytes of text it adds over
+       `pico-api-windows-<width>` read in the same run (`door_bytes`), proposed with the reasons of
+       what its work reasonably costs and approved by the owner. The row states it (`budget`, null
+       while none is approved). Until what the door adds is within its budget, the row is a ratchet
+       at its reading that refuses growth, as a `ratchet` row, and prints the distance to the
+       budget: a row that failed from its first reading could not see growth. A reading within the
+       budget fails until the row is locked at it (`"verdict": "budget"`, the reading that reached
+       it beside), as a case that reaches WIN is locked (rule 4); a locked door fails when it adds
+       more than its budget, whatever its ratio, and when the run did not read the library without
+       it. Approved by the owner on 2026-11-28, from `docs/c-abi-migration/arch-win-ext.md` section
+       7, in bytes at x64 and x86: app-transport 24,000 and 23,000, config-policy 12,000 and 11,000,
+       config-document 22,000 and 20,000, device-requires 4,000 and 4,000, shared-key-ids 11,000
+       and 10,000, time-base 5,000 and 5,000, remote-declaration-watch 7,000 and 7,000,
+       e2e-supervision 8,000 and 8,000. The other eight doors (conformance-digest, e2e-receiver,
+       e2e-sender, e2e-sender-demux, instance-key, message-catalog, message-payload, replay-cache)
+       get budgets proposed the same way; until each is approved its rows state none. A budget
+       moves only by the owner's ruling: after the first body-by-body reading of the doors (M0 of
+       that section) the lane may correct a budget once, with that evidence, and never by
+       loosening the reasoning it was proposed with.
+
+     The size ledger's area rules follow the same principle, the same work in the area zenoh-pico
+     counts it in (owner's delegated ruling, 2026-11-28; items SS-8b, SS-9 and DS-8): the admission
+     of extensions (`ext_admit`) moves to codec, the link life family (`link_life` and its kin) to
+     transport, the program's handlers to language support, and `os::*` and the platform to driver. A case's
+     total does not move; the area rows these rules touch are read again once, in the commit that
+     moves the rules, and that re-reading is this ruling, not a ratchet loosened.
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is

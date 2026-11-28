@@ -2339,6 +2339,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-forge-runtime",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -3933,6 +3934,7 @@ dependencies = [
 name = "wz-capi-coop"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "portable-atomic",
  "rcgen",
  "rustls",
@@ -4274,6 +4276,7 @@ dependencies = [
  "tokio",
  "tokio-serial",
  "wz",
+ "wz-abi-stamp",
  "wz-auth",
  "wz-capi-dissect",
  "wz-capi-pico",
@@ -4463,6 +4466,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
 ]

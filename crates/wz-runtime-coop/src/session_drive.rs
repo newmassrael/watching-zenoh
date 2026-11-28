@@ -701,6 +701,21 @@ pub enum Locator {
     Unixpipe(UnixpipeLocator),
 }
 
+/// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
+/// by the kind alone reads (the facilities an open asks of the system), in every build, whichever
+/// kinds the build carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocatorKind {
+    /// A link over IP that speaks this protocol.
+    Ip(LinkProto),
+    /// A serial line.
+    Serial,
+    /// A WebSocket over a TCP connection.
+    Ws,
+    /// A pair of named FIFOs on this host.
+    Unixpipe,
+}
+
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
 /// and a port: `udp/a.b.c.d:port`, `tcp/[x:y::z]:port`, `tls/...`. The address is `core::net`'s,
 /// which every stack's socket seam takes, so one locator reaches datagram and stream links alike
@@ -921,6 +936,19 @@ impl Locator {
     #[cfg(feature = "ws")]
     pub const fn ws(at: SocketAddr) -> Self {
         Self::Ws(WsLocator { at })
+    }
+
+    /// The kind of link this locator names, with none of the end it reaches.
+    pub const fn kind(self) -> LocatorKind {
+        match self {
+            Self::Ip(ip) => LocatorKind::Ip(ip.proto),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => LocatorKind::Serial,
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => LocatorKind::Ws,
+            #[cfg(feature = "unixpipe")]
+            Self::Unixpipe(_) => LocatorKind::Unixpipe,
+        }
     }
 
     /// The locator of an IP link, or `None` for a link of another kind, which a stack of IP links
@@ -1263,6 +1291,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         0
     }
 
+    /// Whether the network a dial over this value runs on answers a host name, which a dial's
+    /// plan reads its endpoint's text by (`crate::dial::begin`). A value of one network answers
+    /// [`Self::RESOLVES`]; a value that is one of several stacks answers the one it chose, since
+    /// the type's constant answers for any of them, and an address read for a resolver goes to
+    /// one the chosen stack may not have.
+    #[inline(always)]
+    fn resolves(&self) -> bool {
+        Self::RESOLVES
+    }
+
     /// The waits of this stack's links ([`LinkWaits`]): what every handle its links, ports and
     /// groups name ([`WaitOn`]) is waited on with. The heap profile's, as
     /// [`SessionDatagramLink::input_wait`] is.
@@ -1313,7 +1351,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// ([`CountKind::Cells`](crate::link_cells::CountKind::Cells)): in a cell of a table the
     /// session lent, where a link that finds none free is [`LinkOpenError::Exhausted`] and none is
     /// placed on the heap; on the heap where it lent none, or where the kind's cells are the
-    /// heap's alone. The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
+    /// heap's alone; refused where it lent none and the kind's cells are a lent table's alone.
+    /// The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
     fn lend_cells(&mut self, cells: N::Cells) {
         let _ = cells;
     }
@@ -3532,10 +3571,13 @@ mod wake_budget_tests {
         )
         .expect("the heap has room");
         link.holding.set(true);
+        assert!(!actions.holds_pending_batch(), "CONTROL: nothing parked");
         actions.park_pending_batch(&[0xFF]);
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(actions.holds_pending_batch(), "a parked rest is held input");
         let kept = actions.take_pending_batch();
         assert!(kept.is_some(), "held: the rest stays parked");
+        assert!(!actions.holds_pending_batch(), "taken, nothing is parked");
         actions.park_pending_batch(&[0xFF]);
         link.holding.set(false);
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
@@ -4578,5 +4620,27 @@ mod in_place_tests {
             place.build(|(), _slot| None).is_none(),
             "nothing was built, and the parts are gone"
         );
+    }
+}
+
+#[cfg(test)]
+mod locator_kind_tests {
+    use super::{LinkProto, Locator, LocatorKind};
+    use core::net::SocketAddr;
+
+    /// Each IP locator is read as its protocol's kind, whatever end it reaches.
+    #[test]
+    fn an_ip_locator_is_the_kind_of_its_protocol() {
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        assert_eq!(Locator::udp(at).kind(), LocatorKind::Ip(LinkProto::Udp));
+        assert_eq!(Locator::tcp(at).kind(), LocatorKind::Ip(LinkProto::Tcp));
+        assert_eq!(Locator::tls(at).kind(), LocatorKind::Ip(LinkProto::Tls));
+    }
+
+    #[cfg(feature = "ws")]
+    #[test]
+    fn a_websocket_locator_is_its_own_kind() {
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        assert_eq!(Locator::ws(at).kind(), LocatorKind::Ws);
     }
 }

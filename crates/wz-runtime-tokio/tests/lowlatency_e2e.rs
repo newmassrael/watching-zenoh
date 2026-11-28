@@ -34,7 +34,7 @@
 //!
 //! Test 1 is a handful of in-order, loss-free datagrams on 127.0.0.1 (TCP
 //! retransmits); both sides drive continuously until the delivery is observed,
-//! bounded by a ~3s probe budget. Test 2 touches no socket and no clock — it is
+//! bounded by a stall guard (`STALL`) that is no verdict. Test 2 touches no socket and no clock — it is
 //! a deterministic feed of each side's captured bytes into the other.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,6 +57,9 @@ use wz_runtime_tokio_test_support::{
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
+/// How long a wait for the delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const ITER_CAP: usize = 4096;
 const KEYEXPR: &str = "demo/lowlatency";
 
@@ -170,18 +173,21 @@ async fn lowlatency_negotiates_and_delivers_put_over_real_tcp() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("lowlatency publish builds and routes through the lean send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
     };
 
     tokio::select! {

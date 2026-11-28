@@ -66,7 +66,6 @@ use wz_session_core::serde_codec::z_deserialize;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::options::{AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, Kept};
 use super::plans::{
@@ -77,7 +76,7 @@ use super::state::{
     Delivery, Miss, MissHandlers, OnSample, RecoveryRequest, SampleMissListener, State,
 };
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex, MutexGuard};
+use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
 use wz_capi_port::lodge::{Lodging, NoPlace, Strong, WeakRef};
 
@@ -220,7 +219,7 @@ impl<E: EngineHolder> Shared<E> {
         E::upgrade(&self.engine).map_or(0, |engine| engine.now_ms())
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> CalledGuard<'_, State> {
         lock_or_panic(&self.state, super::state::STATE_POISONED)
     }
 
@@ -1173,10 +1172,11 @@ fn declare_detection_token<E: EngineHolder>(
         return Ok(None);
     };
     // Named with the subscriber's OWN identity, the pair its `id()` reports.
-    let ke = crate::advanced_ke::subscriber_adv_ke(
+    let ke = crate::advanced_ke::entity_adv_ke(
         keyexpr,
-        &zid_to_zenoh_hex(id.zid()),
-        id.eid(),
+        crate::advanced_ke::KE_ADV_SUB,
+        id.zid(),
+        Some(id.eid()),
         detection.metadata.as_deref(),
     );
     let form = form_of(forms, |f| f.token(&ke));

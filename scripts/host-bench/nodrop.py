@@ -35,10 +35,12 @@ libwz_capi_pico). A pair is `<publisher><subscriber>`.
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import random
 import re
 import resource
+import select
 import shlex
 import statistics
 import subprocess
@@ -56,6 +58,16 @@ RESOLUTION = 0.05
 SENT = re.compile(
     r"paced_pub sent=(\d+) failed=(\d+) elapsed_s=([0-9.]+) late_slots=(\d+)")
 RECEIVED = re.compile(r"count_sub received=(\d+)")
+# count_sub's line once its listener is bound and its subscriber declared (scripts/host-bench/bench_window.h).
+READY = re.compile(rb"^count_sub: ready to start", re.M)
+# How long a subscriber may take to say it is ready: a bound that ends a trial that would wait for ever, and
+# starts nothing.
+READY_S = 30.0
+# How long the subscriber waits, after its end line, for the publisher's session to leave it (count_sub -L): a
+# bound past a lease of 10 s, which ends a wait for a close that never came.
+LEAVE_S = 20
+# What the end line is: count_sub ends on any line, written once the publisher has ended.
+END_LINE = b"end\n"
 
 
 def command(variant: str, cpus: str, wz_env: str, argv: list[str]) -> list[str]:
@@ -98,9 +110,67 @@ def busy_seconds(cpus: list[int]) -> float:
     return total / CLOCK_TICKS
 
 
+def task_stat(text: str) -> tuple[str, int, float] | None:
+    """A task's name, the CPU it last ran on and its user and system seconds, from its /proc stat line (stat(5):
+    the name in parentheses, then the state, then utime and stime at fields 14 and 15 and the processor at 39);
+    None for a line that is not one."""
+    close = text.rfind(")")
+    fields = text[close + 2:].split() if close > 0 else []
+    if len(fields) < 37:
+        return None
+    return text[text.find("(") + 1:close], int(fields[36]), (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
+
+
+def task_seconds() -> dict[int, tuple[str, int, float]]:
+    """Every task of the host by its thread id, as task_stat reads it; a task that ends while it is read is left
+    out."""
+    out: dict[int, tuple[str, int, float]] = {}
+    for path in glob.glob("/proc/[0-9]*/task/[0-9]*/stat"):
+        try:
+            with open(path, encoding="ascii", errors="replace") as stat:
+                found = task_stat(stat.read())
+        except OSError:
+            continue
+        if found is not None:
+            out[int(path.split("/")[4])] = found
+    return out
+
+
+def foreign_tasks(before: dict[int, tuple[str, int, float]], after: dict[int, tuple[str, int, float]],
+                  cpus: set[int], skip: set[int], top: int = 3) -> str:
+    """Who used the pinned CPUs, as far as two task_seconds snapshots tell: the tasks that lived through both,
+    last ran on one of `cpus` and are not in `skip` (the runner's own threads), the most CPU first. The programs
+    under test start and end between the snapshots, so they are in neither; so is a task of something else that
+    did, which is why this names who it can and is no figure."""
+    used = sorted(((seconds - before[tid][2], name) for tid, (name, cpu, seconds) in after.items()
+                   if tid in before and tid not in skip and cpu in cpus and seconds > before[tid][2]), reverse=True)
+    return ", ".join(f"{name} {spent:.2f} s" for spent, name in used[:top]) or "no task that lived through the run"
+
+
 def children_seconds() -> float:
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return usage.ru_utime + usage.ru_stime
+
+
+def await_ready(proc: subprocess.Popen, seconds: float) -> tuple[bool, bytes]:
+    """Whether the subscriber said it is ready (READY) within `seconds`, and what it wrote by then. Its output
+    is read with os.read on the pipe's descriptor, never through the pipe's buffered reader, so communicate()
+    reads on from where this stopped and loses nothing."""
+    fd = proc.stdout.fileno()
+    said = b""
+    deadline = time.monotonic() + seconds
+    while READY.search(said) is None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False, said
+        readable, _, _ = select.select([fd], [], [], left)
+        if not readable:
+            continue
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return False, said
+        said += chunk
+    return True, said
 
 
 def trial(bin_dir: str, pub: str, sub: str, size: int, rate: float, seconds: int,
@@ -113,22 +183,33 @@ def trial(bin_dir: str, pub: str, sub: str, size: int, rate: float, seconds: int
     busy0, own0, wall0 = busy_seconds(cpus), children_seconds(), time.monotonic()
     port = 20000 + random.randrange(20000)
     endpoint = f"tcp/127.0.0.1:{port}"
+    # The subscriber's life bound covers its readiness, the publisher's run and the wait for its leave: a bound for
+    # timeout(1) only, as the subscriber ends on its end line.
     sub_cmd = command(sub, sub_cpus, wz_env,
-                      ["timeout", str(seconds + 12), os.path.join(bin_dir, f"count_sub_{sub}"),
-                       "-m", "peer", "-l", endpoint, "-d", str(seconds + 6)])
+                      ["timeout", str(int(READY_S) + seconds + 20 + LEAVE_S + 10),
+                       os.path.join(bin_dir, f"count_sub_{sub}"), "-m", "peer", "-l", endpoint, "-L", str(LEAVE_S)])
     pub_cmd = command(pub, pub_cpus, wz_env,
                       ["timeout", str(seconds + 12), os.path.join(bin_dir, f"paced_pub_{pub}"),
                        "-m", "peer", "-e", endpoint, "-s", str(size), "-r", f"{rate:.1f}",
                        "-t", str(seconds), *(["-b"] if BATCH else []), *(["-w"] if sleep_wait else [])])
-    sub_proc = subprocess.Popen(sub_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    sub_proc = subprocess.Popen(sub_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # The publisher dials the subscriber once it said its listener is bound, not after a lead of time.
+    ready, said = await_ready(sub_proc, READY_S)
+    if not ready:
+        sub_proc.kill()
+        rest, _ = sub_proc.communicate()
+        told = (said + rest).decode(errors="replace").strip()[-80:]
+        return {"passed": False, "why": f"the subscriber was not ready in {READY_S:.0f} s: {told}"}
     try:
-        time.sleep(2.0)
         pub_done = subprocess.run(pub_cmd, capture_output=True, text=True, timeout=seconds + 20)
-        sub_out, _ = sub_proc.communicate(timeout=seconds + 20)
+        # The publisher has ended: the end line lets the subscriber count what reached it, once the publisher's
+        # session has left it, and end.
+        rest, _ = sub_proc.communicate(input=END_LINE, timeout=LEAVE_S + 10)
     except subprocess.TimeoutExpired:
         sub_proc.kill()
         sub_proc.communicate()
         return {"passed": False, "why": "a side did not finish"}
+    sub_out = (said + rest).decode(errors="replace")
     sent = SENT.search(pub_done.stdout)
     received = RECEIVED.search(sub_out)
     if not sent:

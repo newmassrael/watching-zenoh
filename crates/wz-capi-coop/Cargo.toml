@@ -120,6 +120,8 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
     "dial",
     "transport-keepalive",
     "reassembly",
+    # A group's batch window is the session core's, which every build of the engine compiles.
+    "transport-batching",
 ] }
 
 # The host's own multicast sockets, without `std`: the interface table, a scouting window's sockets
@@ -146,8 +148,11 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "ext-body-rules",
+    "outbound-key-canon",
     "multicast-locator-keys",
     "query-replies-with-final",
+    "multicast-send-hold",
     "accept-cookie",
     "face-send-places",
     "engine-rows",
@@ -237,8 +242,9 @@ local-subscriber = []
 # (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
 # pico C ABI declares every listener on its entity's filter and leaves it out, so its tables keep
-# no such rows; without it the engine refuses the listener as not built.
-key-matching-listener = []
+# no such rows; without it the engine refuses the listener as not built, and the session core's
+# tables keep no column, bound or undeclaration for one.
+key-matching-listener = ["wz-session-core/key-matching-listener"]
 # The listening role: a session that takes inbound links off the ports it listens on, each as a
 # face of its own beside the dial role's (`CoopConfig::listen`). The link layer's listener is the
 # stack's (`SessionLinks::open_listener`); a stack that gives none answers the endpoint as
@@ -254,7 +260,6 @@ key-matching-listener = []
 # with the `DeclareFinal` of the initial interest either way, as zenoh-pico's push to a new peer
 # does.
 listen = [
-    "runtime-plan",
     "wz-runtime-coop/listen",
     "wz-session-core/peer-row-pools",
 ]
@@ -281,19 +286,36 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # holds no admission, no book of its links' nodes and no row of the arena for them. Nothing the
 # receive does for a message changes, only which links become faces.
 link-admission = ["listen", "wz-runtime-coop/link-admission"]
-# The answering end of a peer's Interest (`wz-session-core`'s `interest-answer`): what the
-# application registers after a peer asked is staged for that peer's face before each drain. A peer
-# asks a node that listens or joins a group: `group` turns it on, as zenoh-pico answers an
-# Interest on a multicast transport, and `listen` does not, as zenoh-pico's unicast session answers
-# none (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
-# capability of the same name (deploy/wz-config.toml) names it beside `listen`, and the zenoh-pico
-# preset leaves it off. A client that only dials answers no Interest and has none of it. The
-# `DeclareFinal` of the initial interest that ends what a peer face is told when its link comes up
+# The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
+# the application registers after a peer asked is staged for that peer's face before each drain.
+# Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
+# (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
+# capability of the same name (deploy/wz-config.toml) names it, and the zenoh-pico preset leaves it
+# off. A group's members are answered by the session core wherever the build joins groups (its
+# `session-multicast` turns the core's answer on, as zenoh-pico answers an Interest on a multicast
+# transport); a link of a build without this feature then drops its peer's Interest unread
+# (`lent_interest`, `RecordActions::DROPS_INTERESTS`), so the core's answer reaches no link. A
+# client that only dials answers no Interest and has none of it. The `DeclareFinal` of the initial
+# interest that ends what a peer face is told when its link comes up
 # (`CoopConfig::initial_interest`) is sent by a build that listens or answers, as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
 # request; the engine's code reads the core's own statement of what it built (`wz_interest_answer`,
-# build.rs), since another crate of the graph can turn the core's on while this one is off.
-interest-answer = ["wz-session-core/interest-answer"]
+# build.rs), since another crate of the graph can turn the core's on while this one is off. A link's
+# answer keeps what it is asked (`interest-future`): a client's write filter asks an AGGREGATE
+# Interest, whose answer resolves through the kept row, and a link carries no declaration to a
+# peer that did not ask for it.
+interest-answer = ["interest-future", "wz-session-core/interest-answer"]
+# What the answer keeps of a peer's subscriber Interest (`wz-session-core`'s `interest-future`): a
+# row of it, through which a subscription declared after a FUTURE Interest is announced to that
+# peer as its answer and an AGGREGATE Interest is answered under its own key. `interest-answer`
+# turns it on for the links; for a group's members it is a capability of its own, which the
+# zenoh-pico preset leaves off, as zenoh-pico's multicast answer keeps nothing of an Interest
+# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`) and a
+# later declaration reaches the group as every declaration does. Off, a group's member is answered
+# what is declared now, one declaration for each subscription and the `DeclareFinal`, and the
+# engine keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as
+# `wz_interest_answer` is).
+interest-future = ["wz-session-core/interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
@@ -334,6 +356,15 @@ dial-address-reader = ["wz-runtime-coop/dial-address-reader"]
 # session does not know, skipped as zenoh-pico's decoder skips it, and no bound is announced, so
 # a face meets its peer as it would an `Auto` node's.
 handshake-regions = ["wz-session-core/handshake-regions"]
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
+# the session core's feature of the same name: the reserved encoding refused, a timestamp stack
+# read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
+# leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
+ext-body-rules = ["wz-session-core/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
+# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
+# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
+outbound-key-canon = ["wz-session-core/outbound-key-canon"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.
@@ -343,6 +374,13 @@ multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
 # after them, as zenoh-pico's `_z_send_reply` sends each.
 query-replies-with-final = ["wz-session-core/query-replies-with-final"]
+# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
+# the group's driver and the send returns, the next send offering it first and waiting for the
+# socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
+# group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
+# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. It
+# changes nothing in a build that joins no group.
+multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -383,8 +421,6 @@ app-transport = ["wz-runtime-coop/app-link"]
 # session core's; the Push items the session puts on the group share the queue its replies take
 # (`codec-push`). Off, a config that names a group is refused by name and the text has none of it.
 group = [
-    "interest-answer",
-    "runtime-plan",
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
@@ -431,7 +467,12 @@ local-queryable = ["query", "queryable"]
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
 # engine does not already have.
-connectivity = ["engine-rows", "wz-runtime-coop/connectivity"]
+connectivity = [
+    "engine-rows",
+    "wz-runtime-coop/connectivity",
+    "wz-session-core/face-departures",
+    "wz-session-mcu/face-departures",
+]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the
@@ -529,9 +570,12 @@ tx-lend-only = ["wz-session-core/tx-lend-only"]
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
-# zeroed beside the arena. A C ABI whose config may state a policy turns it on, and `listen` and
-# `group` do, whose faces come and go from pools the arena lends. The crate's own tests open by
-# config whatever this says; without it their registry is the region's.
+# zeroed beside the arena. A C ABI whose config may state a policy or a limit turns it on. A
+# session that takes faces beside its dial role's (`listen`, `group`) lends its tables from the
+# arena whether or not its plan is laid out here (`build.rs`, `TablePolicy`), so neither names
+# it: a build that knows each shape it opens lays every one out when it is compiled
+# (`arena::ArenaRegion`). The crate's own tests open by config whatever this says; without it and
+# without a session that takes faces, their registry is the region's.
 runtime-plan = []
 # The session's tables take their memory from the allocator at each table's first row, and a key at
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,
@@ -556,6 +600,11 @@ tables-on-use = []
 time-base = []
 
 [dev-dependencies]
+# A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
+# runtime's critical sections need an implementation in the test binary: critical-section's std
+# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A build with a host lock
+# takes its sections itself and reaches none of it.
+critical-section = { version = "1", features = ["std"] }
 # The stand-in names the subscriber of each declaration it is told, in both forms its session reads
 # one in (owned and where its frame lies), so a test of the replay reads what was told in order.
 wz-codecs = { path = "../wz-codecs", default-features = false }
@@ -592,9 +641,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-queryable",
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
-# over this engine never does, and keys that keep an object of their own (`key-anchors`), as the
-# advanced plane's do.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors"] }
+# over this engine never does, keys that keep an object of their own (`key-anchors`), as the
+# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 
 [lints]
 workspace = true

@@ -14,7 +14,7 @@
 //! the RE-ADVERTISE-to-late-joiners path — `re_advertise_self_cross_tier` picking
 //! up the `local_queryables` fold in `derived_cross_tier_qabls_into` when R1 joins
 //! R2's routers-net tree. If that fold were missing, R1 would never learn R2's
-//! admin queryable, the `learned a queryable` barrier would time out, and this test
+//! admin queryable, the `holds N queryable(s)` barrier would time out, and this test
 //! would fail. So a green run proves the self-sourced-queryable mesh routing the
 //! §5.21 router lacked, exercised end to end.
 //!
@@ -23,7 +23,7 @@
 //!      `@/<zid>/router/**` (built with adminspace-router-linkstate).
 //!   2. Scrape each router's admin root (`@/<zid>/router`) from its register log.
 //!   3. Await both routers' router-tier convergence (the federation floor), then
-//!      gate on R1's `learned a queryable` (R1 ingested R2's cross-mesh admin qabl
+//!      gate on R1's `holds N queryable(s)` (R1 ingested R2's cross-mesh admin qabl
 //!      advertise — the re-advertise fold under test).
 //!   4. Issuer (client behind R1) GETs `@/<R2_zid>/router/**`.
 //!   5. Assert the issuer received the `linkstate/north` reply as a petgraph DOT
@@ -176,23 +176,20 @@ fn wz_router_hat_federates_admin_linkstate_across_two_routers() {
     // `derived_cross_tier_qabls_into`). Gating on R1 (the issuer's router) is
     // load-bearing: the issuer is behind R1, so R1 must know the route before the
     // one-shot GET fires.
-    wait_for_substring(
-        &mut r1_reader,
-        "router-hat: learned a queryable",
-        Duration::from_secs(15),
-    )
-    .unwrap_or_else(|c| {
-        let _ = r1_guard.child_mut().kill();
-        let _ = r1_guard.child_mut().wait();
-        let _ = r2_guard.child_mut().kill();
-        let _ = r2_guard.child_mut().wait();
-        panic!(
-            "router-hat-1 never learned R2's admin queryable within 15s — the \
+    wait_for_substring(&mut r1_reader, "router: holds ", Duration::from_secs(15)).unwrap_or_else(
+        |c| {
+            let _ = r1_guard.child_mut().kill();
+            let _ = r1_guard.child_mut().wait();
+            let _ = r2_guard.child_mut().kill();
+            let _ = r2_guard.child_mut().wait();
+            panic!(
+                "router-hat-1 never learned R2's admin queryable within 15s — the \
              self-hosted-queryable re-advertise fold did not federate R2 -> [router \
              mesh] -> R1, so R1 would not route the GET for R2's admin toward \
              R2\n--- router-hat-1 ---\n{c}"
-        )
-    });
+            )
+        },
+    );
 
     // The issuer (client behind R1, distinct zid) GETs R2's whole admin subtree —
     // routed issuer -> R1 -> [router mesh] -> R2, self-dispatched at R2, replied back.

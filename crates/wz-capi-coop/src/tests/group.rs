@@ -531,7 +531,9 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// it, as a listener's does once a face takes a row after the group's, tries no leg on it and
 /// finds it no face awake beside another's. CONTROL: the table keeps a row past the dial role's,
 /// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
-/// false past the dial role's row), or a group's step that wakes its row.
+/// false past the dial role's row), or a group's step that wakes its row. The face table is the
+/// direct read's, so a form that keeps the round has none to read.
+#[cfg(not(wz_round))]
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
     let network = Arc::new(Network::default());
@@ -560,7 +562,9 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
 /// `DirectFaces::made_at` left out of `CoopEngine::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`DirectFaces::walked`), where a
-/// read would find no row to step and the members would never meet.
+/// read would find no row to step and the members would never meet. The marks are the direct
+/// read's, so a form that keeps the round has none to read.
+#[cfg(not(wz_round))]
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     let network = Arc::new(Network::default());
@@ -1200,6 +1204,118 @@ mod mapped {
                 .iter()
                 .any(|payload| payload == b"by-its-literal")
         });
+        held.release(&*first);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A member that asks the group for its keyexprs as it comes up has not admitted the member
+    /// it asks yet, and drops a frame of a member it has not admitted: the answer reaches it
+    /// because a JOIN of the member asked leaves between the ask and the answer. Read off the order
+    /// the group's datagrams were sent in once the answer has left, not off how long it took.
+    /// Turned red by an answer sent at once while the JOIN the ask asked for is left to the next
+    /// step (`GroupTxStage::join_ahead`).
+    #[test]
+    fn a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked() {
+        use wz_session_core::wire_const::T_MID_JOIN;
+
+        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/e");
+        let network = Arc::new(Network::default());
+        let first = open_mapped(&network, 1).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let held = first
+            .acquire_keyexpr("demo/mapped/e")
+            .expect("a session with ids left declares a keyexpr");
+        // The first told the group the key while it was alone: no answer to an ask.
+        network.datagrams.lock().unwrap().clear();
+        let second = open_mapped(&network, 2).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        eventually("the first to answer the second's ask", || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+        });
+        let sent = network.datagrams.lock().unwrap().clone();
+        // The second's first datagram that is no beacon is the ask it sends as it comes up.
+        let ask = sent
+            .iter()
+            .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+            .expect("the second asked");
+        let answer = sent
+            .iter()
+            .position(|(from, datagram)| *from == 1 && carries(datagram.as_slice()))
+            .expect("the first answered");
+        assert!(ask < answer, "CONTROL: the answer follows the ask");
+        assert!(
+            sent.get(ask..answer).is_some_and(|between| between
+                .iter()
+                .any(|(from, datagram)| *from == 1 && is_join(datagram.as_slice()))),
+            "a JOIN of the first lies between the second's ask and the first's answer"
+        );
+        held.release(&*first);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A member whose group link was lost joins the group again with a join of its own, which asks
+    /// the group for its members' keyexprs once more, behind that join's first JOIN: a member
+    /// that still holds the old join's numbers takes nothing of the new one before its JOIN. Read
+    /// off the order the datagrams were sent in once the ask was answered, not off how long it
+    /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
+    /// one (`GroupFace::owes_keyexpr_ask`), or one that leaves ahead of the join's first JOIN
+    /// (`GroupTxStage::announced`).
+    #[test]
+    fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
+        use wz_session_core::wire_const::T_MID_JOIN;
+
+        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/r");
+        let redialling = |member: u8| {
+            let mut config: CoopConfig = member_config(member, GROUP);
+            config.groups[0].declarations = GroupDeclarations::Mapped;
+            config.redial_ms = Some(100);
+            config
+        };
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let held = first
+            .acquire_keyexpr("demo/mapped/r")
+            .expect("a session with ids left declares a keyexpr");
+        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        network.cut(2);
+        // What the second sends from here on is its new join's: the old one's link is closed.
+        let from = network.datagrams.lock().unwrap().len();
+        eventually(
+            "the first to answer the ask of the second's new join",
+            || {
+                network.datagrams.lock().unwrap()[from..]
+                    .iter()
+                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            },
+        );
+        assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
+        let sent = network.datagrams.lock().unwrap()[from..].to_vec();
+        let opened = sent
+            .iter()
+            .position(|(member, _)| *member == 2)
+            .expect("the second sent on its new join");
+        assert!(
+            is_join(sent[opened].1.as_slice()),
+            "the new join's first datagram is its JOIN"
+        );
+        let answer = sent
+            .iter()
+            .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            .expect("the first answered");
+        assert!(opened < answer, "CONTROL: the answer follows the new join");
         held.release(&*first);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);

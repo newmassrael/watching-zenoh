@@ -39,9 +39,7 @@ use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
-use crate::os::Mutex;
 use crate::peers::PeerIdentity;
-use crate::told::{ToldKey, ToldLedger, ToldPlane};
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
     HoldRefused, KeyHold, LinksNotHonoured, LivelinessSink, MatchId, MatchingSink, QueryableSink,
@@ -230,55 +228,31 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
-    /// The told bits of the faces of an engine that reads its faces from snapshots, kept on the
-    /// heap ([`ToldLedger`]), which the provided told answers below read. `None`, the provided
-    /// answer, for an engine that keeps them on its own face rows, and answers those itself, or
-    /// keeps none.
-    fn told_ledger(&self) -> Option<&Mutex<ToldLedger>> {
-        None
+    /// Begin a history of the faces for a watcher being registered, and hand `register` the
+    /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
+    /// numbered below it were taken out to be told, and the faces as they left them are read with
+    /// [`Self::announced_face_link_at`]; the watcher is owed every change numbered at it and past.
+    /// `register` is called once, in the engine's span in which no change is taken out, so a
+    /// watcher it puts where the hand-out reads its watchers misses none and is told none twice;
+    /// it takes no lock of the engine's. Until [`Self::end_face_history`] nothing is handed out,
+    /// so the faces read stay as announced while the history is read with no lock held, and a
+    /// history's reader may call into the session. The provided answer, for an engine that tells
+    /// no change, starts at `0`.
+    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
+        register(0);
     }
 
-    /// Note that `listener` of `plane`, whose history is being replayed, is told the row of `key`
-    /// came ([`crate::told`]): the row it is to be told, as the engine holds it, which the
-    /// listener's event is written from. `None` when the row does not stand, having come and gone
-    /// before the listener was told it, or when the listener was told it already. An engine that
-    /// keeps no told bits tells the row that stands.
-    fn tell_came(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> Option<FaceLinkRow> {
-        // Read before the ledger is held: the rows are the engine's, under its own lock.
-        let stands = crate::told::standing_row(self, key);
-        match self.told_ledger() {
-            Some(ledger) => ledger.lock().tell_came(plane, listener, key, stands),
-            None => stands,
-        }
+    /// The row at cursor `at` of the faces as the changes taken out before the history begun with
+    /// [`Self::begin_face_history`] left them, read as [`Self::face_link_at`] reads the faces that
+    /// stand; `None` past the last. The provided answer, for an engine that tells no change, reads
+    /// the faces that stand.
+    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+        self.face_link_at(at)
     }
 
-    /// Note that `listener` of `plane`, whose history is being replayed, is told the row of `key`
-    /// left: the row as it was told it came, which the listener's event is written from; `None`
-    /// when it was never told the row came. The tombstone of a row that went is let go of once no
-    /// listener is left to tell. An engine that keeps no told bits keeps no row that went, and
-    /// tells none: every engine that reports faces keeps them.
-    fn tell_went(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> Option<FaceLinkRow> {
-        self.told_ledger()?.lock().tell_went(plane, listener, key)
-    }
-
-    /// The first row `listener` of `plane` was told came that no longer stands: a tombstone it is
-    /// still to be told left. `None` when there is none, and from an engine that keeps no told
-    /// bits.
-    fn first_told_gone(&self, plane: ToldPlane, listener: usize) -> Option<FaceLinkRow> {
-        let ledger = self.told_ledger()?;
-        let ledger = ledger.lock();
-        ledger.first_gone(plane, listener, |key| {
-            crate::told::standing_row(self, key).is_some()
-        })
-    }
-
-    /// Note nothing more for `listener` of `plane`, whose replay ended or which went: every
-    /// event reaches it as it comes from here, and a tombstone only it was owed is let go of.
-    fn forget_told(&self, plane: ToldPlane, listener: usize) {
-        if let Some(ledger) = self.told_ledger() {
-            ledger.lock().forget(plane, listener);
-        }
-    }
+    /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
+    /// The provided answer does nothing.
+    fn end_face_history(&self) {}
 
     /// Tell `sink` each time a face comes up or goes down, from now on, and answer the id that
     /// stops it ([`Self::unwatch_faces`]). The sink runs where the session hands out its
@@ -296,13 +270,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// its links in order, or the one row of a face with none, and answer the id that stops it
     /// ([`Self::unwatch_faces`]). Where the sink runs and when the watch is refused are as for
     /// [`Self::watch_faces`], and [`Refusal::TableFull`] by an engine whose table of watchers is
-    /// at its bound. An engine that writes its rows in place tells them with nothing allocated for
-    /// an event; the provided answer watches the snapshots and hands each on as its rows
-    /// ([`crate::face_rows::rows_of_snapshots`]), the watcher of rows in a place of its own:
-    /// [`Refusal::NoRoom`], with `sink` let go of, when the heap has none.
+    /// at its bound. Each row carries the number of its change, in the sequence a history starts
+    /// in ([`Self::begin_face_history`]): an engine that writes its rows in place numbers them as
+    /// it hands them out, with nothing allocated for an event, and one that tells snapshots
+    /// numbers them in the record of its faces (`face_record`, a host's). The provided answer is
+    /// [`Refusal::NotBuilt`], as for [`Self::watch_faces`].
     fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Refusal> {
-        let place = crate::lodge::Lent::try_boxed().map_err(|_| Refusal::NoRoom)?;
-        self.watch_faces(crate::face_rows::rows_of_snapshots(sink, place))
+        let _ = sink;
+        Err(Refusal::NotBuilt)
     }
 
     /// Stop the face watch `id`, of snapshots or of rows: `true` when one was registered under

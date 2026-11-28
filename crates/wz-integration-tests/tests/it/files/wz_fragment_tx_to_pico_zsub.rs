@@ -62,11 +62,10 @@
 //! `wz_publisher_to_zsub.rs` (pico `z_sub` CLI, `stdbuf -oL` line-buffered
 //! stdout capture, `>> [Subscriber] Received` witness). wz binds the
 //! listener + acts as acceptor; pico `z_sub -m client` dials in and
-//! subscribes `demo/**`. The scenario re-publishes the oversize Put on a
-//! 150 ms cadence (so a Put lands after pico's DeclareSubscriber is live —
-//! declare-ordering is handled by repetition, not by racing a single shot)
-//! and polls pico's stdout until the full 200-byte payload appears
-//! byte-exact. The wz drive loop runs in the same `select!` so each publish
+//! subscribes `demo/**`. The scenario publishes the oversize Put once pico
+//! has printed the line that follows its `z_declare_subscriber`, so the
+//! subscriber is installed, and polls pico's stdout until the full 200-byte
+//! payload appears byte-exact. The wz drive loop runs in the same `select!` so each publish
 //! is flushed to the wire and pico's declares/keepalives are serviced.
 
 use std::process::{Command, Stdio};
@@ -95,6 +94,9 @@ const SUB_KEYEXPR: &str = "demo/**";
 const BATCH_SIZE: u16 = 64;
 // 200 B > 64 B MTU and within the alloc (AP) MsgPut owned-bytes bound.
 const PAYLOAD_LEN: usize = 200;
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: transport-fragmentation wz->pico partial
 // wz-proves: pubsub-put wz->pico
@@ -219,7 +221,7 @@ async fn wz_tx_fragmented_put_reassembled_by_pico_zsub() {
     // DeclareSubscriber + keepalives; no local subscriber is registered.
     let mut observer = ApplicationLayerObserver::new();
     // Continuous drive (None) so the outbound fragment chain is flushed and
-    // the session persists across the republish cadence.
+    // the session persists until pico has printed the Put.
     let drive = drive_session_until_terminal(
         &mut opened.inbound,
         &opened.actions,
@@ -231,50 +233,45 @@ async fn wz_tx_fragmented_put_reassembled_by_pico_zsub() {
     );
 
     let received_witness = ">> [Subscriber] Received";
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before the Put is made (the line it prints
+    // before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     let scenario = async {
-        // Gate the delivery budget on pico's subscriber-declared witness
-        // BEFORE publishing, so pico's open latency (documented up to ~10s
-        // under CI load) does not eat into the delivery deadline (no-flaky).
-        // The drive loop (select! below) keeps the session alive while this
-        // polls pico's line-buffered stdout.
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub did not declare its subscriber within 10s \
+                    "stalled waiting for pico z_sub to declare its subscriber \
                      (open transient / handshake issue?).\n\
                      --- captured z_sub stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // pico is subscribed; republish the oversize Put on a 150ms cadence
-        // (idempotent, byte-identical) until pico prints the reassembled
-        // payload. The loop defeats the inherent subscribe-before-publish race
-        // deterministically — every Put is identical, so one landing after the
-        // subscription is installed suffices; it is not flaky-masking retry.
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // One Put: pico's subscriber is installed and the link is a stream, so it
+        // arrives, and what is waited for below is pico's lines.
+        publisher
+            .publish(PUBLISH_KEYEXPR, payload.as_bytes(), PublishOptions::put())
+            .expect("oversize publish builds and routes through the send seam");
+        let stall = Instant::now() + STALL;
         loop {
-            publisher
-                .publish(PUBLISH_KEYEXPR, payload.as_bytes(), PublishOptions::put())
-                .expect("oversize publish builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(150)).await;
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(received_witness) && captured.contains(&payload) {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico z_sub did not print the reassembled {PAYLOAD_LEN}B Put within 12s.\n\
+                    "stalled waiting for pico z_sub to print the reassembled {PAYLOAD_LEN}B Put.\n\
                      Expected '{received_witness}' AND the full {PAYLOAD_LEN}B payload.\n\
                      --- captured z_sub stdout ---\n{captured}"
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

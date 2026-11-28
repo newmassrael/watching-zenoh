@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 93789795beabefe47d1f61e4e1e9d777025a9219fad5fa4ad90f3e48f0221326
+// source-hash: 8bb6b32c478cb978afd28c4d5bb6971c85c1422321c28fb94de26ed8df148485
 // source: unicast_link.scxml
 
 
@@ -72,7 +72,7 @@
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
 
-// SCE-MAP: unicast_link.scxml:76 :: _machine
+// SCE-MAP: unicast_link.scxml:83 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -107,7 +107,9 @@ pub enum UnicastLinkState {
     Up = 3,
     Backoff = 4,
     Held = 5,
-    Closed = 6,
+    #[cfg(not(feature = "face-departures"))] Closed = 6,
+    #[cfg(feature = "face-departures")] Departing = 6,
+    #[cfg(feature = "face-departures")] Closed = 7,
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -122,6 +124,7 @@ impl UnicastLinkState {
     pub const ID_Up: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Up as u16);
     pub const ID_Backoff: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Backoff as u16);
     pub const ID_Held: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Held as u16);
+    #[cfg(feature = "face-departures")] pub const ID_Departing: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Departing as u16);
     pub const ID_Closed: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Closed as u16);
 }
 
@@ -137,27 +140,49 @@ impl UnicastLinkState {
 #[repr(u8)]
 pub enum UnicastLinkEvent {
     BackoffOver = 0,
-    DialEnded = 1,
-    DialExhausted = 2,
-    DialGone = 3,
-    DialMade = 4,
-    DialNext = 5,
-    HandshakeBegun = 6,
-    HandshakeDone = 7,
-    HandshakeEnded = 8,
-    HandshakeExhausted = 9,
-    HandshakeGone = 10,
-    HandshakeHeld = 11,
-    HandshakeNext = 12,
-    HeldOver = 13,
-    LinkClose = 14,
-    LinkEnded = 15,
-    LinkGone = 16,
-    LinkLost = 17,
-    LinkOpen = 18,
-    LinkTaken = 19,
-    /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
+    #[cfg(not(feature = "face-departures"))] DialEnded = 1,
+    #[cfg(not(feature = "face-departures"))] DialExhausted = 2,
+    #[cfg(not(feature = "face-departures"))] DialGone = 3,
+    #[cfg(not(feature = "face-departures"))] DialMade = 4,
+    #[cfg(not(feature = "face-departures"))] DialNext = 5,
+    #[cfg(not(feature = "face-departures"))] HandshakeBegun = 6,
+    #[cfg(not(feature = "face-departures"))] HandshakeDone = 7,
+    #[cfg(not(feature = "face-departures"))] HandshakeEnded = 8,
+    #[cfg(not(feature = "face-departures"))] HandshakeExhausted = 9,
+    #[cfg(not(feature = "face-departures"))] HandshakeGone = 10,
+    #[cfg(not(feature = "face-departures"))] HandshakeHeld = 11,
+    #[cfg(not(feature = "face-departures"))] HandshakeNext = 12,
+    #[cfg(not(feature = "face-departures"))] HeldOver = 13,
+    #[cfg(not(feature = "face-departures"))] LinkClose = 14,
+    #[cfg(not(feature = "face-departures"))] LinkEnded = 15,
+    #[cfg(not(feature = "face-departures"))] LinkGone = 16,
+    #[cfg(not(feature = "face-departures"))] LinkLost = 17,
+    #[cfg(not(feature = "face-departures"))] LinkOpen = 18,
+    #[cfg(not(feature = "face-departures"))] LinkTaken = 19,
+    #[cfg(not(feature = "face-departures"))] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
     Null = 20,
+    #[cfg(feature = "face-departures")] DepartureTold = 1,
+    #[cfg(feature = "face-departures")] DialEnded = 2,
+    #[cfg(feature = "face-departures")] DialExhausted = 3,
+    #[cfg(feature = "face-departures")] DialGone = 4,
+    #[cfg(feature = "face-departures")] DialMade = 5,
+    #[cfg(feature = "face-departures")] DialNext = 6,
+    #[cfg(feature = "face-departures")] HandshakeBegun = 7,
+    #[cfg(feature = "face-departures")] HandshakeDone = 8,
+    #[cfg(feature = "face-departures")] HandshakeEnded = 9,
+    #[cfg(feature = "face-departures")] HandshakeExhausted = 10,
+    #[cfg(feature = "face-departures")] HandshakeGone = 11,
+    #[cfg(feature = "face-departures")] HandshakeHeld = 12,
+    #[cfg(feature = "face-departures")] HandshakeNext = 13,
+    #[cfg(feature = "face-departures")] HeldOver = 14,
+    #[cfg(feature = "face-departures")] LinkClose = 15,
+    #[cfg(feature = "face-departures")] LinkEnded = 16,
+    #[cfg(feature = "face-departures")] LinkGone = 17,
+    #[cfg(feature = "face-departures")] LinkLost = 18,
+    #[cfg(feature = "face-departures")] LinkOpen = 19,
+    #[cfg(feature = "face-departures")] LinkTaken = 20,
+    #[cfg(feature = "face-departures")] /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
+    Null = 21,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -168,6 +193,7 @@ pub enum UnicastLinkEvent {
 #[allow(non_upper_case_globals)]
 impl UnicastLinkEvent {
     pub const ID_BackoffOver: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::BackoffOver as u16);
+    #[cfg(feature = "face-departures")] pub const ID_DepartureTold: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::DepartureTold as u16);
     pub const ID_DialEnded: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::DialEnded as u16);
     pub const ID_DialExhausted: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::DialExhausted as u16);
     pub const ID_DialGone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::DialGone as u16);
@@ -273,8 +299,11 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
             // 5: Held
             StateRow::new(None, StateKind::Atomic, StateId(5), None),
-            // 6: Closed
-            StateRow::new(None, StateKind::Final, StateId(6), None),
+            // 6: Departing
+            #[cfg(not(feature = "face-departures"))] StateRow::new(None, StateKind::Final, StateId(6), None),
+            #[cfg(feature = "face-departures")] StateRow::new(None, StateKind::Atomic, StateId(6), None),
+            // 7: Closed
+            #[cfg(feature = "face-departures")] StateRow::new(None, StateKind::Final, StateId(7), None),
         ],
         histories: &[
         ],
@@ -284,9 +313,11 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // 1: Idle, transition 1
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, false),
             // 2: Idle, transition 2
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(7)), false, true),
             // 3: Idle, transition 3
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, false),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(0)), Target::state(StateId(6)), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(7)), false, false),
             // 4: Dialing, transition 0
             TransitionRow::new(Some(StateId(1)), Target::NONE, false, true),
             // 5: Dialing, transition 1
@@ -296,11 +327,14 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // 7: Dialing, transition 3
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
             // 8: Dialing, transition 4
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, true),
             // 9: Dialing, transition 5
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, false),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, false),
             // 10: Dialing, transition 6
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(7)), false, true),
             // 11: Handshaking, transition 0
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
             // 12: Handshaking, transition 1
@@ -308,47 +342,96 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // 13: Handshaking, transition 2
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, true),
             // 14: Handshaking, transition 3
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
             // 15: Handshaking, transition 4
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
             // 16: Handshaking, transition 5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, true),
             // 17: Handshaking, transition 6
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6)), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(7)), false, true),
             // 18: Up, transition 0
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
             // 19: Up, transition 1
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
             // 20: Up, transition 2
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
             // 21: Up, transition 3
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
-            // 22: Backoff, transition 0
+            // 19: Up, transition 1
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
+            // 20: Up, transition 2
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
+            // 21: Up, transition 3
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
+            // 22: Up, transition 4
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
+            // 23: Backoff, transition 0
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
-            // 23: Backoff, transition 1
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(6)), false, false),
+            // 24: Backoff, transition 1
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(4)), Target::state(StateId(6)), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
             // 24: Held, transition 0
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(1)), false, false),
-            // 25: Held, transition 1
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 26: the document's initial transition
+            // 26: Held, transition 1
+            #[cfg(not(feature = "face-departures"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
+            // 27: Departing, transition 0
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(6)), Target::state(StateId(1)), false, false),
+            // 28: Departing, transition 1
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
+            // 29: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(26),
+        #[cfg(not(feature = "face-departures"))] initial: TransitionId(26),
+        #[cfg(feature = "face-departures")] initial: TransitionId(29),
         default_state: ::sce_rust_runtime::StateId(UnicastLinkState::Idle as u16),
-        null_event: ::sce_rust_runtime::EventId(20),
+        #[cfg(not(feature = "face-departures"))] null_event: ::sce_rust_runtime::EventId(20),
+        #[cfg(feature = "face-departures")] null_event: ::sce_rust_runtime::EventId(21),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(2), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(8), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(10), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(12)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(2), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(8), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(10), EntryRow::at(4), #[cfg(feature = "face-departures")] EntryRow::at(12), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), #[cfg(not(feature = "face-departures"))] EntryRow::at(12),
+#[cfg(feature = "face-departures")] EntryRow::at(0), #[cfg(feature = "face-departures")] EntryRow::at(4), #[cfg(feature = "face-departures")] EntryRow::at(14),],
+        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), #[cfg(not(feature = "face-departures"))] EntryStep::new(StateId(6), false),
+#[cfg(feature = "face-departures")] EntryStep::new(StateId(7), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), #[cfg(feature = "face-departures")] EntryStep::new(StateId(6), false), #[cfg(feature = "face-departures")] EntryStep::count(1), EntryStep::new(StateId(0), false),],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 4, 11, 18, 22, 24, 26, 26],
-            cells: &[CandidateCell::new(EventId(1), 0), CandidateCell::new(EventId(14), 2), CandidateCell::new(EventId(18), 4), CandidateCell::new(EventId(19), 6), CandidateCell::new(EventId(1), 8), CandidateCell::new(EventId(2), 10), CandidateCell::new(EventId(3), 12), CandidateCell::new(EventId(4), 14), CandidateCell::new(EventId(5), 16), CandidateCell::new(EventId(6), 18), CandidateCell::new(EventId(14), 20), CandidateCell::new(EventId(7), 22), CandidateCell::new(EventId(8), 24), CandidateCell::new(EventId(9), 26), CandidateCell::new(EventId(10), 28), CandidateCell::new(EventId(11), 30), CandidateCell::new(EventId(12), 32), CandidateCell::new(EventId(14), 34), CandidateCell::new(EventId(14), 36), CandidateCell::new(EventId(15), 38), CandidateCell::new(EventId(16), 40), CandidateCell::new(EventId(17), 42), CandidateCell::new(EventId(0), 44), CandidateCell::new(EventId(14), 46), CandidateCell::new(EventId(13), 48), CandidateCell::new(EventId(14), 50)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(25))],
+            first_cell: &[0, 4, 11, 18, 22, 24, 26, #[cfg(not(feature = "face-departures"))] 26, #[cfg(feature = "face-departures")] 28, #[cfg(feature = "face-departures")] 28,],
+            cells: &[#[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(1), 0),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(2), 0), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 2),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 2), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(18), 4),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(19), 4), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(19), 6),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(20), 6), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(1), 8),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(2), 8), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(2), 10),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(3), 10), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(3), 12),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(4), 12), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(4), 14),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(5), 14), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(5), 16),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(6), 16), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(6), 18),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(7), 18), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 20),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 20), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(7), 22),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(8), 22), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(8), 24),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(9), 24), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(9), 26),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(10), 26), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(10), 28),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(11), 28), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(11), 30),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(12), 30), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(12), 32),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(13), 32), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 34),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 34), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 36),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 36), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(15), 38),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(16), 38), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(16), 40),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(17), 40), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(17), 42),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(18), 42), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(0), 44),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(0), 45), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 46),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 47), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(13), 48),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(14), 49), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(14), 50),
+#[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 51), #[cfg(feature = "face-departures")] CandidateCell::new(EventId(1), 53), #[cfg(feature = "face-departures")] CandidateCell::new(EventId(15), 55),],
+            candidates: &[Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), #[cfg(not(feature = "face-departures"))] Candidate::new(TransitionId(21)),
+#[cfg(feature = "face-departures")] Candidate::new(TransitionId(22)), #[cfg(not(feature = "face-departures"))] Candidate::count(1), #[cfg(not(feature = "face-departures"))] Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), #[cfg(feature = "face-departures")] Candidate::new(TransitionId(21)), #[cfg(feature = "face-departures")] Candidate::count(2), Candidate::new(TransitionId(18)), #[cfg(not(feature = "face-departures"))] Candidate::count(1), #[cfg(not(feature = "face-departures"))] Candidate::new(TransitionId(22)),
+#[cfg(feature = "face-departures")] Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(25)), #[cfg(feature = "face-departures")] Candidate::count(1), #[cfg(feature = "face-departures")] Candidate::new(TransitionId(26)), #[cfg(feature = "face-departures")] Candidate::count(1), #[cfg(feature = "face-departures")] Candidate::new(TransitionId(27)), #[cfg(feature = "face-departures")] Candidate::count(1), #[cfg(feature = "face-departures")] Candidate::new(TransitionId(28)),],
         }),
     }
 };
@@ -371,6 +454,7 @@ impl UnicastLinkEvent {
     /// on the name.
     pub const EXTERNALLY_DRIVABLE_EVENTS: &'static [UnicastLinkEvent] = &[
         UnicastLinkEvent::BackoffOver,
+        #[cfg(feature = "face-departures")] UnicastLinkEvent::DepartureTold,
         UnicastLinkEvent::DialEnded,
         UnicastLinkEvent::DialExhausted,
         UnicastLinkEvent::DialGone,
@@ -610,11 +694,13 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         UnicastLinkState::Up,
         UnicastLinkState::Backoff,
         UnicastLinkState::Held,
+        #[cfg(feature = "face-departures")] UnicastLinkState::Departing,
         UnicastLinkState::Closed,
     ];
     const HISTORIES: &'static [Self::History] = &[];
     const EVENTS: &'static [Self::Event] = &[
         UnicastLinkEvent::BackoffOver,
+        #[cfg(feature = "face-departures")] UnicastLinkEvent::DepartureTold,
         UnicastLinkEvent::DialEnded,
         UnicastLinkEvent::DialExhausted,
         UnicastLinkEvent::DialGone,
@@ -663,7 +749,9 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             3 => UnicastLinkState::Up,
             4 => UnicastLinkState::Backoff,
             5 => UnicastLinkState::Held,
-            6 => UnicastLinkState::Closed,
+            #[cfg(not(feature = "face-departures"))] 6 => UnicastLinkState::Closed,
+            #[cfg(feature = "face-departures")] 6 => UnicastLinkState::Departing,
+            #[cfg(feature = "face-departures")] 7 => UnicastLinkState::Closed,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -677,26 +765,47 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
         match id.0 {
             0 => UnicastLinkEvent::BackoffOver,
-            1 => UnicastLinkEvent::DialEnded,
-            2 => UnicastLinkEvent::DialExhausted,
-            3 => UnicastLinkEvent::DialGone,
-            4 => UnicastLinkEvent::DialMade,
-            5 => UnicastLinkEvent::DialNext,
-            6 => UnicastLinkEvent::HandshakeBegun,
-            7 => UnicastLinkEvent::HandshakeDone,
-            8 => UnicastLinkEvent::HandshakeEnded,
-            9 => UnicastLinkEvent::HandshakeExhausted,
-            10 => UnicastLinkEvent::HandshakeGone,
-            11 => UnicastLinkEvent::HandshakeHeld,
-            12 => UnicastLinkEvent::HandshakeNext,
-            13 => UnicastLinkEvent::HeldOver,
-            14 => UnicastLinkEvent::LinkClose,
-            15 => UnicastLinkEvent::LinkEnded,
-            16 => UnicastLinkEvent::LinkGone,
-            17 => UnicastLinkEvent::LinkLost,
-            18 => UnicastLinkEvent::LinkOpen,
-            19 => UnicastLinkEvent::LinkTaken,
-            20 => UnicastLinkEvent::Null,
+            #[cfg(not(feature = "face-departures"))] 1 => UnicastLinkEvent::DialEnded,
+            #[cfg(not(feature = "face-departures"))] 2 => UnicastLinkEvent::DialExhausted,
+            #[cfg(not(feature = "face-departures"))] 3 => UnicastLinkEvent::DialGone,
+            #[cfg(not(feature = "face-departures"))] 4 => UnicastLinkEvent::DialMade,
+            #[cfg(not(feature = "face-departures"))] 5 => UnicastLinkEvent::DialNext,
+            #[cfg(not(feature = "face-departures"))] 6 => UnicastLinkEvent::HandshakeBegun,
+            #[cfg(not(feature = "face-departures"))] 7 => UnicastLinkEvent::HandshakeDone,
+            #[cfg(not(feature = "face-departures"))] 8 => UnicastLinkEvent::HandshakeEnded,
+            #[cfg(not(feature = "face-departures"))] 9 => UnicastLinkEvent::HandshakeExhausted,
+            #[cfg(not(feature = "face-departures"))] 10 => UnicastLinkEvent::HandshakeGone,
+            #[cfg(not(feature = "face-departures"))] 11 => UnicastLinkEvent::HandshakeHeld,
+            #[cfg(not(feature = "face-departures"))] 12 => UnicastLinkEvent::HandshakeNext,
+            #[cfg(not(feature = "face-departures"))] 13 => UnicastLinkEvent::HeldOver,
+            #[cfg(not(feature = "face-departures"))] 14 => UnicastLinkEvent::LinkClose,
+            #[cfg(not(feature = "face-departures"))] 15 => UnicastLinkEvent::LinkEnded,
+            #[cfg(not(feature = "face-departures"))] 16 => UnicastLinkEvent::LinkGone,
+            #[cfg(not(feature = "face-departures"))] 17 => UnicastLinkEvent::LinkLost,
+            #[cfg(not(feature = "face-departures"))] 18 => UnicastLinkEvent::LinkOpen,
+            #[cfg(not(feature = "face-departures"))] 19 => UnicastLinkEvent::LinkTaken,
+            #[cfg(not(feature = "face-departures"))] 20 => UnicastLinkEvent::Null,
+            #[cfg(feature = "face-departures")] 1 => UnicastLinkEvent::DepartureTold,
+            #[cfg(feature = "face-departures")] 2 => UnicastLinkEvent::DialEnded,
+            #[cfg(feature = "face-departures")] 3 => UnicastLinkEvent::DialExhausted,
+            #[cfg(feature = "face-departures")] 4 => UnicastLinkEvent::DialGone,
+            #[cfg(feature = "face-departures")] 5 => UnicastLinkEvent::DialMade,
+            #[cfg(feature = "face-departures")] 6 => UnicastLinkEvent::DialNext,
+            #[cfg(feature = "face-departures")] 7 => UnicastLinkEvent::HandshakeBegun,
+            #[cfg(feature = "face-departures")] 8 => UnicastLinkEvent::HandshakeDone,
+            #[cfg(feature = "face-departures")] 9 => UnicastLinkEvent::HandshakeEnded,
+            #[cfg(feature = "face-departures")] 10 => UnicastLinkEvent::HandshakeExhausted,
+            #[cfg(feature = "face-departures")] 11 => UnicastLinkEvent::HandshakeGone,
+            #[cfg(feature = "face-departures")] 12 => UnicastLinkEvent::HandshakeHeld,
+            #[cfg(feature = "face-departures")] 13 => UnicastLinkEvent::HandshakeNext,
+            #[cfg(feature = "face-departures")] 14 => UnicastLinkEvent::HeldOver,
+            #[cfg(feature = "face-departures")] 15 => UnicastLinkEvent::LinkClose,
+            #[cfg(feature = "face-departures")] 16 => UnicastLinkEvent::LinkEnded,
+            #[cfg(feature = "face-departures")] 17 => UnicastLinkEvent::LinkGone,
+            #[cfg(feature = "face-departures")] 18 => UnicastLinkEvent::LinkLost,
+            #[cfg(feature = "face-departures")] 19 => UnicastLinkEvent::LinkOpen,
+            #[cfg(feature = "face-departures")] 20 => UnicastLinkEvent::LinkTaken,
+            #[cfg(feature = "face-departures")] 21 => UnicastLinkEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -719,7 +828,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(7) }, { ::sce_rust_runtime::record_words(7, 0) }, 0>;
+    #[cfg(not(feature = "face-departures"))] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(7) }, { ::sce_rust_runtime::record_words(7, 0) }, 0>;
+    #[cfg(feature = "face-departures")] type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(8) }, { ::sce_rust_runtime::record_words(8, 0) }, 0>;
     type Configuration = UnicastLinkConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -757,6 +867,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     fn get_event_name(event: Self::Event) -> &'static str {
         match event {
             UnicastLinkEvent::BackoffOver => "backoff.over",
+            #[cfg(feature = "face-departures")] UnicastLinkEvent::DepartureTold => "departure.told",
             UnicastLinkEvent::DialEnded => "dial.ended",
             UnicastLinkEvent::DialExhausted => "dial.exhausted",
             UnicastLinkEvent::DialGone => "dial.gone",
@@ -783,6 +894,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     fn get_event_from_name(name: &str) -> Option<Self::Event> {
         match name {
             "backoff.over" => Some(UnicastLinkEvent::BackoffOver),
+            #[cfg(feature = "face-departures")] "departure.told" => Some(UnicastLinkEvent::DepartureTold),
             "dial.ended" => Some(UnicastLinkEvent::DialEnded),
             "dial.exhausted" => Some(UnicastLinkEvent::DialExhausted),
             "dial.gone" => Some(UnicastLinkEvent::DialGone),
@@ -810,6 +922,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         match state {
             UnicastLinkState::Backoff => "Backoff",
             UnicastLinkState::Closed => "Closed",
+            #[cfg(feature = "face-departures")] UnicastLinkState::Departing => "Departing",
             UnicastLinkState::Dialing => "Dialing",
             UnicastLinkState::Handshaking => "Handshaking",
             UnicastLinkState::Held => "Held",
@@ -825,6 +938,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         match name {
             "Backoff" => Some(UnicastLinkState::Backoff),
             "Closed" => Some(UnicastLinkState::Closed),
+            #[cfg(feature = "face-departures")] "Departing" => Some(UnicastLinkState::Departing),
             "Dialing" => Some(UnicastLinkState::Dialing),
             "Handshaking" => Some(UnicastLinkState::Handshaking),
             "Held" => Some(UnicastLinkState::Held),
@@ -848,12 +962,12 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:76 :: _machine"]
-// SCE-MAP: unicast_link.scxml:76 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:83 :: _machine"]
+// SCE-MAP: unicast_link.scxml:83 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             UnicastLinkState::ID_Backoff => {
-                // SCE-MAP: unicast_link.scxml:159 :: Backoff :: _state_body
+                // SCE-MAP: unicast_link.scxml:174 :: Backoff :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -863,7 +977,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
                 }
             }
             UnicastLinkState::ID_Dialing => {
-                // SCE-MAP: unicast_link.scxml:96 :: Dialing :: _state_body
+                // SCE-MAP: unicast_link.scxml:105 :: Dialing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -873,7 +987,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
                 }
             }
             UnicastLinkState::ID_Up => {
-                // SCE-MAP: unicast_link.scxml:140 :: Up :: _state_body
+                // SCE-MAP: unicast_link.scxml:149 :: Up :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -893,8 +1007,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // recorded runs nothing.
 
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:76 :: _machine"]
-// SCE-MAP: unicast_link.scxml:76 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:83 :: _machine"]
+// SCE-MAP: unicast_link.scxml:83 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -914,8 +1028,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: unicast_link.scxml:76 :: _machine"]
-// SCE-MAP: unicast_link.scxml:76 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:83 :: _machine"]
+// SCE-MAP: unicast_link.scxml:83 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -925,7 +1039,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         match transition.0 {
             // Dialing, transition 0
             4 => {
-                // SCE-MAP: unicast_link.scxml:101 :: Dialing :: _transition_0
+                // SCE-MAP: unicast_link.scxml:110 :: Dialing :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -933,10 +1047,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="begin_handshake">
             self.actions.begin_handshake();
                 }
-            }
+            },
             // Dialing, transition 4
             8 => {
-                // SCE-MAP: unicast_link.scxml:108 :: Dialing :: _transition_4
+                // SCE-MAP: unicast_link.scxml:117 :: Dialing :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -944,10 +1058,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
                 }
-            }
+            },
             // Dialing, transition 6
             10 => {
-                // SCE-MAP: unicast_link.scxml:112 :: Dialing :: _transition_6
+                // SCE-MAP: unicast_link.scxml:121 :: Dialing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -955,10 +1069,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
                 }
-            }
+            },
             // Handshaking, transition 1
             12 => {
-                // SCE-MAP: unicast_link.scxml:119 :: Handshaking :: _transition_1
+                // SCE-MAP: unicast_link.scxml:128 :: Handshaking :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -966,10 +1080,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
                 }
-            }
+            },
             // Handshaking, transition 2
             13 => {
-                // SCE-MAP: unicast_link.scxml:122 :: Handshaking :: _transition_2
+                // SCE-MAP: unicast_link.scxml:131 :: Handshaking :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -977,10 +1091,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
                 }
-            }
+            },
             // Handshaking, transition 3
             14 => {
-                // SCE-MAP: unicast_link.scxml:125 :: Handshaking :: _transition_3
+                // SCE-MAP: unicast_link.scxml:134 :: Handshaking :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -991,10 +1105,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
                 }
-            }
+            },
             // Handshaking, transition 4
             15 => {
-                // SCE-MAP: unicast_link.scxml:129 :: Handshaking :: _transition_4
+                // SCE-MAP: unicast_link.scxml:138 :: Handshaking :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1002,10 +1116,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
                 }
-            }
+            },
             // Handshaking, transition 5
             16 => {
-                // SCE-MAP: unicast_link.scxml:132 :: Handshaking :: _transition_5
+                // SCE-MAP: unicast_link.scxml:141 :: Handshaking :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1013,10 +1127,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_handshake">
             self.actions.end_handshake();
                 }
-            }
+            },
             // Handshaking, transition 6
             17 => {
-                // SCE-MAP: unicast_link.scxml:135 :: Handshaking :: _transition_6
+                // SCE-MAP: unicast_link.scxml:144 :: Handshaking :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1024,10 +1138,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
                 }
-            }
+            },
             // Idle, transition 2
             2 => {
-                // SCE-MAP: unicast_link.scxml:90 :: Idle :: _transition_2
+                // SCE-MAP: unicast_link.scxml:99 :: Idle :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1035,10 +1149,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="end_session">
             self.actions.end_session();
                 }
-            }
+            },
             // Up, transition 0
             18 => {
-                // SCE-MAP: unicast_link.scxml:144 :: Up :: _transition_0
+                // SCE-MAP: unicast_link.scxml:159 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1046,10 +1160,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
                 }
-            }
+            },
             // Up, transition 1
             19 => {
-                // SCE-MAP: unicast_link.scxml:147 :: Up :: _transition_1
+                // SCE-MAP: unicast_link.scxml:159 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1058,32 +1172,49 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             self.actions.lose_link();
 
             // W3C SCXML G.7: <sce:action name="end_session">
-            self.actions.end_session();
+            #[cfg(not(feature = "face-departures"))] self.actions.end_session();
                 }
-            }
+            },
             // Up, transition 2
             20 => {
-                // SCE-MAP: unicast_link.scxml:151 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:162 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lose_link">
             self.actions.lose_link();
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            #[cfg(feature = "face-departures")] self.actions.end_session();
                 }
-            }
+            },
             // Up, transition 3
             21 => {
-                // SCE-MAP: unicast_link.scxml:154 :: Up :: _transition_3
+                // SCE-MAP: unicast_link.scxml:166 :: Up :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="let_go">
+            #[cfg(not(feature = "face-departures"))] self.actions.let_go();
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            #[cfg(feature = "face-departures")] self.actions.lose_link();
+                }
+            },
+            // Up, transition 4
+            #[cfg(feature = "face-departures")] 22 => {
+                // SCE-MAP: unicast_link.scxml:169 :: Up :: _transition_4
+                // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 
@@ -1093,3 +1224,264 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         self.session_id
     }
 }
+
+// The builds the feature model `wz-session-core` admits (docs/adr/0057 §6): a build
+// that turns a feature on and leaves out one it requires compiles none of this.
+#[cfg(all(feature = "alloc", not(feature = "storage-profile")))]
+compile_error!("feature `alloc` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "app-link", not(feature = "alloc")))]
+compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
+compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "codec-declare", not(feature = "codec-frame")))]
+compile_error!("feature `codec-declare` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "codec-push", not(feature = "codec-frame")))]
+compile_error!("feature `codec-push` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "codec-request", not(feature = "codec-frame")))]
+compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
+compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
+compile_error!("feature `declaration-sync-watch` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declarations-synced-event", not(feature = "alloc")))]
+compile_error!("feature `declarations-synced-event` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-final", not(feature = "codec-declare")))]
+compile_error!("feature `declare-final` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-interest", not(feature = "alloc")))]
+compile_error!("feature `declare-interest` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-interest", not(feature = "codec-declare")))]
+compile_error!("feature `declare-interest` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-keyexpr", not(feature = "alloc")))]
+compile_error!("feature `declare-keyexpr` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-keyexpr", not(feature = "codec-declare")))]
+compile_error!("feature `declare-keyexpr` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-queryable", not(feature = "codec-declare")))]
+compile_error!("feature `declare-queryable` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-subscriber", not(feature = "codec-declare")))]
+compile_error!("feature `declare-subscriber` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-subscriber", not(feature = "declare-final")))]
+compile_error!("feature `declare-subscriber` requires `declare-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-subscriber", not(feature = "rx-control")))]
+compile_error!("feature `declare-subscriber` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-subscriber", not(feature = "rx-push")))]
+compile_error!("feature `declare-subscriber` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-token", not(feature = "codec-declare")))]
+compile_error!("feature `declare-token` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-token", not(feature = "rx-control")))]
+compile_error!("feature `declare-token` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declare-undeclare", not(feature = "codec-declare")))]
+compile_error!("feature `declare-undeclare` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "deferred-fire", not(feature = "alloc")))]
+compile_error!("feature `deferred-fire` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "alloc")))]
+compile_error!("feature `dissect` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-close")))]
+compile_error!("feature `dissect` requires `codec-close`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-declare")))]
+compile_error!("feature `dissect` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-fragment")))]
+compile_error!("feature `dissect` requires `codec-fragment`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-frame")))]
+compile_error!("feature `dissect` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-init-body")))]
+compile_error!("feature `dissect` requires `codec-init-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-join")))]
+compile_error!("feature `dissect` requires `codec-join`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-keep-alive")))]
+compile_error!("feature `dissect` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-open-body")))]
+compile_error!("feature `dissect` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-push")))]
+compile_error!("feature `dissect` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-request")))]
+compile_error!("feature `dissect` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-response")))]
+compile_error!("feature `dissect` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "codec-response-final")))]
+compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
+compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "alloc")))]
+compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "wire-bincode")))]
+compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
+compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
+compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-admission", not(feature = "alloc")))]
+compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
+compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
+compile_error!("feature `liveliness-get` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-subscriber", not(feature = "codec-declare")))]
+compile_error!("feature `liveliness-subscriber` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-subscriber", not(feature = "rx-control")))]
+compile_error!("feature `liveliness-subscriber` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-token", not(feature = "codec-declare")))]
+compile_error!("feature `liveliness-token` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-token", not(feature = "declare-final")))]
+compile_error!("feature `liveliness-token` requires `declare-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-token", not(feature = "rx-control")))]
+compile_error!("feature `liveliness-token` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-declarations", not(feature = "alloc")))]
+compile_error!("feature `multicast-declarations` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-declarations", not(feature = "codec-declare")))]
+compile_error!("feature `multicast-declarations` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-declarations", not(feature = "codec-push")))]
+compile_error!("feature `multicast-declarations` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-declarations", not(feature = "session-multicast")))]
+compile_error!("feature `multicast-declarations` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-ingress-gate", not(feature = "alloc")))]
+compile_error!("feature `multicast-ingress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "multicast-ingress-gate", not(feature = "session-multicast")))]
+compile_error!("feature `multicast-ingress-gate` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "peer-row-pools", not(feature = "storage-profile")))]
+compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]
+compile_error!("feature `pubsub-attachment` requires `attachment-bytes`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-congestion-control", not(feature = "pubsub-qos")))]
+compile_error!("feature `pubsub-congestion-control` requires `pubsub-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-delete", not(feature = "codec-push")))]
+compile_error!("feature `pubsub-delete` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-express", not(feature = "pubsub-qos")))]
+compile_error!("feature `pubsub-express` requires `pubsub-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-priority", not(feature = "pubsub-qos")))]
+compile_error!("feature `pubsub-priority` requires `pubsub-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-put", not(feature = "codec-push")))]
+compile_error!("feature `pubsub-put` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "pubsub-ts-stack", not(feature = "alloc")))]
+compile_error!("feature `pubsub-ts-stack` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-attachment", not(feature = "attachment-bytes")))]
+compile_error!("feature `query-attachment` requires `attachment-bytes`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-consolidation", not(feature = "query-get")))]
+compile_error!("feature `query-consolidation` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-get", not(feature = "rx-response")))]
+compile_error!("feature `query-get` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "codec-request")))]
+compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
+compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
+compile_error!("feature `query-reply` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-target", not(feature = "query-get")))]
+compile_error!("feature `query-target` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-timeout", not(feature = "query-get")))]
+compile_error!("feature `query-timeout` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "reassembly", not(feature = "codec-frame")))]
+compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
+compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "routing-namespace", not(feature = "alloc")))]
+compile_error!("feature `routing-namespace` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "routing-namespace", not(feature = "keyexpr-prefix")))]
+compile_error!("feature `routing-namespace` requires `keyexpr-prefix`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "rx-in-place", not(feature = "codec-frame")))]
+compile_error!("feature `rx-in-place` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "rx-shared-bytes", not(feature = "alloc")))]
+compile_error!("feature `rx-shared-bytes` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sealed-commands", not(feature = "query-attachment")))]
+compile_error!("feature `sealed-commands` requires `query-attachment`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extauth", not(feature = "alloc")))]
+compile_error!("feature `session-extauth` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extcompression", not(feature = "codec-frame")))]
+compile_error!("feature `session-extcompression` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extcompression", not(feature = "session-unicast")))]
+compile_error!("feature `session-extcompression` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extcompression", not(feature = "transport-compression")))]
+compile_error!("feature `session-extcompression` requires `transport-compression`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extqos", not(feature = "transport-qos")))]
+compile_error!("feature `session-extqos` requires `transport-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extshm", not(feature = "session-unicast")))]
+compile_error!("feature `session-extshm` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-extshm", not(feature = "transport-shm")))]
+compile_error!("feature `session-extshm` requires `transport-shm`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-matching", not(feature = "alloc")))]
+compile_error!("feature `session-matching` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-matching", not(feature = "keyexpr-includes")))]
+compile_error!("feature `session-matching` requires `keyexpr-includes`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-multicast", not(feature = "interest-answer")))]
+compile_error!("feature `session-multicast` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-multicast", not(feature = "rx-control")))]
+compile_error!("feature `session-multicast` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-multicast", not(feature = "rx-push")))]
+compile_error!("feature `session-multicast` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-multicast", not(feature = "rx-response")))]
+compile_error!("feature `session-multicast` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-reconnect", not(feature = "alloc")))]
+compile_error!("feature `session-reconnect` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-slot", not(feature = "bounded-heapless")))]
+compile_error!("feature `session-slot` requires `bounded-heapless`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-slot", not(feature = "rx-lent-control")))]
+compile_error!("feature `session-slot` requires `rx-lent-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-slot", not(feature = "session-fixed-storage")))]
+compile_error!("feature `session-slot` requires `session-fixed-storage`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-slot", not(feature = "storage-profile")))]
+compile_error!("feature `session-slot` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-slot", not(feature = "tx-lend-only")))]
+compile_error!("feature `session-slot` requires `tx-lend-only`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast-accept", not(feature = "rx-control")))]
+compile_error!("feature `session-unicast-accept` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast-accept", not(feature = "rx-push")))]
+compile_error!("feature `session-unicast-accept` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast-accept", not(feature = "rx-response")))]
+compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
+compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
+compile_error!("feature `south-subregions` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "south-subregions", not(feature = "handshake-regions")))]
+compile_error!("feature `south-subregions` requires `handshake-regions`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "switchboard", not(feature = "codec-push")))]
+compile_error!("feature `switchboard` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "alloc")))]
+compile_error!("feature `transport-compose` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-close")))]
+compile_error!("feature `transport-compose` requires `codec-close`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-fragment")))]
+compile_error!("feature `transport-compose` requires `codec-fragment`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-frame")))]
+compile_error!("feature `transport-compose` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-init-body")))]
+compile_error!("feature `transport-compose` requires `codec-init-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-keep-alive")))]
+compile_error!("feature `transport-compose` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "codec-open-body")))]
+compile_error!("feature `transport-compose` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "reassembly")))]
+compile_error!("feature `transport-compose` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compose", not(feature = "transport-qos")))]
+compile_error!("feature `transport-compose` requires `transport-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-compression", not(feature = "alloc")))]
+compile_error!("feature `transport-compression` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-fragmentation", not(feature = "codec-fragment")))]
+compile_error!("feature `transport-fragmentation` requires `codec-fragment`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-fragmentation", not(feature = "reassembly")))]
+compile_error!("feature `transport-fragmentation` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-link-serial", not(feature = "alloc")))]
+compile_error!("feature `transport-link-serial` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-lowlatency", not(feature = "alloc")))]
+compile_error!("feature `transport-lowlatency` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-lowlatency", not(feature = "codec-frame")))]
+compile_error!("feature `transport-lowlatency` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-lowlatency", not(feature = "session-unicast")))]
+compile_error!("feature `transport-lowlatency` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-multilink", not(feature = "session-extauth")))]
+compile_error!("feature `transport-multilink` requires `session-extauth`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-qos", not(feature = "alloc")))]
+compile_error!("feature `transport-qos` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-qos", not(feature = "codec-frame")))]
+compile_error!("feature `transport-qos` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-qos", not(feature = "session-unicast")))]
+compile_error!("feature `transport-qos` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-shm", not(feature = "alloc")))]
+compile_error!("feature `transport-shm` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-stats", not(feature = "alloc")))]
+compile_error!("feature `transport-stats` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "tx-lend-only", not(feature = "transport-tx-lend")))]
+compile_error!("feature `tx-lend-only` requires `transport-tx-lend`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "tx-probe", not(feature = "alloc")))]
+compile_error!("feature `tx-probe` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "wire-bincode", not(feature = "alloc")))]
+compile_error!("feature `wire-bincode` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");

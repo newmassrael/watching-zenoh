@@ -5,7 +5,7 @@
 //! system's generator as what `wz_runtime_coop::ws_link` opens its `ws/` links with
 //! (`WindowsWsOpen`), as the POSIX half's `PosixWsOpen` is at its own. The handshake and the
 //! framing are that module's; a client's key and the seed of its mask keys are drawn from
-//! `BCryptGenRandom` ([`WindowsEntropy`](super::WindowsEntropy)) at each dial.
+//! `ProcessPrng` ([`WindowsEntropy`](super::WindowsEntropy)) at each dial.
 
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::ws_link::{WsLinks, WsOpen, WsSource};

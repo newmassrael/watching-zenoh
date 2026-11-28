@@ -106,7 +106,7 @@ where
     }
 
     fn declare_publisher(
-        &self,
+        &mut self,
         keyexpr: &str,
         options: PublishOptions<'static>,
     ) -> Result<DeclaredPublisher<Publisher<R, T>>, AdvancedPublisherError> {

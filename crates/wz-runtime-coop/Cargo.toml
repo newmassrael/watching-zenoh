@@ -317,11 +317,12 @@ codec-open-body = ["dep:wz-session-core", "wz-session-core/codec-open-body"]
 codec-keep-alive = ["dep:wz-session-core", "wz-session-core/codec-keep-alive"]
 codec-close = ["dep:wz-session-core", "wz-session-core/codec-close"]
 session-unicast-accept = ["dep:wz-session-core", "wz-session-core/session-unicast-accept"]
-# The answering end of a peer's Interest (`wz-session-core`'s `interest-answer`), which the session
-# core's accepting role no longer brings: named beside `session-unicast-accept` by a node that
+# The answering end of a peer's Interest (`wz-session-core`'s `interest-answer`) with what it keeps
+# of each to answer what is declared later (`interest-future`), which the session core's accepting
+# role no longer brings: named beside `session-unicast-accept` by a node that
 # answers its peers' Interests (the facade's accepting role), and left out by the zenoh-pico
 # preset's peer, which answers none on a unicast face.
-interest-answer = ["dep:wz-session-core", "wz-session-core/interest-answer"]
+interest-answer = ["dep:wz-session-core", "wz-session-core/interest-future"]
 # The stateless form of the accepting role (`wz-session-core`'s `accept-cookie`), which the session
 # core's accepting role does not bring: an acceptor that mints its InitAck's cookie from a nonce
 # drawn for the handshake, so a link is not accepted while the session's source is dry. Named
@@ -393,7 +394,7 @@ group = []
 shared-key-ids = ["dep:wz-session-core", "wz-session-core/shared-key-ids"]
 queryable = []
 query = []
-connectivity = []
+connectivity = ["wz-session-core?/face-departures"]
 
 # The runtime's critical sections on a HOST: a lock of the process, reentrant on its thread,
 # which `cs::with` takes itself, in place of the `critical-section` implementation an image links

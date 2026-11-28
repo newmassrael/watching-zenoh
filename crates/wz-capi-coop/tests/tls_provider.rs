@@ -15,6 +15,12 @@
 //! each dial is stated to the roots, so a certificate that lapsed since they were made is refused;
 //! and one set of roots is made for each distinct PEM. (That an identity is made once for each
 //! distinct chain and key is the same rule, and is not observable from outside the module.)
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): the host's sockets carry the
+//! channel. A wait waits for its event and [`STALL`] only names one that never comes; that the
+//! listener took nothing for a refused peer is read once that peer's dial has ended, as the
+//! first connection the listener yields after it being a trusted client's, never as a while in
+//! which none came.
 #![cfg(feature = "tls-mbedtls")]
 
 #[path = "../../wz-tls-mbedtls/tests/common/mod.rs"]
@@ -40,6 +46,9 @@ fn at(port: u16) -> std::net::SocketAddr {
     std::net::SocketAddr::from((LOOPBACK, port))
 }
 const ACCEPT_MS: u64 = 5_000;
+/// How long a wait for an event of the host may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 /// September 2020, inside the year the lapsed certificate below was valid for.
 const WITHIN_2020: i64 = 1_600_000_000;
 
@@ -90,32 +99,73 @@ fn bind(config: &CapiTlsConfig) -> (Provider, Listener, u16) {
     (server, listener, port)
 }
 
-/// The connection the listener yields within `within`, if it yields one; the accept advances the
-/// handshake and never blocks, so it is asked again.
-fn accept_within(listener: &Listener, within: Duration) -> Option<Stream> {
-    let deadline = Instant::now() + within;
-    while Instant::now() < deadline {
+/// The connection the listener yields next; the accept advances the handshake and never blocks,
+/// so it is asked again.
+fn accept(listener: &Listener) -> Stream {
+    let deadline = Instant::now() + STALL;
+    loop {
         match listener.accept() {
-            Ok(Some(stream)) => return Some(stream),
+            Ok(Some(stream)) => return stream,
             Ok(None) => thread::sleep(Duration::from_millis(2)),
             Err(e) => panic!("the listener broke: {e:?}"),
         }
+        assert!(
+            Instant::now() < deadline,
+            "stalled waiting for a connection"
+        );
     }
-    None
 }
 
-fn read_within(stream: &Stream, len: usize, within: Duration) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + within;
+/// The next `len` bytes of `stream`, or `None` once its peer closed it before they came.
+fn read_exactly(stream: &Stream, len: usize) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + STALL;
     let mut got = Vec::new();
     let mut buf = [0u8; 64];
-    while got.len() < len && Instant::now() < deadline {
-        match stream.try_read(&mut buf) {
+    while got.len() < len {
+        assert!(Instant::now() < deadline, "stalled waiting for {len} bytes");
+        let want = (len - got.len()).min(buf.len());
+        match stream.try_read(&mut buf[..want]) {
             Ok(Some(0)) | Err(_) => return None,
             Ok(Some(n)) => got.extend_from_slice(&buf[..n]),
             Ok(None) => stream.wait_readable(10),
         }
     }
-    (got.len() == len).then_some(got)
+    Some(got)
+}
+
+/// Advance the listener's handshakes until `peer`, a refused dial, has ended: it yields no
+/// connection meanwhile.
+fn takes_nothing_until_ended<T>(listener: &Listener, peer: &thread::JoinHandle<T>, what: &str) {
+    let deadline = Instant::now() + STALL;
+    while !peer.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "stalled waiting for {what} to end"
+        );
+        match listener.accept() {
+            Ok(Some(_)) => panic!("the listener took a connection of {what}"),
+            Ok(None) => thread::sleep(Duration::from_millis(2)),
+            Err(e) => panic!("the listener broke: {e:?}"),
+        }
+    }
+}
+
+/// Once a refused peer's dial has ended, a client under `trusted` pings: the first connection the
+/// listener yields is that client's, so none was yielded for the refused one.
+fn first_taken_is_trusted(listener: &Listener, trusted: CapiTlsConfig, port: u16) {
+    let client = ping(trusted, port);
+    assert_eq!(
+        pong(listener),
+        Some(b"ping".to_vec()),
+        "the first connection the listener yields is the trusted client's"
+    );
+    assert_eq!(
+        client
+            .join()
+            .expect("thread")
+            .expect("the trusted dial connects"),
+        b"pong".to_vec()
+    );
 }
 
 /// A client on a thread of its own: dial `port` under `config`, say ping, and report whether pong
@@ -125,14 +175,15 @@ fn ping(config: CapiTlsConfig, port: u16) -> thread::JoinHandle<Result<Vec<u8>, 
         let client = provider(&config);
         let stream = client.dial(at(port))?;
         stream.write_all(b"ping").expect("the stream takes bytes");
-        Ok(read_within(&stream, 4, Duration::from_secs(5)).unwrap_or_default())
+        Ok(read_exactly(&stream, 4).unwrap_or_default())
     })
 }
 
-/// The server's half of [`ping`]: take the connection and answer. `None` when none was taken.
+/// The server's half of [`ping`]: take the next connection and answer. `None` when its peer
+/// closed it before it said anything.
 fn pong(listener: &Listener) -> Option<Vec<u8>> {
-    let stream = accept_within(listener, Duration::from_secs(10))?;
-    let got = read_within(&stream, 4, Duration::from_secs(5))?;
+    let stream = accept(listener);
+    let got = read_exactly(&stream, 4)?;
     stream.write_all(b"pong").expect("the stream takes bytes");
     Some(got)
 }
@@ -178,13 +229,20 @@ fn under_mutual_tls_the_listener_takes_a_vouched_client_and_none_else() {
         b"pong".to_vec()
     );
 
-    // A client whose chain they do not: the listener holds no connection for it.
+    // A client whose chain they do not: the listener yields no connection for it while its dial
+    // runs, nor after, and its ping is never answered.
     let client = ping(dial_config(&authority, Some(&unvouched), true), port);
+    takes_nothing_until_ended(&listener, &client, "the client the roots do not vouch for");
+    let answered = client.join().expect("thread");
     assert!(
-        accept_within(&listener, Duration::from_millis(1_500)).is_none(),
-        "a client the roots do not vouch for is not taken"
+        !matches!(&answered, Ok(pong) if !pong.is_empty()),
+        "a client the roots do not vouch for is not answered: {answered:?}"
     );
-    let _ = client.join();
+    first_taken_is_trusted(
+        &listener,
+        dial_config(&authority, Some(&vouched), true),
+        port,
+    );
 }
 
 #[test]
@@ -197,12 +255,18 @@ fn a_dial_that_should_present_a_chain_and_has_none_does_not_connect() {
     // Mutual TLS is on and no pair was given: the channel never connects, rather than
     // degrading to one-way TLS.
     let client = ping(dial_config(&authority, None, true), port);
+    takes_nothing_until_ended(&listener, &client, "the dial with no chain");
     let refused = client.join().expect("thread");
     assert!(
         matches!(refused, Err(LinkOpenError::Unsupported)),
         "a mutual dial with no chain: {refused:?}"
     );
-    assert!(accept_within(&listener, Duration::from_millis(300)).is_none());
+    let vouched = authority.issue(ExtendedKeyUsagePurpose::ClientAuth);
+    first_taken_is_trusted(
+        &listener,
+        dial_config(&authority, Some(&vouched), true),
+        port,
+    );
 }
 
 #[test]
@@ -214,12 +278,10 @@ fn a_dial_that_does_not_trust_the_listeners_root_is_refused() {
     let (_server, listener, port) = bind(&listen_config(&server, None));
 
     let client = ping(dial_config(&stranger, None, false), port);
-    assert!(
-        accept_within(&listener, Duration::from_millis(1_500)).is_none(),
-        "no session is made with a dial that refused the chain"
-    );
+    takes_nothing_until_ended(&listener, &client, "the dial that refused the chain");
     let refused = client.join().expect("thread");
     assert!(refused.is_err(), "a stranger's root: {refused:?}");
+    first_taken_is_trusted(&listener, dial_config(&authority, None, false), port);
 }
 
 #[test]
@@ -319,9 +381,10 @@ fn the_time_of_each_dial_is_stated_to_the_roots() {
             .set_now(Some(WITHIN_2020));
         client.dial(at(port)).map(|_| ())
     });
-    assert!(
-        accept_within(&listener, Duration::from_millis(1_500)).is_none(),
-        "no session is made over a certificate that lapsed"
+    takes_nothing_until_ended(
+        &listener,
+        &client,
+        "the dial over a certificate that lapsed",
     );
     let refused = client.join().expect("thread");
     assert!(refused.is_err(), "a certificate that lapsed: {refused:?}");
@@ -368,11 +431,11 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
     let client = provider(&dial_config(&authority, None, false));
     let mut dialled = client.dial_started(at(port)).expect("the dial begins");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STALL;
     let mut made = false;
     let mut accepted = None;
     while !made || accepted.is_none() {
-        assert!(Instant::now() < deadline, "the two ends never met");
+        assert!(Instant::now() < deadline, "stalled: the two ends never met");
         if !made {
             made = dialled.connected().expect("the listener's chain verifies");
         }
@@ -383,10 +446,7 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
     }
     let accepted = accepted.expect("the connection the listener took");
     dialled.write_all(b"ping").expect("the stream takes bytes");
-    assert_eq!(
-        read_within(&accepted, 4, Duration::from_secs(5)),
-        Some(b"ping".to_vec())
-    );
+    assert_eq!(read_exactly(&accepted, 4), Some(b"ping".to_vec()));
 
     let no_roots = provider(&listen_config(&server, None));
     assert!(matches!(
@@ -421,9 +481,13 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
     let mut junk = std::net::TcpStream::connect(at(port)).expect("the port accepts");
     junk.write_all(&[b'G'; 200]).expect("the bytes leave");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STALL;
     let mut told = None;
-    while told.is_none() && Instant::now() < deadline {
+    while told.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "stalled waiting for the event log to be told of the dropped connection"
+        );
         match listener.accept() {
             Ok(None) => {}
             Ok(Some(_)) => panic!("bytes that are no handshake made a stream"),
@@ -444,7 +508,7 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
             Read::Empty => thread::sleep(Duration::from_millis(2)),
         }
     }
-    let [why, code] = told.expect("the event log was told of the dropped connection");
+    let [why, code] = told.expect("the loop ends once the event log was told");
     assert_eq!(why, TLS_DROP_OTHER);
     assert_ne!(code, 0, "a failed handshake has the channel's code");
     drop(junk);

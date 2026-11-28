@@ -1014,6 +1014,86 @@ fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
 }
 
+/// A subscriber declared and one undeclared each move the subscribers' epoch once; a declaration
+/// the tables refuse and an undeclaration of a row already gone move nothing. Turned red by an
+/// epoch moved on a refusal, or one left where it was by a declaration or an undeclaration that
+/// changed the subscribers (the tables' answer handed back as made, `undeclare_subscriber`).
+#[test]
+fn only_a_change_of_the_subscribers_moves_their_epoch() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let start = epoch(&tables);
+    let first = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert_eq!(epoch(&tables), start.wrapping_add(1), "declared");
+    let refused = tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 2)
+    );
+    assert_eq!(
+        epoch(&tables),
+        start.wrapping_add(1),
+        "a refusal moves nothing"
+    );
+    let undeclared = tables
+        .undeclare_subscriber(first.handle)
+        .expect("the row stands");
+    assert_eq!(undeclared.taken, Some(1), "its callback is handed back");
+    assert_eq!(epoch(&tables), start.wrapping_add(2), "undeclared");
+    assert!(tables.undeclare_subscriber(first.handle).is_none());
+    assert_eq!(
+        epoch(&tables),
+        start.wrapping_add(2),
+        "a row already gone moves nothing"
+    );
+}
+
+/// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped
+/// unput declares nothing and gives its slot back; an admission refused hands nothing back, the
+/// callback never having left its caller. Turned red by a place dropped unput that leaves a row
+/// or its slot taken, or a put that does not move the subscribers' epoch.
+#[test]
+fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let start = epoch(&tables);
+    let place = tables
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("a table of one has room");
+    drop(place);
+    assert_eq!(tables.subscribers().len(), 0);
+    assert_eq!(epoch(&tables), start, "nothing was declared");
+    let declared = tables
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("the slot is free again")
+        .put(4);
+    assert_eq!(epoch(&tables), start.wrapping_add(1));
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(declared.handle)
+            .map(|row| *row.callback()),
+        Some(4)
+    );
+    assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
+    assert_eq!(
+        tables
+            .admit_subscriber("c", Locality::Any, KeyForm::default())
+            .err(),
+        Some(RegisterError::TableFull)
+    );
+}
+
 #[cfg(feature = "keyexpr-wildcard-single")]
 #[test]
 fn a_sample_reaches_a_subscriber_whose_pattern_intersects_its_key() {
@@ -1535,11 +1615,12 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     assert!(any.admits(&reply("c/d", ReplyKind::Put)));
 }
 
+/// A get's request id is its handle's: one look finds it, and a row held again is named by another
+/// id, so an answer to the get the row held before reaches no later get.
 #[test]
-fn a_request_id_skips_the_ones_still_pending() {
+fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     let mut tables = Tables::new();
-    tables.next_request = u32::MAX;
-    let last = tables
+    let first = tables
         .begin_get(
             GetKind::Query,
             ReplyAcceptance::Any,
@@ -1549,7 +1630,13 @@ fn a_request_id_skips_the_ones_still_pending() {
             1,
         )
         .unwrap();
-    let wrapped = tables
+    assert_eq!(first.request, request_of(first.handle));
+    assert_ne!(first.request, 0, "no get is asked under id 0");
+    match tables.retire_get(first.handle) {
+        Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 1),
+        _ => panic!("a get no call runs on is handed back at once"),
+    }
+    let again = tables
         .begin_get(
             GetKind::Query,
             ReplyAcceptance::Any,
@@ -1559,19 +1646,21 @@ fn a_request_id_skips_the_ones_still_pending() {
             2,
         )
         .unwrap();
-    assert_eq!((last.request, wrapped.request), (u32::MAX, 0));
-    tables.next_request = u32::MAX;
-    let next = tables
-        .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
-            3,
-        )
-        .unwrap();
-    assert_eq!(next.request, 1);
+    assert_eq!(
+        again.handle.place(),
+        first.handle.place(),
+        "the freed row is held again"
+    );
+    assert_ne!(again.request, first.request, "under another id");
+    assert!(
+        tables.pending_get(first.request).is_none(),
+        "the earlier id names no get"
+    );
+    assert_eq!(
+        tables.pending_get(again.request).map(|(handle, _)| handle),
+        Some(again.handle)
+    );
+    assert!(tables.pending_get(0).is_none(), "id 0 names no get");
 }
 
 #[test]
@@ -1800,7 +1889,8 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
 
 /// A reply passes to a get that does not consolidate, and an Err to any get, each with a call
 /// begun on the get's row; one off the gate's key, or handed to a get that ended, is dropped, and
-/// what an ended get held stays for its end.
+/// what an ended get held stays for its end. The gate is a literal key, so what the build's
+/// matcher makes of a wildcard (`reply_acceptance`'s tests) is not what this reads.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
@@ -1818,7 +1908,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     let plain = tables
         .begin_get(
             GetKind::Query,
-            ReplyAcceptance::Matching("a/*"),
+            ReplyAcceptance::Matching("a/b"),
             ConsolidationMode::None,
             1,
             10,
@@ -1878,12 +1968,60 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(!ended::<CClosure<u32>>(call));
 }
 
-/// A get whose gate is longer than a fixed row keeps is refused before it spends a request id, and
-/// its callback is handed back.
+/// A peer's Response is handed to the query its id names, found in one look, and an id of another
+/// generation of the same row names none. Turned red by a `pending_query` that walks past the
+/// generation, or answers none for a standing query.
 #[test]
-fn a_get_whose_gate_is_too_long_is_refused_and_spends_no_request_id() {
+fn a_responses_id_names_its_query() {
+    let mut tables = Tables::new();
+    let query = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            1,
+        )
+        .unwrap();
+    assert_eq!(tables.pending_query(query.request), Some(query.handle));
+    let stale = query.request ^ (1 << 16);
+    assert_eq!(tables.pending_query(stale), None, "another generation");
+    assert_eq!(tables.pending_query(0), None);
+}
+
+/// A liveliness snapshot is answered by tokens and its Final, so a Response whose id names its row
+/// is handed to no get. The CONTROL is the snapshot found by its id as a get. Turned red by a
+/// `pending_query` that reads no kind.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_responses_id_never_names_a_snapshot() {
+    let mut tables = Tables::new();
+    let snapshot = tables
+        .begin_get(
+            GetKind::Snapshot,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        tables
+            .pending_get(snapshot.request)
+            .map(|(handle, _)| handle),
+        Some(snapshot.handle),
+        "CONTROL: the snapshot's id names its row"
+    );
+    assert_eq!(tables.pending_query(snapshot.request), None);
+}
+
+/// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
+/// callback is handed back.
+#[test]
+fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     let mut tables = SessionTables::<Calls, Static>::new();
-    let before = tables.next_request;
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
@@ -1897,7 +2035,12 @@ fn a_get_whose_gate_is_too_long_is_refused_and_spends_no_request_id() {
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert_eq!(refused.callback, 6);
-    assert_eq!(tables.next_request, before, "no request id was spent");
+    assert!(
+        tables
+            .kept_pending_gets()
+            .is_some_and(|gets| gets.is_empty()),
+        "no row was taken"
+    );
 }
 
 /// One block of an arena's memory, aligned as an arena's spans start.
@@ -3027,7 +3170,7 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
 /// is no row's and is not proven. Turned red by a row that keeps its key proven without the
 /// gate's judgement, or by `named` leaving the row's judgement off the key it names.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
 #[test]
 fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let mut tables = Tables::new();
@@ -3050,6 +3193,23 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
         "each send judges it and refuses it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
+}
+
+/// Without the outbound key gate a row keeps no judgement of its key, and the key the tables name
+/// for each send passes as it is held, the family a zenoh-pico peer's canonizer aborts on included.
+/// Turned red by a send that judges a row's key in a build without the gate.
+#[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
+#[test]
+fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
+    let mut tables = Tables::new();
+    let form = KeyForm {
+        prefix: None,
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let declared = tables.declare_token("**/c/*", form).unwrap();
+    let key = tables.tokens().get(declared.handle).unwrap().key();
+    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
 }
 
 #[test]
@@ -3848,7 +4008,7 @@ fn a_refused_subscriber_leaves_the_epoch_where_it_was() {
     assert_eq!(tables.epoch(), 0);
 }
 
-#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
 fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     use crate::pubsub::{SubInterestReply, SubscriberPeer};
@@ -4113,6 +4273,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
 /// on the same key and kind, and its undeclaration hands back that Interest's Final; it is told
 /// its changes as one on a filter is. Turned red by a listener that takes the filter's Interest,
 /// or keeps its own open once it is gone.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let mut tables = Tables::new();
@@ -4173,6 +4334,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
 /// listeners' rows and not to the publishers' bound, and gone with the listener; one past those
 /// rows is refused with its callback, nothing opened. Turned red by a listener's filter counted as
 /// a publisher's, one taken past the key listeners' rows, or one left behind by its listener.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     let mut tables = Tables::new();
@@ -4301,36 +4463,64 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 #[test]
 fn a_listeners_callback_is_reached_by_its_handle_until_it_goes() {
     let mut tables = Tables::new();
-    let first = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", false, 1)
-        .unwrap();
-    if let Some(callback) = tables.matching_listener_callback_mut(first.handle) {
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap()
+        .handle;
+    let first = tables.declare_matching_listener(filter, 1).unwrap();
+    if let Some(callback) = tables.matching_listener_callback_mut(first) {
         *callback = 2;
     }
     assert_eq!(
         tables
             .matching_listeners()
-            .get(first.handle)
+            .get(first)
             .map(|row| *row.callback()),
         Some(2),
         "changed in its row"
     );
-    let _ = tables.undeclare_matching_listener(first.handle);
-    assert_eq!(tables.matching_listener_callback_mut(first.handle), None);
-    let second = tables
-        .declare_matching_listener_on(Plane::Subscribers, "n", false, 3)
-        .unwrap();
+    let _ = tables.undeclare_matching_listener(first);
+    assert_eq!(tables.matching_listener_callback_mut(first), None);
+    let second = tables.declare_matching_listener(filter, 3).unwrap();
     assert_eq!(
-        tables.matching_listener_callback_mut(first.handle),
+        tables.matching_listener_callback_mut(first),
         None,
         "the undeclared listener's handle reaches no row that came since"
     );
     assert_eq!(
-        tables
-            .matching_listener_callback_mut(second.handle)
-            .copied(),
+        tables.matching_listener_callback_mut(second).copied(),
         Some(3)
     );
+}
+
+/// A listener declared on an entity's filter does not own it, and its undeclaration leaves the
+/// filter and its Interest standing; a build that keeps no listener declared on a key keeps no
+/// column for a filter's owner. Turned red by a listener on a filter that takes the filter with
+/// it, or by an owner column stored where the build has the entity alone.
+#[test]
+fn a_listener_on_a_filter_leaves_the_filter_standing() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap()
+        .handle;
+    let listener = tables.declare_matching_listener(filter, 1).unwrap();
+    assert_eq!(
+        tables
+            .matching_listeners()
+            .get(listener)
+            .map(|row| row.owns_filter()),
+        Some(false)
+    );
+    let gone = tables.undeclare_matching_listener(listener).unwrap();
+    assert_eq!(
+        gone.interest_final, None,
+        "the filter's Interest stays open"
+    );
+    assert!(tables.write_filters().get(filter).is_some());
+    assert_eq!(held_interests(&tables), 1);
+    #[cfg(not(feature = "key-matching-listener"))]
+    assert_eq!(core::mem::size_of::<FilterOwner>(), 0);
 }
 
 /// A value of a kept kind is held as itself; one of a kind not kept is refused.
@@ -4876,13 +5066,21 @@ fn entity_ids_of_zero_hand_out_one_first_and_end_at_the_last() {
     assert_eq!(EntityIds::from_next(Some(7)).next(), Some(7));
 }
 
-/// Plane bounds of zero bytes bind no plane; bounds from rows bind each plane to its own count.
-/// Turned red by `of_filter` reading a bound uninverted.
+/// Plane bounds of zero bytes bind no plane; bounds from rows bind an entity's filter to its
+/// plane's count and a key listener's to the key listeners' rows. Turned red by `of_filter`
+/// reading a bound uninverted.
 #[test]
 fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     let unbound = PlaneBounds::UNBOUND;
-    assert_eq!(unbound.of_filter(Plane::Subscribers, false), usize::MAX);
-    assert_eq!(unbound.of_filter(Plane::Subscribers, true), usize::MAX);
+    assert_eq!(
+        unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
+        usize::MAX
+    );
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        usize::MAX
+    );
     let rows = TableRows {
         publishers: 3,
         queriers: 2,
@@ -4890,17 +5088,21 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
         ..small_rows()
     };
     let bound = PlaneBounds::of(&rows);
-    assert_eq!(bound.of_filter(Plane::Subscribers, false), 3);
+    assert_eq!(bound.of_filter(Plane::Subscribers, FilterOwner::Entity), 3);
     assert_eq!(
         bound.of_filter(
             Plane::Queryables {
                 complete_required: false
             },
-            false
+            FilterOwner::Entity
         ),
         2
     );
-    assert_eq!(bound.of_filter(Plane::Subscribers, true), 1);
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        1
+    );
 }
 
 /// A session's tables of the region policy, their rows and their key arena, as a region of the

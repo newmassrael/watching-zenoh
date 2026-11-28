@@ -217,11 +217,6 @@ pub mod udp_link;
 #[cfg(feature = "session-unicast")]
 pub mod link_storage;
 
-// The droppable publishes a session that holds every face under one lock keeps for the faces they
-// were not dropped on, in room the session took at open. Documented in its own `//!`.
-#[cfg(all(feature = "session-unicast", feature = "alloc"))]
-pub mod handed;
-
 // The cells a session's links' drivers live in, each named by counted handles as an `Rc` would
 // name it, lent from the session's arena: a link taken after the open takes no memory of the heap.
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
@@ -258,15 +253,6 @@ pub mod ip_link;
     target_has_atomic = "ptr"
 ))]
 pub mod faces;
-// The decisions of a face's sends as a value: what a publish behind a held session does, what is
-// kept for the faces it is still owed to, and the order of a publish's fan-outs.
-#[cfg(all(
-    feature = "session-unicast",
-    feature = "alloc",
-    not(feature = "session-slot"),
-    target_has_atomic = "ptr"
-))]
-pub mod face_send;
 // The refusals of the transport of a session over those faces. Documented in its own `//!`.
 #[cfg(all(
     feature = "session-unicast",
