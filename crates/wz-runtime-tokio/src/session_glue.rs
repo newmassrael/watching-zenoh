@@ -1497,8 +1497,26 @@ impl SessionDrive {
         // iterates well within the reassembly window. `sweep_reporting` (the
         // shared SSOT with the MCU loop) raises a `ReassemblyTimeout` event
         // when an eviction occurs so the observer sees it.
+        // The time of this head, read once for the reassembly sweep and the deadline below. A
+        // sweep that reported an eviction ran the observer, whose callbacks take what time they
+        // take, so the deadline is then decided at a reading of its own.
         #[cfg(feature = "reassembly")]
-        sweep_reporting(&mut self.reasm, now(), &mut hooks.on_event);
+        let loop_now_ms = {
+            let swept_at = now();
+            let mut reported = false;
+            let mut report = |event: IterationEvent<'_, '_>| {
+                reported = true;
+                (hooks.on_event)(event);
+            };
+            sweep_reporting(&mut self.reasm, swept_at, &mut report);
+            if reported {
+                now()
+            } else {
+                swept_at
+            }
+        };
+        #[cfg(not(feature = "reassembly"))]
+        let loop_now_ms = now();
         // This iteration's deadline. During the handshake phases the
         // tracker yields the host-owned handshake deadline; in Established
         // it disarms and the earlier of the lease-expiry deadline and the
@@ -1513,7 +1531,6 @@ impl SessionDrive {
         // the link poll). `Some((abs_ms, Some(event)))` = handshake
         // timeout to raise; `Some((abs_ms, None))` = lease / keepalive
         // deadline (-> run both checks, each self-guarded).
-        let loop_now_ms = now();
         let deadline = match self
             .deadline_tracker
             .poll(engine.get_current_state(), loop_now_ms)
@@ -2195,6 +2212,38 @@ mod tests {
         ));
         adapter.close_blocking();
         assert_eq!(*sent.lock().unwrap(), vec![b"frame".to_vec()]);
+    }
+
+    /// A loop head reads the clock once: the reassembly sweep and the deadline are decided at one
+    /// reading, which a sweep that evicted nothing leaves standing. Counted through the `now` the
+    /// head is lent, so no clock decides the count.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_loop_head_reads_the_clock_once() {
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut drive = SessionDrive::new(&SessionTimeouts::spec_defaults(), &actions, None, false);
+        let reads = core::cell::Cell::new(0u32);
+        let now = || {
+            reads.set(reads.get() + 1);
+            0
+        };
+        let mut hooks = DriveClosures {
+            on_event: |_: IterationEvent<'_, '_>| {},
+            next_extra_deadline: || -> Option<u64> { None },
+            ingress: |_: &mut DriverLoopOutcome| {},
+            after_dispatch: || None::<core::future::Ready<()>>,
+        };
+        let _ = drive.head(&actions, &mut engine, &now, &mut hooks.lend());
+        assert_eq!(reads.get(), 1, "a head reads the clock once");
     }
 
     /// R69 / R311ei — `signing_key_from_os_entropy` yields a 32-byte
