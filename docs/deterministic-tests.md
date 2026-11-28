@@ -618,3 +618,12 @@ same guard; `it::wz_shm_payload_zenohd_interop` adds `clock` for its guards and 
 window it holds. `it::pico_additional_split_wire` and `it::pico_declared_keyexpr_census_witness`
 lost their one sleep when they came to read a relay's recording once it ended, and their rows keep
 `process` alone.
+
+`it::wz_declared_group_pico_interop` keeps its two windows (the 1.5 s before the stranger's key is
+judged absent, and the 3 s before the put past the reassembly slot is judged dropped). A fence by a
+later kept sample, as `it::wz_declared_node_zenohd_interop` uses, needs one sender whose samples
+arrive in order on one link; here the stranger and the kept publisher (and each `z_put`) are
+separate pico peers on a group, with no order between them, and the fixed-memory node says nothing
+of a push no subscription took or a chain it dropped. What retires the windows is such a count,
+said on the node's `HOST-WZ-GROUP` line, which is a change to the slot group's state and its
+console and not to the test.
