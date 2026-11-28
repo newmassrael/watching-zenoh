@@ -122,26 +122,35 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
 /// host and dials nothing, handed to the world, with the endpoint it is bound to. `tune` states
 /// what a test changes.
 fn world_listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> (HandedSession, String) {
+    world_listening_on(sim, SESSION_HOST, tune)
+}
+
+/// [`world_listening`] on the host `at`, a further node of the world.
+pub(super) fn world_listening_on(
+    sim: &Sim,
+    at: IpAddr,
+    tune: impl FnOnce(&mut CoopConfig),
+) -> (HandedSession, String) {
     let mut config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
-        listen: vec![format!("tcp/{SESSION_HOST}:0")],
+        listen: vec![format!("tcp/{at}:0")],
         ..client_config()
     };
     tune(&mut config);
-    let engine = sim.open_ip(config);
+    let engine = sim.open_ip_on(at, config);
     let endpoint = engine.listening().pop().expect("one port is bound");
     (sim.hand(engine), endpoint)
 }
 
 /// The host `10.0.0.{last}` of the world, beside the session's.
-fn host(last: u8) -> IpAddr {
+pub(super) fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
 /// A client session on the host `10.0.0.{last}` that dials `endpoint`, handed to the world: its
 /// open's waits turn the sessions handed over before it, the listener among them.
-fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> HandedSession {
+pub(super) fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> HandedSession {
     sim.open_handed(
         host(last),
         CoopConfig {

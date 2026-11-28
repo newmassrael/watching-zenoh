@@ -4524,7 +4524,8 @@ mod held_keys;
 mod host_group;
 mod in_place;
 mod link_sets;
-// Every session of these is stepped by its read task (`listen::Stepped`).
+// The listener's own tests run in the simulated world, every session handed to it; those of a read
+// beside a session stepped by its read task (`listen::Stepped`) run on the host.
 #[cfg(all(
     feature = "listen",
     feature = "query",
