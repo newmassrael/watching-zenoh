@@ -52,6 +52,7 @@ use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Wake, Waker};
 
 use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
@@ -60,7 +61,7 @@ use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionLinks, SessionRole, WaitOn,
+    PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
     LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
@@ -299,6 +300,14 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) by their handles, each entered
+    /// at its making and `true` from its waking until a wait finds it ready. A waking only sets
+    /// the flag: a get wakes the session's wake while its allocations are counted, and a host's
+    /// wake, a write to its descriptor, allocates nothing. A woken wake is no input and nothing
+    /// waiting at a host (`Net::waiting_on`): it ends its session's next wait at once, which a
+    /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
+    /// does not read it.
+    wakes: BTreeMap<usize, bool>,
 }
 
 impl NetState {
@@ -320,6 +329,7 @@ impl NetState {
                         .get(&id)
                         .is_some_and(|listening| !listening.backlog.is_empty())
             }
+            WaitOn::Wake(id) => self.wakes.get(&id).is_some_and(|&woken| woken),
             _ => false,
         }
     }
@@ -938,6 +948,43 @@ impl LinkWaits for SimWaits {
         }
         room
     }
+
+    // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
+    // wait's is.
+    fn wake(&self) -> Option<StackWake> {
+        uncounted(|| {
+            let mut state = self.net.state();
+            let id = state.handle();
+            state.wakes.insert(id, false);
+            drop(state);
+            Some(StackWake {
+                on: WaitOn::Wake(id),
+                waker: Waker::from(Arc::new(SimWake {
+                    net: self.net.clone(),
+                    id,
+                })),
+            })
+        })
+    }
+}
+
+/// A wake of the world's stack ([`SimWaits`]): woken from any thread, the next wait that names
+/// it finds it ready, once.
+struct SimWake {
+    net: Net,
+    id: usize,
+}
+
+impl Wake for SimWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
+            *woken = true;
+        }
+    }
 }
 
 impl SimWaits {
@@ -945,14 +992,64 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         WORLD.with(|world| world.asked(timeout_ms, on.len()));
-        let moved = WORLD.with(|world| !world.turning.get() && world.turns_now()) && turn_world();
-        let ready = {
-            let state = self.net.state();
-            on.sort_by_key(|wait| !state.finds_ready(wait));
-            on.iter().take_while(|wait| state.finds_ready(wait)).count()
-        };
-        WORLD.with(|world| world.waited(moved || ready > 0));
+        let turned = WORLD.with(|world| !world.turning.get() && world.turns_now());
+        // A wait spends only on a turn made while the world rested that leaves it resting, the
+        // rest `Sim::turns_to_rest` reaches; the facts are read only where a wait spends.
+        let rested = turned && WORLD.with(|world| world.spends_idle.get()) && world_rests();
+        let moved = turned && turn_world();
+        let mut ready = self.found_ready(on);
+        let mut spent = false;
+        if rested && ready == 0 && world_rests() {
+            (ready, spent) = self.at_rest(on, timeout_ms);
+        }
+        WORLD.with(|world| world.waited(moved || spent || ready > 0));
         ready
+    }
+
+    /// Sort the ready waits of `on` to its front: how many are ready.
+    fn found_ready(&self, on: &mut [LinkWait]) -> usize {
+        let mut state = self.net.state();
+        on.sort_by_key(|wait| !state.finds_ready(wait));
+        let ready = on.iter().take_while(|wait| state.finds_ready(wait)).count();
+        // A wake found ready is quiet again, as a host's wait drains it.
+        for wait in on.iter().take(ready) {
+            if let WaitOn::Wake(id) = wait.on {
+                if let Some(woken) = state.wakes.get_mut(&id) {
+                    *woken = false;
+                }
+            }
+        }
+        ready
+    }
+
+    /// A wait of `on` for `timeout_ms` that found none of its inputs ready, its session's wake
+    /// among them, on a turn made while the world rested that left it resting ([`world_rests`]),
+    /// where the test has such waits spent (`Sim::spend_idle_waits`): the test's hook for such a
+    /// wait runs first once its moment holds, and the wait finds ready what it brought about;
+    /// where it brought nothing about, or no hook ran, the wait spends its bound of the clock and
+    /// finds nothing, as a host's wait that nothing ends does. A wait with no bound spends
+    /// nothing. How many it found ready, and whether it moved anything.
+    fn at_rest(&self, on: &mut [LinkWait], timeout_ms: u32) -> (usize, bool) {
+        let hook = WORLD.with(|world| {
+            let mut held = world.beside_idle.borrow_mut();
+            if held.as_ref().is_some_and(|hook| (hook.when)()) {
+                held.take()
+            } else {
+                None
+            }
+        });
+        if let Some(IdleHook { run, .. }) = hook {
+            run();
+            let ready = self.found_ready(on);
+            if ready > 0 {
+                return (ready, true);
+            }
+        }
+        if timeout_ms == u32::MAX {
+            return (0, false);
+        }
+        self.net.spend_us(u64::from(timeout_ms) * 1000);
+        (0, true)
     }
 }
 
@@ -1420,6 +1517,19 @@ struct World {
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
     /// goes on to the next once the step returns, so it turns nothing and is not counted.
     turning: Cell<bool>,
+    /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
+    /// (`Sim::spend_idle_waits`).
+    spends_idle: Cell<bool>,
+    /// What the test runs inside the first such wait once its moment holds
+    /// (`Sim::beside_idle_wait`).
+    beside_idle: RefCell<Option<IdleHook>>,
+}
+
+/// What a test runs inside a wait at rest (`SimWaits::at_rest`, `Sim::beside_idle_wait`):
+/// `run`, once `when` holds.
+struct IdleHook {
+    when: Box<dyn Fn() -> bool>,
+    run: Box<dyn FnOnce()>,
 }
 
 impl World {
@@ -1646,7 +1756,8 @@ impl Sim {
             world.beside.borrow_mut().take();
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
-            world.engines.take()
+            world.spends_idle.set(false);
+            (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
         drop(handed);
@@ -1957,6 +2068,35 @@ impl Sim {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
 
+    /// From now on a wait at rest, one that found none of its inputs ready on a turn made while
+    /// the world rested that left it resting ([`world_rests`]), spends its bound of the clock
+    /// and finds nothing, as a host's wait that nothing ends does, where before it found
+    /// nothing at once with the clock standing: how a test whose subject is a read that reads
+    /// until a deadline its waits spend (the read task's quiet read) reaches that deadline, the
+    /// time between the world's events being the waits' and not the test's. A wait asked with no
+    /// bound still spends nothing.
+    pub(super) fn spend_idle_waits(&self) {
+        WORLD.with(|world| world.spends_idle.set(true));
+    }
+
+    /// Run `run` once, on this thread, inside the first wait at rest once `when` holds, before that wait would spend its bound
+    /// ([`Self::spend_idle_waits`], without which no wait runs it): what a test does beside a read
+    /// that waits with nothing of its session held, the one interleaving a second thread would
+    /// reach only by its schedule. The wait then finds ready what `run` brought about, or, where
+    /// it brought nothing about, spends its bound as a host's wait nothing ends does.
+    pub(super) fn beside_idle_wait(
+        &self,
+        when: impl Fn() -> bool + 'static,
+        run: impl FnOnce() + 'static,
+    ) {
+        WORLD.with(|world| {
+            *world.beside_idle.borrow_mut() = Some(IdleHook {
+                when: Box::new(when),
+                run: Box::new(run),
+            });
+        });
+    }
+
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
     /// here alone, and what a test reads where something it runs cannot reach the simulation
     /// (`Self::beside_withheld_room`).
@@ -2180,7 +2320,7 @@ impl Drop for Sim {
         let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
-            world.engines.take()
+            (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         drop(handed);
     }
@@ -2781,6 +2921,254 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     );
 }
 
+/// A world that spends idle waits (`Sim::spend_idle_waits`) moves its clock by the bound of each
+/// wait that turned it and found nothing, and spends nothing for a wait with no bound; a hook set
+/// for such a wait (`Sim::beside_idle_wait`) runs in the first one once its moment holds, and that
+/// wait finds ready what the hook brought about, spending nothing. The CONTROL is the world before
+/// it spends: its waits find nothing and its clock stands. Turned red by a wait that spends where
+/// it found something or before the world spends, a bound spent twice or in part, or a hook run
+/// before its moment.
+#[test]
+fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
+    let sim = Sim::new(0x5eed_1d1e);
+    let clock = sim.clock();
+    let at = SocketAddr::new(SESSION_HOST, 7_001);
+    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let sender = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
+    let waits = SimWaits::default();
+    let on = socket
+        .input_wait()
+        .expect("a socket of the world names its wait");
+    let mut asked = [LinkWait::input(on)];
+    let start = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "CONTROL: nothing waits"
+        );
+    }
+    assert_eq!(
+        clock.now_us(),
+        start,
+        "CONTROL: a world that spends no wait stands"
+    );
+    sim.spend_idle_waits();
+    // At least one wait in `MOST_DEFERRED_WAITS` + 1 turns the world.
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "nothing waits");
+    }
+    let spent = clock.now_us() - start;
+    assert!(
+        spent >= 50_000 && spent % 50_000 == 0,
+        "the waits spent whole bounds: {spent} us"
+    );
+    let unbounded = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, u32::MAX), 0);
+    }
+    assert_eq!(
+        clock.now_us(),
+        unbounded,
+        "a wait with no bound spends nothing"
+    );
+    let open = Rc::new(Cell::new(false));
+    let ran = Rc::new(Cell::new(false));
+    let (when, done) = (open.clone(), ran.clone());
+    sim.beside_idle_wait(
+        move || when.get(),
+        move || {
+            done.set(true);
+            sender.send_to(at, b"a datagram").expect("sent");
+        },
+    );
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "the hook's moment is not yet"
+        );
+    }
+    assert!(!ran.get(), "the hook ran before its moment");
+    open.set(true);
+    let before = clock.now_us();
+    let mut found = 0;
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        found = waits.wait_ready(&mut asked, 50);
+        if found != 0 {
+            break;
+        }
+    }
+    assert!(
+        ran.get(),
+        "the hook ran in a wait at rest once its moment held"
+    );
+    assert_eq!(found, 1, "the wait found the datagram the hook sent");
+    assert_eq!(clock.now_us(), before, "the hook's wait spent nothing");
+}
+
+/// A wake of the world's stack (`LinkWaits::wake`), once its waker wakes it, is found ready by
+/// the next wait that names it and by none after; a hook that brings nothing about leaves its wait
+/// at rest to spend its bound, and a hook that wakes the wake ends its wait with nothing spent. The
+/// CONTROL is the wake no one woke: no wait finds it, and the waits at rest spend whole bounds.
+/// The waking itself allocates nothing, as a host's does not: a get wakes it while its allocations
+/// are counted. Turned red by a wake no wait finds, one found twice for one waking, a hook's wait
+/// that found nothing and spent nothing, or a waking that allocates.
+#[test]
+fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait() {
+    let sim = Sim::new(0x5eed_3a6e);
+    let clock = sim.clock();
+    let waits = SimWaits::default();
+    let wake = waits.wake().expect("the world's stack makes a wake");
+    let mut asked = [LinkWait::input(wake.on)];
+    sim.spend_idle_waits();
+    let before = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "CONTROL: a wake no one woke"
+        );
+    }
+    let spent = clock.now_us() - before;
+    assert!(
+        [50_000, 100_000, 150_000].contains(&spent),
+        "CONTROL: the waits at rest spent whole bounds: {spent} us"
+    );
+    let allocations = super::redial_heap::counted(|| wake.waker.wake_by_ref());
+    assert_eq!(allocations, 0, "the waking allocated");
+    let before = clock.now_us();
+    assert_eq!(waits.wait_ready(&mut asked, 50), 1, "the woken wake found");
+    assert_eq!(
+        clock.now_us(),
+        before,
+        "a wait that found the wake spent nothing"
+    );
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 0), 0, "one waking found twice");
+    }
+    let ran = Rc::new(Cell::new(0));
+    let runs = ran.clone();
+    sim.beside_idle_wait(|| true, move || runs.set(runs.get() + 1));
+    let before = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "the hook woke nothing");
+        if ran.get() > 0 {
+            break;
+        }
+    }
+    assert_eq!(ran.get(), 1, "the hook ran in a wait at rest");
+    assert_eq!(
+        clock.now_us() - before,
+        50_000,
+        "the hook's wait, finding nothing, spent its bound"
+    );
+    let waker = wake.waker.clone();
+    sim.beside_idle_wait(|| true, move || waker.wake_by_ref());
+    let before = clock.now_us();
+    let mut found = 0;
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        found = waits.wait_ready(&mut asked, 50);
+        if found != 0 {
+            break;
+        }
+    }
+    assert_eq!(found, 1, "the wait found the wake its hook woke");
+    assert_eq!(clock.now_us(), before, "the hook's wait spent nothing");
+}
+
+/// A wait at rest spends only on a turn made while the world rested by its facts that leaves it
+/// resting (`world_rests`): while a session handed to the world owes its stream the rest of a put
+/// whose room is withheld, the turns step it and move nothing, yet no wait is at rest, and the
+/// hook set for one (`Sim::beside_idle_wait`) does not run; once the room is given, the turns
+/// write the put out, the stand-in hears it, and a wait at rest runs the hook. The CONTROL is the
+/// world with the session at rest: a wait runs the hook. Turned red by a wait at rest read from a
+/// turn that moved nothing, which runs the hook while the write is owed.
+#[cfg(feature = "tx-stream-owed")]
+#[test]
+fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    const WAITS: usize = 256;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(CoopConfig {
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&engine);
+        let waits = SimWaits::default();
+        // An input no one wakes: what the waits find is the world's rest alone.
+        let wake = waits.wake().expect("the world's stack makes a wake");
+        let mut asked = [LinkWait::input(wake.on)];
+        sim.spend_idle_waits();
+        let ran = Rc::new(Cell::new(0));
+        let hook = |ran: &Rc<Cell<u32>>| {
+            let runs = ran.clone();
+            sim.beside_idle_wait(|| true, move || runs.set(runs.get() + 1));
+        };
+
+        let beside = sim.beside(&engine);
+        hook(&ran);
+        for _ in 0..WAITS {
+            if ran.get() == 1 {
+                break;
+            }
+            waits.wait_ready(&mut asked, 50);
+        }
+        assert_eq!(ran.get(), 1, "CONTROL: a wait at rest ran the hook");
+        drop(beside);
+
+        sim.withhold_room(STAND_IN_AT);
+        // Express, so the put goes to the link at once rather than waiting in a batch.
+        engine
+            .publish_on_wire_all(
+                "demo/owed",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("a put the link takes to owe");
+        SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+        assert!(
+            engine.owes_write(),
+            "CONTROL: the stream took no byte of the put"
+        );
+        let _beside = sim.beside(&engine);
+        hook(&ran);
+        for _ in 0..WAITS {
+            waits.wait_ready(&mut asked, 50);
+        }
+        assert_eq!(
+            ran.get(),
+            1,
+            "a wait was at rest while the session owed a write"
+        );
+        assert!(
+            engine.owes_write(),
+            "the room withheld, the write still owed"
+        );
+
+        sim.give_room(STAND_IN_AT);
+        for _ in 0..WAITS {
+            if ran.get() == 2 {
+                break;
+            }
+            waits.wait_ready(&mut asked, 50);
+        }
+        assert_eq!(ran.get(), 2, "a wait at rest once the put was written out");
+        assert!(!engine.owes_write(), "the turns wrote the put out");
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/owed")),
+            "and the stand-in heard it"
+        );
+    });
+}
+
 /// A stream of the world connects to the address something listens at and is refused at one
 /// nothing does; the listener is found ready by its wait while a connection waits on it and hands
 /// it over with the two ends named the other way round. Bytes cross both ways, read in as many
@@ -3086,9 +3474,10 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
 
 /// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
 /// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
-/// stand-in. The CONTROL is the waits of the open and of the steps that brought the session to
-/// rest, taken before the read. Turned red by a record that leaves out a wait a read asks, or one
-/// that counts its inputs otherwise than the set the wait is given.
+/// stand-in and, in a build with `threads` and `query`, the session's wake its open made. The
+/// CONTROL is the waits of the open and of the steps that brought the session to rest, taken
+/// before the read. Turned red by a record that leaves out a wait a read asks, or one that counts
+/// its inputs otherwise than the set the wait is given.
 #[test]
 fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
     each_seed(|seed| {
@@ -3108,7 +3497,7 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
         let waits = sim.take_asked_waits();
         let lone = AskedWait {
             bound_ms: 100,
-            inputs: 1,
+            inputs: 1 + usize::from(cfg!(all(feature = "threads", feature = "query"))),
         };
         assert!(
             !waits.is_empty() && waits.iter().all(|wait| *wait == lone),

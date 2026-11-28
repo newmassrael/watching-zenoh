@@ -509,6 +509,74 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
     });
 }
 
+/// A run of gets the stand-in answers, each asked and read to its end, runs the session's
+/// bookkeeping at none of them: a leg held in a face's table of gets is the session's own ask, no
+/// write of what the face's peer declared, and its deadline is far off on a clock that stands
+/// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
+/// left owed. Turned red by a leg held as a write of the face's tables (`Registry::gets_mut`),
+/// which owes the bookkeeping at the face's next look, once a get.
+#[cfg(not(wz_round))]
+#[test]
+fn a_run_of_answered_gets_runs_no_bookkeeping() {
+    const GETS: usize = 20;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+        sim.reads_until(&engine, "the first get to end", || ended(&first));
+        sim.rest(&engine);
+        let before = engine.services();
+        for n in 0..GETS {
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+            assert_eq!(issued, Ok(1), "get {n}: one leg");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "CONTROL: get {n} answered"
+            );
+        }
+        assert_eq!(
+            engine.services() - before,
+            0,
+            "the bookkeeping ran for a get"
+        );
+    });
+}
+
+/// The answers of a run of gets owe no drain of what the face's peer is owed: a Response is the
+/// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
+/// anything for that peer and no read settles the face for them (`Registry::settle`). CONTROL:
+/// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
+/// end of its frame (`after_pushes`, of `DirectSink`'s Final or of `FaceDispatch`'s replies),
+/// which settles the face once a get.
+#[test]
+fn a_run_of_answered_gets_settles_no_face() {
+    const GETS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let before = engine.settles();
+        for n in 0..GETS {
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+            assert_eq!(issued, Ok(1), "get {n}: one leg");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            let replies = leg.lock().unwrap().replies.clone();
+            assert_eq!(replies.len(), 1, "CONTROL: get {n} answered: {replies:?}");
+            assert_eq!(
+                replies[0].2, b"r",
+                "CONTROL: get {n} answered by the stand-in"
+            );
+        }
+        assert_eq!(
+            engine.settles() - before,
+            0,
+            "a get's answer settled the face"
+        );
+    });
+}
+
 /// A cancelled token ends the get's leg at once, though nothing steps the session: `cancel`
 /// returns only once the leg's callback is dropped.
 #[test]

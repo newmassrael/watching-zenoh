@@ -3,7 +3,8 @@
 
 //! What a listening session's read task does on a thread of its own: the quiet read it enters
 //! once every face it turns was found quiet, which waits on every face's link and the port at
-//! once until the looks' deadline, and the keep-alives that read sends on time. The read task and
+//! once until the looks' deadline, the keep-alives that read sends on time, and the answers of the
+//! gets it reads within it. The read task and
 //! the host's wait that ends it are the subject, which the simulated world, whose sessions are
 //! stepped on the test's thread, does not run (`tests::listen` holds every other test of the
 //! listener). The peers are the engine itself in its client role over loopback, each stepped by
@@ -20,13 +21,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{
+    FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine, SubscriberSink, WireKey,
+};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
+use super::get::{ask, remote_get};
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 
@@ -416,5 +421,62 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
     assert!(
         listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
         "CONTROL: the listener read quietly between the KeepAlives"
+    );
+}
+
+/// A listener's read task reads the answers of a run of gets over its one quiet client face within
+/// its quiet read: a get's leg held in the face's table of gets is no write of what the face's peer
+/// declared, so neither the leg nor its answer owes the session's bookkeeping, which would end the
+/// quiet read and turn the face once a get. The CONTROL is the gets, each answered. Turned red by a
+/// leg held as a write of the face's tables (`Registry::gets_mut`).
+#[test]
+fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
+    const GETS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint.clone()],
+        zid: config_zid(0xc1),
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    peer.declare_queryable_on_wire(
+        "demo/qg/**",
+        WireKey::literal(),
+        false,
+        Locality::Any,
+        None,
+        QueryableSink::shared(
+            |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                out.reply_keyed(query.keyexpr(), b"a")
+                    .expect("a reply on the query's key");
+            },
+        ),
+    )
+    .expect("the engine has queryables in this build");
+    until("the client's face", || listener.faces_up() == 1);
+    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+    assert_eq!(issued, Ok(1), "CONTROL: one leg, the client's");
+    until("the first get to end", || first.lock().unwrap().ended);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst);
+    for n in 0..GETS {
+        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "get {n}: one leg");
+        until("the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            1,
+            "CONTROL: get {n} answered"
+        );
+    }
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
+    assert!(
+        turns * 4 < GETS,
+        "the face was turned {turns} times for {GETS} gets"
     );
 }

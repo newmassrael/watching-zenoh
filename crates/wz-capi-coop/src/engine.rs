@@ -156,9 +156,9 @@ use wz_runtime_coop::link_cells::CellRc;
 use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
 #[cfg(wz_round)]
 use wz_runtime_coop::session_drive::router_session_task_bytes;
-#[cfg(feature = "time-base")]
+#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::LinkWait;
-#[cfg(feature = "time-base")]
+#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
 use wz_runtime_coop::session_drive::StackWake;
 use wz_runtime_coop::session_drive::{
     DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
@@ -638,20 +638,18 @@ pub type ClockMovesWord = Arc<dyn ClockMoves>;
 #[cfg(not(feature = "time-base"))]
 pub enum ClockMovesWord {}
 
-/// What a read of a session waits on beside its links for the program's word that the clock
-/// moved on (`moves`), and the longest it then waits of `most`: the stack's wake the word wakes
-/// (`wake`), for as long as the links' wait; with no wake the stack could make, a look, after
-/// which the step reads the clock again. A clock that moves by itself leaves the wait as it was.
-#[cfg(feature = "time-base")]
-fn clock_beside(
-    most: u32,
-    moves: Option<&ClockMovesWord>,
-    wake: Option<&StackWake>,
-) -> (u32, Option<LinkWait>) {
-    match (moves, wake) {
-        (None, _) => (most, None),
-        (Some(_), Some(wake)) => (most, Some(LinkWait::input(wake.on))),
-        (Some(_), None) => (most.min(1), None),
+/// What a read of a session waits on beside its links, and the longest it then waits of `most`:
+/// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
+/// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
+/// clock is one the program moves (`moves`) and the stack could make no wake, a look, after
+/// which the step reads the clock again; a clock that moves by itself and no wake leave the wait
+/// as it was.
+#[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option<LinkWait>) {
+    match wake {
+        Some(wake) => (most, Some(LinkWait::input(wake.on))),
+        None if moves => (most.min(1), None),
+        None => (most, None),
     }
 }
 
@@ -1705,7 +1703,7 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
-    /// The quiet reads that ended at a wait that found a port, or the clock's wake, ready.
+    /// The quiet reads that ended at a wait that found a port ready.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -1719,6 +1717,13 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
+    /// Why the last quiet read's run ended ([`QuietEnd`] as its number; none ran while 0).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_end: core::sync::atomic::AtomicU8,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -1728,6 +1733,52 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
+}
+
+/// Why a quiet read's run ended (`CoopEngine::read_quiet`), as the last run left it in
+/// [`Takes::quiet_ended`]: what a test of the run reads to tell an end at its deadline from one at
+/// an event of the session or of a face.
+#[cfg(all(
+    test,
+    not(wz_round),
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum QuietEnd {
+    /// The run began and has not ended.
+    Running = 1,
+    /// The read task's run moved on.
+    RunMoved,
+    /// A face owes its stack a write, or its link is over.
+    FaceOwes,
+    /// A face waits for a buffer for its input, or its session is not established.
+    FaceInput,
+    /// A wait found a port ready, or answered more entries than it was asked.
+    Port,
+    /// The session closed.
+    Closed,
+    /// The run's deadline passed.
+    Deadline,
+    /// The session's bookkeeping is owed.
+    Owed,
+    /// A periodic job is due.
+    Jobs,
+    /// A port is to be asked.
+    Ports,
+    /// The tokens of a face whose link was lost are owed their retraction.
+    #[cfg(feature = "liveliness")]
+    Retracting,
+    /// A group owes a whole read.
+    #[cfg(feature = "group")]
+    Group,
+    /// Another read holds a face's slot.
+    SlotHeld,
+    /// A face's pump is due.
+    PumpDue,
+    /// A step ended a face's link or staged a chain in its Router.
+    Stepped,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -1792,6 +1843,50 @@ impl Takes {
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
+    }
+
+    /// Note why the quiet read's run under way ended, or that one began.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn end_quiet(&self, end: QuietEnd) {
+        self.quiet_end.store(end as u8, Ordering::Relaxed);
+    }
+
+    /// Why the last quiet read's run ended; `None` while none ran.
+    #[cfg(all(
+        not(wz_round),
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn quiet_ended(&self) -> Option<QuietEnd> {
+        let noted = self.quiet_end.load(Ordering::Relaxed);
+        [
+            QuietEnd::Running,
+            QuietEnd::RunMoved,
+            QuietEnd::FaceOwes,
+            QuietEnd::FaceInput,
+            QuietEnd::Port,
+            QuietEnd::Closed,
+            QuietEnd::Deadline,
+            QuietEnd::Owed,
+            QuietEnd::Jobs,
+            QuietEnd::Ports,
+            #[cfg(feature = "liveliness")]
+            QuietEnd::Retracting,
+            #[cfg(feature = "group")]
+            QuietEnd::Group,
+            QuietEnd::SlotHeld,
+            QuietEnd::PumpDue,
+            QuietEnd::Stepped,
+        ]
+        .into_iter()
+        .find(|end| *end as u8 == noted)
     }
 
     /// Count the wait a read is about to make.
@@ -3204,11 +3299,14 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// them where they lie.
     #[cfg(wz_on_use)]
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
-    /// The wake of the links' stack that the program's word that the clock moved on wakes, which
-    /// a read waits on beside its links (`CoopConfig::clock_moves`); none for a clock that moves
-    /// by itself, or a stack that makes no wake. Held for the session: a wait names it by value.
-    #[cfg(feature = "time-base")]
-    clock_wake: Option<StackWake>,
+    /// The session's wake, made by the links' stack at the open, which every read waits on beside
+    /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
+    /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
+    /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
+    /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
+    /// wait names it by value.
+    #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+    wake: Option<StackWake>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -4774,8 +4872,7 @@ pub(crate) struct FaceDispatch<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The session's round of deliveries: told where a rejoined message lies while its records are
     /// dispatched, and, in a debug build, that what is offered waited for room (`Gated`).
     lane: PlacedRef<Round>,
-    /// Whether Pushes or replies, each handed to its one plane, were dispatched whose drains are
-    /// still owed ([`EventSink::end_records`]).
+    /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     after_pushes: bool,
 }
 
@@ -4797,7 +4894,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             return;
         }
         // A Response or a ResponseFinal is read by the pending gets alone: it is handed to them by
-        // its kind, as a Push is to the subscribers, and what follows it is put off alike.
+        // its kind, as a Push is to the subscribers, and stages nothing for the face's peer, so it
+        // owes no drain.
         #[cfg(feature = "query")]
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
@@ -4806,7 +4904,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 .registry
                 .with(|registry| registry.dispatch_reply(face, record));
             debug_assert!(dispatched.is_some(), "{UNLENT}");
-            self.after_pushes = true;
             return;
         }
         // What the Pushes before this record put off is done before it, as it was after each.
@@ -4863,7 +4960,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             return;
         }
         // A Response or a ResponseFinal is read by the pending gets alone: it is handed to them by
-        // its kind, as a Push is to the subscribers, and what follows it is put off alike.
+        // its kind, as a Push is to the subscribers, and stages nothing for the face's peer, so it
+        // owes no drain.
         #[cfg(feature = "query")]
         if let Some(record) = lent_reply(&event) {
             #[cfg(debug_assertions)]
@@ -4872,7 +4970,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 .registry
                 .with(|registry| registry.dispatch_reply(face, record));
             debug_assert!(dispatched.is_some(), "{UNLENT}");
-            self.after_pushes = true;
             return;
         }
         // What the Pushes before this record put off is done before it, as it was after each.
@@ -5144,7 +5241,7 @@ pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
 /// The waits a read of a session `config` opens makes at once, reserved at its open so that none
 /// grows after it: the link of each face the session may hold (the dial role's and each one
 /// `max_faces` admits, accepted or attached after the open), each port, each group, and the
-/// clock's word waited on beside them.
+/// session's wake waited on beside them (`Core::wake`).
 pub(crate) fn read_wait_room(config: &CoopConfig<impl EndpointList>) -> usize {
     config
         .max_faces
@@ -7070,12 +7167,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // The bounds above are the clock's time read as the wall's, which a clock the program
         // moves is not: its word that the time moved on ends the wait as well.
         #[cfg(feature = "time-base")]
-        let (most, beside) = clock_beside(
-            most,
-            self.config.clock_moves.as_ref(),
-            self.clock_wake.as_ref(),
-        );
-        #[cfg(not(feature = "time-base"))]
+        let moves = self.config.clock_moves.is_some();
+        #[cfg(all(not(feature = "time-base"), feature = "threads", feature = "query"))]
+        let moves = false;
+        #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+        let (most, beside) = wake_beside(most, moves, self.wake.as_ref());
+        #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
         let beside = None;
         self.transport.idle_wait(most, &mut now_us, beside)
     }
@@ -7498,12 +7595,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )
         .map_err(OpenError::Arena)?;
         let wait_room = read_wait_room(&config);
+        // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
+        // the session, a get asked from another thread wakes its wait through the ledger, and a
+        // clock the program moves wakes it by its word.
+        #[cfg(all(feature = "threads", feature = "query"))]
+        let wake = links.waits().wake();
+        #[cfg(all(
+            feature = "time-base",
+            not(all(feature = "threads", feature = "query"))
+        ))]
+        let wake = config
+            .clock_moves
+            .as_ref()
+            .and_then(|_| links.waits().wake());
         #[cfg(feature = "time-base")]
-        let clock_wake = config.clock_moves.as_ref().and_then(|moves| {
-            let wake = links.waits().wake()?;
+        if let (Some(moves), Some(wake)) = (config.clock_moves.as_ref(), wake.as_ref()) {
             moves.watch(wake.waker.clone());
-            Some(wake)
-        });
+        }
+        #[cfg(all(feature = "threads", feature = "query"))]
+        let ledger = Ledger::watching(wake.as_ref().map(|wake| wake.waker.clone()));
+        #[cfg(not(all(feature = "threads", feature = "query")))]
+        let ledger = Ledger::new();
         // No watcher yet: the plane holds its watchers itself and each face's place its changes,
         // so a program that watches after the open is told its faces with nothing allocated. The
         // plane is built in the row the plan laid out for it (`ArenaPlan::lay_planes`), never in
@@ -7695,8 +7807,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // `Core::steps`, which hands out no `&mut` of it.
             #[cfg(wz_round)]
             registry_lend: RegistryLend::over(unsafe { lent.steps.registry.share() }),
-            #[cfg(feature = "time-base")]
-            clock_wake,
+            #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+            wake,
             entropy,
             config,
             policy,
@@ -7707,7 +7819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             links_settled: None,
             #[cfg(not(wz_round))]
             link_due_us: u64::MAX,
-            ledger: Ledger::new(),
+            ledger,
             #[cfg(test)]
             services: core::cell::Cell::new(0),
             #[cfg(test)]
@@ -8608,6 +8720,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(crate) fn drains_within_frames(&self) -> usize {
         self.core.lock().0.session.registry.drains_within_frames()
+    }
+
+    /// How often what a face's peer is owed was settled outside the dispatch of a record
+    /// (`Registry::settle`): what a test of what a reply owes counts.
+    #[cfg(all(test, feature = "std", feature = "query"))]
+    pub(crate) fn settles(&self) -> usize {
+        self.core.lock().0.session.registry.settles()
     }
 
     /// Whether the peer of every established link has been told every declaration the session
@@ -13967,7 +14086,7 @@ mod clock_moves_tests {
         let moves: ClockMovesWord = word.clone();
         let wake = PosixWaits.wake().expect("the host makes a wake");
         moves.watch(wake.waker.clone());
-        let (most, beside) = clock_beside(5_000, Some(&moves), Some(&wake));
+        let (most, beside) = wake_beside(5_000, true, Some(&wake));
         let mut wait = IdleWait::Input {
             on: beside.into_iter().collect(),
             ms: most,
@@ -13986,22 +14105,27 @@ mod clock_moves_tests {
         );
     }
 
-    /// A moved clock's word joins a read's wait as the stack's wake, for the whole bound; a stack
-    /// that makes no wake bounds the wait at a look; a clock that moves by itself leaves the wait
-    /// as it was. Turned red by a word left out of the wait, or one with no wake that waits on.
+    /// The session's wake joins a read's wait for the whole bound, whether a moved clock's word or
+    /// a get wakes it; a moved clock with no wake the stack could make bounds the wait at a look;
+    /// a clock that moves by itself and no wake leave the wait as it was. Turned red by a wake
+    /// left out of the wait, or a moved clock with no wake that waits on.
     #[test]
-    fn the_word_joins_a_wait_as_the_stacks_wake_or_bounds_it_at_a_look() {
-        let moves: ClockMovesWord = Arc::new(Word::default());
+    fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
         let wake = PosixWaits.wake().expect("the host makes a wake");
         assert_eq!(
-            clock_beside(9, Some(&moves), Some(&wake)),
+            wake_beside(9, true, Some(&wake)),
             (9, Some(LinkWait::input(wake.on)))
         );
-        assert_eq!(clock_beside(9, Some(&moves), None), (1, None), "no wake");
+        assert_eq!(wake_beside(9, true, None), (1, None), "no wake");
         assert_eq!(
-            clock_beside(7, None, Some(&wake)),
+            wake_beside(7, false, Some(&wake)),
+            (7, Some(LinkWait::input(wake.on))),
+            "a clock that moves by itself, the wake a get's"
+        );
+        assert_eq!(
+            wake_beside(7, false, None),
             (7, None),
-            "CONTROL: a clock that moves by itself"
+            "CONTROL: a clock that moves by itself and no wake"
         );
     }
 }

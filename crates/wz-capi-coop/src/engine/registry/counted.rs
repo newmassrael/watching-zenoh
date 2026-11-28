@@ -184,6 +184,8 @@ impl Registry {
             replies_alone: 0,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             drains_within_frames: 0,
+            #[cfg(all(test, feature = "std", feature = "query"))]
+            settles: 0,
         })
     }
 }
