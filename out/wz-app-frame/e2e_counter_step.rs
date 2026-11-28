@@ -13,6 +13,7 @@
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn e2e_counter_step(counter: u64, baseline: u64, mask: u64) -> u64 {
     return u64::wrapping_sub(counter, baseline) & mask;
 }
