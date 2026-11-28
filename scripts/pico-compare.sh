@@ -1218,8 +1218,64 @@ subprofile_words() {
         perfrecord)
             SUBPROF_WORDS=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$2.perf.data" --)
             ;;
-        *) SUBPROF_WORDS=(valgrind --tool=callgrind "--callgrind-out-file=$2.callgrind") ;;
+        *)
+            SUBPROF_WORDS=(valgrind --tool=callgrind "--callgrind-out-file=$2.callgrind")
+            if subprofile_separate; then
+                SUBPROF_WORDS+=(--separate-threads=yes)
+            fi
+            ;;
     esac
+}
+
+# subprofile_separate: whether the subscriber's runs under callgrind keep each thread apart, and the arm is judged
+# by its receiving threads (subprofile_arm_threads): always for the zenoh-c family (subprofile-c), whose arms run
+# several threads a process that take turns at the receive, and on request (PICO_CMP_SEPARATE_THREADS=1).
+subprofile_separate() {
+    [ "${subprofile_by_thread:-0}" = 1 ] || [ "${PICO_CMP_SEPARATE_THREADS:-0}" = 1 ]
+}
+
+# subprofile_window_ir <stem>: the instructions the window of a run kept apart by thread executed in all, its
+# threads' totals (<stem>.callgrind.<part>-<T>) summed; nothing where a file left no total or there is none.
+subprofile_window_ir() {
+    local files=() glob file ir sum=0
+    glob="$(shopt -p nullglob)"
+    shopt -s nullglob
+    files=("$1".callgrind.[0-9]*-[0-9]*)
+    eval "$glob"
+    [ "${#files[@]}" -gt 0 ] || return 0
+    for file in "${files[@]}"; do
+        ir="$(subprofile_ir "$file")"
+        [ -n "$ir" ] || return 0
+        sum=$((sum + ir))
+    done
+    echo "$sum"
+}
+
+# subprofile_arm_threads <variant> <idle> <lo> <hi> <base> <count> <messages> <run>: subprofile_arm's callgrind
+# lines where the runs kept each thread apart: every thread's line with the idle run's net, then the verdict, the
+# receiving threads' instructions per received message (op_stages.py received: the threads that called count_sub's
+# callback, PICO_CMP_SUBPROF_CALLBACK, in the window), which goes to <run>/per-message.tsv with every thread's.
+# Another thread's work (a runtime's timers, the program's own thread) is then not charged to the receive.
+subprofile_arm_threads() {
+    local variant="$1" idle="$2" lo="$3" hi="$4" base="$5" count="$6" messages="$7" run="$8"
+    local ir_0 ir_lo ir_hi recv_0 recv_hi net rc=0
+    ir_0="$(subprofile_window_ir "$idle")"
+    ir_lo="$(subprofile_window_ir "$lo")"
+    ir_hi="$(subprofile_window_ir "$hi")"
+    recv_0="$(subprofile_number "$idle.sub" in_window)"
+    recv_hi="$(subprofile_number "$hi.sub" in_window)"
+    if [ -z "$ir_0" ] || [ -z "$ir_lo" ] || [ -z "$ir_hi" ] || [ -z "$recv_0" ] || [ "$recv_hi" -le "$recv_0" ]; then
+        echo "  callgrind sub=$variant: NOT-MEASURED, a window left no thread's total or the idle run no count (see $idle.sub, $lo.sub and $hi.sub)"
+        return 2
+    fi
+    net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
+    echo "  callgrind sub=$variant: every thread, Ir in the window n=0 $ir_0 (received $recv_0), n=$base $ir_lo, n=$count $ir_hi; net $net (n=$count past the idle run, over $((recv_hi - recv_0)))"
+    python3 -I "$root/scripts/host-bench/op_stages.py" received --lo "$lo" --hi "$hi" --messages "$messages" \
+        --callback "${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}" --arm "$variant" --tsv "$run/per-message.tsv" 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then
+        echo "  callgrind sub=$variant: NOT-MEASURED, op_stages.py received exit $rc (2: refused)"
+        return 2
+    fi
 }
 
 # subprofile_refusal <tool> <stem>: <tool>'s words (subprofile_words) run on true(1): says nothing and answers 0
@@ -1318,6 +1374,10 @@ subprofile_arm() {
     for stem in "$idle" "$lo" "$hi"; do
         window_lead_ok "$stem.pub" "$guard" "callgrind sub=$variant" || return 2
     done
+    if subprofile_separate; then
+        subprofile_arm_threads "$variant" "$idle" "$lo" "$hi" "$base" "$count" "$messages" "$run"
+        return
+    fi
     if ! cg_0="$(callgrind_window "$idle")" || ! cg_lo="$(callgrind_window "$lo")" \
         || ! cg_hi="$(callgrind_window "$hi")"; then
         echo "  callgrind sub=$variant: NOT-MEASURED, a subscriber left no window dump (see $idle.sub, $lo.sub and $hi.sub)"
@@ -1346,11 +1406,14 @@ subprofile_arm() {
     subprofile_table annotate "$idle.inclusive-no.txt" "$hi.inclusive-no.txt" $((recv_hi - recv_0)) 25
 }
 
-# subprofile_summary <per-message.tsv>: callgrind's two figures of each arm, P and W and W over P.
+# subprofile_summary <per-message.tsv> [first] [second]: callgrind's two figures of each arm, P and W and W over P,
+# named first and second (per and net; receiving and process where the arms were judged by thread).
 subprofile_summary() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$@" <<'PY'
 import sys
 
+first = sys.argv[2] if len(sys.argv) > 3 else "per"
+second = sys.argv[3] if len(sys.argv) > 3 else "net"
 rows = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     arm, per, net = line.rstrip("\n").split("\t")
@@ -1365,10 +1428,14 @@ def ratio(i):
     return f"{rows['W'][i] / rows['P'][i]:>7.2f}" if "P" in rows and "W" in rows and rows["P"][i] else f"{'-':>7}"
 
 
-print("  summary, callgrind Ir per received message (net: the larger run past the idle run of the same window):")
+if first == "receiving":
+    print("  summary, callgrind Ir per received message (receiving: the threads that called the callback; "
+          "process: every thread), the larger run past the smaller:")
+else:
+    print("  summary, callgrind Ir per received message (net: the larger run past the idle run of the same window):")
 print(f"    {'':<10} {'P':>12} {'W':>12} {'W/P':>7}")
-print(f"    {'per':<10} {show('P', 0)} {show('W', 0)} {ratio(0)}")
-print(f"    {'net':<10} {show('P', 1)} {show('W', 1)} {ratio(1)}")
+print(f"    {first:<10} {show('P', 0)} {show('W', 0)} {ratio(0)}")
+print(f"    {second:<10} {show('P', 1)} {show('W', 1)} {ratio(1)}")
 PY
 }
 
@@ -1403,6 +1470,7 @@ subprofile() {
         echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness (count_sub's ready line; under callgrind -a -)"
         echo "transport=$bench_transport"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
+        echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
     } >"$run/record.txt"
     echo "subscriber profile over $bench_transport, $size B, n=$base and n=$count over the seconds n=$count takes at $rate msg/s (callgrind $cg_rate, in a window with an idle run); subscriber on $sub_cpus, publisher on $pub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
@@ -1438,7 +1506,13 @@ subprofile() {
             rm -f "$run/arm.txt"
         done
     done
-    [ -s "$run/per-message.tsv" ] && subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
+    if [ -s "$run/per-message.tsv" ]; then
+        if subprofile_separate; then
+            subprofile_summary "$run/per-message.tsv" receiving process | tee -a "$run/report.txt"
+        else
+            subprofile_summary "$run/per-message.tsv" | tee -a "$run/report.txt"
+        fi
+    fi
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
     return "$status"
 }
@@ -1451,7 +1525,10 @@ subprofile() {
 # parity_build_c as `parity c` builds its arms.
 # So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
-# apply: the preset states its library. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
+# apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
+# verdict is the receiving threads' instructions per received message, those that called count_sub's callback
+# (subprofile_arm_threads); every thread's figure is printed beside it. Read the same tree three times to see it
+# repeat. Left under target/pico-compare/subprofile-runs/host-<time>/ with its
 # record naming the family.
 # subprofile_c_build <dir>: the zenoh-c family's arms built afresh into <dir>, as `parity c` builds them.
 subprofile_c_build() {
@@ -1469,6 +1546,9 @@ subprofile_c() {
     subprofile_bin="$dir/bin"
     subprofile_family="c: P $PARITY_REFERENCE, W $PARITY_IMAGE"
     wz_engine="wz-capi-c for its preset"
+    # Judged by the receiving threads: both arms run several threads a process (zenoh-c's runtime, wz-capi-c's
+    # face threads), whose other work the whole process's figure charges to the receive.
+    subprofile_by_thread=1
     subprofile "$@"
 }
 
