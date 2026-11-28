@@ -3415,8 +3415,9 @@ enum SessionWrite {
 /// export is its arguments and a jump. The options' moved values are spent first, then a put's
 /// payload, so every refusal after them has spent all three, as pico's `z_put` drops them
 /// whatever `_z_write` answered. A key not in canon form, which only an unchecked view can hold,
-/// is refused as every door refuses it ([`canon_key`](crate::keyexpr::canon_key)) and nothing is
-/// sent; zenoh-pico sends whatever text the key holds. The key is read where it lies and named as
+/// is refused as every door refuses it ([`written_key`](crate::keyexpr::written_key)) and nothing
+/// is sent, where the build has the outbound key gate; zenoh-pico sends whatever text the key
+/// holds, as a build without the gate does. The key is read where it lies and named as
 /// its declaration names it on this session ([`wire_key_of`]), which is the reason
 /// `z_declare_keyexpr` exists: pico's `_z_write` reads the same discriminant off its
 /// `_z_declared_keyexpr_t`. Each face resolves the literal from its own outbound mapping table,
@@ -3454,7 +3455,7 @@ unsafe fn session_write(
         let Some(ke) = keyexpr_str(keyexpr) else {
             return Z_ERR_INVALID;
         };
-        if let Err(code) = crate::keyexpr::canon_key(ke) {
+        if let Err(code) = crate::keyexpr::written_key(ke) {
             return code;
         }
         let engine = engine_ref(state);

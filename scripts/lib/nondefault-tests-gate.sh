@@ -608,6 +608,14 @@ object-pool|files::ext_handles_across_threads::"
     # since a name both share would cover whatever test next takes it. NOT YET MEASURED.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config::tests::a_build_without_the_limits_key_records_it_unread"
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::opening_limits_tests::a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound"
+    # The same build without the outbound key gate (`outbound-key-canon`), as the zenoh-pico
+    # preset builds it: the doors read the session core's switch, so a key not in canon form or one
+    # a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held. The door
+    # tests (`keyexpr::door_reading_tests::`) and the files of `it` that drive the doors read the
+    # switch and hold the form the build has. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|keyexpr::door_reading_tests::"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::noncanon_keys_refused::"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
