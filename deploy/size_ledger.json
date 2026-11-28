@@ -83,6 +83,8 @@
         "wz_session_core::reassembly_dispatch": "transport",
         "wz_session_core::transport_timers": "transport",
         "wz_session_core::unicast_rx": "transport",
+        "wz_session_core::unicast_link": "transport",
+        "wz_session_core::session_fsm_unicast": "transport",
         "wz_session_core::multicast_rx": "transport",
         "wz_session_core::multicast_tx": "transport",
         "wz_session_core::multicast_join": "transport",
