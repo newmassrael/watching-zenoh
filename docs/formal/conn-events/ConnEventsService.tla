@@ -14,20 +14,25 @@
 (*                                                                         *)
 (* A listener registers at one instant, between two announcements          *)
 (* (from[l], the number announced then). Before its registration returns   *)
-(* it is handed its history: an attach for every place whose face is       *)
-(* attached as the announced changes stand, the attach that put it there.  *)
-(* After that it is handed every change announced after its registration.  *)
-(* Owed(l) is both, in number order. A listener is handed each change of   *)
-(* one place in the order of Owed(l), and nothing else: no change twice,   *)
-(* none it is not owed, none before an earlier change of its place it is   *)
-(* owed. The order of the changes of two places is not promised.           *)
+(* it is handed its history, a place at a time in any order of the places: *)
+(* for every place whose face is attached as the announced changes stand,  *)
+(* the attach that put it there. After that it is handed every change      *)
+(* announced after its registration. Owed(l) is both, in number order. A   *)
+(* listener is handed each change of one place in the order of Owed(l),    *)
+(* and nothing else: no change twice, none it is not owed, none before an  *)
+(* earlier change of its place it is owed. The order of the changes of two *)
+(* places is not promised.                                                 *)
+(*                                                                         *)
+(* A listener may be undeclared once its registration returned: from then  *)
+(* it is handed nothing more, and what it was handed is a prefix of what   *)
+(* it was owed (kept[l], the length then). The session may be closed:      *)
+(* every listener is then undeclared at once, and nothing happens after.   *)
 (*                                                                         *)
 (* That every change owed is handed out in the end is progress, the        *)
 (* protocol's (Delivered in ConnEvents) under its fairness; this module    *)
 (* says what may not happen, and nothing of when.                          *)
 (*                                                                         *)
-(* Taken as given: a listener is never undeclared (an undeclare is not     *)
-(* modelled), and a face's place is its identity, so a place attached      *)
+(* Taken as given: a face's place is its identity, so a place attached     *)
 (* again holds a new face.                                                 *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, Apalache
@@ -56,9 +61,19 @@ VARIABLES
     from,
     \* for each listener, the numbers of the changes handed to it, in the order handed
     \* @type: Str -> Seq(Int);
-    received
+    received,
+    \* for each listener, the places whose history it has still to be handed; empty once its
+    \* registration returned, and before it registered
+    \* @type: Str -> Set(Str);
+    walking,
+    \* for each listener, the length of what it was handed when it was undeclared, or -1
+    \* @type: Str -> Int;
+    kept,
+    \* whether the session is closed
+    \* @type: Bool;
+    closed
 
-vars == <<made, announced, from, received>>
+vars == <<made, announced, from, received, walking, kept, closed>>
 
 Kinds == {"attach", "detach"}
 
@@ -94,6 +109,11 @@ ReplayOf(n) ==
         /\ made[i].kind = "attach"
         /\ \A j \in 1..MaxChanges : (i < j /\ j <= n) => made[j].place # made[i].place}
 
+\* The history of place p for a listener registered at n: the attach of the face attached at p
+\* as the first n changes stand, or nothing.
+\* @type: (Int, Str) => Set(Int);
+ReplayAt(n, p) == {i \in ReplayOf(n) : made[i].place = p}
+
 \* What listener l is owed: its history, then every change announced after it registered.
 \* @type: (Str) => Set(Int);
 OwedSet(l) == ReplayOf(from[l]) \cup {i \in 1..MaxChanges : from[l] < i /\ i <= Len(made)}
@@ -109,46 +129,84 @@ Init ==
     /\ announced = 0
     /\ from = [l \in Listeners |-> -1]
     /\ received = [l \in Listeners |-> <<>>]
+    /\ walking = [l \in Listeners |-> {}]
+    /\ kept = [l \in Listeners |-> -1]
+    /\ closed = FALSE
 
 \* The engine reports a change of place p: an attach where no face is attached, a detach
 \* where one is.
 \* @type: (Str) => Bool;
 Change(p) ==
+    /\ ~closed
     /\ Len(made) < MaxChanges
     /\ made' = Append(made, [place |-> p, kind |-> IF Up(p) THEN "detach" ELSE "attach"])
-    /\ UNCHANGED <<announced, from, received>>
+    /\ UNCHANGED <<announced, from, received, walking, kept, closed>>
 
 \* The next change in number is announced.
 Announce ==
+    /\ ~closed
     /\ announced < Len(made)
     /\ announced' = announced + 1
-    /\ UNCHANGED <<made, from, received>>
+    /\ UNCHANGED <<made, from, received, walking, kept, closed>>
 
-\* Listener l registers, and is handed its history before the registration returns.
+\* Listener l registers: its registration point is fixed, and its history is still to hand.
 \* @type: (Str) => Bool;
-Register(l) ==
+RegisterBegin(l) ==
+    /\ ~closed
     /\ from[l] = -1
     /\ from' = [from EXCEPT ![l] = announced]
-    /\ received' = [received EXCEPT ![l] = @ \o BySeq(ReplayOf(announced))]
-    /\ UNCHANGED <<made, announced>>
+    /\ walking' = [walking EXCEPT ![l] = Places]
+    /\ UNCHANGED <<made, announced, received, kept, closed>>
 
-\* Listener l is handed the next change of place p it is owed, once that is announced.
+\* Listener l is handed the history of place p; its registration returns once no place is left.
+\* @type: (Str, Str) => Bool;
+HistoryStep(l, p) ==
+    /\ ~closed
+    /\ p \in walking[l]
+    /\ received' = [received EXCEPT ![l] = @ \o BySeq(ReplayAt(from[l], p))]
+    /\ walking' = [walking EXCEPT ![l] = @ \ {p}]
+    /\ UNCHANGED <<made, announced, from, kept, closed>>
+
+\* Listener l, registered and not undeclared, is handed the next change of place p it is
+\* owed, once that is announced.
 \* @type: (Str, Str) => Bool;
 Receive(l, p) ==
     LET o == OfPlace(Owed(l), p)
         r == OfPlace(received[l], p)
     IN
+    /\ ~closed
     /\ from[l] >= 0
+    /\ walking[l] = {}
+    /\ kept[l] < 0
     /\ Len(r) < Len(o)
     /\ o[Len(r) + 1] <= announced
     /\ received' = [received EXCEPT ![l] = Append(@, o[Len(r) + 1])]
-    /\ UNCHANGED <<made, announced, from>>
+    /\ UNCHANGED <<made, announced, from, walking, kept, closed>>
+
+\* Listener l, whose registration returned, is undeclared.
+\* @type: (Str) => Bool;
+Undeclare(l) ==
+    /\ ~closed
+    /\ from[l] >= 0
+    /\ walking[l] = {}
+    /\ kept[l] < 0
+    /\ kept' = [kept EXCEPT ![l] = Len(received[l])]
+    /\ UNCHANGED <<made, announced, from, received, walking, closed>>
+
+\* The session is closed: every listener not undeclared is undeclared with what it holds.
+\* @type: Bool;
+Close ==
+    /\ ~closed
+    /\ closed' = TRUE
+    /\ kept' = [l \in Listeners |-> IF kept[l] < 0 THEN Len(received[l]) ELSE kept[l]]
+    /\ UNCHANGED <<made, announced, from, received, walking>>
 
 Next ==
     \/ \E p \in Places : Change(p)
     \/ Announce
-    \/ \E l \in Listeners : Register(l)
-    \/ \E l \in Listeners, p \in Places : Receive(l, p)
+    \/ \E l \in Listeners : RegisterBegin(l) \/ Undeclare(l)
+    \/ \E l \in Listeners, p \in Places : HistoryStep(l, p) \/ Receive(l, p)
+    \/ Close
 
 Spec == Init /\ [][Next]_vars
 
@@ -166,4 +224,7 @@ InOrder ==
 \* No listener is handed a change twice.
 AtMostOnce ==
     \A l \in Listeners : \A j, k \in DOMAIN received[l] : j # k => received[l][j] # received[l][k]
+
+\* A listener undeclared, or closed with the session, is handed nothing more.
+NothingAfterGone == \A l \in Listeners : kept[l] >= 0 => Len(received[l]) = kept[l]
 ====
