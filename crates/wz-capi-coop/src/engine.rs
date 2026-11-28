@@ -104,9 +104,15 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::placed::{Placed, PlacedRef};
 #[cfg(not(wz_round))]
 use wz_session_core::reassembly_dispatch::ChainPeers;
-#[cfg(all(wz_round, feature = "listen"))]
+#[cfg(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+))]
 use wz_session_core::reassembly_dispatch::ManyPeers;
-#[cfg(not(all(wz_round, feature = "listen")))]
+#[cfg(not(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+)))]
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::round::RowReleases;
 use wz_session_core::row_callback::{RowCallback, ThreadForm};
@@ -3135,17 +3141,30 @@ type RegistryLend = StepLend<Registry, PlacedRef<LendCell<Registry>>>;
 
 /// Whose chains a reassembly Router of the session holds. Where the read steps each face's pump
 /// itself (no `wz_round`), each face has a Router of its own, lent to that face's pump alone
-/// (`direct::RouterCell`), so every chain in it is the one peer's of the face's link, keyed by its
-/// channel alone. Where the faces' links run as tasks of one set (`wz_round`), they share the
-/// session's one Router, which keys each chain by its peer once the session takes faces beside
-/// the dial role's (`listen`). A group's chains lie in the group's own Router, never in these.
-#[cfg(all(wz_round, feature = "listen"))]
+/// (`direct::RouterCell`): a link's face holds its one peer's chains, and a group's face its
+/// members', each a peer of the face keyed by its row in the group's dispatcher
+/// (`multicast_chain_key`), staged in the session's chain buffers under the session's one bound
+/// as a link's are. So a build that joins groups keys every face's chains by peer, and one that
+/// joins none keys a chain by its channel alone. Where the faces' links run as tasks of one set
+/// (`wz_round`), they share the session's one Router, which keys each chain by its peer once the
+/// session takes faces beside the dial role's (`listen`); a group's chains lie there in the
+/// group's own Router, never in these.
+#[cfg(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+))]
 type RouterPeers = ManyPeers;
-#[cfg(not(all(wz_round, feature = "listen")))]
+#[cfg(not(any(
+    all(wz_round, feature = "listen"),
+    all(not(wz_round), feature = "group")
+)))]
 type RouterPeers = OnePeer;
 
-// A Router each face holds alone keys no chain by its peer: only links that share one do.
-#[cfg(not(wz_round))]
+// A Router each face holds alone keys its chains by peer exactly where a face may be a group's,
+// whose members are its peers.
+#[cfg(all(not(wz_round), feature = "group"))]
+const _: () = assert!(<RouterPeers as ChainPeers>::KEYED);
+#[cfg(all(not(wz_round), not(feature = "group")))]
 const _: () = assert!(!<RouterPeers as ChainPeers>::KEYED);
 
 /// A reassembly Router of the session, holding the chains of the peers `RouterPeers` says, staged
@@ -6604,6 +6623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(wz_round)]
             lane: unsafe { self.session.lane.share() },
             params,
+            #[cfg(wz_round)]
             policy: self.policy,
             limits: *resolve_limits(&self.config),
             pace,

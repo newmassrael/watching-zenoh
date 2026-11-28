@@ -65,6 +65,7 @@ use wz_session_core::multicast_tx::{
 };
 #[cfg(any(wz_round, feature = "connectivity", feature = "queryable"))]
 use wz_session_core::placed::PlacedRef;
+#[cfg(wz_round)]
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
@@ -75,9 +76,10 @@ use wz_session_core::tx_deadline::PushOutcome;
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(not(wz_round))]
 use {
+    super::SessionReassembly,
     core::mem::MaybeUninit,
-    wz_runtime_coop::reassembly_rx::{mcu_reassembly_in, CoopReassembly},
     wz_runtime_coop::CoopTime,
+    wz_session_core::chain_staging::ChainStaging,
     wz_session_core::driver_loop::EventSink,
     wz_session_core::handshake_encode::encode_multicast_close_into_slice,
     wz_session_core::link::LostCause,
@@ -87,6 +89,7 @@ use {
         GroupWalk,
     },
     wz_session_core::multicast_stats::MulticastStatsRecorder,
+    wz_session_core::reassembly_dispatch::ReassemblyDispatcher,
     wz_session_mcu::group_drive::{perform_link_duties, GroupTxAnswers},
 };
 
@@ -778,6 +781,9 @@ pub(super) struct GroupJoining {
     #[cfg(wz_round)]
     pub(super) lane: PlacedRef<Round>,
     pub(super) params: MulticastParams,
+    /// The session's policy, which the MCU image's task builds the group's Router under; where
+    /// the read steps the group, its members' chains lie in the Router of the group's face.
+    #[cfg(wz_round)]
     pub(super) policy: SessionPolicy,
     /// The session limits the session's open resolved: the group's replies are held to them.
     pub(super) limits: SessionLimits,
@@ -797,6 +803,7 @@ struct GroupParts {
     config: MulticastConfig,
     link: SessionLink,
     params: MulticastParams,
+    #[cfg(wz_round)]
     policy: SessionPolicy,
     #[cfg(wz_round)]
     input_gate: GroupInputGate,
@@ -944,7 +951,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             config: parts.config,
             transport: parts.link,
             params: parts.params,
-            policy: parts.policy,
             shared: face.shared.unnamed(),
             stage: face.tx.answers(),
             #[cfg(feature = "connectivity")]
@@ -987,6 +993,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             #[cfg(wz_round)]
             lane,
             params,
+            #[cfg(wz_round)]
             policy,
             limits,
             pace,
@@ -1043,6 +1050,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             config,
             link: GroupSide::new(&link, receive),
             params,
+            #[cfg(wz_round)]
             policy,
             #[cfg(wz_round)]
             input_gate,
@@ -1793,7 +1801,6 @@ struct GroupSessionSeed<T> {
     config: MulticastConfig,
     transport: T,
     params: MulticastParams,
-    policy: SessionPolicy,
     shared: GroupShared,
     stage: Rc<dyn GroupTxAnswers>,
     /// The rows the member table keeps for members that went, which the session counts at each
@@ -1825,20 +1832,21 @@ pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource> {
 type GroupDispatcher = MulticastDispatcher<GROUP_MEMBERS>;
 
 /// The place of a group's session, made once for the group and kept across its joins: the
-/// session core's dispatcher and the Router that stages its members' fragment chains, each built
-/// where it lies (a slot machine for each peer and for each chain, kilobytes in all), and the
-/// rest of the session beside them. The read steps the dispatcher and the stage itself, as it
-/// steps a link's session; the MCU image's loop over the same parts
-/// (`wz_session_mcu::group_drive::MulticastPump`) is that image's. The dispatcher and the Router
-/// are built exactly while `run` holds a session.
+/// session core's dispatcher, built where it lies (a slot machine for each peer, kilobytes in
+/// all), and the rest of the session beside it. The read steps the dispatcher and the stage
+/// itself, as it steps a link's session; the MCU image's loop over the same parts
+/// (`wz_session_mcu::group_drive::MulticastPump`) is that image's. The dispatcher is built
+/// exactly while `run` holds a session. The members' fragment chains are not the place's: a
+/// member is a peer of the group's face, and its chains lie in the face's Router, keyed by the
+/// member, staged in the session's chain buffers under the session's one bound, which each step
+/// is lent (`Self::step`).
 #[cfg(not(wz_round))]
 struct GroupPlace<T> {
     dispatcher: MaybeUninit<GroupDispatcher>,
-    reasm: MaybeUninit<CoopReassembly>,
     run: Option<GroupRun<T>>,
 }
 
-/// One session of a group, beside its dispatcher and its Router in the group's place: its
+/// One session of a group, beside its dispatcher in the group's place: its
 /// parameters, its transport, the cells of its join as the session holds them (the JOIN its face
 /// asks, where it says when it is next due, the meter it spaces what it receives on), the group's
 /// stage as it reads it, where the walk of a datagram the transport keeps stopped, and its
@@ -1856,6 +1864,9 @@ struct GroupRun<T> {
     lost_at_open: bool,
     /// Whether the last step's reads ended on their bound, where the socket may hold more.
     read_to_bound: bool,
+    /// Whether the session has not stepped yet: the Router its first step is lent may still hold
+    /// the chains of the members of a session before it, whose keys are this one's members' again.
+    fresh: bool,
 }
 
 /// What one step of a group's session reads beside its place: the runtime's clock and the
@@ -1907,7 +1918,6 @@ impl<T> GroupPlace<T> {
     fn empty() -> alloc::boxed::Box<Self> {
         alloc::boxed::Box::new(Self {
             dispatcher: MaybeUninit::uninit(),
-            reasm: MaybeUninit::uninit(),
             run: None,
         })
     }
@@ -1925,12 +1935,9 @@ impl<T> GroupPlace<T> {
     /// Let go of the session the place holds, its transport with it, and keep the place.
     fn leave(&mut self) {
         if self.run.take().is_some() {
-            // SAFETY: the dispatcher and the Router are built while a session is held
-            // (`Self::build`); the session is marked gone first, so each is dropped once.
-            unsafe {
-                self.dispatcher.assume_init_drop();
-                self.reasm.assume_init_drop();
-            }
+            // SAFETY: the dispatcher is built while a session is held (`Self::build`); the
+            // session is marked gone first, so it is dropped once.
+            unsafe { self.dispatcher.assume_init_drop() };
         }
     }
 }
@@ -1946,15 +1953,14 @@ impl<T> Drop for GroupPlace<T> {
 impl<T: GroupTransport> GroupPlace<T> {
     /// Build the session `seed` holds in the place at `now_ms` on the session's epoch, the one
     /// it held let go of first: the dispatcher comes up where it lies and opens the transport as
-    /// its link, the Router is written in its field, and the first beacon and sweep are due at
-    /// once. A transport that does not open is reported by the first step.
+    /// its link, and the first beacon and sweep are due at once. A transport that does not open
+    /// is reported by the first step.
     fn build(&mut self, seed: GroupSessionSeed<T>, now_ms: u64) {
         self.leave();
         let GroupSessionSeed {
             config,
             mut transport,
             params,
-            policy,
             shared,
             stage,
             #[cfg(feature = "connectivity")]
@@ -1965,9 +1971,6 @@ impl<T: GroupTransport> GroupPlace<T> {
         dispatcher.set_rows_held(Some(rows_held));
         let created = dispatcher.create();
         let lost_at_open = !perform_link_duties(dispatcher, &mut transport, created);
-        // The group's `transport/link/rx/max_message_size`, as the AP group loop applies it.
-        mcu_reassembly_in(&mut self.reasm, &policy)
-            .set_max_message_bytes(params.link_rx.max_message_size);
         self.run = Some(GroupRun {
             params,
             transport,
@@ -1978,35 +1981,47 @@ impl<T: GroupTransport> GroupPlace<T> {
             next_sweep_ms: now_ms,
             lost_at_open,
             read_to_bound: false,
+            fresh: true,
         });
     }
 
-    /// One step of the session the place holds: a JOIN the face asked is made due, the step
-    /// taken, and a session that runs on says when it is next due. `Some(outcome)` once the
-    /// session ended; a place that holds none steps nothing and answers
-    /// [`MulticastOutcome::Stopped`].
-    fn step<C: ClockSource + 'static>(
+    /// One step of the session the place holds, its members' chains staged in `reasm`, the
+    /// Router of the group's face: a JOIN the face asked is made due, the step taken, and a
+    /// session that runs on says when it is next due. `Some(outcome)` once the session ended;
+    /// a place that holds none steps nothing and answers [`MulticastOutcome::Stopped`].
+    ///
+    /// The Router is the face's across the group's joins, and a member's chains are keyed by its
+    /// row in the dispatcher, which the next session gives again: a session's first step ends
+    /// every chain a session before it left, and a session's end ends its own, which gives their
+    /// buffers back to the session's chains at once. Each step bounds a message by the group's
+    /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment.
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         turn: GroupTurn<'_, C>,
+        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
         events: &mut dyn EventSink,
-    ) -> Option<MulticastOutcome> {
+    ) -> Option<MulticastOutcome>
+    where
+        S: ChainStaging<SLOTS, CAP>,
+    {
         let Some(run) = self.run.as_mut() else {
             return Some(MulticastOutcome::Stopped);
         };
-        // SAFETY: the dispatcher and the Router are built while a session is held
-        // (`Self::build`).
-        let (dispatcher, reasm) = unsafe {
-            (
-                self.dispatcher.assume_init_mut(),
-                self.reasm.assume_init_mut(),
-            )
-        };
+        // SAFETY: the dispatcher is built while a session is held (`Self::build`).
+        let dispatcher = unsafe { self.dispatcher.assume_init_mut() };
+        if core::mem::take(&mut run.fresh) {
+            reasm.abort_every();
+        }
+        reasm.set_max_message_bytes(run.params.link_rx.max_message_size);
         if run.shared.take_join_ask() {
             run.next_join_ms = 0;
         }
         let outcome = run.step(dispatcher, reasm, &turn, events);
-        if outcome.is_none() {
-            run.shared.publish_due(run.next_due_us(dispatcher, &turn));
+        match outcome {
+            None => run.shared.publish_due(run.next_due_us(dispatcher, &turn)),
+            Some(_) => {
+                reasm.abort_every();
+            }
         }
         outcome
     }
@@ -2041,13 +2056,16 @@ impl<T: GroupTransport> GroupRun<T> {
     /// everything the group sends leaves through the stage on the thread that sends it, so no pull
     /// seam is read and nothing is written here but the frame the socket refused, the beacon and
     /// the Close.
-    fn step<C: ClockSource + 'static>(
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         dispatcher: &mut GroupDispatcher,
-        reasm: &mut CoopReassembly,
+        reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
         turn: &GroupTurn<'_, C>,
         events: &mut dyn EventSink,
-    ) -> Option<MulticastOutcome> {
+    ) -> Option<MulticastOutcome>
+    where
+        S: ChainStaging<SLOTS, CAP>,
+    {
         if core::mem::take(&mut self.lost_at_open) {
             return Some(MulticastOutcome::LinkLost(LostCause::OsError));
         }
@@ -2224,10 +2242,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
     /// it is read, so each datagram's records are handed out before the next is received. The
     /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
-    /// none. Whether the session ended at this step, its end left for the session to read.
+    /// none. Whether the session ended at this step, its end left for the session to read. The
+    /// members' chains are staged in `reasm`, the Router of the group's face.
     pub(super) fn run(
         self,
         events: &mut dyn EventSink,
+        reasm: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
@@ -2237,7 +2257,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
             place,
             reads,
         } = self;
-        let outcome = place.step(GroupTurn::of(runtime, clock, reads, most, now_us), events);
+        let outcome = place.step(
+            GroupTurn::of(runtime, clock, reads, most, now_us),
+            reasm,
+            events,
+        );
         let Some(outcome) = outcome else {
             reads.shared.host().took.set(place.read_to_bound());
             return false;
@@ -2384,9 +2408,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
     }
 
     /// End the group's session: its stop asked, and its last step taken, which tells the group it
-    /// leaves. A stopped session's step sends its Close and reads nothing, so it is handed no
-    /// sink of records. A slot whose session ended already has nothing to tell.
-    pub(super) fn leave(mut self) {
+    /// leaves and ends its members' chains in `reasm`, the Router of the group's face. A stopped
+    /// session's step sends its Close and reads nothing, so it is handed no sink of records. A
+    /// slot whose session ended already has nothing to tell.
+    pub(super) fn leave(mut self, reasm: &mut SessionReassembly) {
         if !self.holds_session() {
             return;
         }
@@ -2401,7 +2426,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
         );
         if let Some(outcome) = self
             .place
-            .step(turn, &mut |_event: IterationEvent<'_, '_>| {})
+            .step(turn, reasm, &mut |_event: IterationEvent<'_, '_>| {})
         {
             self.reads.end_with(outcome);
         }
@@ -3160,8 +3185,13 @@ mod side_tests {
 #[cfg(all(test, not(wz_round)))]
 mod place_tests {
     use super::*;
+    use wz_runtime_coop::reassembly_rx::{mcu_reassembly, CoopReassembly, Fragment, IngestOutcome};
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::multicast_dispatch::multicast_chain_key;
     use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
+    use wz_session_core::sn::mask_from_res;
     use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
     /// A clock that never moves: the beacon's cadence and the steps are what move the tests.
@@ -3285,7 +3315,6 @@ mod place_tests {
             config: MulticastConfig::new(5_000),
             transport: Socket(Rc::clone(wire)),
             params: params(),
-            policy: SessionPolicy::defaults(),
             shared: shared.unnamed(),
             stage: idle_stage(),
             #[cfg(feature = "connectivity")]
@@ -3306,11 +3335,13 @@ mod place_tests {
             .collect()
     }
 
-    /// What a step reads beside the place: the read's clock and the stop.
+    /// What a step reads beside the place: the read's clock, the stop, and the Router of the
+    /// group's face the step is lent, a Router of many peers as the face's is.
     struct Shell {
         runtime: CoopRuntime<Frozen>,
         clock: CoopTime<Frozen>,
         stop: Cell<bool>,
+        router: RefCell<CoopReassembly>,
     }
 
     impl Shell {
@@ -3321,6 +3352,7 @@ mod place_tests {
                 runtime,
                 clock,
                 stop: Cell::new(false),
+                router: RefCell::new(mcu_reassembly(&SessionPolicy::defaults())),
             }
         }
 
@@ -3333,8 +3365,30 @@ mod place_tests {
                     most: core::num::NonZeroUsize::MIN,
                     now_us: 0,
                 },
+                &mut *self.router.borrow_mut(),
                 &mut Quiet,
             )
+        }
+
+        /// A chain of the member at row `member` of the dispatcher begun in the face's Router, as
+        /// its first fragment begins it.
+        fn open_chain(&self, member: usize) {
+            let key = multicast_chain_key(member);
+            let begun = self.router.borrow_mut().ingest(
+                Fragment {
+                    peer_key: &key,
+                    reliable: true,
+                    sn: 1,
+                    more: 1,
+                    payload: b"part",
+                    priority: Priority::DEFAULT,
+                    markers: FragmentMarkers::NONE,
+                },
+                mask_from_res(0x02),
+                0,
+                |_| {},
+            );
+            assert_eq!(begun, IngestOutcome::Begun);
         }
     }
 
@@ -3458,12 +3512,12 @@ mod place_tests {
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
     }
 
-    /// Each session built in the group's place writes its Router in the place's own field, with
-    /// the group's `max_message_size` as its bound, and a session built again there writes it
-    /// anew with its own; the place let go of holds neither. Turned red by a build that keeps the
-    /// last session's Router or bound (`GroupPlace::build`), or a leave that keeps a session.
+    /// Each session's step bounds the members' messages in the Router it is lent, the group's
+    /// face's, by the group's `max_message_size`, and a session built again in the place by its
+    /// own; the place let go of holds no session. Turned red by a step that leaves the Router at
+    /// another session's bound (`GroupPlace::step`), or a leave that keeps a session.
     #[test]
-    fn each_session_built_in_its_place_writes_its_router_there_with_the_groups_bound() {
+    fn each_session_steps_the_faces_router_under_the_groups_bound() {
         let shell = Shell::new();
         let wire = Rc::new(RefCell::new(Wire::default()));
         let shared = GroupShared::new(());
@@ -3472,21 +3526,66 @@ mod place_tests {
         let mut first = seed(&wire, &shared);
         first.params.link_rx.max_message_size = 100;
         place.build(first, 0);
-        // SAFETY: a session the place holds was built with its Router whole.
-        let bound = unsafe { place.reasm.assume_init_ref() }.max_message_bytes();
-        assert_eq!(bound, 100);
         assert!(shell.step(&mut place).is_none());
+        assert_eq!(shell.router.borrow().max_message_bytes(), 100);
 
         let mut second = seed(&wire, &shared);
         second.params.link_rx.max_message_size = 200;
         place.build(second, 0);
-        // SAFETY: as above.
-        let bound = unsafe { place.reasm.assume_init_ref() }.max_message_bytes();
-        assert_eq!(bound, 200, "the second session's own bound");
         assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            shell.router.borrow().max_message_bytes(),
+            200,
+            "the second session's own bound"
+        );
 
         place.leave();
         assert!(!place.holds());
+    }
+
+    /// A session's first step ends every chain a session before it left in the face's Router, and
+    /// a session's end ends its own: their buffers go back to the session's chains at once, and
+    /// the next session's member, given the same row of the dispatcher and so the same key,
+    /// continues none. The CONTROL is a step of a session that runs on, which keeps a member's
+    /// open chain. Turned red by a first step that keeps a former session's chains, or an end
+    /// that keeps the session's own (`GroupPlace::step`).
+    #[test]
+    fn a_sessions_first_step_and_its_end_end_every_chain_in_the_faces_router() {
+        let shell = Shell::new();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = GroupShared::new(());
+        let mut place = GroupPlace::empty();
+        place.build(seed(&wire, &shared), 0);
+        assert!(shell.step(&mut place).is_none());
+        shell.open_chain(0);
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            shell.router.borrow().active_chains(),
+            1,
+            "CONTROL: a session that runs on keeps its member's chain"
+        );
+
+        place.build(seed(&wire, &shared), 0);
+        assert_eq!(
+            shell.router.borrow().active_chains(),
+            1,
+            "a build reaches no Router"
+        );
+        assert!(shell.step(&mut place).is_none());
+        assert_eq!(
+            shell.router.borrow().active_chains(),
+            0,
+            "the new session's first step ended the former session's chain"
+        );
+
+        shell.open_chain(0);
+        shell.stop.set(true);
+        assert!(shell.step(&mut place).is_some(), "the stopped session ends");
+        assert_eq!(
+            shell.router.borrow().active_chains(),
+            0,
+            "the session's end ended its own chain"
+        );
     }
 
     /// The stack's waits as the session's pace holds them: each wait for room is counted by the
