@@ -2,7 +2,7 @@
 
 Status: design of the lane. Its first step (A1 and A2, section 5), its second (A3 to A10 but
 A8, and the switches of section 6) and its third (A8, and A11 to A13 of section 9) and its fourth (A14 to A19 of section 9) are
-committed beside it, and so is the plane's retraction (section 11.1); section 8 reads what remains and section 9 steps it. Nothing here was built by this lane. Every byte figure is either **read** or an **estimate**:
+committed beside it, and so is the plane's retraction (section 11.1); section 8 reads what remains and section 9 steps it; section 12 reads each declaration against zenoh-pico's again and lands A21 and A22. Nothing here was built by this lane. Every byte figure is either **read** or an **estimate**:
 read figures come from the libraries the size ledger's `--per-feature` run left on
 2026-11-27 (case `pico-api-coop-nostd`, pin 6a881c21dad1): the shipped library of the step
 before `advanced` and of the step that turns it on (symbol sizes), and the unstripped library of
@@ -452,3 +452,80 @@ this branch's base; these rows go there under the next free ids when the file is
 | C-adv-4 | a `_time` value whose number is malformed | refused as upstream refuses it, so the query takes no time filter; the grammar checked by wz and the number read by the C library's `strtod` on a unix host (A17) | its leading number is read and the rest ignored (`src/utils/time_range.c` @ `if (value == 0 && *err != '\0') {`, which refuses only a zero) | none: upstream's grammar; A17 keeps it |
 | C-adv-5 | the receive path's source info and timestamp | read with `pubsub-source-info` | read in every build (`src/protocol/codec/message.c` @ `_z_source_info_decode`) | none: a parity of accounting (O6) |
 
+## 12. Each declaration against zenoh-pico's, read again (the shape lane)
+
+The api-size lane read the listing and found no copies in the advanced plane
+(`api-size.md` section 4.4): `declare_subscriber_state` 9,265 (the host's `declare_in` 5,745,
+`declare_over` 3,607) and `ze_declare_advanced_publisher` 6,743 (the composite's `declare_in`
+4,285) are each one declaration's work. This section reads each declaration beside zenoh-pico
+1.10.2's (`vendor/zenoh-pico/src/api/advanced_publisher.c`, `advanced_subscriber.c`) and splits
+the difference into what wz does that pico does not (behaviour, which goes to the feature-parity
+lane as switch candidates) and what pico does in fewer bytes (shape, stepped here).
+
+The reading is the explain report the sessions-shape lane left on 2026-11-28 for
+`pico-api-coop-nostd`, by inlined owner per symbol. It predates D-API-1 (section 6): it still
+links the source sweep (`sweep_tick`) and the node clock (`wz_node_time::node_clock` 485 bytes
+inside `ze_declare_advanced_publisher`), so what it shows of those two is the release library's
+and not the twin's. Per symbol:
+
+| declaration | wz (read) | zenoh-pico (read) |
+|-------------|----------:|------------------:|
+| `ze_declare_advanced_publisher` | 6,608: the composite 2,410, the door 1,602, the plane 681, the node clock 485, `pubsub` 366, the boundary 203, the rest under 160 each | 2,635 (`advanced_publisher.c` 2,030, its header 516); its four entities are declared by calls into the base library |
+| `declare_subscriber_state` | 9,048: the host 4,148, the door 1,766, `wz_host_sync` 453, `ffi` 437 (`count_one`, AS-6), `keyexpr` 350, the forms 343, `lodge` 287 | 3,241 (`ze_declare_advanced_subscriber`); the state's making and the gets are calls |
+| `ze_declare_background_advanced_subscriber` | 1,243 (the host's `background` 571, the door 422) | the owned declaration and a `_ze_advanced_subscriber_clear` |
+
+### 12.1 What wz does that zenoh-pico does not (to the feature-parity lane)
+
+| id | declaration | wz | zenoh-pico | switch |
+|----|-------------|----|------------|--------|
+| B1 | publisher | refuses a derived `@adv` key the outbound gate refuses (`check_outbound_keyexpr_pico_safe`) before anything is declared | joins the key (`z_keyexpr_join`) after its publisher and cache stand, and retracts them when the join refuses | none proposed: the same refusal, earlier, so no publisher goes on the wire to be retracted |
+| B2 | publisher | the node clock under the clock-quality policy | `z_timestamp_new` | `advanced-node-clock` (O3), landed |
+| B3 | subscriber | one periodic re-ask job, started at the declaration, that re-asks every source it knows | a periodic query task per sequenced source, spawned when the source is first met (`advanced_subscriber.c` @ `__unsafe_ze_advanced_subscriber_spawn_periodic_query(state, rc_states, &source_id);`, in the sample callback) | to read as a contract row: the same re-ask, whose first period starts at the declaration and not when the source appears; a per-source task would be a task per source the session's fixed tables would have to hold |
+| B4 | subscriber | the source sweep job | none | `advanced-source-retention` (O2), landed |
+| B5 | subscriber | the heartbeat subscription left undeclared, with a diagnostic, when its derived key is one the outbound gate refuses | declared on `<key>/@adv/pub/**` whatever the key | none proposed: the live subscription stands either way, and a key the gate refuses is one no peer could take |
+| B6 | subscriber | a history bound of zero refused (`HostError::HistoryBoundZero`) | a zero bound is no bound | none: the pico door reads a zero as no bound, so the refusal is unreachable from the C ABI |
+
+### 12.2 What zenoh-pico does in fewer bytes (the shape)
+
+| id | where | form | step |
+|----|-------|------|------|
+| H1 | publisher (twice: the gate's check and the declaration), subscriber's detection token | each `@adv` key made through intermediate texts: the zid's hex as a `String` (`zid_to_zenoh_hex`), the id through `u32::to_string` or the `uhlc` chunk copied into a `String`, then a slice of the four chunks handed to `adv_ke`; zenoh-pico appends each chunk to the key it builds | A22, landed |
+| H2 | publisher's plane | the program's declared QoS kept by the plane and cloned for the publisher (`PublisherQos::try_clone`), its encoding held a second time in a slot of the session's pool for as long as the publisher stands; zenoh-pico's publisher steals the options' encoding | A21, landed |
+| H3 | the session's open and the publisher's plane | two handles of one clock: `PicoSessionExt::hlc` and the clock `SessionTime` holds (`learned_by(hlc.clone())`), and the plane clones both (`handle.ext.hlc.clone()`, `handle.ext.time.clone()`); `SessionTime` could hold the clock as its one handle, its `None` being the clock's own disabled state | A20, not taken here: without `advanced-node-clock` `NodeHlc` is a zero-sized type (`advanced_plane.rs` `no_node_clock_tests`), so the twin and the zenoh-pico preset gain nothing; the release library (`host-peer-ext`) gains a clone at the open and one at each declaration (the 485 bytes of the reading are two). A step for the lane that measures the release library |
+| H4 | publisher | the heartbeat period made a `Duration` from the C ABI's milliseconds, made milliseconds again by the composite (`period.as_millis() as u64`) and once more by the plane's `start_beacon_timer` (`u64::try_from(period.as_millis())`), each a `u128` product | not taken: the period's type is the Rust API's (`MissDetectionConfig`), and a timer of milliseconds is a change of `AdvancedPublisherPlane` for every host; about 100 bytes |
+| H5 | subscriber | `subscriber_detection_metadata` copied into a `String` of the options (`SubscriberDetection::metadata`); zenoh-pico reads the loaned key during the declaration | not taken: the options are the Rust API's, owned by a host that keeps them past the call |
+| H6 | background subscriber | the subscriber read out of its place (`assume_init_read`) to be run in the background by value | not taken: the work is the same as zenoh-pico's clear (each entity left standing, its keep handed back), and no form of it in place is shown smaller |
+
+### 12.3 Landed
+
+- A22 (`refactor(ext-pubsub): Write an entity's @adv key from its zid's bytes`).
+  `advanced_ke::entity_adv_ke` writes `<base>/@adv/<kind>/<zid>/<eid|uhlc>/<meta|_>` into one
+  `String`, the zid as zenoh's hex (`write_zenoh_hex`) and the id in decimal (`TextOut::push_u64`),
+  with no text made for either. The publisher's `adv_keyexpr_for` (both of its calls) and the
+  subscriber's detection token (`declare_detection_token`) go through it; `publisher_adv_ke` and
+  `subscriber_adv_ke` keep their hex spellings for the callers that hold a zid's text. Test
+  `advanced_ke::tests::an_entitys_key_written_from_its_bytes_is_the_hex_spellings` (both kinds,
+  both discriminators, with and without metadata, a zid whose hex drops a leading zero and one
+  that keeps every digit): red with a chunk out of order, an id not in decimal or a zid not in
+  zenoh's hex. Expected on `pico-api-coop-nostd`: -150 to -300 (the closure's two `String`s and
+  their drops, `u32::to_string`, the slice of chunks; `entity_adv_ke` is one body for both
+  declarations), and three to four allocations fewer per declaration. Receive Ir 0: no receive
+  path builds an `@adv` key.
+- A21 (`refactor(capi-pico): Hand a publisher's declared QoS to it, not a copy`).
+  `AdvancedPublisherPlane::declare_publisher` takes the plane by `&mut self` (the composite holds
+  it by value and declares one publisher on it); the pico plane keeps its declared QoS as an
+  `Option` and the declaration takes it, so the encoding the program declared is held once, by
+  the publisher, as zenoh-pico's publisher steals it. `PublisherQos::try_clone` is gone and
+  `encoding::hold` is a test's alone. The tokio and both C planes change their signature only.
+  Test `advanced_plane::tests::the_declared_qos_go_to_the_publisher_and_the_plane_keeps_none`
+  (engine-tokio): red with a plane that keeps its declared QoS beside the publisher; a second
+  declaration on the plane is refused with the entity's name and `Z_ERR_GENERIC`. Expected on
+  `pico-api-coop-nostd`: -80 to -200 (the clone's hold and its out-of-memory refusal), and one slot
+  of the session's encodings fewer for each advanced publisher declared with an encoding of its
+  own, which a fixed pool counts. Receive Ir 0.
+
+What to read after they land: `ze_declare_advanced_publisher`, the composite's `declare_in`
+closures and `declare_subscriber_state` in the explain report of `pico-api-coop-nostd`
+(`zid_to_zenoh_hex` and `u32`'s `to_string` no longer called from them), and the receive
+instructions of `pico-client-coop-nostd` (unchanged: it links no `wz-ext-pubsub`). A step whose
+reading does not shrink is reverted.

@@ -62,7 +62,14 @@ pub(crate) struct PicoPlane {
     /// publisher is not declared with them: pico declares it with the defaults
     /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     /// `z_publisher_options_default(&heatbeat_opts);`).
-    declared: PublisherQos,
+    ///
+    /// Taken by that declaration, so the encoding it names is kept once, by the publisher, as
+    /// pico's publisher steals it from the options
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`):
+    /// a plane that kept it beside the publisher would hold a second slot of the session's
+    /// encodings for as long as the publisher stands.
+    declared: Option<PublisherQos>,
 }
 
 impl PicoPlane {
@@ -79,7 +86,7 @@ impl PicoPlane {
             mode: session.mode,
             hlc,
             time,
-            declared,
+            declared: Some(declared),
         }
     }
 
@@ -214,20 +221,19 @@ impl AdvancedPublisherPlane for PicoPlane {
     }
 
     fn declare_publisher(
-        &self,
+        &mut self,
         keyexpr: &str,
         _options: PublishOptions,
     ) -> Result<DeclaredPublisher<PlainPublisher>, AdvancedPublisherError> {
         // The QoS the program declared the composite with, and not the
         // `PublishOptions` the composite folds its own knobs into: those reach the
         // publisher as the options of each put, and the publisher's declared QoS
-        // is what it sends with (`PlainPublisher::publish`).
-        // The composite keeps its declared QoS for each publisher it declares, so the encoding is
-        // kept again in a slot of its own for this one.
+        // is what it sends with (`PlainPublisher::publish`). The composite declares one
+        // publisher on its plane, so a second declaration finds none and is refused.
         let declared = self
             .declared
-            .try_clone()
-            .ok_or_else(|| Self::refusal("publisher", crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY))?;
+            .take()
+            .ok_or_else(|| Self::refusal("publisher", crate::result::Z_ERR_GENERIC))?;
         let publisher = PlainPublisher::declare(self.session(), keyexpr, declared)
             .map_err(|code| Self::refusal("publisher", code))?;
         Ok(DeclaredPublisher {
@@ -714,6 +720,47 @@ mod tests {
                 "the plane's count went with it (cached: {cached})"
             );
         }
+    }
+
+    /// The QoS the program declared its advanced publisher with go to the publisher the plane
+    /// declares, and the plane keeps none of them, so the encoding they name holds one slot of the
+    /// session's and not two; the composite declares one publisher on its plane, and a second
+    /// declaration finds nothing to declare with. Turned red by a plane that keeps its declared QoS
+    /// beside the publisher (a copy made for the publisher).
+    #[test]
+    fn the_declared_qos_go_to_the_publisher_and_the_plane_keeps_none() {
+        let shared = Arc::new(
+            SharedSession::new(
+                TokioTime::new(),
+                ZID.into(),
+                wz_session_core::policy::SessionPolicy::defaults(),
+            )
+            .expect("test host entropy"),
+        );
+        let mut plane = PicoPlane::new(
+            PicoSession {
+                engine: &shared.as_engine(),
+                mode: WhatAmI::Peer,
+            },
+            NodeHlc::default(),
+            SessionTime::new(),
+            PublisherQos::pico_default(),
+        );
+        let declared = plane
+            .declare_publisher("demo/pico/qos", PublishOptions::put())
+            .expect("the publisher is declared");
+        assert!(
+            plane.declared.is_none(),
+            "the publisher took the declared QoS"
+        );
+        assert!(matches!(
+            plane.declare_publisher("demo/pico/qos", PublishOptions::put()),
+            Err(AdvancedPublisherError::Plane {
+                entity: "publisher",
+                code: crate::result::Z_ERR_GENERIC,
+            })
+        ));
+        plane.retract_publisher(declared.handle);
     }
 
     /// With the policy off, the default and upstream's, a sample is stamped through the session's
