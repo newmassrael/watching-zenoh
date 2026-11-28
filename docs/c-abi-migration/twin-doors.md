@@ -109,6 +109,9 @@ main session's verification reads it against `cd4e64b41a`.
 | AD1 | `1871d53648` | `CClosure<C>`'s drop is one call of `ffi::release(context, &mut drop, &mut released)`, `#[inline(never)]`, which runs the program's `drop(context)` once and then lets the owner's hold go; `released` is a `ManuallyDrop<Option<HeldIn>>`, taken only there, so a closure's drop glue is that call and holds no test of its own | `ffi.rs` `closure_tests`: `a_closure_lets_its_hold_go_after_its_drop_and_with_none` (a closure with no drop still lets its hold go; the program's drop runs while the closure is still counted: red if the hold goes first or the body returns early with no drop), `a_closure_whose_parts_are_handed_out_runs_no_drop` (`into_c_parts` leaves the drop to the row); the five tests before them hold the counts and the give-back unchanged |
 | AD2 | `c217c21d17` | `CoopEngine::stop_ticker` is `#[inline(never)]`: the two advanced undeclares and the subscriber's refusal call one body of the job table's walk, where two held a copy and the third a lock beside a call of `Tickers::stop` | the engine's ticker tests (`crates/wz-capi-coop/src/tests/ticker.rs`) hold the stop; nothing new to hold, as no branch changed |
 | AD3 | `5c5b8677e0` | the source table is two parts: `RowIndex`, of no type of the kind's (when each row was last met, `FREE` for a row that holds none, the rows used, the meeting count), and the rows, `[Option<(K, V)>; MAX_ADVANCED_SOURCES]`, `Some` exactly where the index reads the row held, the two written together at the table's three writes (`entry`, `retain`, a test's `insert`); the search for a new source's row (`RowIndex::vacant`) and the lookup off a sample's path (`RowIndex::position`, `advanced-recovery`) are one body each for the sequenced and the timestamped tables, the row's state or key read through the caller's test as an object; a meeting's stamp saturates rather than wraps, so a held row never reads free; the sample path's in-line lookup (`slot_of` in `entry`) is unchanged | `state/sources.rs` tests: `the_index_reads_a_row_held_exactly_where_it_holds_a_source` (red with an entry that fills a row and does not stamp it in the index: the next new source is handed the same row), `a_meeting_past_the_counts_last_value_never_reads_free` (red with a stamp that wraps: the second meeting reads free and a new source takes its row), `the_search_asks_the_callers_test_of_each_held_row_once` (red with a search that asks of a free row, or of a held one twice); the five tests before them hold the order of the rows, the choice of the row met longest ago, the lookup and the row let go unchanged |
+| AD1, client | `ffb20c9961` | `ffi::release` is `#[inline(never)]` only where `advanced` or `connectivity` is built (the API twin's many closure kinds and places) and `#[inline(always)]` in any other build, where it is the drop's own body as before AD1: main read the client case at +102 B with the body out of line (three closure kinds, where a call and its three arguments at each place cost more than the copies) | the AD1 tests of `ffi.rs` `closure_tests` hold the body in both forms; no branch changed |
+| merges | `8ea8294cfd`, `375b2208ea` | twin-query `4c590212c3` (the get's writer: `lent_layout.rs`, `lent_request.rs`, `lent_response.rs`, and get-querier `c7d074ecbd` under it) and get-querier `f290f83119` (Q1 to Q3 in `get.rs`, `reply_hold.rs`, `session_tables.rs` and the cooperative engine, and its plan of Q4 to Q8), both merged clean; AS1 is written over them | none (merges) |
+| AS1 | `95b221e5ef` | the port's `get_on_wire`, `get_shm_on_wire`, `liveliness_get_on_wire` and `liveliness_get_on_link_set` take the get's one `ReplyCallback`, which the engine drops once, when the get is over (its last leg ended and its issue returned, or within the call for a get that reached nobody or was refused), and read `fan` only while they hold it. The cooperative engine keeps the callback in the get's `LegAsk` until the first hold moves it into the row (no indirect mint) and drops one no row took with its ask, no lock held; it is attached to a fan once the issue is over (`attach_after_issue`, where `tag_of` now reads only the key and whether the fan is cancelled), so no thread but the issuer ends a get's legs during its issue and the callback, with the fan its caller keeps beside it, stands for the whole issue; a fan cancelled after the issuing last looked is ended there; a get with a fan ends its asker's leg after the issue (`end_asker`, one hold more, cancellable gets only), a get with none in the hold of its last leg as before. The tokio engine counts its own legs: each face's query holds an `Arc` of the one callback (`SharedSession::face_leg`) and the issue one until it returns; the router node's one leg likewise until its cancel is recorded; `wz-zenoh`'s query hands one callback. The C door's `GetPlace` is the closure, the gate and the fan, with no count: `get_callback` gives the place back in its drop, and `leg_callback`, `release_get` and the owner's hold are gone. The advanced host's `GetSlot` loses `holders`: one `callback` (a count of the subscriber) and one `end`, by the callback's drop or by the issuer for a get whose registration was refused | `wz-capi-pico` `get::tests::a_gets_place_goes_back_with_its_callback`: a callback the engine holds keeps the place, its drop runs the C drop once and gives the place back; zero legs and a refused get are over within the call, once (red if `fan_get` gives the place back itself after the call, a second `release_entity`, or never); `wz-capi-coop` `tests::local_query::a_fan_cancelled_inside_its_issue_is_ended_by_the_issue` (new): the session's own queryable cancels the fan as the get is handed to it, and the get is over before the call returns (red if `attach_after_issue` does not call `cancel_fan` when `attach` is refused); the refused and unreached gets of `tests::get`, `tests::snapshot` and `tests::local_query` drop their callback in the call and never call it (red if an engine keeps a refused get's callback); `wz-capi-core` `the_port_refuses_a_get_on_a_closed_session` (one drop a call) and `a_kept_query_answers_and_ends_through_the_port` (the ask's one callback stands while its query is kept and goes once with the release: red if `face_leg` hands a leg the callback itself instead of a count); `wz-ext-pubsub` `host::tests::a_get_its_callback_and_its_end_take_no_memory` (one callback, whose drop ends the get, frees the slot, drops the fan and lets the subscriber go), the script engine counting its legs by shares of the one callback |
 
 Expected, API twin against `cd4e64b41a`: AD1 -800 to -1,050 B (doors mostly; 43 copies of 34 B
 become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD2 -400 to -650 B
@@ -118,6 +121,17 @@ become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD
 AD2 0 (no ticker), AD3 0 (no `wz-ext-pubsub`). Receive Ir: 0 (no body is on a plain sample's
 receive; on an advanced subscriber's, only a new source in a full table runs the search, which
 now makes two indirect calls a row where it made one).
+
+
+Expected of AS1, against `375b2208ea` (estimate): API twin -400 to -700 B (the door: the mint closures of
+`fan_get`'s get and liveliness instantiations and their indirect calls, `open_one`, `close_one`, `retire`
+and `OpenClosures::init_at`, -250 to -400; the advanced host: `holders` and the `leg` closure, -200 to
+-350; the cooperative engine: the indirect mint becomes a move and `attach_after_issue` is added, 0 to
++80); client case -150 to -300 B (the door's get; no host); each get's place 8 to 16 B smaller in the
+arena. Receive Ir: 0 (no plain subscriber's path changes; a reply's call reads the place as before).
+`opprofile get`: register -10 to -20 Ir (no indirect mint and no count opened), final -20 to -40 Ir (one
+release, no count closed). This is below 7.5's -1,200 to -1,800, which counted the tokio engine's legs as
+going; they stay there as counts of the one callback, the tokio engine's own fact.
 
 ## 7. The structure: the advanced feature on the session's own rows
 
@@ -195,8 +209,7 @@ for them names the row and not a count.
   table, which a source with a get in flight keeps against a new source (it is not idle:
   `SourceState::idle`). The sweep (`advanced-retention`, off in the preset) lets a source go
   whatever it waits on (`reclaim_expired_sources` tests its retention alone), so there the tag
-  also names the row's generation, or the sweep spares a source with a get in flight; AS3 reads
-  upstream's sweep and decides.
+  also names the slot's generation (decided in 7.6).
 - **R4. A job is a deadline of the engine with a row.** A job entry is `(AdvRow, kind, period,
   due)` and its run a static body per kind (the beacon, the re-ask, the sweep), read by the same
   minimum as the gets' deadlines; `Tick` stops being an `Arc<dyn Fn>` and a run clones nothing.
@@ -267,7 +280,7 @@ and is an estimate from the bodies of 7.1. The order is the dependency order.
 
 | step | what | needs | estimate (API twin) | owner |
 |---|---|---|---:|---|
-| AS1 | the port's get takes one callback, dropped once when the get ends; the cooperative engine passes the callback it has (it mints once today); the tokio engine counts its own legs; the C door's `GetPlace` and the host's holders' count go | nothing | -1,200 to -1,800 (the host's `GetSlot` holders and per-leg counts, the C door's leg count in `fan_get`) | the sessions lane with this one: it changes `wz-capi-port`, both engines and `wz-capi-pico/src/get.rs` |
+| AS1 | the port's get takes one callback, dropped once when the get ends; the cooperative engine passes the callback it has (it mints once today); the tokio engine counts its own legs; the C door's `GetPlace` and the host's holders' count go | nothing | -1,200 to -1,800 (the host's `GetSlot` holders and per-leg counts, the C door's leg count in `fan_get`); revised to -400 to -700 when written (section 6) | the sessions lane with this one: it changes `wz-capi-port`, both engines and `wz-capi-pico/src/get.rs` |
 | AS2 | the extension's tables in the region (R1), the subscriber's and publisher's places reduced to a row handle | AS1 | -2,500 to -4,000 (`AdvSubKept`, the lodgings and holds, `Strong<Shared>`, the composite's place) | this lane |
 | AS3 | contexts are row handles (R2), the get's `Finish` its tag (R3) | AS2 | -1,000 to -1,800 (`own_sink`, `GetSlot`, `Finish`'s owned zid) | this lane |
 | AS4 | jobs as deadline entries with a row (R4) | AS2; `Tick` changes for the tokio engine too | -600 to -1,000 (`start_job`, `Ticker`, the weak upgrades, `BeaconPublisher`'s count) | this lane with the engine's owner |
@@ -290,10 +303,26 @@ which 7.6 asks about before any step is planned on it.
   size and lets the oldest go as it wraps, a pool of places holds a bounded count of bounded
   places; which of the two the cache's `max_samples` and the subscriber's hold-back need, and
   what the pico preset's limits make of each, decides it.
-- **The context word's budget.** R3 puts the row's handle and the get's tag in one context word; on
-  a 32-bit target the row's index, its generation, the tag's kind and the source's slot must fit
-  32 bits, which the build's limits (`MAX_ADVANCED_SOURCES`, the advanced rows) bound. AS3 states
-  the budget as a const assertion over the limits, or, past it, the triple grows a word.
+- **The context word's budget (decided).** A get's context word names the subscriber's row by its
+  index and the get's tag: its kind (the history, a sequenced source, a timestamped source: two bits)
+  and, for a source's get, the source's slot and that slot's generation (next point). It does not name
+  the row's generation: a row's undeclare cancels its gets through its token, and the token's cancel
+  returns only once every fan is dropped, which follows each get's callback's drop (AS1), so no get's
+  callback outlives its row. The budget is `ceil(log2(MAX_ADVANCED_SUBSCRIBERS)) + 2 +
+  ceil(log2(MAX_ADVANCED_SOURCES)) + G <= usize::BITS`, with G, the slot generation's bits, at least 16
+  where the generation is built (a stale tag taken for a reused slot once in 65,536 reuses of that
+  slot while a get is in flight) and 0 where it is not. AS3 states it as a `const` assertion over the
+  limits, so a build whose limits exceed it is refused when it is compiled, the limits named in the
+  message, and AS3 reads the presets' limits against it. The triple does not grow a word: a build that
+  would need one is refused instead, and its limits are what to change.
+- **The retention sweep (decided): the tag names the generation.** With `advanced-retention` the sweep
+  lets a source go whatever it waits on, as `reclaim_expired_sources` tests its retention alone, and
+  AS3 cites upstream's sweep for it. A source's slot then carries a generation, moved on each time the
+  slot is let go, and a source's get names the slot and that generation: a get whose source was let go
+  finds another generation in the slot and finishes nothing, and a source newly in the slot is not
+  finished by an older get. Sparing a source with a get in flight would keep a source the sweep's
+  retention says to let go. Without `advanced-retention` no source is let go while its get is in flight
+  (`SourceState::idle`), and the generation is not built (G = 0).
 - **The tokio engine's L3.** Architecture section 3 has the tokio engine drive the same L2/L3; until
   it does, R1's tables are lent from its heap and R3's legs are counted in its own engine. A step
   of this section that cannot keep the tokio host green on its own is split there, not bridged.
