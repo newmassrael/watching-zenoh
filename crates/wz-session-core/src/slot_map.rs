@@ -1095,17 +1095,24 @@ impl<T> RowColumn<T> for Chunked<T> {
 pub struct Entry<'a, K, T, const N: usize, P: Storage> {
     map: &'a mut SlotMap<K, T, N, P>,
     at: usize,
+    /// The place of the row's `Option` in the rows column, as the look found it: what the entry
+    /// reads and takes the row through, so it reads no column again.
+    row: NonNull<u8>,
 }
 
 impl<K, T, const N: usize, P: Storage> Entry<'_, K, T, N, P> {
     /// The row.
     pub fn get(&self) -> Option<&T> {
-        self.map.rows.get(self.at)?.as_ref()
+        // SAFETY: the place of the live row the entry found, read while the entry borrows the
+        // table.
+        unsafe { self.row.cast::<Option<T>>().as_ref() }.as_ref()
     }
 
     /// The row, to change.
     pub fn get_mut(&mut self) -> Option<&mut T> {
-        self.map.rows.get_mut(self.at)?.as_mut()
+        // SAFETY: the place of the live row the entry found, found through the table borrowed
+        // mutably, and changed while the entry borrows the table mutably.
+        unsafe { self.row.cast::<Option<T>>().as_mut() }.as_mut()
     }
 
     /// Pin the row while what it owns is called, as [`SlotMap::pin`] does; `false` when its pins
@@ -1119,7 +1126,11 @@ impl<K, T, const N: usize, P: Storage> Entry<'_, K, T, N, P> {
     /// is pinned.
     pub fn remove(self) -> Option<Removal<T>> {
         match self.map.core.retire_at(&mut self.map.meta, self.at)? {
-            Retired::Now(at) => self.map.rows.get_mut(at)?.take().map(Removal::Taken),
+            // SAFETY: the place of the row whose slot was just freed, which no take reached
+            // since; the row is taken out once, leaving the `None` a free slot's row holds.
+            Retired::Now(_) => {
+                unsafe { self.row.cast::<Option<T>>().as_ptr().replace(None) }.map(Removal::Taken)
+            }
             Retired::Deferred => Some(Removal::AfterCalls),
         }
     }
@@ -1127,8 +1138,9 @@ impl<K, T, const N: usize, P: Storage> Entry<'_, K, T, N, P> {
     /// Remove the row and drop it where it lies, as [`SlotMap::discard`] does.
     pub fn discard(self) -> Option<Discarded> {
         match self.map.core.retire_at(&mut self.map.meta, self.at)? {
-            Retired::Now(at) => {
-                *self.map.rows.get_mut(at)? = None;
+            Retired::Now(_) => {
+                // SAFETY: as in `remove`; the assignment drops the row once where it lies.
+                unsafe { *self.row.cast::<Option<T>>().as_ptr() = None };
                 Some(Discarded::Now)
             }
             Retired::Deferred => Some(Discarded::AfterCalls),
@@ -1499,8 +1511,12 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// which a row that went in between could not have answered since the entry borrows the table.
     /// `None` when it names no live row.
     pub fn entry(&mut self, handle: Handle<K>) -> Option<Entry<'_, K, T, N, P>> {
-        let at = Core::find(&self.meta, handle.place(), handle.generation, false)?;
-        Some(Entry { map: self, at })
+        let row = self.find_mut(handle)?;
+        Some(Entry {
+            map: self,
+            at: handle.place(),
+            row,
+        })
     }
 
     /// Whether `handle` names a live row.

@@ -1375,3 +1375,39 @@ fn a_lent_tables_walk_steps_by_its_rows_stride() {
         "given back, it is gone"
     );
 }
+
+/// An entry of a lent table keeps the place of its row that the one lookup of every lent table
+/// found, and reads, changes, takes and drops the row there: the neighbour of a wide row is
+/// untouched, a removal hands the row back and frees its slot, a pinned row removed waits for its
+/// release, and a discard drops the row where it lies. Turned red by an entry that keeps another
+/// row's place than its handle's, or that takes the row out of a slot still pinned.
+#[test]
+fn a_lent_tables_entry_works_on_the_place_its_look_found() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    let c = map.insert([3; 4]).unwrap();
+
+    let mut entry = map.entry(b).expect("a live row");
+    assert_eq!(entry.get(), Some(&[2; 4]));
+    *entry.get_mut().expect("the row") = [5, 6, 7, 8];
+    assert_eq!(entry.get(), Some(&[5, 6, 7, 8]));
+    assert_eq!(entry.remove(), Some(Removal::Taken([5, 6, 7, 8])));
+    assert!(map.entry(b).is_none(), "a removed row has no entry");
+    assert_eq!((map.get(a), map.get(c)), (Some(&[1; 4]), Some(&[3; 4])));
+
+    let mut pinned = map.entry(a).expect("a live row");
+    assert!(pinned.pin());
+    assert_eq!(pinned.remove(), Some(Removal::AfterCalls));
+    assert_eq!(map.get(a), None);
+    assert!(map.holds_slot(a), "a pinned row keeps its slot");
+    assert_eq!(map.release(a), Some([1; 4]));
+
+    assert_eq!(
+        map.entry(c).expect("a live row").discard(),
+        Some(Discarded::Now)
+    );
+    assert!(map.is_empty());
+}
