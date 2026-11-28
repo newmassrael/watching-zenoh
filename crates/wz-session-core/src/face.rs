@@ -330,7 +330,50 @@ impl FaceSnapshot {
     }
 }
 
-/// Which way a face moved: the input to the kind an event of a transport or a link carries.
+/// A text of at most `N` bytes held in place, copied whole: the inline form of a [`RowTextOf`]. A
+/// plain value of its bytes and their length, so a row that holds one is copied by copying its
+/// bytes and dropped with nothing to free, where a `heapless::String` is cloned a byte at a time.
+#[derive(Clone, Copy)]
+pub struct InlineText<const N: usize> {
+    len: usize,
+    bytes: [u8; N],
+}
+
+impl<const N: usize> InlineText<N> {
+    /// `text`, whole, or `None` when it is longer than `N` bytes.
+    pub fn of(text: &str) -> Option<Self> {
+        let mut bytes = [0u8; N];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        Some(Self {
+            len: text.len(),
+            bytes,
+        })
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        // The bytes up to `len` are those of a `&str`, copied whole by `of` and never written
+        // after, so they read as the text they were.
+        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or_default()).unwrap_or_default()
+    }
+}
+
+impl<const N: usize> PartialEq for InlineText<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<const N: usize> Eq for InlineText<N> {}
+
+impl<const N: usize> core::fmt::Debug for InlineText<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
 /// A text as a [`FaceLinkRow`] holds it, always whole: in the row itself when it is at most `N`
 /// bytes, on the heap when it is longer. Only a heap engine reaches the heap form, for a locator
 /// of upstream's length that no row bound sizes (a unix socket path); an engine that reserves
@@ -339,7 +382,7 @@ impl FaceSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowTextOf<const N: usize> {
     /// A text of at most `N` bytes, held in the row.
-    Inline(heapless::String<N>),
+    Inline(InlineText<N>),
     /// A longer text, on the heap.
     Spilled(String),
 }
@@ -347,8 +390,7 @@ pub enum RowTextOf<const N: usize> {
 impl<const N: usize> RowTextOf<N> {
     /// `text`, whole: in the row when it fits.
     pub fn of(text: &str) -> Self {
-        heapless::String::try_from(text)
-            .map_or_else(|_| Self::Spilled(String::from(text)), Self::Inline)
+        InlineText::of(text).map_or_else(|| Self::Spilled(String::from(text)), Self::Inline)
     }
 
     /// The text.
@@ -804,6 +846,7 @@ fn raweth_member_text(at: core::net::SocketAddr) -> String {
     crate::raweth_link::member_locator(&at).unwrap_or_else(|| alloc::format!("reth/{at}"))
 }
 
+/// Which way a face moved: the input to the kind an event of a transport or a link carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceEventKind {
     /// The face reached Established.
@@ -1268,6 +1311,31 @@ mod tests {
         let row = FaceLinkRow::of_snapshot(&face_of(&long, "d"), 0).expect("the link");
         assert_eq!(row.src_text(), long, "a longer locator reads whole");
         assert!(!written(&row).0.is_inline());
+    }
+
+    /// A row's text held in place is a copy of its bytes: a copy of it reads the same text and is
+    /// equal to it, for every length up to the bound, the empty text included, and two texts are
+    /// equal exactly when they read the same. Turned red by an inline text that reads or compares
+    /// by bytes past its length, or holds a text longer than its bound.
+    #[test]
+    fn a_text_held_in_place_is_copied_and_compared_by_its_text() {
+        for len in [0, 1, crate::caps::MAX_LOCATOR_LEN] {
+            let text = "x".repeat(len);
+            let held = RowText::of(&text);
+            assert!(held.is_inline(), "{len}");
+            let copy = held.clone();
+            assert_eq!(copy.as_str(), text);
+            assert_eq!(copy, held);
+        }
+        assert_ne!(
+            RowText::of("udp/10.0.0.1:1"),
+            RowText::of("udp/10.0.0.1:10")
+        );
+        assert!(InlineText::<4>::of("abcde").is_none());
+        let shorter = InlineText::<8>::of("ab").expect("fits");
+        let longer = InlineText::<8>::of("abc").expect("fits");
+        assert_ne!(shorter, longer);
+        assert_eq!(alloc::format!("{shorter:?}"), alloc::format!("{:?}", "ab"));
     }
 
     fn named_subject(kind: Option<LinkKind>) -> LinkSubject {
