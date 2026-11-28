@@ -80,7 +80,7 @@ use super::plans::{
     RecoveredView,
 };
 use super::state::{
-    Delivery, Miss, MissHandlers, OnSample, RecoveryRequest, SampleMissListener, State,
+    Delivery, Miss, MissHandlers, OnSample, RecoveryRequest, SampleMissListener, SourceTag, State,
 };
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
@@ -305,22 +305,23 @@ impl core::ops::DerefMut for Delivering<'_> {
     }
 }
 
-/// What the machine does when a get is over.
+/// What the machine does when a get is over: a source's get names the source's row, which its
+/// end closes with no search and no copy of the source's name.
 enum Finish {
     /// The startup get, or a late publisher's whose source is not identified.
     History,
     /// A sequenced source's recovery or late-publisher get.
-    Recovery((Vec<u8>, u32)),
-    /// A timestamped late publisher's get, by its zid.
-    Timestamped(Vec<u8>),
+    Sequenced(SourceTag),
+    /// A timestamped late publisher's get.
+    Timestamped(SourceTag),
 }
 
 impl Finish {
     fn run(self, state: &mut State) {
         match self {
             Self::History => state.finish_history(),
-            Self::Recovery(key) => state.finish_recovery(&key),
-            Self::Timestamped(zid) => state.finish_timestamped_recovery(&zid),
+            Self::Sequenced(tag) => state.finish_recovery(tag),
+            Self::Timestamped(tag) => state.finish_timestamped_recovery(tag),
         }
     }
 }
@@ -1394,15 +1395,10 @@ fn issue_get_on<E: EngineHolder>(
 /// Issue a `_sn` recovery get against the gapped source's `@adv` cache: the open range from the
 /// next sequence number, or the bounded one a heartbeat asks for.
 fn issue_recovery_query<E: EngineHolder>(shared: &Strong<Shared<E>>, request: RecoveryRequest) {
-    let key = recovery_key(shared.base(), &request.zid, request.eid);
+    let key = recovery_key(shared.base(), request.source.zid(), request.source.eid());
     let parameters = GetParameters::recovery(request.from_sn, request.to_sn);
     let opts = get_options(shared, &parameters);
-    issue_get_on(
-        shared,
-        &key,
-        &opts,
-        Finish::Recovery((request.zid, request.eid)),
-    );
+    issue_get_on(shared, &key, &opts, Finish::Sequenced(request.tag));
 }
 
 /// Issue the startup get over `<base>/@adv/**`, capped and bounded as the history config says.
@@ -1421,18 +1417,19 @@ fn issue_history_query<E: EngineHolder>(
     );
 }
 
-/// Issue the history get of one detected late publisher `(zid, eid)`.
+/// Issue the history get of one detected late publisher `(zid, eid)`, whose row is `tag`.
 fn issue_late_publisher_query<E: EngineHolder>(
     shared: &Strong<Shared<E>>,
-    zid: Vec<u8>,
+    zid: &[u8],
     eid: u32,
+    tag: SourceTag,
     depth: Option<usize>,
     age: Option<core::time::Duration>,
 ) {
-    let key = recovery_key(shared.base(), &zid, eid);
+    let key = recovery_key(shared.base(), zid, eid);
     let parameters = GetParameters::history(depth, age);
     let opts = get_options(shared, &parameters);
-    issue_get_on(shared, &key, &opts, Finish::Recovery((zid, eid)));
+    issue_get_on(shared, &key, &opts, Finish::Sequenced(tag));
 }
 
 /// The timestamped twin: the target is the token's own key expression, which is the one the
@@ -1440,13 +1437,13 @@ fn issue_late_publisher_query<E: EngineHolder>(
 fn issue_timestamped_late_publisher_query<E: EngineHolder>(
     shared: &Strong<Shared<E>>,
     token_keyexpr: &str,
-    zid: Vec<u8>,
+    tag: SourceTag,
     depth: Option<usize>,
     age: Option<core::time::Duration>,
 ) {
     let parameters = GetParameters::history(depth, age);
     let opts = get_options(shared, &parameters);
-    issue_get(shared, token_keyexpr, &opts, Finish::Timestamped(zid));
+    issue_get(shared, token_keyexpr, &opts, Finish::Timestamped(tag));
 }
 
 /// The get for a publisher whose token's zid does not decode: counted globally, since there is no
@@ -1489,25 +1486,25 @@ fn on_late_publisher_detected<E: EngineHolder>(
     let now = shared.now_ms();
     match parse_heartbeat_source(token_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
-            let issue = {
+            let asked = {
                 let mut state = shared.lock();
-                let issue = state.handle_late_publisher(zid.clone(), eid, now);
+                let asked = state.handle_late_publisher(&zid, eid, now);
                 mark_alive(&mut state, &zid, Some(eid));
-                issue
+                asked
             };
-            if issue {
-                issue_late_publisher_query(shared, zid, eid, depth, age);
+            if let Some(tag) = asked {
+                issue_late_publisher_query(shared, &zid, eid, tag, depth, age);
             }
         }
         Some(AdvPublisherSource::Timestamped { zid }) => {
-            let issue = {
+            let asked = {
                 let mut state = shared.lock();
-                let issue = state.handle_late_timestamped_publisher(zid.clone(), now);
+                let asked = state.handle_late_timestamped_publisher(&zid, now);
                 mark_alive(&mut state, &zid, None);
-                issue
+                asked
             };
-            if issue {
-                issue_timestamped_late_publisher_query(shared, token_keyexpr, zid, depth, age);
+            if let Some(tag) = asked {
+                issue_timestamped_late_publisher_query(shared, token_keyexpr, tag, depth, age);
             }
         }
         Some(AdvPublisherSource::Unidentified) => {

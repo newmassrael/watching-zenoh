@@ -30,6 +30,9 @@ use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
 mod sources;
 
+#[cfg(feature = "advanced-recovery")]
+pub use sources::SourceTag;
+
 use sources::Sources;
 
 /// What the state's lock panics with when a panic of its holder poisoned it.
@@ -795,17 +798,17 @@ impl Outlet<'_> {
 }
 
 /// What a recovery trigger asks the caller to do AFTER releasing the state
-/// lock: issue a recovery GET against `(zid, eid)`'s `@adv` cache. Returned
+/// lock: issue a recovery GET against `source`'s `@adv` cache. Returned
 /// (not issued inline) so the re-entrant `Session::query` runs without the
 /// state mutex held. `to_sn = None` is the OPEN `_sn={from_sn}..` selector
 /// (sample-driven + periodic); `Some(hb)` is the BOUNDED `_sn={from_sn}..{hb}`
 /// the heartbeat trigger uses (it knows the publisher's last sn).
 #[cfg(feature = "advanced-recovery")]
 pub struct RecoveryRequest {
-    /// The publisher's zid.
-    pub zid: Vec<u8>,
-    /// The publisher's entity id.
-    pub eid: u32,
+    /// The publisher.
+    pub source: EntityGlobalId,
+    /// The publisher's row, which the get's end closes ([`State::finish_recovery`]).
+    pub tag: SourceTag,
     /// The first sequence number to ask for.
     pub from_sn: u32,
     /// The last one, when the request is bounded.
@@ -1527,10 +1530,11 @@ impl State {
         // in flight issues one for `_sn=last_delivered+1..`.
         if live && retransmission && state.pending_queries == 0 && out.held(owner) != 0 {
             state.pending_queries += 1;
+            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
             Some(RecoveryRequest {
-                zid: source.zid().to_vec(),
-                eid: source.eid(),
-                from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
+                source,
+                tag: sequenced.tag(slot),
+                from_sn,
                 to_sn: None,
             })
         } else {
@@ -1544,7 +1548,7 @@ impl State {
     /// [`Miss`] for any hole the recovery did not fill (zenoh
     /// `SequencedRepliesHandler::drop` -> `flush_sequenced_source`,
     /// advanced_subscriber.rs:1362-1382 / 1266-1306).
-    pub fn finish_recovery(&mut self, key: &(Vec<u8>, u32)) {
+    pub fn finish_recovery(&mut self, tag: SourceTag) {
         // R311y87 (review C2) — do NOT flush while the startup history GET is
         // still in flight: a per-source recovery GET (heartbeat/periodic) can
         // complete mid-history; flushing then advances `last_delivered`, so a
@@ -1555,16 +1559,13 @@ impl State {
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
         let (sequenced, _, mut out) = self.parts();
-        let Some(source) = EntityGlobalId::new(&key.0, key.1) else {
-            return;
-        };
-        if let Some((slot, state)) = sequenced.get_mut(&source) {
+        if let Some((source, state)) = sequenced.tagged_mut(tag) {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             let may_flush = state.pending_queries == 0;
             #[cfg(feature = "advanced-history")]
             let may_flush = may_flush && !history_pending;
             if may_flush {
-                flush_sequenced(state, source, sequenced_owner(slot), &mut out);
+                flush_sequenced(state, *source, sequenced_owner(tag.slot()), &mut out);
             }
         }
     }
@@ -1600,13 +1601,13 @@ impl State {
             return;
         }
         let (sequenced, timestamped, mut out) = self.parts();
-        for (slot, source, state) in sequenced.iter_mut() {
+        for (tag, source, state) in sequenced.iter_mut() {
             if state.pending_queries == 0 {
-                flush_sequenced(state, *source, sequenced_owner(slot), &mut out);
+                flush_sequenced(state, *source, sequenced_owner(tag.slot()), &mut out);
             }
         }
-        for (slot, _, state) in timestamped.iter_mut() {
-            flush_timestamped(state, timestamped_owner(slot), &mut out);
+        for (tag, _, state) in timestamped.iter_mut() {
+            flush_timestamped(state, timestamped_owner(tag.slot()), &mut out);
         }
     }
 
@@ -1718,12 +1719,12 @@ impl State {
             return Vec::new();
         }
         let mut requests = Vec::new();
-        for (_, source, state) in self.sequenced.iter_mut() {
+        for (tag, source, state) in self.sequenced.iter_mut() {
             if state.pending_queries == 0 {
                 state.pending_queries += 1;
                 requests.push(RecoveryRequest {
-                    zid: source.zid().to_vec(),
-                    eid: source.eid(),
+                    source: *source,
+                    tag,
                     from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
                     to_sn: None,
                 });
@@ -1775,7 +1776,7 @@ impl State {
         let newly_seen = !self.sequenced.contains_key(&source);
         let (sequenced, _, out) = self.parts();
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let (_, state) = sequenced.entry(
+        let (slot, state) = sequenced.entry(
             &source,
             || SourceState::new(now_ms),
             |slot, state| state.idle(slot, &out),
@@ -1793,10 +1794,11 @@ impl State {
             .unwrap_or(false);
         if !caught_up && state.pending_queries == 0 {
             state.pending_queries += 1;
+            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
             Some(RecoveryRequest {
-                zid,
-                eid,
-                from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
+                source,
+                tag: sequenced.tag(slot),
+                from_sn,
                 to_sn: Some(hb_sn),
             })
         } else {
@@ -1810,31 +1812,35 @@ impl State {
     /// in order, UNLESS a GET for this source is already in flight (the
     /// `pending_queries == 0` gate avoids piling up concurrent GETs — zenoh's
     /// own TODO at advanced_subscriber.rs:824 notes the un-deduped re-query;
-    /// gating on no-in-flight is the wz refinement). Returns whether to issue
-    /// the GET. NOT gated on `retransmission`: late-publisher detection is a
-    /// HISTORY trigger, independent of the sample-driven recovery flag (zenoh
-    /// gates it on `historyconf.liveliness`, not retransmission).
+    /// gating on no-in-flight is the wz refinement). Answers the source's tag
+    /// when the GET is to be issued, which its end closes
+    /// ([`Self::finish_recovery`]), and none when it is not. NOT gated on
+    /// `retransmission`: late-publisher detection is a HISTORY trigger,
+    /// independent of the sample-driven recovery flag (zenoh gates it on
+    /// `historyconf.liveliness`, not retransmission).
     #[cfg(feature = "advanced-history")]
-    pub fn handle_late_publisher(&mut self, zid: Vec<u8>, eid: u32, now_ms: u64) -> bool {
+    pub fn handle_late_publisher(
+        &mut self,
+        zid: &[u8],
+        eid: u32,
+        now_ms: u64,
+    ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
-        let Some(source) = EntityGlobalId::new(&zid, eid) else {
-            return false;
-        };
+        let source = EntityGlobalId::new(zid, eid)?;
         let (sequenced, _, out) = self.parts();
-        let Some((_, state)) = sequenced.entry(
+        let Some((slot, state)) = sequenced.entry(
             &source,
             || SourceState::new(now_ms),
             |slot, state| state.idle(slot, &out),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
-            return false;
+            return None;
         };
-        if state.pending_queries == 0 {
-            state.pending_queries += 1;
-            true
-        } else {
-            false
+        if state.pending_queries != 0 {
+            return None;
         }
+        state.pending_queries += 1;
+        Some(sequenced.tag(slot))
     }
 
     /// R2553 — the same trigger for a TIMESTAMPED publisher, keyed by zid
@@ -1852,27 +1858,30 @@ impl State {
     ///
     /// wz's one-in-flight gate is kept here for the reason
     /// [`Self::handle_late_publisher`] gives (upstream's own TODO notes the
-    /// un-deduped re-query); the RETURN is what says whether to issue.
+    /// un-deduped re-query); the RETURN, the source's tag or none, is what says
+    /// whether to issue, and the tag is what the GET's end closes
+    /// ([`Self::finish_timestamped_recovery`]).
     #[cfg(feature = "advanced-history")]
-    pub fn handle_late_timestamped_publisher(&mut self, zid: Vec<u8>, now_ms: u64) -> bool {
-        let Some(id) = TimestampZid::new(&zid) else {
-            return false;
-        };
+    pub fn handle_late_timestamped_publisher(
+        &mut self,
+        zid: &[u8],
+        now_ms: u64,
+    ) -> Option<SourceTag> {
+        let id = TimestampZid::new(zid)?;
         let (_, timestamped, out) = self.parts();
-        let Some((_, state)) = timestamped.entry(
+        let Some((slot, state)) = timestamped.entry(
             &id,
             || TimestampedState::new(now_ms),
             |slot, state| timestamped_idle(slot, state, &out),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
-            return false;
+            return None;
         };
-        if state.pending_queries == 0 {
-            state.pending_queries += 1;
-            true
-        } else {
-            false
+        if state.pending_queries != 0 {
+            return None;
         }
+        state.pending_queries += 1;
+        Some(timestamped.tag(slot))
     }
 
     /// R2555 — open a GLOBAL history slot for a publisher with no readable
@@ -1908,16 +1917,13 @@ impl State {
     /// return, dropping them on the strictly-newer test. That is the same trap
     /// [`Self::finish_recovery`] documents on the sequenced side.
     #[cfg(feature = "advanced-history")]
-    pub fn finish_timestamped_recovery(&mut self, zid: &[u8]) {
+    pub fn finish_timestamped_recovery(&mut self, tag: SourceTag) {
         let history_pending = self.global_pending_queries != 0;
         let (_, timestamped, mut out) = self.parts();
-        let Some(id) = TimestampZid::new(zid) else {
-            return;
-        };
-        if let Some((slot, state)) = timestamped.get_mut(&id) {
+        if let Some((_, state)) = timestamped.tagged_mut(tag) {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             if !history_pending {
-                flush_timestamped(state, timestamped_owner(slot), &mut out);
+                flush_timestamped(state, timestamped_owner(tag.slot()), &mut out);
             }
         }
     }
