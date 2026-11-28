@@ -531,8 +531,10 @@ D4, D5 and D6 of `arch-l3-rows.md` have landed (its sections 6.4 and 6.5). D4 is
 holding-once: the port's `EntityRow` names an entity by its row, the doors keep it and read the
 entity id off it; it departs from F5 in making the row a value of the port rather than an
 associated type of the trait (its section 6.4 says why), and F5 has no step left of its own. F4 and
-F6 are carried by the T-DECL lane (`docs/win-budget/size.md` sections 11 to 13, on its branch). F7
-and F9 wait on nothing now; F9 is section 4.6. F8 still waits on F7 and `feat-query.md` Q7, F10 on
+F6 are carried by the T-DECL lane (`docs/win-budget/size.md` sections 11 to 13, on its branch). What
+F2 left (the advanced plane's publisher, token and cache queryable kept a count each) went with
+`df9a094a73`, which has the plane retract what it declared. F7 and F9 wait on no step of step 4
+now; F9 is section 4.6, F7 section 4.7. F8 still waits on F7 and `feat-query.md` Q7, F10 on
 D7 and step 6d, F11 on phase P5.
 
 ### 4.6 F9, landed
@@ -564,6 +566,64 @@ Expected, unmeasured: client and peer -100 to -250 (the drop of a `WireKey` in e
 call, in the write filter's record and after each put that makes one, and `names_in`'s arm of an
 owned rest); the api case 0 to -100 where `advanced` is built (it names the capability through
 `engine-host`). Receive Ir 0; a put's 0 to -3 (the drop's test of the rest after the send).
+
+### 4.7 F7, designed against `b5a09705b1`
+
+Read against the code, F7 is a type parameter of the cooperative engine and one associated type of
+the port's trait, landed after the T-DECL lane, whose request (`DeclareKind`) carries the sinks.
+
+What a delivery does now (`engine/pinned.rs` @ `fn hand_row_by_row(`): the row's
+`SubscriberSink::call_ref` matches the sink's form, loads the marshal the row keeps
+(`PlainCallback::marshal`, a `SampleMarshal` function pointer) and calls it; the door's
+`marshal_sample` (`wz-capi-pico/src/pubsub.rs`) builds the C layout's view and calls the C
+function. The first call is indirect because the port, which every ABI shares, cannot name the
+pico ABI's marshal, and the engine's row type is the port's (`SubscriberRow = LatchedRow<SubscriberSink, bool>`,
+`CoopRows::Subscriber`). A sink form chosen by a feature of the port would be unified across the
+workspace's two C ABIs, whose layouts differ, so the choice is a type, as principle P5 says.
+
+The form:
+
+- The port names the ABI's sample callback as an associated type of `SessionEngine`,
+  `type SampleSink: SampleCallback`, which `declare_subscriber_on_wire` and
+  `DeclareKind::Subscriber` take. `SampleCallback` is the port's trait of what a row calls
+  (`call_ref(&SampleRef, shows_timestamp)`, and the constructors an ABI's door and the advanced
+  subscriber's host make one with: a C closure's parts, a Rust function over a context).
+  `SubscriberSink` implements it and stays the form of the tokio engine and the Rust ABIs; the
+  port's alias `PortEngine = dyn SessionEngine<SampleSink = SubscriberSink>` is what every ABI
+  that holds an engine as an object names (`wz-capi-core`'s `engine_port.rs` and group node,
+  `wz-capi-c`'s advanced plane, `wz-zenoh`'s session, the advanced subscriber's host's default
+  parameter, the pico ABI's `engine-tokio` alias), so the object type stays one.
+- The cooperative engine takes the set as a third parameter with that default,
+  `CoopEngine<L, C, A: AbiCallbacks = PortCallbacks>`, and its tables' callback set is
+  `CoopRows<A>` (`type Subscriber = LatchedRow<A::Sample, bool>`). Not an associated type of
+  `CoopLinks`: which links a build dials and how its callbacks are called are two choices.
+- The pico ABI instantiates it once (`session.rs`'s `Engine` alias) with `PicoCallbacks`, whose
+  sample callback holds the C closure's parts and calls `marshal_sample` as a function item; with
+  `advanced` it is an enum of that form and the host's Rust function, matched with no load of a
+  function pointer. `marshal_sample` is then a direct call the compiler may inline into the
+  delivery, and the C function is the one indirect call.
+
+Steps: F7a the subscriber's sample callback alone, the receive's path; F7b the liveliness
+subscriber's, the queryable's, the matching listener's and the reply's, each of which the engine
+or the admin space also makes in the shared form (`engine/registry.rs`, `engine/get.rs`,
+`engine/query.rs`, `admin_space.rs`), so the pico set keeps that form beside the C one and the
+step takes the marshal's load alone.
+
+Interlock: T-DECL's `DeclareKind` holds `SubscriberSink`, `QueryableSink` and
+`LivelinessSink`; F7a makes the first `E::SampleSink`, so it is written on T-DECL's request once
+that lane is merged, not beside it.
+
+Held by: a size assertion of the pico row (`LatchedRow<PicoCallbacks::Sample, bool>` one pointer smaller
+than `SubscriberRow` of the port's set; red if the row keeps a marshal);
+`pubsub::tests::a_subscriber_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once` and
+`pubsub::tests::a_marshal_told_to_hide_the_timestamp_hands_none` run on the pico set;
+`wz-capi-coop`'s `closure_drops` and `direct_receive` on the port's set, unchanged; the tokio
+leg of Layer C1pc on `PortEngine`.
+
+Expected, unmeasured: F7a client and peer 0 to -300 (the marshal's out-of-line body and its
+pointer's store, one pointer less in each subscriber row of the region); receive Ir -2 to -8 a
+message for each subscriber (a load and an indirect call; `docs/win-budget/ir-receive.md` stage 7
+budgets two indirect calls, so this is under its target). F7b the api case -300 to -800.
 
 ## 5. A feature's cost after steps 4 and 5
 
