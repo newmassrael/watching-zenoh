@@ -1,0 +1,201 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "ConnEventsService",
+      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3)",
+      "abstract": true,
+      "runs": []
+    },
+    {
+      "module": "ConnEvents",
+      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3)",
+      "parts": {
+        "TwoSlots": "TRUE",
+        "HoldUntilDelivered": "TRUE",
+        "SeqOrder": "TRUE",
+        "OneDeliverer": "TRUE",
+        "ReplayInLock": "TRUE",
+        "InsertInLock": "TRUE",
+        "CallOutsideLock": "TRUE",
+        "SnapshotAtTake": "TRUE",
+        "DrainBeforeLeave": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "ConnEventsService",
+      "possible": [
+        "Quiet"
+      ],
+      "progress": [
+        "Delivered"
+      ],
+      "runs": [
+        {
+          "config": "ConnEvents.cfg",
+          "expect": "holds",
+          "states": 5548
+        },
+        {
+          "config": "ConnEvents_four_changes.cfg",
+          "expect": "holds",
+          "states": 19388
+        },
+        {
+          "config": "ConnEvents_live.cfg",
+          "expect": "holds",
+          "possible": "Quiet",
+          "states": 5548
+        },
+        {
+          "config": "ConnEvents_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Delivered",
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "fairness is what makes a change be handed out; the promise is safety and needs none"
+        },
+        {
+          "config": "ConnEvents_without_two_slots.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "TwoSlots",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_hold_until_delivered.cfg",
+          "expect": "violates",
+          "invariant": "SlotBound",
+          "without": "HoldUntilDelivered",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_seq_order.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "SeqOrder",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_one_deliverer.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "OneDeliverer",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_replay_in_lock.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "ReplayInLock",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_insert_in_lock.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "InsertInLock",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_snapshot_at_take.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "SnapshotAtTake",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_call_outside_lock.cfg",
+          "expect": "violates",
+          "property": "Delivered",
+          "without": "CallOutsideLock",
+          "promise": "kept",
+          "why": "a callback that takes the session lock waits on its own deliverer: nothing is handed out twice or out of order, and what is left is never handed out"
+        },
+        {
+          "config": "ConnEvents_without_drain_before_leave.cfg",
+          "expect": "violates",
+          "property": "Delivered",
+          "without": "DrainBeforeLeave",
+          "promise": "kept",
+          "why": "a change reported while another is delivered waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
+        },
+        {
+          "config": "ConnEvents_possible_without_drain_before_leave.cfg",
+          "expect": "violates",
+          "possible": "Quiet",
+          "without": "DrainBeforeLeave",
+          "promise": "kept",
+          "why": "a change reported while another is delivered waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
+        }
+      ],
+      "inductive": [
+        {
+          "invariant": "IndInv",
+          "types": "TypeOK",
+          "implies": [
+            "SlotBound",
+            "InOrder",
+            "AtMostOnce",
+            "AnnouncedByNumber"
+          ],
+          "runs": [
+            {
+              "config": "ConnEvents.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_four_changes.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_wider.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "ConnEvents_without_two_slots.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "TwoSlots"
+            },
+            {
+              "config": "ConnEvents_without_hold_until_delivered.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "HoldUntilDelivered"
+            },
+            {
+              "config": "ConnEvents_without_seq_order.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SeqOrder"
+            },
+            {
+              "config": "ConnEvents_without_one_deliverer.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneDeliverer"
+            },
+            {
+              "config": "ConnEvents_without_replay_in_lock.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "ReplayInLock"
+            },
+            {
+              "config": "ConnEvents_without_insert_in_lock.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "InsertInLock"
+            },
+            {
+              "config": "ConnEvents_without_snapshot_at_take.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SnapshotAtTake"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

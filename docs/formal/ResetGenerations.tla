@@ -98,7 +98,9 @@ AtMostOnce ==
 \* The table holds no more peers than its room.
 Bounded == Cardinality(Held) <= Room
 
-\* Keeps a broken variant's exploration finite: a run past it has broken AtMostOnce already.
+\* Keeps a broken variant's exploration finite: a run past it has broken AtMostOnce already. Only
+\* the runs without Remember, Latest or NeverEvict use it; with the three in, AtMostOnce bounds
+\* each peer's endings by the generations, and a run checking Refines takes no constraint.
 Short == \A p \in Peers : Len(ended[p]) <= Cardinality(Generations) + 1
 
 -----------------------------------------------------------------------------

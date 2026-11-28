@@ -136,7 +136,8 @@
         }
       ],
       "promise": "Refines",
-      "refines": "ResetOnceService"
+      "refines": "ResetOnceService",
+      "no_progress": "a reset is asked by a peer and answered in the step that takes it, so nothing is left to happen; what waits on the network is the peer's"
     },
     {
       "module": "ResetOnceService",
@@ -172,7 +173,8 @@
         }
       ],
       "promise": "Refines",
-      "refines": "SecondLinkService"
+      "refines": "SecondLinkService",
+      "no_progress": "each node decides its link in a step of its own handshake; that the other's messages arrive is the network's, so the promise is what holds once both are decided (OneWhenSettled)"
     },
     {
       "module": "SecondLinkService",
@@ -200,6 +202,13 @@
           "promise": "broken"
         },
         {
+          "config": "FaceCollisions_without_park_graph.cfg",
+          "expect": "violates",
+          "invariant": "GraphKept",
+          "without": "Park",
+          "promise": "broken"
+        },
+        {
           "config": "FaceCollisions_without_third_refusal.cfg",
           "expect": "violates",
           "invariant": "NoneLost",
@@ -209,7 +218,8 @@
         }
       ],
       "promise": "Refines",
-      "refines": "FaceCollisionService"
+      "refines": "FaceCollisionService",
+      "no_progress": "a parked link waits on the departure of the face it replaces, a face asked to close, which this model does not step (README, the second link and the faces to one node)"
     },
     {
       "module": "FaceCollisionService",
@@ -265,7 +275,8 @@
         }
       ],
       "promise": "Refines",
-      "refines": "E2eCounterService"
+      "refines": "E2eCounterService",
+      "no_progress": "a frame is judged in the step that receives it, so nothing is left to happen; the stream's delivery is the link's"
     },
     {
       "module": "E2eCounterService",
@@ -285,7 +296,8 @@
       "runs": [
         {
           "config": "FragmentPacing.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 57162
         },
         {
           "config": "FragmentPacing_without_hold.cfg",
@@ -317,7 +329,8 @@
         }
       ],
       "promise": "Refines",
-      "refines": "FragmentPacingService"
+      "refines": "FragmentPacingService",
+      "no_progress": "how long a fragment may wait is bounded by BoundedDelay over the clock the model advances; a timer that wakes late is taken as given"
     },
     {
       "module": "FragmentPacingService",
