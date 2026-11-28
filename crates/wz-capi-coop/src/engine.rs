@@ -8200,7 +8200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Where the frames of the session's first link that is up were written, the batch frames and
     /// the frames sent whole: in a slot its link lent, or on the heap. Compiled where its readers
-    /// are (`tests::arena`).
+    /// are (`tests::arena_links`).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn lend_counts(
         &self,
