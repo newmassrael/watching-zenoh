@@ -1074,3 +1074,43 @@ named preset is that build.
   net is the walk's bytes less about 2 KB. If `size_ledger_gate.py --explain` shows the walk under
   about 2 KB on the twin, the next step is to share the regions' common rows, not the limits,
   which are already shared.
+
+**The package's reds at `73c24614cb`, and their repair.** Main's verification of the package found
+three; each is repaired at its cause.
+
+1. `resolve_policy` was built for `listen` and `group` but read only by an open laid out from
+   its config (`runtime-plan`, the crate's tests) and by `PlanShape::of` where a session that
+   takes faces keeps the round (`wz_round`). Once `peer` stopped naming `runtime-plan`, every
+   build with `listen` or `group` and no round (the pico peer, `app-transport,group`, the API
+   twin) carried it unread under `-D warnings`. Its `cfg` is now the union of its readers'.
+2. `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` (`runtime-plan`) dialled a second
+   session at a stand-in whose one session the first open's close had ended, and waited on an
+   address no session answered. A stand-in serves one session (`held_keys` drops it and makes
+   another for the same reason); each open of the test that dials now has its own.
+3. The client case measured 184,762 against the base's 184,183: +579, of which O2 is +189. The
+   expectation above (the same function bytes, give or take a loop) was wrong. `assemble` matches
+   every arm of `PlanFrom` whatever the ABI hands it, so the client's image carried two
+   admissions: `PlanFrom::Region` (`OpenRegion::admit`, which no ABI used any more) and
+   `PlanFrom::Regions` (`OpenRegions::admitted`, a loop over a slice whose length is read at
+   run time, with the first refusal kept), each with its own inlined `PlanShape::of` and
+   equality of `SessionLimits`. The repair makes the number of regions a fact of the type: the
+   open is made for the type of the regions it is handed (`PlanFrom<S>`, `OpenStorage<S>`,
+   `S: RegionSet`), wz-capi-pico hands its `OpenRegions<[_; PRESET_SHAPES]>`, and a client's
+   set of one shape is admitted by one comparison of shapes and one of limits, the loop folded
+   away when the set's number is one. `PlanFrom::Region` is gone: a region alone is a
+   `RegionSet` too, opened through `Regions`, and an open by its config alone pins the default
+   type of regions (`PlanFrom::config`).
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `41f53b9de0` | red 1 | `resolve_policy` built where `runtime-plan`, `test`, or `wz_round` with `listen` or `group` | every `listen` and `group` leg of the non-default gate without the round compiles with no item unread |
+| `7345e9432a` | red 2 | a stand-in for each open of `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` that dials | the test itself, under `runtime-plan` (red if an open by the set's region or by the config's rows reserves another plan, or if any of them waits on an address no session answers) |
+| `4f2c76398f` | red 3 | `RegionSet` (`region_of` a shape and limits, `admitted` a config) for `OpenRegions<R>` of any `R` that is a list of regions (an array or a slice) and for `OpenRegion`; `PlanFrom` and `OpenStorage` generic over the regions' type, defaulting to the slice; `open_made_in`, `assemble` made for it; `PlanFrom::Region` taken out and every test that opened by one region opens by it through `Regions`; the sim's opens take any `RegionSet`; wz-capi-pico hands `PresetRegions` by its own type | `tests::arena::every_form_of_a_set_of_regions_admits_by_one_rule` (a set of one shape as an array, the same set as a slice, and the region alone admit the same region or refusal for its own config, more dials, more dials than the region holds, another batch and other limits; red if one form admits by another rule); the earlier set tests now reach the admission through the trait |
+
+Expected after the repair, not yet measured: the client case's function bytes back to the base's
+plus O2's +189, give or take a test of whether the one region was laid out (the region's
+`Result` is data the engine reads through a reference, which no compile-time fold reaches; about
+ten bytes). The receive's Ir does not move (no receive step changed). The open's Ir loses the
+second admission's call and the loop's control on the client. A peer or the API twin builds one
+admission for its number of shapes (three to six), where the loop may be unrolled; the walk it
+replaced is far larger.
