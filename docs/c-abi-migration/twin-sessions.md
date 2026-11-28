@@ -161,7 +161,8 @@ Main measures each against `cd4e64b41a`.
 | step | change | twin, expected | step row | receive Ir | basis | after |
 |---|---|---:|---:|---|---|---|
 | **MC1 (landed, section 7)** | a member's departure in one body (`MulticastDispatcher::depart`): the Close, the JOIN whose terms changed and the lease's sweep call it, and the member slot's eviction answers the departure it owes instead of calling an observer | -400 to -800 | the same | none: a departure is never a sample | read: `retire_member` 726 in two bodies, `PeerSlot::evict` 407 in three, `sweep_with`'s inlined take 396; one body of about 450 and three calls | none |
-| MC2 | P10: the group's reply trait states its lent methods with no owned default, each backing writing its replies itself, under no feature another crate must mirror | 0 | -8,000 to -9,500, and the step `liveliness` codec about +4,000 back | none | read: P10 9,773 less the lent writer's own body | none |
+| **MC2 (landed, section 7)** | P10: the engine's `group` names the stage's plane of subscribers (`wz-session-mcu/client-subscriber`) beside the core's, which every engine build declares, so the stage's lent override is the one taken | 0 | -8,000 to -9,000, and the step `liveliness` codec about +4,000 back (the owned writers no longer leave there) | none | read: P10 9,773 less the lent override's body inlined in the drain, 700 to 1,000 | none |
+| MC2b | the trait's form of the same fact: its lent methods stated with no owned default, each backing that queues owned items writing them itself, so no feature of another crate has to mirror the core's (`mcast-tx1.md` 20.18's open item; the tokio and the MCU backings move) | 0 | 0 after MC2 | none | the gate stays one fact for every crate that backs the trait | MC2 |
 | MC3 | one member row (5.1's second half): the columns of the engine's `MemberRows` in the dispatcher's row | -1,500 to -3,000 | the same | none | read: `MemberRows` and its readers about 3,000 (3.1) | MC1 |
 | MC4 | one transmit instance (5.4): which of `TxRoute`'s bodies the group compiles a second time, read by line, and the walk's one instance | -1,500 to -3,000 | the same | none on the read; a group's put the link's one walk | read: P6's second instance about 3,000 | none |
 | MC5 | one peer row and one walk (5.1, 5.2): the member's receive state the link's peer's, the group's walk handing a Frame and a Fragment to the links' walk | -8,000 to -14,000 | the same | a group's datagram: the links' walk; a link's: none | read: P2 18,646 and P3's sinks about 4,700, against zenoh-pico's 3,466 | MC3 |
@@ -178,18 +179,24 @@ and the compile loop of a lane that builds, one step a commit.
 | step | commit | what it did | tests that hold it | twin | receive Ir |
 |---|---|---|---|---:|---|
 | MC1 | `e815cca593` | `MulticastDispatcher::depart`, out of line: what the member declared held for its retraction (`retire_member`), its address out of the index, the slot's eviction, the count of members; `drop_by_src_evicting` (a Close, a JOIN whose terms changed) and `sweep_with` (a lease that ran out) call it and tell the departure it answers; `PeerSlot::evict` answers the departure its machine owes where it called an observer, so one body serves every caller | `multicast_dispatch::tests::every_way_a_member_leaves_frees_its_row_and_counts_it_out` (new: a Close, a dropped address and a lapsed lease, each told once under its reason and in that order; red if a departure leaves the row taken, so the next member is not given it, leaves the count up, which `active_peers`' check of the count against the rows refuses, or tells no departure); `sweep_with_reports_evicted_slot_indices`, `drop_by_src_evicting_reports_the_dropped_slot_index`, `close_by_src_with_reports_only_an_attributable_departure` unchanged (the departure read before the zid is cleared; an address that holds no member tells none) | -400 to -800 | none: a departure is never a sample, and the client cases compile no group |
+| MC2 | `e0bad40674` | `wz-capi-coop`'s `group` names `wz-session-mcu/client-subscriber`, which turns on nothing in that crate but the stage's lent `enqueue_declaration_reply` and the core's `declare-subscriber` the engine already declares; a group build without `liveliness` takes the stage's writer, not the trait's owned default | no branch is new: the stage's `a_declaration_reply_leaves_as_its_owned_declare_would` (the lent reply is the owned one's bytes) and the engine's `tests::group` declaration replies; the per-feature step's library (`nm -C`) holds no `ItemBody`, no `write_source` over `DeclareIn<Heap>`, `MsgPutIn<Heap>` or `PushIn<Heap>`, and no `GroupTxStage as MulticastReplyEnqueue>::enqueue_declaration_reply` of the trait's default | 0 (step row -8,000 to -9,000) | none |
 
 ## 8. Verification (main's)
 
 - `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast multicast_dispatch::tests`
-  (the new test with the three it stands beside), and the same with `--features
-  session-multicast,alloc,codec-declare`, where `depart` holds the member's declarations
+  (the new test with the three it stands beside), and the same with
+  `--features session-multicast,alloc,codec-declare`, where `depart` holds the member's declarations
   (`retire_member`), and with `--features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join`
   for the walk's three callers (`multicast_rx`).
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast --all-targets -- -D warnings`,
   and with `session-multicast,alloc,codec-declare`.
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`:
   a member's Close, its lease and a changed JOIN through the engine.
+- MC2: `cargo build --manifest-path crates/Cargo.toml -p wz-capi-coop --features group` and the same
+  with `group,query,queryable,liveliness` (the feature graph resolves; nothing else of
+  `wz-session-mcu` is gated by the plane), `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,codec-push,client-subscriber group_drive::stage`,
+  and `size_ledger_gate.py --per-feature pico-api-coop-nostd`: the step `multicast-transport`
+  lower by MC2's range, the step `liveliness` higher in codec by about what that step took out.
 - Layer C1cs: `pico-api-coop-nostd` lower by MC1's range, one `depart` body
   (`nm -C -S`) and no `PeerSlot::evict` instance of its own beside it; `pico-client-coop-nostd`
   unchanged to the byte.
