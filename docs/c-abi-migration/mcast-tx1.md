@@ -1551,3 +1551,44 @@ the build holds: 0 bytes in the zenoh-pico preset cases that carry the coop grou
 bytes of a call not inlined; those with no group 0. Receive Ir none (no receive path is touched).
 
 Next: the tokio group's counters in one home (20.7).
+
+### 20.14 The tokio group's counters, read: two homes, and the choice before the step
+
+What the code does now (`transport-stats`), read before any commit:
+- **The walk counts each frame into the group's transmit state.** `GroupTx`'s emit charges every
+  write the driver accepted to `TransportTx::stats` (`inc_tx`, one transport message and its
+  bytes) and every refused one to its drops, and would charge the registry partition
+  `TransportTx::metrics` too if the link had a slot; a group's `LinkTx` is made with none
+  (`GroupTx::new`). The MCU stage reads these counters as the group's (`GroupTxStage::stats`), and
+  its pump counts its receives and beacons into the same value: one home.
+- **The tokio loop counts the same frames again, elsewhere.** `MulticastTxPlane` forwards each
+  push's tally and outcome (`pushed`) and each datagram its writer wrote (`written`) over two
+  channels to the loop's recorder (`MulticastTransportStats`, the registry's `MulticastMetrics`
+  partition, or none). No reader in the tokio crates reads `GroupTx::stats` of the pipeline's
+  link: on the tokio group every frame is counted twice and one count is never read.
+- **The two do not count the same moment.** The walk charges a frame when the driver accepts it
+  (for the tokio driver, when it is on the lanes), as it charges a unicast session's frames on the
+  same tokio lanes; the recorder charges a datagram once the writer's socket took it, upstream's
+  moment (`io/zenoh-transport/src/multicast/link.rs` @ `stats.inc_transport_message(zenoh_stats::Tx,  1);`
+  for the JOIN, the batch's own count for data). A refused socket write is a drop in neither the
+  recorder nor the walk today (the writer drops it uncounted).
+
+The choice, which decides the step's shape:
+- **(a) The walk's partition is the group's home.** `GroupTx` is made with a link slot in its
+  `TransportMetrics` partition (the one `MulticastMetrics` wraps today), the walk counts the TX
+  side there as it does a unicast link's, the network messages are counted at the push as the MCU
+  stage counts them, and the recorder counts only what the walk does not see (receives, peers,
+  the JOIN and the Close it queues past the walk). The `pushed` and `written` channels and their
+  record go. Cost: the registry's TX bytes move from the write to the hand-over, as a unicast
+  tokio session's already are; the registry partition moves into the transmit state, so a rejoin
+  (a new `Link`, a new `GroupTx`) must hand the partition on rather than start at zero.
+- **(b) The recorder is the group's home.** The walk does not count a group's frames (a counting
+  switch on `GroupTx` or its `LinkTx`), the MCU stage counts through the recorder as the tokio
+  plane does, and the driver of each runtime counts what its socket took. Cost: a switch in the
+  walk's write seam, which the unicast session shares, and 20.8's ruling (the emit is the one home
+  of a numbered drop) taken back for groups.
+
+(a) keeps one counting seam for every transport (the walk's write) and removes code from the
+tokio group; (b) keeps upstream's moment and adds a switch to the shared seam. This lane reads (a)
+as the structure the rest of the transmit path already has, and takes it only on main's ruling,
+since it moves when the registry's TX bytes are charged.
