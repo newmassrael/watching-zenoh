@@ -195,3 +195,242 @@ Three causes make every row above, and they are structural, not local:
    job and run from a queue (the deferred fires, the node's local face thread) because the
    tables are locked while a dispatch reads them; and each façade keeps lists, keys and counters
    of what it declared, because no layer under it holds them once.
+
+## 4. Principles of the AP side
+
+P1 to P12 of `docs/c-abi-architecture.md` hold as written. The AP side adds these, each against
+a cause of section 3.
+
+A1. **One session model for every mode.** A session is one dispatcher whose hats are chosen by
+the node mode and the regions (client, peer, router, broker), and the program's session is its
+`Local` face, as upstream's is. A client is the dispatcher with the client hat and one north
+face, a peer with the peer hat; no face registry stands beside it. The node's open at node mode
+Client or Peer, with no south, is that session (`docs/peer-region-hats.md`, sections 3 and 15).
+Against cause 1: each fact a mode needs is built once, and no façade branches on the mode.
+
+A2. **A face is its transport and what its peer told it.** L2 holds the face's transport (the
+`SessionLinkActions` of today); the routing holds the face's record: its peer's zid, its region,
+its aliases, what its peer declared and asked (`wz_session_core::peer_tables::PeerTables`). A face
+holds no table of the program's, no callback, no clock and no copy of a policy. Against cause 2.
+
+A3. **The program's entities are rows of one `SessionTables`, and the `Local` face's
+declarations are those rows.** The table set is `docs/c-abi-l3-tables.md`'s (sections 3 and 4),
+the same for every preset; the hat reads the rows for the `Local` region and keeps no hosted list
+beside them. The AP presets take the heap profile (a row table grows to its bound) and the
+routing's tables as published versions (`docs/router-table-snapshots.md`).
+
+A4. **Three façades over one operation surface.** `wz-capi-pico`, `wz-capi-c` and `wz-zenoh`
+call the session's operations directly (P5, P7): one concrete type, no trait object, no port. A C
+closure is held by its row as its `(call, context, drop)` (`CClosure`), a Rust closure as a
+shared `Fn` (`ArcCallback`), chosen once per build. The zenoh-c façade does not go through the
+Rust façade (section 7). Against cause 3.
+
+A5. **The data path takes no session-wide write lock.** A publish reads its route from the
+published version of the routing tables and writes only the transmit state of the faces it
+reaches, each under that face's own lock; a receive reads the bytes where they lie and calls the
+rows' callbacks with no lock held (P4, P11). A writer (a declaration, an undeclaration, a face
+that comes or goes) makes the next version. Against cause 3.
+
+A6. **Drivers place faces and hold no rule** (E2). A face's loop is the unit, and a policy places
+the loops on threads: one thread for every face, a thread per face (`docs/parallel-faces-design.md`:
+a callback that blocks holds up its own link and no other) or a thread per core with the faces
+partitioned among the cores (the router; P7 of `docs/c-abi-engine-and-memory.md`). The Rust
+façade's futures complete from the rows' callbacks through wakers (driver C of E2). tokio is a
+dependency of a link driver that needs it (QUIC) and a type the Rust surface names
+(`zenoh::internal`), never the place of a protocol rule.
+
+A7. **No allocation per message after open.** On every AP preset the data path (a put, a
+delivery, a query, a reply, a fragment chain's reassembly) allocates nothing once warm. The
+declaration plane of the Rust façade may grow a row in the heap profile, counted per operation
+against upstream's. The C ABI presets keep E3 (nothing from the heap after open), the zenoh-c one
+included once it runs on the engine.
+
+A8. **Host services are programs of a session, not parts of the engine.** The storage manager,
+the REST plugin, the admin space's queryables and plugins are entities of a session, as
+upstream's plugins are on its runtime; the router program is a thin program over the one open,
+as `zenohd` is over `zenoh`. Interceptors (access control, downsampling, low pass, QoS
+overwrite) are a face's policy in the routing, where upstream's are.
+
+A9. **One open.** A configuration document is resolved once into one plan (`OpenPlan` of
+`wz-capi-core/src/open_plan.rs` today, beside the runtime's own reader in
+`wz-runtime-tokio/src/zenoh_config.rs`) that every preset's open consumes. Whether a key is
+applied by the session (`SESSION_HONOURED_KEYS`) or by the engine is a column of the one table of
+decision D6 of `docs/zenoh-api-on-the-engine.md`.
+
+## 5. The target layers
+
+```
+  Rust program             C program (zenoh-c ABI)       C program (zenoh-pico ABI)
+     │ zenoh::*               │ z_* / zc_* / ze_*            │ z_* / zp_* / zext_*
+     ▼                        ▼                              ▼
+  L4 wz-zenoh              wz-capi-c                      wz-capi-pico      handles, marshals, closures
+     └──────────── the session's operations: one concrete surface, no port ────────────┘
+  L3 session   SessionTables: keys, entities with their callbacks, gets, write filters, matching
+     routing   faces (PeerTables), hats by region, route memos, held queries, face policies
+  L2 transport per face: establishment, lease, sn, batching, fragmentation, reassembly
+  L1 codec     views and lent encoders
+  L0 drivers   face loops placed by policy, wait set, timers, link drivers, the async adapter
+  services     storage manager, REST, admin space, plugins: entities of a session, above L4
+```
+
+| today | in the target |
+|---|---|
+| `wz-capi-c` | the façade alone: handle places, marshals, closures handed to rows; no holder that branches on a mode, no copy of a key |
+| `wz-zenoh` | the façade alone: builders, handlers, futures over the rows' callbacks; no `Engine` enum, no lists for the close (the close walks the session's rows) |
+| `wz-capi-port` | out of every release build (section 5 step 5 of `docs/c-abi-architecture.md`); what of its vocabulary stays (`Refusal`, the ids) is the session core's |
+| `wz-capi-core` | gone: the registry (`faces`) into L3, `drive` into L0, `open_plan` into the one open, `router_node` into nothing (a node is the session at its mode), `engine_port` with the port |
+| `wz-runtime-tokio` `session/` | gone: its tables are L3's rows, its transport is L2, its deferred fires go (P11) |
+| `wz-runtime-tokio` `router_forward` and the modules it computes through | L3's routing, with no runtime in it: its locks are the driver's, its versions the tables' |
+| `wz-runtime-tokio` `accept_loop`, `session_open`, `session_glue`, `reconnect`, `multicast_glue`, `link_collision` | one sans-I/O face lifecycle in L2 answering effects (step 6b of `docs/c-abi-architecture.md`) and one loop per runtime in L0 |
+| `wz-runtime-tokio` links and their pipelines | L0 link drivers |
+| `wz-runtime-tokio` storage, plugins, authentication stores, the advanced publisher's host | `wz-storage`, `wz-admin`, a plugin crate, `wz-ext-pubsub` (whose rules are there already) |
+| `wz-runtime-tokio` interceptors | the routing's face policies |
+| `wz-runtime-tokio` `zenoh_config` | the one open |
+| `wz-ap-demo` in its router mode | a router program over the one open; the demo's roles become example programs |
+
+Against upstream, layer for layer:
+
+| upstream | the wz target |
+|---|---|
+| zenoh-c `src/`, over `zenoh` | `wz-capi-c`, over the session's operations |
+| `zenoh/src/api`: builders, handlers and the session's state | `wz-zenoh` (builders, handlers) and `SessionTables` (the state) |
+| `zenoh/src/net/routing`: dispatcher, hats, interceptors | L3's routing |
+| `zenoh/src/net/runtime`: the orchestrator's connect, scout and listen | L0's face loops and the open plan |
+| `io/zenoh-transport` | L2, `wz-session-core` |
+| `io/zenoh-link*` | L0's link drivers |
+| `zenohd` and `plugins/` | the router program and the host services |
+
+## 6. Migration
+
+Each step lands on its own, keeps every suite green (Layer C1cc for zenoh-c's tests, Z8's tests
+and examples, Layer Z for zenoh-pico's, the AP matrix's runs), names the reading it expects to
+move and is judged by that reading. A row that moves is committed as the tighter row in the same
+round (the matrix's ratchet); none is moved by hand.
+
+- **S0. The readings first.** Its parts are independent of each other and of every later step.
+  - **S0a. Bytes by area for the AP pairs.** The size ledger (`scripts/lib/size_ledger_gate.py`)
+    reads `libwz_capi_c` against `libzenohc` built with zenoh-c's default features, `z_put` of
+    the two Rust arms, and the router program against `zenohd`, by the areas: façade, session
+    tables, routing, transport, links, drivers, key expressions, codec, configuration, host
+    services, third-party runtime (tokio, rustls, quinn), language support. A ratio ratchet per
+    area (P9). Expected: the excess in the façades and in the session model, the routing near
+    1; section 1.2 is replaced by it.
+  - **S0b. An allocation cell.** Allocations per operation after open (a put, a delivery, a get,
+    a reply, a declaration) of both arms, counted by a preloaded counter as `heap_peak.so` reads
+    the peak: a workload `alloc` of `scripts/host-bench/ap_matrix.py` with rows
+    `allocs_per_op` (lower is better). The data path's rows target 0 and lock there.
+  - **S0c. The zenoh-c pair.** zenoh-c's own `z_pub_thr`, `z_sub_thr`, `z_ping` and `z_pong`
+    built against both libraries, as a third pair of the matrix with the `api` pair's cells.
+  - **S0d. A profile of each losing family**, once: `api/thr/p2p/8`, `router/fanout/r1/16`,
+    `router/scaling/r1/1` and `api/open/p2p`, CPU per message by crate and module, committed as
+    a reading beside the matrix's run. Every later step names the share of it that it removes.
+- **S1. One session model (A1).** The largest step, one capability at a time.
+  - **S1a. The inventory.** What the registry does that the dispatcher does not, each a row with
+    its test: write filters and their epochs, matching aggregates, declaration watches, groups,
+    link restriction, the all-or-none publish, admission retry, declaration aggregation, the
+    session's multicast faces, a client's reconnect and replay. Each is built into the
+    dispatcher at the client and peer hats.
+  - **S1b. The open.** The façades open a client and a peer on the dispatcher, behind a feature
+    first, with C1cc and Z8 run on both arms.
+  - **S1c. The arms.** The holders' `Registry` arm and `Engine::Tokio` go, kind by kind:
+    subscribers, queryables, tokens, liveliness subscribers, matching, gets.
+  - **S1d. The deletion.** `SharedSession`, `FaceEntry`, `CApiForwarder`, the per-face
+    `Session<R, T, Unicast>` and the registry's drive go.
+
+  Measured by: the façade and session-model areas (S0a) fall; no completeness row grows; no
+  matrix row grows. Expected and not measured: `api/open` and the API pair's CPU per message
+  fall as the per-face copies and the fan over the faces go.
+- **S2. One table set (A3).** The `Local` face's declarations become `SessionTables` rows: the
+  hat reads them for the `Local` region, and `local_subscribers`, `local_queryables`, the local
+  face thread's state, `RouterKeys`, the façades' lists and the eleven counters of section 3 go.
+  It shares the table set with step 4 of `docs/c-abi-architecture.md` and takes each kind after
+  that step has landed it. Measured by: section 3 read again, every row one copy; the session
+  tables' area.
+- **S3. Delivery in place (A5, P4, P11).** A receive calls the rows' callbacks from the received
+  bytes with the tables let go of; the `DeferredFireQueue`, the local face's queue and thread and
+  the delivery marks go. Measured by: `cpu_ns_per_msg` of the `thr` and `fanout` rows, the
+  delivery's `allocs_per_op` at 0, the heap peak.
+- **S4. Thin façades (A4).** `wz-capi-c` and `wz-zenoh` call the session's operations, the port
+  leaves the release builds, the marshals lend views for the length of a call, and the C
+  closures are row callbacks written once for both C ABIs (step 5 of
+  `docs/c-abi-architecture.md`). Measured by: the façade area against zenoh-c's `src/` with its
+  share of `zenoh/src/api`.
+- **S5. The routing without a runtime (L3).** `router_forward` and the modules it computes
+  through move under the session core, with the driver's lock and wake in place of
+  `PlainMutex` and `Notify` and the egress queues as L2's per face. The cooperative engine's
+  choice of the faces a publish goes to becomes the client and peer hats of the same
+  dispatcher, so the pico and AP presets route by one code. Measured by: the routing area of the
+  AP pairs; the pico ledger's sessions area not grown (the hats beyond client and peer stay
+  behind their features).
+- **S6. One face lifecycle (step 6b of `docs/c-abi-architecture.md`).** A face's dial, admission
+  (`wz_session_core::link_admission`), open, lease end, close and redial are one sans-I/O value
+  answering effects, and each runtime's loop carries them out; `accept_loop`, `session_open`,
+  the drive of `session_glue`, `reconnect`, `multicast_glue`, `link_collision` and
+  `wz-capi-core`'s `drive` fold into it. Measured by: the drivers' area; `open_us`.
+- **S7. Drivers by policy (A6).** Every AP preset on the one engine: zenoh-c's on driver B with
+  a thread per face, the Rust façade's futures over the same, the router a thread per core with
+  its faces partitioned. Measured by: `router/scaling` 1 to 8, `router/fanout/r1/16`, the
+  `thr` rows.
+- **S8. Host services out of the engine (A8).** The storage manager, plugins, REST and the
+  authentication stores move above the session (`wz-storage`, `wz-admin`, a plugin crate), the
+  advanced publisher's and subscriber's host to `wz-ext-pubsub` over the session's operations,
+  and the interceptors become face policies of the routing. Measured by: a dependency-direction
+  gate that the engine names no host service, as the server layer's split has; the router's
+  completeness rows.
+- **S9. The router program.** A program over the one open, as `zenohd` is; the demo's roles
+  leave it for example programs, and its argument reader becomes the configuration document's.
+  Measured by: the router binary's areas (its size row is WIN and stays); the configuration-keys
+  shortfall at 0.
+- **S10. The tokio engine path goes** (P5 of `docs/c-abi-engine-and-memory.md`). Preconditions:
+  S1 to S7, and every AP suite graded on the one engine. `engine-tokio`, `wz-capi-core`, the port
+  in release builds and the tokio-only features go in one change.
+
+Order: S0 first. S1 needs nothing else on the AP side. S2 follows S1 and step 4 of the C ABI's
+migration kind by kind; S3 follows S2. S4 follows S1 and goes with the C ABI's step 5. S5 follows
+S1 (the dispatcher holds every mode); S6 goes with the C ABI's step 6b; S7 follows S5 and S6. S8
+can land at any time; S9 follows S8. S10 is last.
+
+The end state: every AP matrix row, the zenoh-c pair's included, locked at WIN; every area of the
+AP pairs at or under upstream's same area, locked; the data path's `allocs_per_op` 0 and locked,
+the declaration plane's at or under upstream's; every completeness shortfall 0.
+
+## 7. Rejected alternatives
+
+- **Keep the face registry and fold its rows into one application half** (section 7 of
+  `docs/c-abi-l3-tables.md`, for the AP presets). It removes the per-face copies of the
+  application tables and keeps both session models, the façades' two arms and the node's own
+  local face; every fact a node needs is still built twice. This note takes S1 and S2 in its
+  place for the AP presets; that section names it if the owner accepts this note.
+- **The zenoh-c façade over the Rust façade**, upstream's shape (zenoh-c's `src/` names
+  `zenoh::Session` and its builders). Each C call would make and resolve a Rust builder and keep
+  a counted handle and a boxed closure per object, and a C closure would be wrapped as a Rust
+  `Fn`. Over one operation surface the row holds the C closure as it is and a call is one call.
+  The measure the wz façade must beat is upstream's zenoh-c with its share of the Rust API.
+- **Derive upstream's `net/` over wz's transport.** Two copies of the session's tables, which
+  decision C13a refuses, and upstream's costs (a counted face, locked tables) are what the matrix
+  measures wz against, not a structure to take.
+- **Diet each layer in place.** On the pico library a local fold removed 2 to 6 KB against a
+  structural excess (section 6 of `docs/c-abi-architecture.md`); rows that lose by 3 to 36 times
+  are not reached by local folds.
+- **A second engine kept for the AP presets.** Two engines keep two copies of each rule and they
+  drift (E1; the mutual-dial race held by two rules in `docs/capi-pico-on-coop-engine.md`).
+
+## 8. Open
+
+- **O1 (owner). The limits of the zenoh-c preset.** E3 makes a C ABI preset reserve its memory
+  at open from finite limits. zenoh-c has no compile-time bounds of the kind decision Q3 takes
+  from zenoh-pico, so the zenoh-c preset needs a stated default for each limit that sizes a
+  pool, set so that upstream's tests and examples run; each value and its reason are the
+  owner's to state.
+- **O2 (owner). The declaration plane of the Rust façade.** A7 lets it grow a row, counted
+  against upstream's per operation; the alternative is that it reserves at open as the C ABI
+  presets do, with `Vec` and `String` still the types its surface hands out (E3).
+- **O3. A blocking resolve inside a callback under a thread per face.** A `get().wait()` in a
+  callback of the face that carries the reply. The rule and its test stay decision D4's of
+  `docs/zenoh-api-on-the-engine.md`; a driver may meet it by stepping the face from the waiting
+  call, as zenoh-pico's single-threaded arm reads inside its wait. Not decided here.
+- **O4. What the router's fan-out to 16 subscribers loses** (35.8 times) is not read; S0d reads
+  it before S7 is said to repay it.
+- **O5. Where the routing's crate boundary lies** (inside `wz-session-core` or a crate of its own
+  under it, with no runtime) is decided with S0a's area table, since an area follows the crate
+  and module that hold a line.
