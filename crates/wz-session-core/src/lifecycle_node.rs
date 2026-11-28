@@ -526,7 +526,7 @@ mod tests {
     /// Red if `lifecycle_verdict` read the node before the monitor or skipped the record.
     #[test]
     fn the_monitor_decides_every_verb_about_the_commander() {
-        let verified = "verified:2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f";
+        let verified = "link:2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f";
         for (commander, word, permits) in [
             (Commander::Pipe, "pipe", true),
             (Commander::Verified(&PROVEN), verified, true),
@@ -535,7 +535,7 @@ mod tests {
                 "sealed:2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f",
                 false,
             ),
-            (Commander::Unproven, "unproven", false),
+            (Commander::Unproven, "nobody", false),
         ] {
             for (verb, command) in [Verb::Open, Verb::Close, Verb::Reset, Verb::Status]
                 .into_iter()
