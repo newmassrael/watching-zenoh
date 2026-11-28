@@ -8988,10 +8988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A face that came up or went down, a change at a time in the order the face table made
         // them, taken out of its place under the session's lock and told to each watcher after
         // it, each taken out of its lock alone, so a sink that undeclares a watcher does not wait
-        // on it.
+        // on it. One thread hands them out at a time, so the order holds across threads.
         #[cfg(feature = "connectivity")]
-        while let Some((kind, row)) = self.next_face_change() {
-            self.faces.tell(kind, &row);
+        if self.faces.hand_out(|| self.next_face_change()) {
             handed = true;
         }
         // Each listener owed its verdict, one at a time: its callback is taken out of its row

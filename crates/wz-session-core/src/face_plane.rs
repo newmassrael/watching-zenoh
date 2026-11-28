@@ -168,6 +168,9 @@ struct Order {
     next: u64,
     owed: bool,
     coalesced: usize,
+    /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
+    /// ([`FacePlane::hand_out`]).
+    telling: bool,
 }
 
 impl Order {
@@ -215,6 +218,7 @@ impl<K: LockFamily> FacePlane<K> {
                     next: 0,
                     owed: false,
                     coalesced: 0,
+                    telling: false,
                 })
             });
         }
@@ -308,6 +312,27 @@ impl<K: LockFamily> FacePlane<K> {
         self.order.with(|order| order.coalesced)
     }
 
+    /// Hand out the changes the owner of the places takes out with `take` (the change of the
+    /// lowest stamp, under the owner's lock, and the plane settled when it finds none), telling
+    /// each to the watchers in the order taken: whether any was told. The plane's hand-out is one
+    /// at a time, so the watchers hear the changes in the order they were stamped whichever thread
+    /// delivers: a call that finds a hand-out under way tells nothing and leaves what is owed to
+    /// it, and the hand-out under way looks again once it lets go, so a change held while it told
+    /// is not left owed with no hand-out to tell it.
+    pub fn hand_out(&self, mut take: impl FnMut() -> Option<(FaceEventKind, FaceLinkRow)>) -> bool {
+        let mut handed = false;
+        while self.owed() {
+            let Some(_telling) = Telling::claim(self) else {
+                return handed;
+            };
+            while let Some((kind, row)) = take() {
+                self.tell(kind, &row);
+                handed = true;
+            }
+        }
+        handed
+    }
+
     /// Tell each watcher that stood when the change was taken out, in the order they came, that
     /// the face of `row` came or went, as `kind` says. Each watcher is taken out of the lock
     /// alone and called with no lock held, so a sink that stops a watcher, its own or a later one,
@@ -331,6 +356,26 @@ impl<K: LockFamily> FacePlane<K> {
                 .find(|(id, _)| *id > after && *id <= last)
                 .map(|(id, sink)| (*id, sink.clone()))
         })
+    }
+}
+
+/// The hand-out of a plane's changes, claimed by one caller at a time and let go of as it drops,
+/// so a watcher that unwinds lets it go too.
+struct Telling<'a, K: LockFamily>(&'a FacePlane<K>);
+
+impl<'a, K: LockFamily> Telling<'a, K> {
+    /// The hand-out of `plane`, `None` while another caller holds it.
+    fn claim(plane: &'a FacePlane<K>) -> Option<Self> {
+        let claimed = plane
+            .order
+            .with(|order| !core::mem::replace(&mut order.telling, true));
+        claimed.then_some(Self(plane))
+    }
+}
+
+impl<K: LockFamily> Drop for Telling<'_, K> {
+    fn drop(&mut self) {
+        self.0.order.with(|order| order.telling = false);
     }
 }
 
@@ -558,6 +603,65 @@ mod tests {
                 (FaceEventKind::Down, 1),
             ]
         );
+    }
+
+    /// The changes a test's places hold, taken out as an engine's hand-out takes them: the plane
+    /// settled when none is left.
+    type HeldPlaces = Arc<Mutex<[(u8, Untold<u8>); 2]>>;
+
+    fn take_from<'a>(
+        plane: &'a FacePlane<StdLocks>,
+        places: &'a HeldPlaces,
+    ) -> impl FnMut() -> Option<(FaceEventKind, FaceLinkRow)> + 'a {
+        move || {
+            let change = take_next(&mut *places.lock().unwrap());
+            if change.is_none() {
+                plane.settled();
+            }
+            change.map(|(kind, zid)| (kind, row(zid)))
+        }
+    }
+
+    /// A hand-out asked while one is under way (another thread's delivery, here a watcher's own
+    /// call) tells nothing, and the one under way tells the change held meanwhile after the one it
+    /// was telling, so the watchers hear every change once, in the order stamped. Turned red by a
+    /// hand-out that does not claim the plane (the inner call tells the second change inside the
+    /// first's call), or by one that lets go without looking again (the second change is left
+    /// owed).
+    #[test]
+    fn one_hand_out_tells_at_a_time_and_tells_what_was_held_meanwhile() {
+        let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
+        let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let beside = Arc::new(Mutex::new(None));
+        let (by, at, into, inner) = (
+            Arc::clone(&plane),
+            Arc::clone(&places),
+            Arc::clone(&told),
+            Arc::clone(&beside),
+        );
+        plane
+            .watch(shared_sink(move |kind, row| {
+                into.lock().unwrap().push((kind, row.zid[0]));
+                if row.zid[0] == 1 {
+                    by.came(&mut at.lock().unwrap()[1].1);
+                    *inner.lock().unwrap() = Some(by.hand_out(take_from(&by, &at)));
+                }
+            }))
+            .unwrap();
+        plane.came(&mut places.lock().unwrap()[0].1);
+        assert!(plane.hand_out(take_from(&plane, &places)));
+        assert_eq!(
+            *beside.lock().unwrap(),
+            Some(false),
+            "a hand-out beside the one under way tells nothing"
+        );
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(FaceEventKind::Up, 1), (FaceEventKind::Up, 2)]
+        );
+        assert!(!plane.owed(), "nothing is left owed");
+        assert!(!plane.hand_out(take_from(&plane, &places)));
     }
 
     /// Watchers are numbered from 1, each stopped by its own id once; the plane is watched while
