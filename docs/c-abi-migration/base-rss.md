@@ -129,7 +129,7 @@ ledger's `--explain` of `pico-client-coop-nostd`; the capability cost gate's `pi
 
 | step | part | kind | expected, a cell | the checks | state |
 |---|---|---|---:|---|---|
-| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | branch `rss-2` (`2fa657f50e`, `8d968c5da5`), not on origin/main: `run-text.ld`, `run --trace-text`, `run-text`; the list is empty until its cell R6 is read |
+| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | landed: the tools, their two checks of a stale list and the list made from a traced run (section 8) |
 | L2 executed text cut | text | work and form | 4 KiB in each of the two processes for each page of executed code taken out; before L1, for each page of any code | the size lane's (`size.md`) | the size lane |
 | L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | R5's report first (M4) |
 | L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | design |
@@ -171,7 +171,8 @@ No step is certain without a reading, so none is implemented here:
   cannot run.
 - L3, L4, L5 and L7 each wait on a page reading (R5, R0).
 
-The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-2` lands.
+The first step is the readings: M1 to M5 on the current tree, whose library is laid out by L1's list,
+so M2's `resident-text` is read with them (section 8).
 
 ## 7. The readings the main session runs
 
@@ -204,7 +205,7 @@ The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-
   each program's peak bytes and the count of blocks it obtained; the run's `heap_peak_pubsub` is the
   pair's peak. Neither counts the allocator's own overhead, which M1's `[heap]` and malloc arena
   mappings show.
-- **M6, the executed text (after `rss-2` lands).** Its cell R6: `perf_matrix.py run --trace-text`,
+- **M6, the executed text.** Its cell R6: `perf_matrix.py run --trace-text`,
   `run-text` of `lib-P` (E of P, nothing written) and of `lib-W` (E of W, the list written), then M1
   and M2 again on the library linked by the list.
 
@@ -212,6 +213,30 @@ The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-
 
 Each step below records what landed, the test that holds its fact, and what it is expected to move;
 nothing here was built or run by this lane, and M1 reads every expectation.
+
+### L1: the run's code in one place
+
+**What landed.** The layout and its tools (`run-text.ld`, `crates/.cargo/capi-run-text.toml`,
+`perf_matrix.py run --trace-text`, `run-text` and `run-text-order`, `scripts/pico-compare.sh run-text`), and
+the list cell R6 made (`080a170732`): 746 functions, 427,147 bytes, the code every tcp, udp and multicast
+cell of the matrix executed in either role. The size gate builds the release form with it
+(`capability_cost_gate.NOSTD_RELEASE_FORM`), and arm W of the perf matrix is built as that form's case
+(`perf_matrix.bench_case`), so the run M1 reads is the laid-out library.
+
+**What holds its fact.** Two checks a stale list cannot pass: the size gate refuses a library linked by
+a list that names functions and holds no `.text.run` (`link_findings`), and `perf_matrix.py
+resident-text` exits 1 when a process holds a present page of the library's text past the window that
+holds `.text.run`'s last byte. The second is the one that reads RSS: exit 0 says every page a run holds
+lies in the laid-out run's windows.
+
+**Expected.** E of W is 427,147 bytes, 6.5 windows of 64 KiB: laid together, at most
+ceil(427,147 / 65,536) + 1 = 8 windows, 512 KiB a process, where R0 held 764 KiB of text whole. If the
+text is still R0's size, the library's text row falls by at least 252 KiB a process, 504 KiB a cell, from
+1,528 to at most 1,024. That is less than the 752 a cell section 5 needs: E is above the 320 KiB that
+L1 alone would need, so the rest falls to L2 (executed code taken out, each page of it 4 KiB a
+process) and to the parts beside the text. The list predates the commits that landed after it, and a
+function renamed since is placed by no line; `resident-text`'s exit on M1's run says whether the list
+is made again before the figure is read.
 
 ### L6: zenoh-pico's cookie in its preset
 
