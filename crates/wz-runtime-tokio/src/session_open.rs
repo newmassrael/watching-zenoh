@@ -110,7 +110,7 @@ use crate::{LinkDriver, LinkEvent, LostCause, Reliability, TxFrame};
 #[cfg(feature = "transport-link-udp")]
 use crate::udp_pipeline::{
     bind_udp_demux, dial_udp, dial_udp_host, wire_udp_demuxed, wire_udp_socket, NewUdpFace,
-    UdpAcceptedInputs, UdpDemux, UdpReadDriver,
+    UdpAcceptedInputs, UdpDemux, UdpReadDriver, UdpSourceRefusals,
 };
 // R2603 — gated on the union of the arms that name `SocketAddr` UNQUALIFIED,
 // which is not just the udp one it arrived with: `DialedLink::Udp` /
@@ -1743,6 +1743,17 @@ impl BoundListener {
                      use local_addr_display",
                 )
             }),
+        }
+    }
+
+    /// The datagrams a udp listener's pump refused for their source, or `None` for a listener
+    /// that has no pump. Taken before the listener is dropped, the count goes on for as long as
+    /// the faces it accepted keep the pump.
+    #[cfg(feature = "transport-link-udp")]
+    pub fn udp_source_refusals(&self) -> Option<UdpSourceRefusals> {
+        match self {
+            BoundListener::Udp(demux) => Some(demux.source_refusals()),
+            _ => None,
         }
     }
 

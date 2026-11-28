@@ -397,7 +397,11 @@ async fn udp_stray_new_src_does_not_tear_down_a_one_shot_session() {
     let (mut opened_acc, mut opened_init) = tokio::join!(acc_open, init_open);
 
     // The one-shot consume-and-drop: the listener (and its `new_face_rx`) is gone;
-    // the pump lives on ONLY via the accepted face's Arc<UdpDemuxPump> clone.
+    // the pump lives on ONLY via the accepted face's Arc<UdpDemuxPump> clone. What
+    // the pump refuses from then on is counted where this test still reads it.
+    let refusals = bound
+        .udp_source_refusals()
+        .expect("a udp listener counts the sources its pump refuses");
     drop(bound);
 
     // A stray datagram from a NEW source arrives at the listen port. Under the
@@ -410,6 +414,21 @@ async fn udp_stray_new_src_does_not_tear_down_a_one_shot_session() {
         .send_to(b"stray-new-src", addr)
         .await
         .expect("send the stray new-src datagram");
+    // The pump has read the stray once it counts it refused; a pump that tore the
+    // session down on it has done so by then.
+    let stall = tokio::time::Instant::now() + STALL;
+    while refusals.count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < stall,
+            "stalled waiting for the pump to refuse the stray source"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(
+        refusals.count(),
+        1,
+        "the stray's one datagram is the one refusal"
+    );
 
     // The established session must survive: a Put from the initiator still reaches
     // the acceptor's subscriber.
@@ -453,11 +472,8 @@ async fn udp_stray_new_src_does_not_tear_down_a_one_shot_session() {
     );
     let fired_probe = fired.clone();
     let scenario = async move {
-        // The stray is sent before the Put is made and the pump reads the listener's
-        // socket in order, so a pump that tears the session down on the stray does
-        // so before the Put arrives. No event of the pump says it read the stray:
-        // that the stray is queued first rests on loopback delivering a datagram
-        // within its send, which the kernel does not promise across two sockets.
+        // The pump refused the stray before the Put is made, so the Put arrives only
+        // over a session that outlived the refusal.
         publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("publish builds and routes");

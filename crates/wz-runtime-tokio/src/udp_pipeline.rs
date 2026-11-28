@@ -81,6 +81,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -524,6 +525,26 @@ impl Drop for UdpDemuxPump {
     }
 }
 
+/// The datagrams a demux pump refused for their source: each one from a source the pump did not
+/// know, read once no listener was left to accept it (the one-shot accept path drops the listener
+/// and keeps the pump for the faces it accepted). The source is not kept, so each later datagram
+/// from it is refused and counted again. Clones share the count, and a holder that took it from
+/// the listener reads it after the listener is gone, as the holder of the accept loop's ceiling
+/// reads that loop's refusals while it runs.
+#[derive(Clone, Debug, Default)]
+pub struct UdpSourceRefusals(Arc<AtomicU64>);
+
+impl UdpSourceRefusals {
+    /// The datagrams refused for their source since the listener was bound.
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn note(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// A newly-observed unicast peer on a demux listener: the datagram SOURCE the
 /// pump learned + the bounded inbound channel carrying ONLY this src's datagrams
 /// (its first datagram — typically the InitSyn — is already queued). Emitted on
@@ -559,6 +580,8 @@ pub struct UdpDemux {
     /// The shared pump keep-alive; cloned into every accepted face so the pump
     /// outlives the listener on the one-shot path (see `UdpDemuxPump`).
     pump: Arc<UdpDemuxPump>,
+    /// What the pump refused for its source, shared with it.
+    refusals: UdpSourceRefusals,
 }
 
 impl UdpDemux {
@@ -573,6 +596,12 @@ impl UdpDemux {
     /// PARK (never an `Err`), so a dead pump does not resurrect the F2 throttle.
     pub async fn recv_new_face(&mut self) -> Option<NewUdpFace> {
         self.new_face_rx.recv().await
+    }
+
+    /// The datagrams the pump refused for their source, counted on after this listener is
+    /// dropped.
+    pub fn source_refusals(&self) -> UdpSourceRefusals {
+        self.refusals.clone()
     }
 
     /// Assemble the wire inputs for a face accepted from this listener: the src's
@@ -651,12 +680,18 @@ pub async fn bind_udp_demux(
     // @ `ZRuntime::Acceptor.spawn(task)`). It demuxes datagrams as
     // well as producing faces, but the face production is what its lifetime is
     // bound to — it starts at bind and ends when the listener does.
-    let handle = PartitionedRuntime::ACCEPTOR.spawn(udp_demux_task(socket.clone(), new_face_tx));
+    let refusals = UdpSourceRefusals::default();
+    let handle = PartitionedRuntime::ACCEPTOR.spawn(udp_demux_task(
+        socket.clone(),
+        new_face_tx,
+        refusals.clone(),
+    ));
     Ok(UdpDemux {
         new_face_rx,
         send_socket: socket,
         local_addr,
         pump: Arc::new(UdpDemuxPump(handle)),
+        refusals,
     })
 }
 
@@ -674,10 +709,14 @@ pub async fn bind_udp_demux(
 /// src) would otherwise tear down that established session. So a `recv_from` error
 /// throttles-and-continues ([`UDP_DEMUX_RECV_ERROR_THROTTLE_MS`], zenoh's
 /// `UDP_ACCEPT_THROTTLE_TIME` parity) and a new src arriving after the listener is
-/// gone is simply not accepted (its channel dropped) while the already-accepted
-/// faces keep being served. The zenoh `accept_read_task`
-/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs:518`) mirror.
-async fn udp_demux_task(socket: Arc<UdpSocket>, new_face_tx: mpsc::UnboundedSender<NewUdpFace>) {
+/// gone is simply not accepted (its channel dropped, its datagram counted in
+/// `refusals`) while the already-accepted faces keep being served. The zenoh
+/// `accept_read_task` (`io/zenoh-links/zenoh-link-udp/src/unicast.rs:518`) mirror.
+async fn udp_demux_task(
+    socket: Arc<UdpSocket>,
+    new_face_tx: mpsc::UnboundedSender<NewUdpFace>,
+    refusals: UdpSourceRefusals,
+) {
     let mut faces: HashMap<SocketAddr, FaceSender> = HashMap::new();
     #[cfg(not(feature = "runtime-zero-copy"))]
     let mut buf = vec![0u8; MAX_UDP_PAYLOAD];
@@ -746,6 +785,8 @@ async fn udp_demux_task(socket: Arc<UdpSocket>, new_face_tx: mpsc::UnboundedSend
                 .is_ok()
             {
                 faces.insert(src, tx);
+            } else {
+                refusals.note();
             }
         }
     }
@@ -1967,6 +2008,61 @@ mod tests {
         s1.send_to(b"hello-2", addr).await.expect("s1 send 2");
         let face1b = demux.recv_new_face().await.expect("re-accepted face");
         assert_eq!(face1b.peer, s1_addr, "same src re-accepted as a fresh face");
+    }
+
+    /// A datagram from a new source that arrives once the listener is gone is refused and
+    /// counted, one count per datagram since the source is never kept, while the face accepted
+    /// before goes on being served. Neither a known source's datagram nor a new source taken by a
+    /// live listener is counted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn udp_demux_counts_a_source_it_refuses_once_the_listener_is_gone() {
+        let listen: SocketAddr = "127.0.0.1:0".parse().expect("listen addr");
+        let mut demux = bind_udp_demux(listen, &LinkSocket::NONE)
+            .await
+            .expect("bind demux");
+        let addr = demux.local_addr();
+        let refusals = demux.source_refusals();
+
+        let s1 = UdpSocket::bind("127.0.0.1:0").await.expect("bind s1");
+        s1.send_to(b"one", addr).await.expect("s1 opens its face");
+        let face = demux.recv_new_face().await.expect("face");
+        // The accepted face's inputs hold the pump once the listener is dropped.
+        let mut inputs = demux.wire_inputs(face.inbound_rx);
+        assert_eq!(
+            inputs.inbound_rx.recv().await.as_deref(),
+            Some(b"one".as_slice())
+        );
+        assert_eq!(
+            refusals.count(),
+            0,
+            "a source a listener took is no refusal"
+        );
+        drop(demux);
+
+        let stray = UdpSocket::bind("127.0.0.1:0").await.expect("bind stray");
+        for (sent, refused) in [(b"stray-1", 1), (b"stray-2", 2)] {
+            stray.send_to(sent, addr).await.expect("stray send");
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while refusals.count() < refused {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("stalled waiting for the pump to refuse the stray source");
+            assert_eq!(refusals.count(), refused, "one count per refused datagram");
+        }
+
+        s1.send_to(b"two", addr).await.expect("s1 again");
+        assert_eq!(
+            inputs.inbound_rx.recv().await.as_deref(),
+            Some(b"two".as_slice()),
+            "the accepted face is still served after the refusals"
+        );
+        assert_eq!(
+            refusals.count(),
+            2,
+            "a known source's datagram is no refusal"
+        );
     }
 
     fn item(n: u8) -> RxBytes {
