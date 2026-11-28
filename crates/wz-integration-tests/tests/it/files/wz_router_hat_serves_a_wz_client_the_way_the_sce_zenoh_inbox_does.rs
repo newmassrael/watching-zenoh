@@ -162,14 +162,6 @@ impl Lines {
         }
         false
     }
-
-    fn holds(&self, needles: &[&str]) -> bool {
-        self.0
-            .lock()
-            .expect("the lines lock")
-            .iter()
-            .any(|line| needles.iter().all(|n| line.contains(n)))
-    }
 }
 
 /// A process of the demo with its stderr read into `lines`.
