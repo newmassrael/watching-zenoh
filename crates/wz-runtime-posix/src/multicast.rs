@@ -846,6 +846,21 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     armed_ms: Option<c_int>,
 }
 
+/// How much longer than the time left a joined socket's armed receive timeout may be and still be
+/// kept: a millisecond, the finest tick a host runs a socket's receive timeout on (Linux counts
+/// `SO_RCVTIMEO` in jiffies of 1 ms at the finest, Windows ends it at an interrupt of its timer, 1 ms
+/// at the finest a program asks for). A wait so armed ends at most a tick past the read's deadline,
+/// as the rounding of the time left up to whole milliseconds already lets it.
+const RECEIVE_TIMEOUT_SLACK_MS: c_int = 1;
+
+/// Whether a receive that is to wait `ms` milliseconds arms the socket's timeout again over
+/// `armed`, the one last set: where none was, where the armed one would end the wait with time
+/// left (a wake and a turn of the read for nothing), and where it would end it later than the time
+/// left by more than `RECEIVE_TIMEOUT_SLACK_MS`.
+fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
+    armed.is_none_or(|armed| ms > armed || armed - ms > RECEIVE_TIMEOUT_SLACK_MS)
+}
+
 impl<S: MulticastSocket> HostGroupTransport<S> {
     /// The transport of the group `group` (its address and port), read on `read` and written
     /// from `write`, each made by [`bind_joined`] and [`bind_sender`], receiving into `rx` when
@@ -904,8 +919,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
     /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
     /// The clock is read only after a datagram of the group's own. The socket's timeout is set in
-    /// whole milliseconds, again only when what is left of the time needs another, so a stream of
-    /// datagrams sets it once. A half whose socket's receive does not wait waits for nothing.
+    /// whole milliseconds, again only when what is left of the time is longer than the armed one or
+    /// shorter by more than a tick of the host's timer (`arms_again`), so a stream of datagrams
+    /// sets it once every two milliseconds of a read's wait and not at each millisecond that
+    /// passes. A half whose socket's receive does not wait waits for nothing.
     pub fn await_member(
         &mut self,
         timeout_us: u64,
@@ -928,7 +945,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             if ms == 0 {
                 return false;
             }
-            if self.armed_ms != Some(ms) {
+            if arms_again(self.armed_ms, ms) {
                 if !socket.set_receive_timeout(ms) {
                     return false;
                 }
@@ -1260,6 +1277,75 @@ mod tests {
             "the member's datagram, past the two its own sender sent"
         );
         assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
+    }
+
+    /// The rule of a receive's timeout: armed where none was, again for a wait longer than the armed
+    /// one, kept for one shorter by a millisecond, which the host's timer cannot tell apart, and
+    /// armed again for one shorter by more. Turned red by an arm at every change of the whole
+    /// milliseconds left (`arms_again` as an inequality of the two), or by a longer wait that keeps
+    /// the shorter armed time, which would end it with time left.
+    #[test]
+    fn a_receive_timeout_is_armed_again_only_where_the_time_left_needs_it() {
+        assert!(arms_again(None, 50), "none was armed");
+        assert!(!arms_again(Some(50), 50), "the same wait");
+        assert!(!arms_again(Some(50), 49), "a millisecond less");
+        assert!(arms_again(Some(50), 48), "two less");
+        assert!(arms_again(Some(50), 51), "longer");
+        assert!(
+            arms_again(Some(1), c_int::MAX),
+            "as long as a wait can be armed"
+        );
+        assert!(!arms_again(Some(c_int::MAX), c_int::MAX - 1));
+    }
+
+    /// A receive half that waits sets its socket's timeout at its first wait, keeps it for a wait
+    /// a millisecond shorter, and sets it again for one shorter by more and for a longer one: what
+    /// the half last armed is what it asked the socket for. Turned red by `await_member` arming at
+    /// every change of the whole milliseconds left (`self.armed_ms != Some(ms)` in place of
+    /// `arms_again`), or by one that keeps the armed time for a longer wait.
+    #[test]
+    fn a_receive_half_arms_its_timeout_again_only_where_the_time_left_needs_it() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+        let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+        let to = read.local();
+        let mut group = HostGroupTransport::new(read, write, to, None);
+        let mut half = group.receive.take().expect("the receive half");
+        half.waits = half
+            .read
+            .as_ref()
+            .is_some_and(|read| read.make_receive_wait());
+        assert!(half.waits, "the joined socket's receive waits");
+        let armed_after = |half: &mut HostGroupReceive<PosixUdpSocket>, left_us: u64| {
+            member.send_to(to, b"member").expect("sent");
+            assert!(
+                half.await_member(left_us, 0, &mut || 0),
+                "the member's datagram, queued before the wait"
+            );
+            assert!(half.receive(&mut |_, _| {}), "lent by the next receive");
+            half.armed_ms
+        };
+        assert_eq!(
+            armed_after(&mut half, 50_000),
+            Some(50),
+            "the first wait sets it"
+        );
+        assert_eq!(
+            armed_after(&mut half, 49_000),
+            Some(50),
+            "a millisecond less keeps it"
+        );
+        assert_eq!(
+            armed_after(&mut half, 48_000),
+            Some(48),
+            "two less set it again"
+        );
+        assert_eq!(
+            armed_after(&mut half, 60_000),
+            Some(60),
+            "a longer wait sets it again"
+        );
     }
 
     /// A socket option of `socket`, read back into a value of the type it is kept as.
