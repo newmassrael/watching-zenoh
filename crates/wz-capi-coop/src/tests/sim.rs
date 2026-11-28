@@ -1410,8 +1410,8 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait for room withheld of a sender that may not drop.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
-    /// The engines handed to the world (`Sim::beside`), each by its hold's number and its step.
-    engines: RefCell<Vec<(usize, Rc<dyn Fn()>)>>,
+    /// The engines handed to the world (`Sim::beside`).
+    engines: RefCell<Vec<Handed>>,
     /// The number the next engine handed to the world is held by.
     next_engine: Cell<usize>,
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
@@ -1484,6 +1484,12 @@ std::thread_local! {
     static WORLD: World = World::default();
 }
 
+/// An engine handed to the world (`Sim::beside`): the number its hold goes by, and its step.
+struct Handed {
+    id: usize,
+    step: Rc<dyn Fn()>,
+}
+
 /// What a turn of the world turns: a stand-in, or an engine handed to the world.
 enum Turned {
     StandIn(Rc<StandInInner>),
@@ -1506,7 +1512,7 @@ fn turn_world() -> bool {
                 .engines
                 .borrow()
                 .iter()
-                .map(|(_, step)| Turned::Engine(Rc::clone(step))),
+                .map(|handed| Turned::Engine(Rc::clone(&handed.step))),
         );
         (turned, world.net.borrow().clone())
     });
@@ -1696,7 +1702,7 @@ impl Sim {
         WORLD.with(|world| {
             let id = world.next_engine.get();
             world.next_engine.set(id.wrapping_add(1));
-            world.engines.borrow_mut().push((id, step));
+            world.engines.borrow_mut().push(Handed { id, step });
             Beside { id }
         })
     }
@@ -1944,7 +1950,7 @@ impl Drop for Beside {
     fn drop(&mut self) {
         let handed = WORLD.with(|world| {
             let mut engines = world.engines.borrow_mut();
-            let at = engines.iter().position(|(id, _)| *id == self.id)?;
+            let at = engines.iter().position(|handed| handed.id == self.id)?;
             Some(engines.remove(at))
         });
         drop(handed);
