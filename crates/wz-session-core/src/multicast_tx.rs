@@ -40,8 +40,20 @@ use alloc::boxed::Box;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-// R311y227 — the per-priority multicast conduit send-side band type. R2928 —
-// unconditional: every queue lane is named by it, whichever codecs are built.
+// R311y227 — the per-priority multicast conduit send-side band type, named by what a group
+// frames and counts: a build that frames no message names no band.
+#[cfg(any(
+    all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        )
+    ),
+    all(feature = "codec-push", feature = "transport-tx-lend")
+))]
 use crate::qos::Priority;
 
 /// One queued outbound data emission for a multicast drive loop's TX half
