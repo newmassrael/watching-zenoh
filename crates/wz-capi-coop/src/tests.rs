@@ -527,10 +527,10 @@ enum StandInEnd {
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, staged and drained as the
 /// session core does where it answers a peer's Interest (`interest-answer`), through the same
 /// staging (`TokenAnswers::answer_iteration_event`), answered from the stand-in's tokens. The
-/// router stand-in's session is built with the session core of the engine under test, and a build
-/// without `interest-answer` (the zenoh-pico preset's peer) answers none; a router answers every
-/// one, so the stand-in answers here.
-#[cfg(all(feature = "liveliness", not(feature = "interest-answer")))]
+/// router stand-in's session is built with the session core of the engine under test, and a core
+/// built without `interest-answer` (`wz_interest_answer`, the zenoh-pico preset's peer that joins
+/// no group) answers none; a router answers every one, so the stand-in answers here.
+#[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
 fn answer_token_interests<S>(
     observer: &ApplicationLayerObserver,
     event: IterationEvent<'_, '_>,
@@ -722,7 +722,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         let silenced = silent.clone();
         // What the stand-in answers itself where its session core answers no Interest
         // (`answer_token_interests`).
-        #[cfg(all(feature = "liveliness", not(feature = "interest-answer")))]
+        #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
@@ -930,7 +930,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         return;
                     }
                 }
-                #[cfg(all(feature = "liveliness", not(feature = "interest-answer")))]
+                #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
                 answer_token_interests(&token_answers.borrow(), event, &*token_answer_sink);
                 dispatch(event);
             },
@@ -1604,8 +1604,9 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
 /// not stepped after it, so no record, keep-alive or lease check of the link's can stage the
 /// answer. The CONTROL is the declaration itself, which reaches the peer unstepped too, so what
 /// the session sends outside a step is seen. Turned red by an answer staged only by the next event
-/// of the link's session.
-#[cfg(wz_interest_answer)]
+/// of the link's session. A build answers a link's Interest only with this crate's
+/// `interest-answer`, whatever the session core answers for the groups.
+#[cfg(feature = "interest-answer")]
 #[test]
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
@@ -1666,15 +1667,15 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
     );
 }
 
-/// A session that listens over a session core without the answering end of an Interest (`listen`
-/// and no `interest-answer` anywhere in the graph, as the zenoh-pico preset builds a peer) answers
-/// no Interest a peer asks on a unicast face, as zenoh-pico's unicast session answers none: no
-/// `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a declaration
-/// and not as an answer. The CONTROL is that declaration. The build is read from the core's own
-/// statement (`wz_interest_answer`), not this crate's feature, which another crate of the graph
-/// can leave off while it turns the core's on. Turned red by an answer staged, or a Final sent, in
-/// such a build, or by gating the test on this crate's feature again in Layer C1's graph.
-#[cfg(all(feature = "listen", not(wz_interest_answer)))]
+/// A session that listens without this crate's `interest-answer` (as the zenoh-pico preset builds a
+/// peer) answers no Interest a peer asks on a unicast face, as zenoh-pico's unicast session answers
+/// none: no `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a
+/// declaration and not as an answer. The CONTROL is that declaration. It holds whether or not the
+/// session core answers, which another crate of the graph or a group's `session-multicast` turns
+/// on: where it does, the link drops the Interest unread (`lent_interest`). Turned red by the core's
+/// answer reaching a link of a build without the feature (`RecordActions::DROPS_INTERESTS` false
+/// for a link, or the drop taken out of the link's dispatch).
+#[cfg(all(feature = "listen", not(feature = "interest-answer")))]
 #[test]
 fn a_listening_build_without_the_answer_answers_no_interest() {
     const INTEREST: u64 = 41;

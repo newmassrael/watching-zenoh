@@ -426,6 +426,11 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
 # links no counting body.
 POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
+# The cooperative engine's answer to a link's peer's Interest (`interest-answer`,
+# docs/c-abi-migration/feature-parity.md FP-M1a): the settle of the links' Interests after a
+# declaration, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, a link drops a
+# peer's Interest unread even where the session core answers a group's, so none of it is linked.
+LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -433,6 +438,8 @@ POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
 CONTROL_PENDING: dict[str, str] = {
     POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
                  "pools: the first such case requires the counting body",
+    LINK_INTEREST_ANSWER: "no case builds the pico library with `interest-answer`: the first such "
+                          "case requires the links' settle",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -1300,8 +1307,10 @@ CASES: tuple[Case, ...] = (
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
+         # Without `interest-answer`: a link answers no peer's Interest while the group's members
+         # are answered, so the links' settle is not linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC,
+                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER,
                  *COOP_REMOVED),
          # The release profile states its sessions' limits through the key (`config-limits`):
          # the control that holds the client cases' absence of its reader to a symbol that exists.

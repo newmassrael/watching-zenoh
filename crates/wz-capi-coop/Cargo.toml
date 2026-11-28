@@ -287,13 +287,15 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # holds no admission, no book of its links' nodes and no row of the arena for them. Nothing the
 # receive does for a message changes, only which links become faces.
 link-admission = ["listen", "wz-runtime-coop/link-admission"]
-# The answering end of a peer's Interest (`wz-session-core`'s `interest-answer`): what the
-# application registers after a peer asked is staged for that peer's face before each drain. A peer
-# asks a node that listens or joins a group: `group` turns it on, as zenoh-pico answers an
-# Interest on a multicast transport, and `listen` does not, as zenoh-pico's unicast session answers
-# none (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
-# capability of the same name (deploy/wz-config.toml) names it beside `listen`, and the zenoh-pico
-# preset leaves it off. A client that only dials answers no Interest and has none of it. The
+# The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
+# the application registers after a peer asked is staged for that peer's face before each drain.
+# Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
+# (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
+# capability of the same name (deploy/wz-config.toml) names it, and the zenoh-pico preset leaves it
+# off. A group's members are answered by the session core wherever the build joins groups (its
+# `session-multicast` turns the core's answer on, as zenoh-pico answers an Interest on a multicast
+# transport); a link of a build without this feature then drops its peer's Interest unread
+# (`lent_interest`, `RecordActions::DROPS_INTERESTS`), so the core's answer reaches no link. A client that only dials answers no Interest and has none of it. The
 # `DeclareFinal` of the initial interest that ends what a peer face is told when its link comes up
 # (`CoopConfig::initial_interest`) is sent by a build that listens or answers, as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
@@ -405,7 +407,6 @@ app-transport = ["wz-runtime-coop/app-link"]
 # session core's; the Push items the session puts on the group share the queue its replies take
 # (`codec-push`). Off, a config that names a group is refused by name and the text has none of it.
 group = [
-    "interest-answer",
     "runtime-plan",
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",

@@ -37,9 +37,10 @@
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
-//! can turn the core's on while this crate's stays off; the core's build script says what it built
-//! (`links = "wz_session_core"`), handed to this direct dependent as
-//! `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`.
+//! can turn the core's on while this crate's stays off (a group's `session-multicast` does, to answer
+//! the group's members); the core's build script says what it built (`links = "wz_session_core"`),
+//! handed to this direct dependent as `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`. Where the core answers
+//! and this crate's feature is off, the engine answers its groups and drops its links' Interests.
 
 /// The environment word that withholds the value locks a host lock would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
