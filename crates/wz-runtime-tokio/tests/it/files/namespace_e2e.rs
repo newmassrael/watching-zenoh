@@ -61,10 +61,10 @@ fn ns(s: &str) -> OwnedNonWildKeyExpr {
 /// (the initiator). Returns the number of subscriber deliveries observed.
 ///
 /// `expect_deliver` shapes only the WAIT, never the assertion (the caller
-/// asserts): a delivery is waited for until seen, under a stall guard
-/// (`STALL`); a NON delivery still waits a window of the wall clock and then
-/// reports the (expected-zero) count, because no acknowledgement can pass the
-/// namespace that drops the put, and the session reports no record it stripped.
+/// asserts): a delivery is waited for until seen, and a NON delivery until the
+/// acceptor's namespace has dropped the put (its trace counts the pushes its
+/// ingress drops), each under a stall guard (`STALL`) that only names a hang.
+/// The put is the one push the initiator sends, so the count names it.
 async fn run_pubsub(
     acc_ns: Option<&str>,
     init_ns: Option<&str>,
@@ -167,6 +167,7 @@ async fn run_pubsub(
     );
 
     let fired_probe = fired.clone();
+    let acc_actions = opened_acc.actions.clone();
     let scenario = async move {
         // Both sessions are established and their drives run beside this: what the
         // publish sends waits in the link until the acceptor's drive reads it, so
@@ -175,8 +176,8 @@ async fn run_pubsub(
             .publish(pub_ke, &payload, PublishOptions::put())
             .expect("publish builds + routes through the egress seam");
         assert_eq!(local, 0, "no local subscriber on the publisher side");
+        let stall = tokio::time::Instant::now() + STALL;
         if expect_deliver {
-            let stall = tokio::time::Instant::now() + STALL;
             while fired_probe.load(Ordering::SeqCst) == 0 {
                 assert!(
                     tokio::time::Instant::now() < stall,
@@ -185,9 +186,17 @@ async fn run_pubsub(
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         } else {
-            // No early-out: confirm the drop holds across a window comfortably
-            // longer than a real delivery would take.
-            tokio::time::sleep(Duration::from_millis(800)).await;
+            // The put is read and dropped once the trace counts it; a put the
+            // namespace let through ends the wait as a delivery the caller sees.
+            while acc_actions.trace_snapshot().namespace_dropped_pushes == 0
+                && fired_probe.load(Ordering::SeqCst) == 0
+            {
+                assert!(
+                    tokio::time::Instant::now() < stall,
+                    "stalled waiting for the namespace to drop the put"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
         }
     };
 
