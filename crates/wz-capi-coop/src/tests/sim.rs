@@ -22,9 +22,14 @@
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
 //! told to keep again from there. The round's form reads a record's parts only where its link
 //! lent them, so an end that handed out a copy would have every sample with a payload refused.
+//!
+//! An end has room unless the test withholds the room of the ends that dialled a peer
+//! (`Sim::withhold_room`), as the links to a peer that reads nothing fill: a wait for that room
+//! spends its whole bound of the clock and finds none, and what a test runs beside a blocking
+//! sender runs inside that sender's wait (`Sim::beside_withheld_room`).
 
 use std::cell::{Cell, RefCell, UnsafeCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
@@ -42,8 +47,8 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant,
-    DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomPermit,
+    RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -139,13 +144,18 @@ pub(super) type SimEngine = CoopEngine<SimLinks, SetClock>;
 /// The engine a simulated test opens over links whose dials it plans ([`Sim::open_dialling`]).
 pub(super) type DialEngine = CoopEngine<DialLinks, SetClock>;
 
-/// A clock that reads what the test set, in microseconds, and moves only when the test moves it.
-#[derive(Clone)]
+/// A clock that reads what the test set, in microseconds, and moves only when the test moves it,
+/// or a wait of the world spends its bound.
+#[derive(Clone, Default)]
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
 impl SetClock {
     fn advance_ms(&self, ms: u64) {
-        self.0.fetch_add(ms.saturating_mul(1000), Ordering::SeqCst);
+        self.advance_us(ms.saturating_mul(1000));
+    }
+
+    fn advance_us(&self, us: u64) {
+        self.0.fetch_add(us, Ordering::SeqCst);
     }
 }
 
@@ -192,12 +202,17 @@ enum Claim {
 }
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
-/// on by, and what each end sent.
+/// on by, what each end sent, the peer of each end that dialled one, and the peers whose ends
+/// take no more (`Sim::withhold_room`). It holds the world's clock, which a wait for room that
+/// finds none spends.
 #[derive(Default)]
 struct NetState {
+    clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
     sent: BTreeMap<SocketAddr, usize>,
+    peers: BTreeMap<usize, SocketAddr>,
+    withheld: BTreeSet<SocketAddr>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -206,10 +221,10 @@ struct NetState {
 }
 
 impl NetState {
-    /// Whether a wait on `wait` finds it ready: room is always there, and input is a datagram
-    /// waiting at the end the handle names.
+    /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]),
+    /// and input is a datagram waiting at the end the handle names.
     fn finds_ready(&self, wait: &LinkWait) -> bool {
-        if wait.room {
+        if wait.room && self.has_room(wait.on) {
             return true;
         }
         match wait.on {
@@ -220,6 +235,13 @@ impl NetState {
                 .is_some_and(|queue| !queue.is_empty()),
             _ => false,
         }
+    }
+
+    /// Whether the end `on` names takes more bytes: every end does, but one whose peer the test
+    /// withholds the room of, as a stream to a peer that reads nothing stops taking them.
+    fn has_room(&self, on: WaitOn) -> bool {
+        !matches!(on, WaitOn::Socket(id)
+            if self.peers.get(&id).is_some_and(|peer| self.withheld.contains(peer)))
     }
 
     /// The address `claim` names, registered with a handle of its own; `None` when it is held,
@@ -263,10 +285,14 @@ impl Net {
         peer: Option<SocketAddr>,
         owner_waits: bool,
     ) -> Result<OpenedLink<CellRc<SimEnd, N>, N>, LinkOpenError> {
-        let (id, local) = self
-            .state()
-            .claim(claim)
-            .ok_or(LinkOpenError::AddressInUse)?;
+        let (id, local) = {
+            let mut state = self.state();
+            let (id, local) = state.claim(claim).ok_or(LinkOpenError::AddressInUse)?;
+            if let Some(peer) = peer {
+                state.peers.insert(id, peer);
+            }
+            (id, local)
+        };
         let end = SimEnd {
             net: self.clone(),
             local,
@@ -321,6 +347,12 @@ impl Net {
                 },
             );
         }
+    }
+
+    /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
+    /// wait on a full stream takes its whole bound.
+    fn spend_us(&self, us: u64) {
+        self.state().clock.advance_us(us);
     }
 
     /// The datagrams waiting at `at` and the datagrams it sent.
@@ -417,6 +449,7 @@ impl Drop for SimEnd {
         state.queues.remove(&self.local);
         state.ends.remove(&self.id);
         state.sent.remove(&self.local);
+        state.peers.remove(&self.id);
     }
 }
 
@@ -455,6 +488,33 @@ impl BoxedLinkDriver for SimEnd {
 
     fn tx_slot_abort(&self, slot: TxSlot) {
         self.tx.release(slot);
+    }
+
+    // A wait for room the end has not spends its whole bound and finds none. A sender that may
+    // not drop runs what the test set beside its wait (`Sim::beside_withheld_room`) from inside
+    // it, holding what such a sender holds while it waits.
+    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        if self.net.state().has_room(WaitOn::Socket(self.id)) {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
+        if !wait.is_droppable() {
+            let beside = WORLD.with(|world| world.beside.borrow_mut().take());
+            if let Some(beside) = beside {
+                beside();
+            }
+        }
+        self.net.spend_us(wait.wait_us());
+        RoomAnswer {
+            room: LinkRoom::Congested,
+            waited_us: wait.wait_us(),
+        }
+    }
+
+    fn try_reserve_room(&self, _priority: Priority) -> Option<RoomPermit> {
+        self.net
+            .state()
+            .has_room(WaitOn::Socket(self.id))
+            .then(RoomPermit::trivial)
     }
 
     fn open_blocking(&self) {}
@@ -518,6 +578,10 @@ impl SessionDatagramLink for SimEnd {
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             self.owner_waits.then_some(WaitOn::Socket(self.id))
+        }
+
+        fn room_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(self.id))
         }
     }
 }
@@ -587,9 +651,13 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_ms))
     }
 
+    // Room the end has not is a wait that spends its whole bound and finds none.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        let _ = (on, timeout_us);
-        true
+        let room = self.net.state().has_room(on);
+        if !room {
+            self.net.spend_us(timeout_us);
+        }
+        room
     }
 }
 
@@ -802,6 +870,8 @@ struct World {
     draws: Cell<u64>,
     /// The waits left to pass before one turns the world.
     turn_in: Cell<u64>,
+    /// What the test runs inside the next wait for room withheld of a sender that may not drop.
+    beside: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl World {
@@ -895,12 +965,11 @@ impl Sim {
             world.quiet.set(0);
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
+            world.beside.borrow_mut().take();
         });
-        Self {
-            net: Net::default(),
-            clock: SetClock(Arc::new(AtomicU64::new(0))),
-            seed,
-        }
+        let net = Net::default();
+        let clock = net.state().clock.clone();
+        Self { net, clock, seed }
     }
 
     /// A client's config that dials the stand-in's address and redials none.
@@ -1031,6 +1100,26 @@ impl Sim {
     /// a network.
     pub(super) fn disorder(&self) {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
+    }
+
+    /// From now on every end that dialled `peer` takes no more bytes: a wait for its room spends
+    /// its whole bound of the clock and finds none, as the links to a peer that reads nothing fill.
+    /// What it is sent without asking is still carried.
+    pub(super) fn withhold_room(&self, peer: SocketAddr) {
+        self.net.state().withheld.insert(peer);
+    }
+
+    /// Give back the room [`Self::withhold_room`] withheld from the ends that dialled `peer`.
+    pub(super) fn give_room(&self, peer: SocketAddr) {
+        self.net.state().withheld.remove(&peer);
+    }
+
+    /// Run `beside` once, on this thread, inside the next wait for room withheld that a sender
+    /// that may not drop makes, before the wait spends its bound: what a test runs beside a
+    /// blocking publish while it holds its link waiting, the one interleaving a second thread
+    /// would reach only by its schedule.
+    pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Move the clock on by `ms`.
@@ -1375,6 +1464,89 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
         "a dial never answered answers nothing"
     );
     assert_eq!(dials.count(), 1, "counted from the plan's setting");
+}
+
+/// An end that dialled a peer the test withholds the room of takes no more bytes until the room is
+/// given back: a wait for its room, the owner's or the sender's, spends its whole bound of the
+/// clock and finds none, no room is promised, and a wait for input or room finds it not ready.
+/// What the test set beside a withheld wait runs once, inside the wait of a sender that may not
+/// drop and not of one that may. The CONTROL is the same end before the room is withheld and after
+/// it is given back: room at once, the clock still. Turned red by a withheld wait that finds room
+/// or takes no time, and by a hook run outside the blocking sender's wait or run twice.
+#[test]
+fn an_end_whose_room_is_withheld_takes_nothing_until_it_is_given_back() {
+    let sim = Sim::new(0x5eed_4004);
+    let OpenedLink { pump: end, .. } = sim
+        .net
+        .bind::<OneTask>(Claim::Ephemeral(SESSION_HOST), Some(STAND_IN_AT), true)
+        .expect("the dynamic range is free");
+    let waits = SimWaits {
+        net: sim.net.clone(),
+    };
+    let on = end.room_wait().expect("an end names the wait for its room");
+    let block = RoomWait::Block { wait_us: 2_000_000 };
+    let may_drop = RoomWait::Drop { wait_us: 1_000 };
+    let still = sim.clock.now_us();
+    assert!(waits.wait_room(on, 1_000), "CONTROL: room at first");
+    assert_eq!(
+        end.wait_for_room(Priority::DEFAULT, block),
+        RoomAnswer::at_once(LinkRoom::Free)
+    );
+    assert_eq!(sim.clock.now_us(), still, "CONTROL: room found at once");
+
+    sim.withhold_room(STAND_IN_AT);
+    let ran = Rc::new(Cell::new(0));
+    let runs = ran.clone();
+    sim.beside_withheld_room(move || runs.set(runs.get() + 1));
+    assert!(
+        !waits.wait_room(on, 1_000),
+        "the owner's wait finds no room"
+    );
+    assert_eq!(
+        end.wait_for_room(Priority::DEFAULT, may_drop),
+        RoomAnswer {
+            room: LinkRoom::Congested,
+            waited_us: 1_000
+        }
+    );
+    assert_eq!(
+        ran.get(),
+        0,
+        "a sender that may drop runs nothing beside it"
+    );
+    assert_eq!(
+        sim.clock.now_us() - still,
+        2_000,
+        "each wait spent its bound"
+    );
+    assert_eq!(
+        end.wait_for_room(Priority::DEFAULT, block),
+        RoomAnswer {
+            room: LinkRoom::Congested,
+            waited_us: 2_000_000
+        }
+    );
+    assert_eq!(
+        ran.get(),
+        1,
+        "what was set beside ran inside the blocking wait"
+    );
+    assert_eq!(sim.clock.now_us() - still, 2_002_000);
+    let _ = end.wait_for_room(Priority::DEFAULT, block);
+    assert_eq!(ran.get(), 1, "what was set beside runs once");
+    assert!(end.try_reserve_room(Priority::DEFAULT).is_none());
+    assert!(!sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
+
+    sim.give_room(STAND_IN_AT);
+    let given = sim.clock.now_us();
+    assert!(waits.wait_room(on, 1_000), "CONTROL: room given back");
+    assert_eq!(
+        end.wait_for_room(Priority::DEFAULT, block),
+        RoomAnswer::at_once(LinkRoom::Free)
+    );
+    assert!(end.try_reserve_room(Priority::DEFAULT).is_some());
+    assert!(sim.net.state().finds_ready(&LinkWait::input_or_room(on)));
+    assert_eq!(sim.clock.now_us(), given, "CONTROL: room found at once");
 }
 
 /// A session over links whose dials it plans is stepped as any other: its link lost to a lease
