@@ -656,8 +656,14 @@ fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option
 /// The policies a session `CoopEngine::open` opens from `config` runs under: the one place that
 /// open decides them. The build defaults: the config is what the ABI read from its own keys and
 /// values, not a zenoh document with a `zext` member, and it has no field for a policy yet; the
-/// ABI's door for one is a key of its own.
-#[cfg(any(feature = "runtime-plan", feature = "listen", feature = "group", test))]
+/// ABI's door for one is a key of its own. Read by an open laid out from its config
+/// (`runtime-plan`) and by the shape of a session that takes faces where the build keeps the round
+/// (`arena::PlanShape::of`).
+#[cfg(any(
+    feature = "runtime-plan",
+    test,
+    all(wz_round, any(feature = "listen", feature = "group"))
+))]
 pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
     SessionPolicy::defaults()
 }
