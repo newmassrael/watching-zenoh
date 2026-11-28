@@ -1731,6 +1731,84 @@ does what k's did less its writes of the stage, which the driver now makes at th
 
 Nothing was built or run.
 
+### 20.18 The owned writers off the stage's table: the API twin's codec growth read and taken back
+
+Integration l (main, driver-diet and this lane at 622854f918) measured `pico-api-coop-nostd` by
+area against main: codec 69,886 -> 76,431 (+6,545, past its ratchet) and language +1,176, while
+the driver lost 15,101 in `group_drive::stage`. The brief read the growth as a second
+monomorphised copy of the codecs' encoders for the group's writer type. The symbol lines say
+otherwise: unicast and the group write through one sink type (`TxSink` in both readings). What is
+new is the writers of the OWNED messages and their drop glue:
+`DeclareWire::write_source::<DeclareIn<Heap>, TxSink>` (2,604 with what it inlines),
+`MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` (1,153),
+`QueryWire::write_source::<QueryIn<Heap>, TxSink>` (925), `<ItemBody as WireWrite>::write_wire`
+(1,252), and `drop_glue` of `Box<DeclareIn<Heap>>` (810), `MsgPutIn<Heap>` (241) and
+`QueryIn<Heap>` (31), which the language area counts. The premise of a second instance per sink
+does not hold, and no step makes the encode entry non-generic over its sink.
+
+**Why they were reached.** Integration k's run reads the stage as `Rc<dyn GroupTxAnswers>`
+(20.17), and the trait carried `admit_reply(MulticastTxItem)`, whose body measures, frames and
+writes an owned item with `ItemBody`. A table of methods keeps every method it names, whether or
+not a call reaches it, so the owned writers of every kind came in with the table. Main's pump held
+its stage by type, and with the engine's pull seam `|| None` the call folded away with the item
+it never had. The engine sends nothing owned on a group; these bytes were dead.
+
+**What was done.**
+
+- 5e2f98ffb1 `refactor(session-core)`: an owned item's framing is read once,
+  `MulticastTxFraming::of_item`, the framing a message written from its parts already names.
+  `frame_meta` and `declare_frame_meta` go: the emit and `MulticastTxMeta::of_item` read
+  `of_item(item).meta(params)`, and a `Declare`'s framing is `MulticastTxFraming::of_declare`.
+  `MulticastTxFraming` and the three readings under it are compiled wherever an item is (the
+  item's own gate), no longer with `codec-push` alone. Test
+  `an_item_is_framed_as_its_kind_reads_its_band` (a Push on its publisher's band and channel, a
+  terminator on its own band and the reliable channel, a `Declare` as a control message).
+- 1f0f5e8242 `refactor(session-mcu)`: `GroupTxAnswers::admit_reply` takes the reply lent for
+  the call (`&MulticastTxEncoded`), its body the one `admit_lent_reply` had, which goes.
+  `multicast_tx_item_encoded` hands an owned item as that message (its framing, its count, its
+  one writer, its tally); the pump hands what its seam pulls through it, so the owned writers are
+  compiled with the seam and with none for a seam that yields nothing, and the stage's `enqueue`
+  does the same. Tests `an_item_handed_as_a_lent_message_is_handed_as_the_item` (wz-session-core:
+  framing, bound, bytes and tally of a Put on each channel, a `Declare` and a terminator) and
+  `a_reply_the_pump_pulls_is_sent_through_the_stage` (wz-session-mcu: the pulled reply leaves
+  after the step's JOIN, numbered by the stage, which advertises the number past it).
+- b51f2b936d `refactor(session-mcu)`: the stage writes a declaration reply from its parts in a
+  group build without `liveliness-token` too. The core states `enqueue_declaration_reply` where
+  it declares subscribers as well, and every MCU group build carries `client-subscriber`; the
+  stage's body was gated on `liveliness-token` alone, so such a build took the default, which
+  builds the owned `Declare` and writes it with `ReplyBody`. Test
+  `a_declaration_reply_leaves_as_its_owned_declare_would`.
+
+**Expected.** `pico-api-coop-nostd`: codec back by about the four writers and what only they
+reach (`wz_codecs::{declare, msg_put, query, response, interest}`, `sce_forge_runtime::bounded`,
+the owned arms' share of `ext_view`), about 6 KB, and language by the drop glue, about 1.1 KB;
+`nm -C` holds no `ItemBody`, no `write_source::<...In<...Heap>, ...TxSink>` and no
+`<GroupTxStage<...> as MulticastReplyEnqueue>::enqueue`. The client cases join no group and do
+not compile the stage: unchanged to the byte. A zenoh-pico preset with multicast and without
+liveliness loses the owned `Declare` path of its declaration replies. Receive Ir: nothing on a
+receive path moved; a reply pulled by the pump is sent by the same `admit_reply_body`.
+`<ResponseWriter>::encode_tx::<dyn TxBuf>` is one instance shared by the unicast writer and the
+group's `enqueue_reply_parts`, outlined once it has two callers; it is not a second copy.
+
+**Open.** The stage's overrides of `MulticastReplyEnqueue` are gated by this crate's features,
+which imply the core's; a build that turns the core's feature on through another crate alone
+takes the trait's owned default. The trait whose lent methods have no owned default, each backing
+that queues owned items building them itself, closes that; it moves the tokio and lwIP backings.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features
+  session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats
+  multicast_tx`, and again with `liveliness-token` alone of the declaration planes, with
+  `declare-subscriber` alone, and with `tx-lend-only` added.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive`; and with `client-subscriber` in place of `liveliness-token`.
+- Clippy of both crates with those sets, and `wz-capi-coop`'s group tests with
+  `group,query,queryable,liveliness` and with `group,query,queryable`.
+
+Nothing was built or run.
+
 ### Register: the MCU group loops take their transport by value
 
 Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
