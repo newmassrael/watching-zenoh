@@ -217,10 +217,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 /// one peer a declaration watch is told of, and none of which names a key by the shared
 /// dictionary a reply mirrors.
 #[cfg(feature = "group")]
-impl<W: wz_runtime_coop::session_drive::LinkWaits + 'static, C: ClockSource + 'static> RecordActions
-    for &super::group::GroupReplies<W, C>
+impl<K, C> RecordActions for &super::group::GroupReplies<K, C>
+where
+    K: ?Sized + wz_runtime_coop::session_drive::DynSink,
+    C: ClockSource + 'static,
 {
-    type Sink = super::group::GroupReplies<W, C>;
+    type Sink = super::group::GroupReplies<K, C>;
 
     #[inline(always)]
     fn sink(&self) -> &Self::Sink {
@@ -289,10 +291,8 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
 #[cfg(not(feature = "group"))]
 type FaceAnswer<'a, L, C> = &'a LinkActions<C, SinkOf<L>>;
 #[cfg(feature = "group")]
-type FaceAnswer<'a, L, C> = FaceSink<
-    &'a LinkActions<C, SinkOf<L>>,
-    &'a super::group::GroupReplies<<L as SessionLinks<LinkCount>>::Waits, C>,
->;
+type FaceAnswer<'a, L, C> =
+    FaceSink<&'a LinkActions<C, SinkOf<L>>, &'a super::group::GroupReplies<SinkOf<L>, C>>;
 
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
 /// serves, what its records are answered through (a link's actions, a group's replies), and the
@@ -468,7 +468,7 @@ struct DirectSink<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
 /// while each event is dispatched and taken again after it.
 #[cfg(feature = "group")]
 struct GroupHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    notes: super::group::GroupNotes<'a, L::Waits, C>,
+    notes: super::group::GroupNotes<'a, SinkOf<L>, C>,
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C>>,
 }
@@ -494,8 +494,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     #[cfg(feature = "group")]
     fn group(
         engine: &'a CoopEngine<L, C>,
-        records: &'a mut super::group::GroupRecords<L::Waits, C>,
-        notes: super::group::GroupNotes<'a, L::Waits, C>,
+        records: &'a mut super::group::GroupRecords<SinkOf<L>, C>,
+        notes: super::group::GroupNotes<'a, SinkOf<L>, C>,
     ) -> Self {
         Self {
             engine,
@@ -723,7 +723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
 #[cfg(feature = "group")]
 struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
-    pump: &'a mut super::group::GroupPump<L::Waits, C>,
+    pump: &'a mut super::group::GroupPump<SinkOf<L>, C>,
 }
 
 #[cfg(feature = "group")]
@@ -1386,7 +1386,7 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The session of the group whose place the row is, from the first seat its joins owed the row
     /// (`Self::seat_group`); `None` in the row of every other place.
     #[cfg(feature = "group")]
-    group: Option<super::group::GroupPump<L::Waits, C>>,
+    group: Option<super::group::GroupPump<SinkOf<L>, C>>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
@@ -1546,7 +1546,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectSlot<L, C> {
     /// join, in a place made for the group then. Under the session's lock, as the seat's handles
     /// are the group's face's too.
     #[cfg(feature = "group")]
-    fn seat_group(&mut self, runtime: &CoopRuntime<C>, seat: super::group::GroupSeat<L::Waits, C>) {
+    fn seat_group(
+        &mut self,
+        runtime: &CoopRuntime<C>,
+        seat: super::group::GroupSeat<SinkOf<L>, C>,
+    ) {
         match &mut self.group {
             Some(pump) => pump.rejoin(seat),
             None => self.group = Some(super::group::GroupPump::new(runtime.clone(), seat)),
@@ -3260,7 +3264,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "group")]
     fn step_group(
         &self,
-        pump: &mut super::group::GroupPump<L::Waits, C>,
+        pump: &mut super::group::GroupPump<SinkOf<L>, C>,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
