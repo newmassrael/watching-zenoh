@@ -4783,7 +4783,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
             ))]
             registry.hear_decl_link(|| actions.peer_session_zid());
             registry.dispatch_event(face, event);
-            registry.flush_pending_replies(face, actions);
+            registry.flush_pending_replies(face, &registry::reply_sink(actions));
             for (rid, qos) in registry.take_pending_final_rids(face) {
                 if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
                     actions.send_response_final(rid, qos);
@@ -4839,7 +4839,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
                 feature = "declarations-synced-event"
             ))]
             registry.hear_decl_link(|| actions.peer_session_zid());
-            registry.dispatch(face, event, actions);
+            registry.dispatch(face, event, &registry::reply_sink(actions));
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
@@ -4854,7 +4854,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
         let actions = &*self.actions;
         let dispatched = self
             .registry
-            .with(|registry| registry.settle(face, actions));
+            .with(|registry| registry.settle(face, &registry::reply_sink(actions)));
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }
 
@@ -6179,7 +6179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let carried = OnThisThread((HeldFace::new(at, face.id), &mut self.session.registry));
             let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
                 let (held, registry) = carried.get();
-                registry.settle(held, actions);
+                registry.settle(held, &registry::reply_sink(actions));
             };
             // The face whose place the caller holds is settled through the wire it holds.
             #[cfg(not(wz_round))]
@@ -6200,9 +6200,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .iter()
             .filter(|group| !group.has_ended())
         {
-            self.session
-                .registry
-                .settle(HeldFace::new(group.at(), group.id()), group.replies());
+            self.session.registry.settle(
+                HeldFace::new(group.at(), group.id()),
+                &registry::reply_sink(group.replies()),
+            );
         }
     }
 
