@@ -785,7 +785,7 @@ mod enforcement {
     /// One FUTURE interest of the peer, the `index`th, answered through the subscriber registry
     /// the creator held to its limits. An interest the side cannot remember is counted, not
     /// returned as an error; the count moving is what reads here as a refusal.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     fn future_interest(
         observer: &mut ApplicationLayerObserver,
         index: usize,
@@ -820,7 +820,7 @@ mod enforcement {
     }
 
     /// `MAX_INBOUND_SUB_INTERESTS` with nothing stated.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn max_inbound_sub_interests_with_nothing_stated_admits_what_the_build_admitted() {
         admits_what_the_build_admitted(caps::MAX_INBOUND_SUB_INTERESTS, future_interest, |o| {
@@ -831,7 +831,7 @@ mod enforcement {
     /// `MAX_INBOUND_SUB_INTERESTS` stated as two: the third FUTURE interest is not remembered,
     /// is counted, and takes no declaration id; the two rows are kept, and a row the peer
     /// cancels frees its place.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn max_inbound_sub_interests_stated_refuses_the_next_and_takes_no_id() {
         held_to_two(

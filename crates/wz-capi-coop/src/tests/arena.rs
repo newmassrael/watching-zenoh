@@ -1507,8 +1507,8 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
 }
 
 /// A plan lays out the pool of its peers' interests only where the build keeps their rows
-/// (`KEEPS_INTEREST_ROWS`): one area of what lending them takes in a build that answers a peer's
-/// Interest (`interest-answer`), and no row in one that answers none, as the zenoh-pico preset
+/// (`KEEPS_INTEREST_ROWS`): one area of what lending them takes in a build that keeps a peer's
+/// Interest (`interest-future`), and no row in one that keeps none, as the zenoh-pico preset
 /// builds a peer, whose pools lend the interests nothing. For a client's one face and for faces
 /// that share the pools. Turned red by a row laid out for interests the pools do not keep (the
 /// `KEEPS_INTEREST_ROWS` of `ArenaPlan::lay_out`), or by none laid out where they keep them.
@@ -1521,7 +1521,7 @@ fn the_peers_interest_pool_is_laid_out_only_where_the_build_keeps_their_rows() {
         max_faces: 3,
         ..client_config()
     });
-    #[cfg(wz_interest_answer)]
+    #[cfg(wz_interest_future)]
     {
         let plan =
             ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
@@ -1529,7 +1529,7 @@ fn the_peers_interest_pool_is_laid_out_only_where_the_build_keeps_their_rows() {
             row(&plan, "peer interest pool")
                 .bytes()
                 .is_some_and(|bytes| bytes > 0),
-            "a build that answers a peer's Interest keeps its rows"
+            "a build that keeps a peer's Interest keeps its rows"
         );
     }
 }

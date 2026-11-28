@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 37d24dadab7b344d4412f96786e441ac64a980d0ac4a236e26cfe3376e21eb36
+// source-hash: 8bb6b32c478cb978afd28c4d5bb6971c85c1422321c28fb94de26ed8df148485
 // source: unicast_link.scxml
 
 
@@ -1307,6 +1307,8 @@ compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which th
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
+compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]

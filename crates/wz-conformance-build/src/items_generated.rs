@@ -95,6 +95,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
     ("config-limits", &["core", "pico"]),
+    ("interest-future", &["core", "pico"]),
     ("interest-answer", &["core", "pico"]),
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),

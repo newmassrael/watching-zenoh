@@ -263,7 +263,8 @@ RELEASE_DOORS = (
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "advanced-node-clock", "advanced-source-retention", "config-limits",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
-    "handshake-regions", "interest-answer", "link-admission", "multicast-locator-keys",
+    "handshake-regions", "interest-answer", "interest-future", "link-admission",
+    "multicast-locator-keys",
     "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "tx-expiry-run",
     "tx-fragment-credit", "tx-held-wait", "tx-probe", "tx-stream-owed", "udp-listen",
 )

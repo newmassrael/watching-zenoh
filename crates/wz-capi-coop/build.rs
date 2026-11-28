@@ -37,15 +37,24 @@
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
-//! can turn the core's on while this crate's stays off; the core's build script says what it built
-//! (`links = "wz_session_core"`), handed to this direct dependent as
-//! `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`.
+//! can turn the core's on while this crate's stays off (a group's `session-multicast` does, to answer
+//! the group's members); the core's build script says what it built (`links = "wz_session_core"`),
+//! handed to this direct dependent as `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`. Where the core answers
+//! and this crate's feature is off, the engine answers its groups and drops its links' Interests.
+//! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
+//! is stated the same way, as the cfg `wz_interest_future`, from
+//! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
+//! the application declared only where the core keeps them.
 
 /// The environment word that withholds the value locks a host lock would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 
 /// The session core's statement of whether it answers a peer's Interest (`1` it does).
 const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
+
+/// The session core's statement of whether it keeps a peer's Interest to answer what is declared
+/// later (`1` it does).
+const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_round)");
@@ -89,6 +98,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed={INTEREST_ANSWER}");
     if std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1") {
         println!("cargo:rustc-cfg=wz_interest_answer");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
+    println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
+    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
+        println!("cargo:rustc-cfg=wz_interest_future");
     }
 }
 

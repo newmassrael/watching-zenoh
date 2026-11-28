@@ -574,7 +574,7 @@ mod peer_tables {
         }
     }
 
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     mod interests {
         use super::*;
         use wz_session_core::pubsub::{SubscriberPeer, SubscriberTable};

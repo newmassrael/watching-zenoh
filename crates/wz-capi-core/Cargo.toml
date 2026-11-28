@@ -122,9 +122,10 @@ default = [
     "scout-rx-verdicts",
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
     # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
-    # `interest-answer`).
+    # `interest-answer`, `interest-future`).
     "udp-listen",
     "interest-answer",
+    "interest-future",
     # One link to a remote node when both dial (`link-admission`), the stateless acceptor
     # (`accept-cookie`) and each face's own send place (`face-send-places`).
     "link-admission",
@@ -421,6 +422,10 @@ udp-listen = []
 # runtime takes the session core with the answer named, so the feature only carries the
 # capability's name.
 interest-answer = []
+# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`): this
+# engine's runtime takes the session core with it named, so the feature only carries the
+# capability's name.
+interest-future = []
 # One link to a remote node when both dial (`wz-capi-pico/link-admission`): this engine's runtime
 # admits its links through its own registry whatever is named, so the feature only carries the
 # capability's name.

@@ -236,7 +236,7 @@ client-slot = ["client-slot-queryable", "client-subscriber"]
 listen = [
     "client-slot",
     "wz-session-core/session-unicast-accept",
-    "wz-session-core/interest-answer",
+    "wz-session-core/interest-future",
     "wz-session-core/accept-cookie",
 ]
 # The client on the slot profile that is also a MEMBER of a multicast group (`slot_group`): the group's
@@ -265,7 +265,7 @@ adminspace-write = [
     "pubsub-put",
     "wz-session-core/pubsub-delete",
     "wz-session-core/session-unicast-accept",
-    "wz-session-core/interest-answer",
+    "wz-session-core/interest-future",
     "wz-session-core/accept-cookie",
     # R2838 — a router forwards a PUT only to a face that DECLARED a matching
     # subscriber, so the node declares `<root>/config/**` on every session,

@@ -4823,6 +4823,18 @@ impl Drop for Gated<'_> {
 #[cfg(wz_round)]
 const UNLENT: &str = "a task of the session dispatched outside a pass that lends its registry";
 
+/// Whether `event` is a peer's Interest lent where its frame lies, which a link drops unread where
+/// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
+/// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
+#[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
+    matches!(
+        event,
+        wz_session_core::driver_loop::IterationEvent::InPlace(record) if record.interest().is_some()
+    )
+}
+
 /// Whether `event` is a Push lent where its frame lies: what the subscribers' plane alone reads, so
 /// a link's dispatch hands it there and to no other plane (`Registry::dispatch_push`).
 fn lent_push(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
@@ -4880,6 +4892,11 @@ pub(crate) struct FaceDispatch<C: ClockSource + 'static, D: ?Sized + DynSink> {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C, D> {
     #[cfg(feature = "queryable")]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
+        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+        if lent_interest(&event) {
+            return;
+        }
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains, the Finals owed) is put off to the end of its run.
@@ -4946,6 +4963,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> EventSink for FaceDispatch<C
 
     #[cfg(not(feature = "queryable"))]
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
+        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+        if lent_interest(&event) {
+            return;
+        }
         let face = self.face;
         // A Push is no query and no declaration: it is handed to the subscribers alone, and what
         // follows a record (the drains) is put off to the end of its run.
@@ -6318,6 +6340,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`CoopEngine::live_on_link`), through which that face is settled.
     #[cfg(wz_interest_answer)]
     fn settle_faces(&mut self, tx: LinkTx<'_, C, SinkOf<L>>) {
+        // A build that does not answer its links' Interests dropped each unread
+        // (`lent_interest`), so no link holds one to settle.
+        #[cfg(feature = "interest-answer")]
+        self.settle_links(tx);
+        #[cfg(not(feature = "interest-answer"))]
+        let _ = tx;
+        // What a group's records owe its members is sent through its stage at once.
+        #[cfg(feature = "group")]
+        for group in self
+            .transport
+            .groups
+            .iter()
+            .filter(|group| !group.has_ended())
+        {
+            self.session
+                .registry
+                .settle(HeldFace::new(group.at(), group.id()), group.replies());
+        }
+    }
+
+    /// The links' part of [`Self::settle_faces`]: out of line, so a build that answers no link's
+    /// Interest is seen by its symbols to link none of it.
+    #[cfg(all(wz_interest_answer, feature = "interest-answer"))]
+    #[inline(never)]
+    fn settle_links(&mut self, tx: LinkTx<'_, C, SinkOf<L>>) {
         #[cfg(wz_round)]
         let _ = tx;
         for at in 0..self.transport.links.places() {
@@ -6342,18 +6389,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
             // A link another holder has now is settled at its next event.
             let _ = wire.try_session(move |session| settle(&session.actions));
-        }
-        // What a group's records owe its members is sent through its stage at once.
-        #[cfg(feature = "group")]
-        for group in self
-            .transport
-            .groups
-            .iter()
-            .filter(|group| !group.has_ended())
-        {
-            self.session
-                .registry
-                .settle(HeldFace::new(group.at(), group.id()), group.replies());
         }
     }
 
@@ -10736,7 +10771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The row of the liveliness subscriber the wire numbers `id`, for a test whose callback
     /// retracts its own subscriber before the declaration has answered its row.
-    #[cfg(all(test, feature = "liveliness", not(wz_round)))]
+    #[cfg(all(test, feature = "std", feature = "liveliness", not(wz_round)))]
     pub(crate) fn liveliness_subscriber_numbered(&self, id: EntityId) -> Option<EntityRow> {
         let guard = self.live()?;
         let found = tables(&guard.0.session.registry)

@@ -2480,26 +2480,34 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 crate::pubsub::SubInterestReply::Final { interest_id } => {
                     sink.send_declare_final_reply(*interest_id)
                 }
-                crate::pubsub::SubInterestReply::Aggregate { interest_id }
-                | crate::pubsub::SubInterestReply::Concrete { interest_id, .. } => {
-                    let interest_id = *interest_id;
-                    let mut announced_aggregate = false;
+                crate::pubsub::SubInterestReply::Concrete { interest_id, .. } => {
                     if let Some((subscriber_id, keyexpr)) =
                         peers.subscribers.sub_interest_reply(&self.tables, &item)
                     {
-                        sink.send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id);
-                        announced_aggregate =
-                            matches!(item, crate::pubsub::SubInterestReply::Aggregate { .. });
+                        sink.send_declare_subscriber_reply(subscriber_id, keyexpr, *interest_id);
                     }
+                }
+                // The AGGREGATE form resolves through the interest's kept row (`interest-future`).
+                #[cfg(feature = "interest-future")]
+                crate::pubsub::SubInterestReply::Aggregate { interest_id } => {
+                    let interest_id = *interest_id;
+                    let announced = match peers.subscribers.sub_interest_reply(&self.tables, &item)
+                    {
+                        Some((subscriber_id, keyexpr)) => {
+                            sink.send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id);
+                            true
+                        }
+                        None => false,
+                    };
                     // Recorded AFTER the emit and outside the borrow above, and
                     // only when the reply actually left (R2292).
                     #[cfg(feature = "declare-undeclare")]
-                    if announced_aggregate {
+                    if announced {
                         peers.subscribers.mark_aggregate_announced(interest_id);
                     }
-                    let _ = announced_aggregate;
+                    let _ = announced;
                 }
-                #[cfg(feature = "declare-undeclare")]
+                #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
                 crate::pubsub::SubInterestReply::AggregateRetract { interest_id } => {
                     if let Some(decl_id) = peers
                         .subscribers
@@ -4254,7 +4262,7 @@ mod lent_tests {
 
     /// A lent table answers a peer side of the build's profile: a subscription registered after
     /// the peer's FUTURE interest is staged for that peer when it reconciles.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn a_lent_table_stages_a_future_push_for_a_peer_of_another_policy() {
         let mut observer = lent_with(2);

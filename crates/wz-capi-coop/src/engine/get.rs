@@ -128,8 +128,9 @@ impl GetCall {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    // The rows and their latch are `no_std`, so are their tests: a build without `std` runs them.
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::timeout_reply;

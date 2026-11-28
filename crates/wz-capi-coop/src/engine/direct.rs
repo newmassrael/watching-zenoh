@@ -159,6 +159,12 @@ pub(crate) trait RecordActions {
     /// The sink the face's records are answered through.
     fn sink(&self) -> &Self::Sink;
 
+    /// Whether the face drops a peer's Interest unread: a link, in a build whose session core
+    /// answers Interests for its groups (`wz_interest_answer`) while the build answers none on
+    /// its links (`interest-answer` off), as zenoh-pico's unicast session answers none.
+    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    const DROPS_INTERESTS: bool;
+
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -181,6 +187,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions
     for CellRc<LinkActions<C, D>, LinkCount>
 {
     type Sink = LinkActions<C, D>;
+
+    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    const DROPS_INTERESTS: bool = true;
 
     #[inline(always)]
     fn sink(&self) -> &Self::Sink {
@@ -209,6 +218,9 @@ impl<W: wz_runtime_coop::session_drive::LinkWaits + 'static, C: ClockSource + 's
     for super::group::GroupReplies<W, C>
 {
     type Sink = Self;
+
+    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    const DROPS_INTERESTS: bool = false;
 
     #[inline(always)]
     fn sink(&self) -> &Self {
@@ -273,6 +285,12 @@ impl<A: RecordActions> FaceRecords<A> {
     /// staged.
     #[cfg(feature = "queryable")]
     fn dispatch(&self, registry: &mut Registry, event: IterationEvent<'_, '_>, planes: Planes) {
+        // A face that drops a peer's Interest unread (`RecordActions::DROPS_INTERESTS`) stages
+        // nothing for it.
+        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+        if A::DROPS_INTERESTS && lent_interest(&event) {
+            return;
+        }
         let face = self.face;
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
@@ -320,6 +338,12 @@ impl<A: RecordActions> FaceRecords<A> {
     /// See the build with queryables: one without has no query to owe a Final.
     #[cfg(not(feature = "queryable"))]
     fn dispatch(&self, registry: &mut Registry, event: IterationEvent<'_, '_>, planes: Planes) {
+        // A face that drops a peer's Interest unread (`RecordActions::DROPS_INTERESTS`) stages
+        // nothing for it.
+        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+        if A::DROPS_INTERESTS && lent_interest(&event) {
+            return;
+        }
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",
