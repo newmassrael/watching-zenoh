@@ -62,8 +62,10 @@
 //! `z_undeclare_*_events_listener` returns only once no callback of that listener
 //! is running and its `drop(context)` has run (pico waits on a sync group).
 //! Each listener keeps its closure behind a mutex that every call holds, so the
-//! undeclaring thread takes the closure out under it. As in pico, a callback
-//! that undeclares its own listener waits for itself.
+//! undeclaring thread takes the closure out under it. A callback that undeclares
+//! its own listener does not wait for itself: the call it is made from is on its
+//! own thread, so the listener is marked retired, nothing calls it after, and its
+//! `drop(context)` runs as that call returns.
 //!
 //! A listener declared with `history` replays the current peers first, on the
 //! calling thread, and a peer that arrives meanwhile is QUEUED and delivered
@@ -89,6 +91,7 @@
 
 use core::ffi::{c_int, c_void};
 use core::ptr::{addr_of_mut, NonNull};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, Mutex, MutexGuard};
@@ -766,6 +769,13 @@ pub(crate) struct Delivery {
     /// The plane whose events the closure reads.
     plane: ToldPlane,
     gate: Mutex<Option<CClosure<EventCall>>>,
+    /// The word of the thread calling the closure now (`wz_capi_port::os::current_word`), `0`
+    /// while none does: written by the caller under `gate`, read by an undeclare, which must not
+    /// wait on `gate` when the call that holds it is its own thread's.
+    calling: AtomicUsize,
+    /// The listener was undeclared from inside its own call: that call lets go of the closure
+    /// as it returns.
+    retired: AtomicBool,
     replay: Mutex<Replay>,
 }
 
@@ -794,6 +804,8 @@ impl Delivery {
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
                 gate.write(Some(closure))
             });
+            addr_of_mut!((*at).calling).write(AtomicUsize::new(0));
+            addr_of_mut!((*at).retired).write(AtomicBool::new(false));
             mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).replay)),
                 |replay| replay.write(Replay::new(replaying)),
@@ -817,23 +829,34 @@ impl Delivery {
 
     /// Call the closure with `event`, then release the event. A listener that
     /// has been undeclared has no closure and the event is just released, as is an event of a
-    /// plane the closure does not read.
+    /// plane the closure does not read. A closure whose listener was undeclared from inside this
+    /// call is let go of as it returns, with the gate no longer held, so its `drop(context)`
+    /// may reach the session.
     fn call(&self, mut event: ConnEvent) {
-        {
-            let gate = lock(&self.gate);
+        let retired = {
+            let mut gate = lock(&self.gate);
             if let Some(closure) = gate.as_ref() {
                 if let Some(call) = closure.call.filter(|_| event.plane() == self.plane) {
                     let context = closure.context.0;
                     let loaned = event.as_loaned();
+                    self.calling
+                        .store(wz_capi_port::os::current_word(), Ordering::Relaxed);
                     // A panic unwinding out of the C callback across this
                     // `extern "C"` boundary is UB and would tear down the drive
                     // thread.
                     // SAFETY: the function reads this delivery's plane's events (`write_in`),
                     // and `loaned` is one of them, standing for the call.
                     let _ = catch(|| unsafe { call(loaned, context) });
+                    self.calling.store(0, Ordering::Relaxed);
                 }
             }
-        }
+            if self.retired.load(Ordering::Relaxed) {
+                gate.take()
+            } else {
+                None
+            }
+        };
+        drop(retired);
         // SAFETY: the event is this frame's alone; a callback that kept the
         // peer took it out through `take_from_loaned`, which nulled it.
         unsafe { event.clear() };
@@ -878,10 +901,18 @@ impl Delivery {
     }
 
     /// Take the closure out, once nothing is running it, and run its
-    /// `drop(context)` here. Idempotent.
+    /// `drop(context)` here. Idempotent. Asked from inside the closure's own call, which holds
+    /// the gate on this thread, it marks the listener retired instead, and that call lets the
+    /// closure go as it returns: waiting for it here would wait on this thread itself. Only
+    /// this thread writes its own word into `calling`, so reading it there means the call is
+    /// this thread's.
     fn retire(&self) {
-        let closure = lock(&self.gate).take();
-        drop(closure);
+        if self.calling.load(Ordering::Relaxed) == wz_capi_port::os::current_word() {
+            self.retired.store(true, Ordering::Relaxed);
+        } else {
+            let closure = lock(&self.gate).take();
+            drop(closure);
+        }
         // What was still held is told to no one: a held change owns nothing to let go of.
         *lock(&self.replay) = Replay::new(false);
     }
@@ -2471,6 +2502,8 @@ pub(crate) mod tests {
         /// A delivery the transport callback re-enters, to put an arrival in the
         /// middle of a replay.
         reenter: OnceLock<(Strong<Delivery>, u8)>,
+        /// A listener the transport callback undeclares, from inside its call.
+        undeclare: OnceLock<(Strong<Connectivity>, u64)>,
     }
 
     fn log() -> &'static Log {
@@ -2507,12 +2540,14 @@ pub(crate) mod tests {
         if let Some((delivery, arriving)) = log.reenter.get() {
             // Only the REPLAYED peers (zids 1 and 2) re-enter. A delivery that
             // re-entered once the listener is live would call the closure from
-            // inside the call that holds it, which is the self-wait pico has too
-            // when a callback undeclares its own listener; the replay is the one
-            // window in which a delivery is queued and not called.
+            // inside the call that holds its gate; the replay is the one window
+            // in which a delivery is queued and not called.
             if matches!(event.transport.zid.id[0], 1 | 2) {
                 arrive(delivery, Z_SAMPLE_KIND_PUT, *arriving);
             }
+        }
+        if let Some((hub, id)) = log.undeclare.get() {
+            hub.undeclare(*id);
         }
     }
 
@@ -3177,6 +3212,65 @@ pub(crate) mod tests {
         // The dispatcher's hold going changes nothing: the closure was released.
         drop(in_flight);
         assert_eq!(log.released.load(Ordering::SeqCst), 1);
+        // SAFETY: the listener declared above, let go of once.
+        unsafe { release_listener(object) };
+        assert_eq!(log.released.load(Ordering::SeqCst), 1);
+    }
+
+    /// A callback that undeclares its own listener returns; the listener's `drop(context)` runs
+    /// once, as that call returns, and the listener hears nothing after. The telling runs on a
+    /// thread of its own so that a wait on itself is read as a failure, not a hung run.
+    ///
+    /// # Control
+    ///
+    /// An undeclare that takes the closure out under the gate its own call holds (retiring
+    /// with no regard to the thread calling) never returns, which reds the first assertion.
+    #[test]
+    fn a_callback_that_undeclares_its_own_listener_returns() {
+        /// The leaked hub, reached from the telling thread.
+        struct Across(*const Connectivity);
+        // SAFETY: the hub is leaked below, so it stands for every thread that reaches it, and
+        // it is reached through its own locks.
+        unsafe impl Send for Across {}
+        impl Across {
+            fn hub(&self) -> &Connectivity {
+                // SAFETY: as `Across`'s `Send`.
+                unsafe { &*self.0 }
+            }
+        }
+
+        let hub: &'static Strong<Connectivity> = Box::leak(Box::new(hub_in_heap()));
+        let engine: Arc<Engine> = Arc::new(shared());
+        let log = log();
+        let object = declare_transport(hub, &engine, false, transport_closure(log))
+            .expect("a place is free");
+        // SAFETY: the listener's owner holds it until the end of the test.
+        let id = unsafe { (*object).id };
+        log.undeclare.set((hub.clone(), id)).ok();
+
+        let across = Across(&**hub);
+        let (returned, returns) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tell(across.hub(), FaceEventKind::Up, &face(3, false, "tcp/x"));
+            returned.send(()).ok();
+        });
+        assert!(
+            returns
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "a call that undeclares its own listener returns"
+        );
+        assert_eq!(
+            log.released.load(Ordering::SeqCst),
+            1,
+            "the context is released once, as the call returned"
+        );
+        tell(hub, FaceEventKind::Down, &face(3, false, "tcp/x"));
+        assert_eq!(
+            seen(log),
+            ["transport PUT 3"],
+            "an undeclared listener hears nothing"
+        );
         // SAFETY: the listener declared above, let go of once.
         unsafe { release_listener(object) };
         assert_eq!(log.released.load(Ordering::SeqCst), 1);
