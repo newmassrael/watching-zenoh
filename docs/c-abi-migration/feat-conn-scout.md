@@ -169,6 +169,9 @@ its plane.
 | CN4 (a fix) | `fix(capi-coop): Name a face's untold changes where every field is named` | the check in `Face::make_in` that names every field of a face named no `untold`, so a build with `connectivity` did not compile (E0027) | the builds with `connectivity` compile; nothing else changes |
 | CN4 (the hand-out authority) | `refactor(session-core): Hand out a session's face changes one at a time` | I1 of the owner's second ruling (section 8): `FacePlane::hand_out` claims the plane's one hand-out (`Order::telling`, let go of as `Telling` drops, so a callback that unwinds lets it go) and takes the changes out through the owner's walk until none is owed, looking again once it lets go; `CoopEngine::hand_out` hands out through it | `face_plane::tests::one_hand_out_tells_at_a_time_and_tells_what_was_held_meanwhile`: a hand-out asked from inside a watcher's call tells nothing and the one under way tells the change held meanwhile, in order (red if `hand_out` does not claim the plane, or lets go without looking again) |
 | CN4 (the limits) | `chore(config): Drop the face watch queue and told rows limits` | `MAX_FACE_WATCH_ROWS` and `MAX_CONNECTIVITY_TOLD_ROWS` and the assertion on the first are gone from `deploy/wz-config.toml` and `caps.rs`; the generated outputs wait for `wz_config.py --write` | none of their own: no code read them |
+| CN4 (I2, the dial role) | `feat(session-core): Dial a lost link again once its departure is told` | the owner's ruling on the first exception: the `unicast_link` machine (`sources/session/unicast_link.scxml`) takes a lost link from `Up` to a new state `Departing` on `link.lost` (with `lose_link`), and from there to `Dialing` only on a new event `departure.told`; `link.close` closes it with nothing to let go of. The host (`link_life`) raises `departure.told` for a new input `LinkInput::DepartureTold`, marks the loss `Effects::departs`, and wakes the life `dial_look_ms` after each look while it departs. `carry` asks the owner after the loss (`LinkIo::departure`, no I/O, at the loss's time) and feeds the answer back, so an owner that holds no departure dials at once as before. A look at a face that holds no link reads it (`UnicastLink::read_departure` over `FaceRecord::owes_departure`, the cooperative face's `Face::untold`): `LinkSupervisor::read_face` in the round form, `DirectSlot::next_input` in the direct read. The generated machine (`out/wz-session-core/unicast_link_sm.rs`) is `scripts/regen-codegen.sh`'s | `link_life::tests`: `a_lost_link_dials_again_only_once_its_departure_is_told` (red if `link.lost` goes to `Dialing`, or a look reads a departure told while its place holds it), `the_carrier_asks_after_a_lost_links_departure_and_waits_while_it_is_held` (red if the carrier asks before the loss or dials while it is held), the loss tests updated to tell the departure; `faces::tests::a_face_whose_link_was_lost_reads_its_departure_told`; `tests::faces::a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again` now reads the dial role's phase from inside the departure's callback (`Departing`; red where the loss dials at once) |
+| CN4 (I2, the group rows) | `feat(capi-coop): Count a group's rows held for untold departures` | the second exception: a gone member's row that holds a change untold (`MemberRow::holds_untold`) is given to no member (`MemberRows::row_for` gives up only a tomb whose changes are all told, and carries nothing), and the group's admission counts those rows: the dispatcher takes a gauge of them (`multicast_dispatch::RowsHeld`, `MulticastDispatcher::set_rows_held`, in the round form through `MulticastSessionSeed::with_rows_held`, in the direct read through `GroupSessionSeed`) and admits a member only while the members that stand and the rows held are below its cap (`admits_another`, both in `ingest_join_qos` and in zenoh's order, `turn_away_at_capacity`). The member table publishes the gauge after each change that moves it (a loss, a hand-out, a rejoin's tombs, `MemberEvents::publish`) | `multicast_dispatch::tests::the_rows_a_host_keeps_for_departures_count_against_the_cap` (red if admission counts the members that stand alone); `told_tests::a_row_whose_departure_is_untold_is_given_to_no_member` (red if `row_for` gives up a row holding a change untold, or `rows_held` counts one that holds none); `a_member_admitted_to_full_rows_takes_the_oldest_tomb` unchanged |
+| CN4 (no third change) | `refactor(session-core): Hold no third untold change in a face's place` | with I2 everywhere: `Untold::came` holds an arrival only in an empty place and `Untold::went` one departure, each a debug assertion of the owner's invariant; `first` and `take_first` read the arrival first, as it always is; the coalescing match arms, `Order::coalesced` and `FacePlane::coalesced` are gone | `face_plane::tests::an_arrival_beside_a_departure_untold_is_a_fault` and `a_second_departure_untold_is_a_fault` (`should_panic` under `debug_assertions`; red if a place takes the change); `a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were` now holds the next arrival only once the place is empty |
 
 ## 8. What waits, and why
 
@@ -230,34 +233,36 @@ its plane.
     main's correction was not landed: a departed taken face keeps its place (registry `KEPT`) until
     its departure is taken out (`keep_departed`, `place_is_spent`), and `give_up_a_departure`
     gives up only a place whose departure was told.
-  - **I2's premise is false in two places, so the coalescing path stays** (the ruling says to
-    remove it rather than keep it for a case that cannot happen; here the case can happen, so it
-    is kept and counted, `FacePlane::coalesced`, until both places obey I2):
+  - **I2 now holds everywhere** (the owner's ruling on the two places where its premise was
+    false, section 7 rows CN4 (I2, the dial role), (I2, the group rows) and (no third change)):
     1. *The dial role's place* (place 0, the only place of a session that only dials, which is the
-       zenoh-pico client case) is reused by its own redial: `Core::bring_up_with` holds the
-       arrival of the face dialled again in the place whose departure the loss held. A third
-       change needs the face to come and go and come again between two hand-outs, which a hand-out
-       after every step rules out on one thread but not under a slow callback of the hand-out
-       authority while another thread (or a callback that steps the session) completes a redial.
-       The structure that obeys I2: the dial role's life waits to dial again until its place's
-       departure is handed out, an input of the link life like `NodeFree` for the stand-by
-       (`wz_session_core::link_life`), given in both engine forms where the life is stepped
-       (`Core::give_face` and the direct read's slot). It changes the link life's machine, so it is
-       left for the owner to place.
-    2. *A group's member rows*: `MemberRows::row_for` gives up the oldest gone row when every row
-       is held and carries its untold changes into the new member's row. The group session admits
-       members by its own count (`MAX_GROUP_MEMBERS`, the debug assertion that a member past the
-       rows was admitted), not by the rows its departures still hold, so the table cannot refuse.
-       The structure that obeys I2: the group session's admission counts a row held by an untold
-       departure as held, so a member is turned away at the limit, as a full group turns one away.
+       zenoh-pico client case) was reused by its own redial. The link life now waits for the
+       place's departure to be handed out before it dials again, as it waits for `NodeFree` when
+       it stands by: `unicast_link` gains the state `Departing` (`Up` --`link.lost`-->
+       `Departing` --`departure.told`--> `Dialing`), and both engine forms read the departure
+       told at a look of a face that holds no link. A session with nothing watching its faces
+       holds no departure, so the carrier dials at once, as before. What it costs: with a watcher,
+       the redial waits for the hand-out after the step that lost the link and for the next look,
+       which comes `dial_look_ms` (1 ms) after the loss and after each look while the departure
+       is held (a slow callback of the hand-out on another thread delays the redial by its own
+       length, at that look rate).
+    2. *A group's member rows*: a row that holds a change untold is no longer given up for a
+       member that comes, and the group's admission counts those rows beside the members that
+       stand (`RowsHeld`, read by the dispatcher at each new member's admission), so a member is
+       turned away at the cap as a full group turns one away.
+    With both, a place holds at most one arrival and one departure untold by structure:
+    `Untold::came` and `went` find their slot empty, the coalescing path and its count are gone,
+    and a third change is a debug assertion of the owner's fault.
   - **Stated cost of I2**: a slow callback keeps departed places unavailable, so a face that comes
     waits or is refused at the limit. How the limit counts: `max_faces` counts every place a face
     holds beside the dial role's, a departed place kept for its tomb or for its departure untold
     among them (`faces_full` over `LinkSupervisor::held`); a tomb place is given up for a face that
     comes (its replaying listeners then not told), a place whose departure is untold is not, so a
     face that comes to a table full of untold departures is refused, as zenoh-pico's listener
-    refuses one past `Z_LISTEN_MAX_CONNECTION_NB`. A group's rows count the same way once its
-    admission does (item 2 above).
+    refuses one past `Z_LISTEN_MAX_CONNECTION_NB`. A group's rows count the same way: the members
+    that stand and the rows held for untold changes are below the group's cap
+    (`transport/multicast/max_sessions`, at most `MAX_GROUP_MEMBERS`), or the member is turned
+    away; tombs held only for replaying listeners are given up for it, as a face's are.
   - **The two limits are removed** (section 7): `MAX_FACE_WATCH_ROWS` and
     `MAX_CONNECTIVITY_TOLD_ROWS` are gone from `deploy/wz-config.toml` and `caps.rs`; the generated
     outputs (`caps_generated.rs`, `caps_binding_generated.rs`, `limits_generated.rs`,
@@ -328,12 +333,14 @@ set, and the direct read, where a read steps each face where it lies).
   `let_go_departed` (face table `drop_face`, registry `free_kept`), reached when its departure is
   taken out (`take_first_untold`) or its last replaying listener is told (`tell_went`,
   `forget_told`). A member row: `MemberRows::take_untold` drops a spent row; `row_for` gives up a
-  gone row (section 8, I2's exception). The dial role's place: never released, reused by
-  `bring_up_with` (section 8, I2's exception).
+  gone row only when it holds nothing untold, and the group admits a member only while the rows
+  standing and held untold are below its cap (`RowsHeld`). The dial role's place: never released;
+  its life dials again only after its departure is taken out (`Departing`, `departure.told`), so
+  `bring_up_with` holds the next arrival in an empty place.
 - **I1** (order): for every two changes `a`, `b` told to a watcher, `a` is told before `b` iff
   `num(a) < num(b)`; and `telling` is held by at most one caller at a time. Liveness: `owed` and
   no holder of `telling` lead to a hand-out.
 - **I2** (no reuse): for every place `p`, `p.went /= None => no arrival is recorded at p`, and `p`
   is not released while `p.went /= None`. With I2, `Untold::came` and `Untold::went` always find
-  their slot empty, so the model can check `coalesced = 0` as an invariant; the two exceptions of
-  section 8 are what it finds violating it until they obey I2.
+  their slot empty, so the model can check that a place never holds a third change as an
+  invariant (the code asserts it, `Untold::came` and `went`).
