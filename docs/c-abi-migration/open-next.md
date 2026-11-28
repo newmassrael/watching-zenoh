@@ -315,3 +315,88 @@ turn stay: about 1,800 to 2,800 an open, so -6,800 to -7,800, W from the landed 
 (those rows gone from the open), the size gate's sessions area not above its reading before, and
 the `link_life` and `dial_in_flight` tests unchanged. Nothing in wz changes until SCE lands the
 form and a pin move brings it (`sce-seam.md` section 5).
+
+## 7. The opener's turns: the handshake as the open's own turn
+
+Section 5's per-thread read puts the open's turns on the opener's thread: 3.13 calls of
+`face_turn` an open, where P's opener makes none. Read against the code (`engine/direct.rs`),
+each is the read's whole turn of a face, which `open_links` makes until `link_is_up`:
+
+| turn | the wait (`wait_on_faces`: `link_wait`, `Core::idle_wait`) | the look (`life_turn`) | the step (`pump_turn`) |
+|---|---|---|---|
+| 1 | for the InitAck | nothing moved: the clock, `next_input`, `Ledger::owes`, the jobs' due, the quiet judgement, `LinkTurn` filled | the pump's first service, the InitAck read, the OpenSyn sent |
+| 2 | for the OpenAck | nothing moved, as above | the OpenAck read: the link's session established |
+| 3 | for whatever the peer sends next | `Established` read, `HandshakeDone`, the face brought up, the bookkeeping the moved face table owes, the replay's first turn | what followed the handshake (the router's first declarations) read and dispatched |
+
+That is a build whose wait reads the faces' noted dues (`listen` or `group`, the measured one),
+which the open's first drive leaves unnoted, so its first wait is for the InitAck; a build
+without them waits first at the new pump's due of 0, a turn more. Each pass of the loop takes the
+session's lock once more for `link_is_up`.
+
+Three faults of structure, each the read's turn run where the open owes none of it:
+
+1. **The look comes before the step.** The OpenAck is read by turn 2's step, after its look, so
+   the link is brought up by the next look, after a wait for whatever the peer sends next
+   (`step_pump`: "a link the step establishes is brought up by the next look"). Against a peer
+   that sends nothing after its OpenAck the open waits the session's idle bound (`idle_wait_ms`)
+   before it returns. The textbook order is the step, then the look its event owes.
+2. **The look asks what nothing owes.** The open is the session's one reader and holder until it
+   returns: no handle of the session is out (the read task is started on the engine the open
+   returns, `SessionDrive::start_read_task`), so no get, job, declaration, publish or close can
+   be owed; a port's connection and a group's input wait for the first read, as no turn of the
+   open serves them today either. The ledger's question, the gets' sweep, the jobs' due, the
+   quiet judgement and the `LinkTurn` they fill are a read's.
+3. **The wait gathers what the open does not serve.** `Core::idle_wait` gathers every face,
+   port and group and the session's wake under the session's lock into the session's buffer,
+   which the look hands back under the lock again.
+
+**H1, the open's own turn** (`CoopEngine::open_turn`). A step of the dial role's pump
+(`pump_turn`), then a look at the life only where the step moved the link (its session
+established, its pump ended) or the life's own time came (`DirectSlot::life_due_us`), each read
+off the slot and the face's end with nothing of the session held. The look is `next_input` and
+`drive_link` under one take of the lock, as a read's look carries the life; a look that brought
+the link up tells the replay's first turn (`turn_replay` through `live_on_link`) and the open
+returns. The turn steps first: a pump just placed is due at once (`pump_due_us` 0), so its first
+service is made before any wait, as a build whose activation waits for that service
+(`session-slot`) needs. The wait after a turn that left the link down is still the read's
+(`wait_on_faces`), handed back with the clock read under one take (`open_wait`). The open makes
+no `face_turn` and no `link_is_up`; `LinkTurn::ended` becomes whether the look ended the
+session, the why being the open's alone (`drive_link`'s `Err`, which only the open reads).
+What leaves the open: turn 3's wait and its look, the general part of every look, the takes of
+the lock for `link_is_up`. What followed the handshake is read by the first read, as zenoh-pico's
+read task reads it, and the bookkeeping the bring-up owes is run by that read's look
+(`Ledger::owes` finds the face table moved), as the tests that count the bookkeeping already
+allow ("whatever the open left owed is served by the reads right after it").
+
+**H2, the open's own wait.** The link's input, or its room where it owes a write, until the
+slot's due (`DirectSlot::due_us`: the life's wake and the pump's due), with no take of the
+session's lock and no buffer of the session's: the link's facts are its site's (`SiteFacts`:
+input held, write owed), its wait is the one its record holds, read once at its making
+(`place_link_session`), and the wait is one entry on the stack handed to the stack's waits
+(`LinkWaits::wait`), as the quiet read waits on its kept set. To settle before it is written: the
+clock and the epoch a step reads lie in the session's state (`Core::clock`,
+`Core::session_time`), and a clock the program moves ends a wait by the session's wake
+(`wake_beside`), so the wait needs the clock's reading outside the lock, or one take for the
+clock alone. Written after H1's figures.
+
+**T2 and T3 for the open.** Neither serves the open after H1. The open asks no owed question
+(T2). Every step of a handshake moves its state, whose deadline the tracker arms anew
+(`TransportTimers::next_due_ms`), so the pump's due is read after each such step whatever T3
+keeps; T3 serves an established link's steps, which a read makes.
+
+**Expected of H1, not measured.** W's opener reads 50,854 an open with 3.13 face turns
+(section 5), the turns' stage 8,573 (section 1), about 2,500 a turn past `drive_link` and
+`place_link_session`. H1 takes from the opener's thread turn 3's wait (`link_wait` and the
+stack's wait, about 600), the general part of three looks (about 250 each) and `link_is_up`
+(about 60 each), and adds the first step as a call of its own where the build waited first
+(about 250): -1,100 to -1,500 of the turns. Beside it, turn 3's step and its look's bookkeeping
+leave the opener's thread: the first declarations dispatched (3,962 in section 1) and the
+bookkeeping (about 500) are made by the first read, on the read task's thread, which makes them
+within the probe's window only where it runs before the probe's close (0.32 turns an open now).
+W's line, its threads summed: -1,100 to -1,500 where the read task reads them in the window, up
+to -5,500 where it does not. The subprofile's receive: a read's look no longer returns the
+`Option<OpenError>` (its `LocatorText` of `MAX_LOCATOR_LEN` bytes) in its `LinkTurn`; level or
+lower. Bytes: `open_turn` and `open_wait` are new bodies, `link_is_up` and the open's call of
+`face_turn` go, and `LinkTurn` shrinks in `life_turn`; about level on the preset cases.
+**Expected of H2**: the general wait's gathering (about 350) and the hand-back's take (about 100)
+at each of the open's two waits: -700 to -900 an open.
