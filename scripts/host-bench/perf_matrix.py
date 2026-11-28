@@ -225,6 +225,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, RESOLUTION, busy_seconds, cpu_list  # noqa: E402
 from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
+from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import elf_facts  # noqa: E402
 
@@ -234,8 +235,10 @@ WORKLOADS = ("rtt", "thr")
 #: P zenoh-pico as the same build, W wz, X an external library of the pico API (when the environment names one).
 ARMS = ("P", "W", "X")
 DEFAULT_SIZES = (8, 64, 1024)
-#: The seconds a server side is given before the client side starts.
-SETTLE_S = 1.5
+#: The seconds the Windows runner (windows/perf_matrix.ps1, the plan's settle_s) gives a server side before the
+#: client side starts. A run here starts the client side once the kernel lists the server side's socket
+#: (readiness.py, `server_socket`); the Windows runner reads no listener table yet.
+WINDOWS_SETTLE_S = 1.5
 #: The seconds the publisher goes on putting after the subscriber's window should have ended.
 PUB_TAIL_S = 3
 #: The seconds a program waits for a peer before it gives up, and again for a match (perf_probe.c).
@@ -361,7 +364,9 @@ class Undelivered(Lost):
     reference's search for the highest rate it delivers whole."""
 
     def __init__(self, why: str, offered: float = 0.0, delivered: float = 0.0, procs: tuple = ()):
-        super().__init__(why)
+        # The base is named, not reached through super(): the Python selftest layer gate joins a bare
+        # `.__init__` to every __init__ of the modules this file imports, a thread pool's among them.
+        Lost.__init__(self, why)
         self.offered = offered
         self.delivered = delivered
         self.procs = list(procs)
@@ -371,7 +376,7 @@ class NotOffered(Lost):
     """A paced run that did not offer the rate it was asked (`offered_shortfall`): the library could not take it."""
 
     def __init__(self, why: str, procs: tuple = ()):
-        super().__init__(why)
+        Lost.__init__(self, why)
         self.procs = list(procs)
 
 
@@ -1106,6 +1111,19 @@ def endpoint_args(transport: str, port: int, name: str) -> tuple[list[str], list
     raise ValueError(f"no transport {transport}")
 
 
+def server_socket(transport: str, port: int, name: str) -> tuple[str, str]:
+    """The socket the server side of `transport` binds, as readiness.py lists it: a TCP listener on the port, a UDP
+    socket on it (a group's member binds the group's port), or the program transport's listening AF_UNIX stream of
+    the abstract `name`. The client side is started once the kernel lists it, not after a lead of time."""
+    if transport == "tcp":
+        return "tcp", str(port)
+    if transport in ("udp", "multicast"):
+        return "udp", str(port)
+    if transport == "program":
+        return "unix", name
+    raise ValueError(f"no transport {transport}")
+
+
 def binary_name(arm: str, transport: str, absent: dict[tuple[str, str], str]) -> str | None:
     """The program a cell runs, or None when the arm has no such transport (`absent`, of `not_applicable`)."""
     if (arm, transport) in absent:
@@ -1467,10 +1485,21 @@ class Matrix:
             program = traced_command(program, pathlib.Path(self.args.trace_text) / f"{tag}.{role}")
         return Process(program, cpus, self.run / f"{tag}.{role}.out", {})
 
-    def place(self, transport: str) -> tuple[list[str], list[str]]:
+    def place(self, transport: str) -> tuple[list[str], list[str], tuple[str, str]]:
+        """The server side's and the client side's arguments on a fresh port and name, and the socket the server side
+        binds (`server_socket`)."""
         self.serial += 1
-        return endpoint_args(transport, 20000 + random.randrange(20000),
-                             f"wz-perf-{os.getpid()}-{self.serial}")
+        port, name = 20000 + random.randrange(20000), f"wz-perf-{os.getpid()}-{self.serial}"
+        server, client = endpoint_args(transport, port, name)
+        return server, client, server_socket(transport, port, name)
+
+    @staticmethod
+    def await_server(proc: Process, role: str, bound: tuple[str, str]) -> None:
+        """Returns once the kernel lists the server side's socket; raises Lost, with what the server said, when it
+        ended first or was not bound in readiness.BOUND_S."""
+        why = await_listed(lambda: not proc.reap(0), *bound)
+        if why is not None:
+            raise Lost(f"{role} was not ready: {why}; it said: {last_words(proc.text())}")
 
     def timed(self, body, quiet_losses: tuple[type, ...] = ()) -> tuple[dict, float]:
         """Run `body` until it gave figures while the pinned CPUs were used by nothing else (up to six
@@ -1503,11 +1532,11 @@ class Matrix:
                     + (args.pings // 10 + 1) * args.timeout_ms / 1e3 + 30)
 
         def body():
-            server, client = self.place(transport)
+            server, client, bound = self.place(transport)
             pong = self.start(binary, "pong", ["-m", "peer", *server, *flags], "server", tag)
             ping = None
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(pong, "pong", bound)
                 ping = self.start(binary, "ping", ["-m", "peer", *client, "-s", str(size), "-n", str(args.pings),
                                                    "-w", str(args.warmup_ms), "-o", str(args.timeout_ms), *flags],
                                   "client", tag)
@@ -1539,13 +1568,13 @@ class Matrix:
         pub_s = math.ceil(args.warmup_ms / 1e3 + args.window_s) + PUB_TAIL_S
 
         def body():
-            server, client = self.place(transport)
+            server, client, bound = self.place(transport)
             sub = self.start(binary, "sub", ["-m", "peer", *server, "-w", str(args.warmup_ms),
                                              "-t", str(args.window_s)], "server", tag)
             pub = None
             ended = False
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(sub, "sub", bound)
                 pub = self.start(binary, "pub", ["-m", "peer", *client, "-s", str(size), "-t", str(pub_s), *paced,
                                                  *flags], "client", tag)
                 # The publisher keeps its session after its result, so what it sent is not cut off by its close
@@ -2858,7 +2887,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "line_keys": {"ping": list(PING_KEYS), "pong": list(PONG_KEYS), "pub": list(PUB_KEYS),
                       "sub": list(SUB_KEYS), "sub_end": list(SUB_END_KEYS), "sub_mark": list(SUB_MARK_KEYS)},
         "stream_transports": list(STREAM_TRANSPORTS), "drain_s": DRAIN_S, "mark_wait_s": MARK_WAIT_S,
-        "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": SETTLE_S,
+        "foreign_limit": FOREIGN_LIMITS[WINDOWS_PLATFORM], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
         "pub_tail_s": PUB_TAIL_S, "ready_s": READY_S, "group": GROUP, "schema_of_result": SCHEMA,
         "no_drop": no_drop_rules(),
     }

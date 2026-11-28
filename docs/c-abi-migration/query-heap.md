@@ -102,6 +102,296 @@ and executor on G0's figures (1,554 over 1.679 reads) and a share of its read st
 About 11,650 against 13,230 on G0's other figures, 1.13 to 1.15, and the same in every run to the
 keep-alives' turn or so a run (under 1 instruction a get).
 
+### 2.1b The run's start as an event
+
+**What failed.** Main ran the relay's get three times in one job; two runs read the same line (zenoh-pico
+11,839.6 and 11,845.8, wz 13,345.0 and 13,358.0, socket reads per get 1.000 and 0.997), and the third left
+arm W's larger run with no `done=`: `op_probe: ready 802 ms after the start instant`, then exit 1. Its
+callgrind file says where the time went: 409,266 instructions in all, the loader's relocations most of them,
+`z_open` 50,630 against 48,431 in the same arm's two good runs (one turn of the dial's wait more, one
+`connect`, no second dial), and no get. The relay saw the handshake and the queryable's declarations pass
+(`passed=5`, as in every good run) and no Request; the queryable answered none. The open did its work and
+nothing in the protocol went wrong; the process was ready 3.8 s after the lead ended, where the good runs'
+sessions were open 0.6 s after it (`open_lead_ms` 2,389 of the 3 s settle), and it executed almost nothing
+in the difference: the host's scheduling of a process under valgrind on busy CPUs, not the library.
+
+**The cause is the structure.** The start instant was fixed before the counted process ran, as a guess of
+how long it takes to be ready (`PICO_CMP_OPPROF_LEAD_S` plus `_SETTLE_S`), and a slow host outran the
+guess. Two more holes of the same kind: the relay's port was chosen by `bench_port` before it was bound
+(checked against `ss`, so another run could take it in between; in the failed run the relay did bind
+it and relayed this run's handshake, so there was no collision there), and the querier's count began with
+nothing saying that its session knew the queryable yet.
+
+**The structure now** (`op_probe.c` `-a -`, `pico-compare.sh` `opprofile_trial`):
+
+- every counted process gets ready and says so (`op_probe: ready ...`), then reads the start instant from
+  its standard input, a FIFO the script holds open both ways (`opprofile_gate`);
+- the queryable is ready once its queryable is declared; the relay listens on port 0 and says the port the
+  system gave it (`get_relay listening port=`), which the script reads once the line is whole; the querier
+  is ready once its session knows the queryable's declaration: it declares a querier on the key, a matching
+  listener on it and reads the status once (a queryable that already matched calls no listener), waits for
+  a match by the listener with a deadline (`-r`, `PICO_CMP_OPPROF_READY_S`), and undeclares the querier
+  before the count, so the counted gets run with no querier, as before. zenoh-pico's querier asks the peer
+  for its queryables by an Interest (`_z_write_filter_create`, current and restricted in peer mode), wz's
+  reads what the session already holds; both arms' write filter is the one fact;
+- the script takes the instant only then: for get the guard plus `PICO_CMP_OPPROF_START_MS` (2000) from
+  the querier's readiness, so the queryable's window opens after every process was ready; for the others
+  the settle from the operation's readiness;
+- the queryable keeps its session until a second line on its input, written once the querier has ended,
+  so it outlasts the querier by that event and not by `-d` seconds.
+
+A process that ends or is not ready within its bound ends the attempt; the attempt's report line carries
+what each process said last (`opprofile_said`, valgrind's lines skipped), and the trial starts again on
+another port. Every exit of `op_probe` prints why: a refusal with the library's code (`z_open`, a
+declaration, the querier, its listener and status), the instant missed or not given, a wait that ran out,
+and SIGTERM from the script's timeout (an async-signal-safe line naming the phase and the operations
+begun). The last line adds `first_error=` when an operation failed and `peers_at_end=`, the peers the
+session lists after the span; the queryable's adds `refused=`; the relay's adds `ended=` (querier-closed or
+queryable-closed on a run's end, 2.1c).
+
+**Not read to its end.** What a wz querier's `z_get` does when the session knows no queryable for the
+key (whether the route asks no face and finals at once): the readiness makes it moot for the count, and
+a get that fails now shows as `failed=` with its code.
+
+**Expected.** No change to either library, so no size or receive Ir effect. The op role's line moves by one
+instruction a get on both arms (the store of the operations begun, for the SIGTERM line); the readiness
+work (the querier, its listener, the Interest) is the same in both runs of an arm and cancels. The three
+runs read as runs 1 and 2 did, and a slow start delays a run instead of failing it.
+
+### 2.1c The start on readiness, one mechanism for every window
+
+Main's three runs of 2.1b read the op role well and stable (zenoh-pico 11,829.6, wz 13,363.2 per get,
+1.13; the relay's releases equal its requests; `ended=querier-closed` on zenoh-pico, `queryable-closed`
+on wz, the side whose close the relay reads first after the querier's Close). Three things were red.
+
+**The queryable's role had no total.** Every peer line was NOT-MEASURED with no `in_window=` in any run.
+`op_probe`'s queryable waited for its standard input to END after its window, while the script wrote a
+second line and held the FIFO open for writing (`bench_gate` opens it both ways, so that a line written
+after its reader ended raises no SIGPIPE); the processes the script starts inherit that descriptor too, so
+the end never came, `timeout(1)`'s SIGTERM ended the queryable after the run's whole life bound, and its
+handler's line replaced the line that carries `in_window=`. The script and the program disagreed on what
+ends the queryable; the line is the one that can hold, so the program now waits for the next line (or the
+input's end), and a selftest arm holds the premise: a reader of a held gate sees no end of input.
+
+**The selftest built the examples.** The build dispatch of `pico-compare.sh` named the modes that build
+their own arms and the bench modes, and sent every other mode, `selftest` among them, to the upstream
+examples' build (`z_ping` and three more), which needs the libraries a measuring mode builds first. Only
+`rtt` and `thr` run those examples; they are now named, `run-text` joins the modes that build their own
+(`perf_build`), and every other mode builds nothing.
+
+**subprofile fixed its instant in advance.** Its callgrind run took the window's instant when the
+subscriber started (the lead plus three seconds), and on the integration run the publisher was not ready
+by it (`open_lead_ms` absent, `window_lead_ok` NOT-MEASURED): the hole 2.1b closed for opprofile, in the
+other mode. Both modes now run one mechanism:
+
+- `bench_window.h`: `bench_await_start` prints `<program>: ready to start ...` and reads the instant,
+  `bench_await_end_line` the receiver's end, `bench_end_line_due` a look between spins for the
+  single-threaded loop; standard input is read a byte at a time with `read(2)`, so no stdio buffer holds a
+  line where `poll(2)` would not see it. `op_probe`, `count_sub` and `paced_pub` take `-a -` through it;
+- `pico-compare.sh`: `bench_gate`, `bench_ready` (the one ready line, so a line of a start missed is not
+  readiness), `bench_launch_ready` (CMD on its gate, awaited until ready, why it was not), `bench_stop`,
+  `bench_settled` and `bench_said`. `opprofile_trial` and `subprofile_window_trial` are each a run of them;
+- `subprofile_window_trial`: count_sub under callgrind is ready once its subscriber is declared, paced_pub
+  once its publisher is; the instant is the guard plus `PICO_CMP_SUBPROF_START_MS` (2000) from then, written
+  to both; the subscriber keeps its session until a second line, written once the publisher has ended; an
+  attempt that fails is a line of the report and starts again on another port, up to
+  `PICO_CMP_SUBPROF_TRIES` (3), each readiness bounded by `PICO_CMP_SUBPROF_READY_S` (60).
+  `PICO_CMP_SUBPROF_WAIT_S` and the guard's bound under the old two-second lead are gone. The tools that
+  count the whole process (strace, perf) share no instant and keep their two-second lead.
+
+**Not done here.** The two waits left are 2.1d.
+
+**Expected.** No change to either library: no size or receive Ir effect. The queryable's role is read
+again (the line of 2.1a), the op role's lines as before; subprofile's callgrind lines as before, a slow
+start delaying a run instead of failing it; `selftest` builds nothing and passes on a tree with no build.
+
+### 2.1d The subscriber's match, not a lead or a sleep
+
+The two waits 2.1c left were guesses of the same kind: opprofile gave count_sub, the peer of every
+operation but get, `PICO_CMP_OPPROF_LEAD_S` (8) to listen and the operation `PICO_CMP_OPPROF_SETTLE_S` (3)
+from its readiness to the instant for the peer's declaration; paced_pub slept a second after its open for
+the subscriber's declaration on zenoh-pico, where only zenoh-c's build asked the matching status. The fact
+both stood for is the publisher's matching status: zenoh-pico's write filter, and wz's, holds the
+subscribers the session knows, and a put before the subscriber's declaration arrived reaches nobody.
+
+- `bench_api.h` `bench_wait_matching`: on zenoh-pico and wz a matching listener declared on the
+  publisher, the status read once, a wait on a condition the listener signals, the listener undeclared
+  before anything is counted; a library of one thread spins its session and reads the status between
+  spins; zenoh-c's build reads the status every 10 ms, as before. It answers matched, unmatched in the
+  bound, listener refused, or no matching status (a zenoh-pico built without `Z_FEATURE_MATCHING`; the
+  default build ties it to `Z_FEATURE_INTEREST`, so such a library keeps no write filter either);
+- paced_pub: no sleep; after its publisher is declared it waits for the match up to `-M SECONDS` (10); with
+  `-a -` an unmatched publisher is not ready and exits 1, otherwise it says so and puts anyway, so nodrop's
+  count shows what was lost. subprofile's window run gives it `-M` its readiness bound;
+- op_probe with `-a -`: a put is ready once its own publisher matches, declare-sub, declare-pub, declare-qbl
+  and none once a publisher declared for the purpose matches (undeclared before the count), open as before;
+- opprofile_trial: count_sub starts through `bench_launch_ready` with `-a -` (its window two stores, it is not
+  counted), takes the instant and leaves on its end line as the queryable does; one instant for every
+  operation, the guard plus `PICO_CMP_OPPROF_START_MS` from the operation's readiness.
+  `PICO_CMP_OPPROF_LEAD_S` and `_SETTLE_S` are gone.
+
+**Not done here.** The dial of the modes that share no instant, and the group's case of the match: 2.1e.
+
+**Expected.** No change to either library: no size or receive Ir effect. The op role's lines of put and
+the declares move by nothing a count includes: the listener and the probe publisher come and go before
+the instant, and the settle's three seconds of an idle session are gone from both runs alike (they
+cancelled). A put's first puts no longer go to a session that has not yet learned the subscriber.
+
+### 2.1e The listener's bound and the group's member, for every mode
+
+2.1d left two guesses. The modes that share no instant (rtt, thr, nodrop, profile, tids, and subprofile's
+strace, perf stat and perf record runs) started the dialer two seconds after the listener, a guess of when
+its listener is bound: a dial of a port not yet listening fails. And over a multicast group the match of
+2.1d waited for a fact the default build never gives.
+
+**The listener's bound.** count_sub says its ready line (`bench_window.h` `bench_say_ready`) once its
+session is open and its subscriber declared, with or without `-a -`; without it the line is all that
+changes, it reads nothing and listens for `-d` seconds from there. Every mode that starts it waits for that
+line before the publisher dials:
+
+- `profile` and `tids`: `bench_ready` on count_sub's output (bound 10 s), NOT-MEASURED with what it said
+  otherwise;
+- subprofile's whole-process tools: `subprofile_trial` starts paced_pub on the line (bound
+  `PICO_CMP_SUBPROF_READY_S`); a subscriber not ready puts why in the run's `.pub`, which the arm reports.
+  Its listening time, from readiness, keeps the old four seconds over the span and the slack for the
+  publisher's open and its wait;
+- `nodrop.py` `trial`: reads the subscriber's pipe for the line with `os.read` (bound 30 s), so
+  `communicate` reads on from there; a subscriber not ready is a trial that did not pass. `parity.py`
+  imports this `trial`, so the parity matrix's no-drop cells start the same way;
+- `rtt` and `thr` run upstream's z_pong and z_sub_thr, which say nothing: `bench_listening` reads the
+  same fact off the kernel, a TCP socket in state LISTEN on the run's port in `/proc/net/tcp` or `tcp6`
+  (`bench_port_listening`). What follows the dial in those programs is upstream's own (z_ping's pause before
+  its first ping), part of the example and not of the script.
+
+**The group's member.** Read in the pinned zenoh-pico: without `Z_FEATURE_MULTICAST_DECLARATIONS` (its
+default, and wz's pico ABI keeps the same default) a session sends its group no Interest
+(`vendor/zenoh-pico/src/net/primitives.c` @ `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`), and a
+member's JOIN makes no one declare again: declarations are pushed to a new peer only on a unicast
+connection (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_z_interest_push_declarations_to_peer`).
+So a publisher that joins after its receiver was ready never hears the receiver's subscriber, its write
+filter stays active and its matching status unmatched, while its put goes to the group regardless
+(`vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`; wz's
+`write_filter_holds_back` the same). Under 2.1d every multicast attempt of opprofile's put and none and of
+subprofile's window run therefore ran its readiness bound out and was not measured, and the strace and perf
+runs waited paced_pub's ten seconds before they put.
+
+What the group does give is its members: one is listed by `z_info_peers_zid` once its JOIN was heard, on
+both libraries. `bench_wait_matching` takes whether the session's endpoint is a group
+(`bench_endpoint_is_group`: `udp/` and an address of 224.0.0.0/4 or ff00::/8), and on a group of a build
+without multicast declarations waits for a member heard (`BENCH_MEMBER_HEARD`): the list read every 10 ms,
+or between spins on a library of one thread. It is an event, within a member's join interval. The
+receiver joined and declared before it said it was ready, and the publisher's own JOIN goes to the group
+from its open, so a member heard is the publisher's readiness there. A build with multicast declarations,
+whose filter is told what a unicast one is, keeps the matching status; zenoh-c's family, whose zenoh
+announces subscribers on a group, keeps it too. paced_pub and op_probe pass the flag from their endpoints and
+say "no member of the group was heard" when the bound runs out.
+
+**Still a time.** The modes run by their own harnesses keep a settle before the dialer: parity
+(`parity.py` `SETTLE_S`, all but its no-drop cells), perf (`perf_matrix.py` `SETTLE_S`) and fanin
+(`fanin.py` `LISTEN_SETTLE_S`). They run upstream's programs and wz's over tcp, udp and multicast, so the
+fact each needs is per transport (a TCP listener, a bound UDP socket, a group member): a step of its own. And
+count_sub without `-a -` still ends by its `-d` seconds, not by the publisher's end.
+
+**Expected.** No change to either library: no size or receive Ir effect. rtt's and thr's medians and the
+no-drop rates read what they read; a run starts sooner after its listener is ready, and a slow host delays
+a run instead of failing it. subprofile's strace and perf counts of the subscriber lose about two seconds
+of idle listening before the dial in every run alike, which the difference of the two counts cancels.
+Over multicast, opprofile's put and none and subprofile's window run are measured where they were not.
+
+### 2.1f Each end of a group heard by the other, and every runner on its server's socket
+
+2.1e left three things. Over a multicast group a publisher ready by a member heard says the receiver's JOIN
+reached the publisher, not that the publisher's reached the receiver, and the group takes a member's frames
+only from a member whose JOIN it heard (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `Dropping _Z_FRAME
+from unknown peer`): the first puts of a run could be dropped by the receiver, a margin no fact covered. count_sub
+without `-a -` ended by its `-d` seconds. And parity, perf and fanin started their client sides after a settle.
+
+**The group's other half.** count_sub on a group (`bench_endpoint_is_group` of its `-l`) says, after its ready
+line, `count_sub: heard a member of the group <ms> ms ...` once its own session lists a member (the run's port is
+its own, so the member is the publisher); it stops waiting if its input gives a line first. The script waits for
+that line (`bench_heard`, 0 at once over tcp, where the receiver accepted the dial) after the publisher's own
+readiness and before it writes the instant: opprofile's put and none, subprofile's window run, and subprofile's
+whole-process runs, whose paced_pub now takes `-a -` and is written the line `now` (`bench_read_start`: the span
+begins when the line is read, no window, no `open_lead_ms`). The members are one fact in `bench_api.h` for every
+build (`bench_members`, `bench_wait_members`, a look per build: 10 ms, or a spin of a library of one thread);
+op_probe's own peer count is that one.
+
+**The receiver's end.** count_sub has no `-d`: in every mode it ends on a line of its input, written once the
+publisher has ended, and then once the publisher's session has left it (`bench_wait_members` for none listed),
+because a session takes a peer's close after everything the peer sent before it; `-L SECONDS` (20, past a lease
+of 10 s) bounds that wait for a close a group lost, and a bound that runs out is a printed line. profile and tids
+start count_sub on a gate (`bench_launch_ready`) and write the end line after paced_pub; nodrop.py's `trial`
+gives the subscriber a pipe and writes the end line once the publisher's run returned (`communicate(input=...)`),
+with no listening time left over the trial.
+
+**The runners' servers.** `scripts/host-bench/readiness.py` reads the kernel's tables: a TCP socket in LISTEN on
+the port (`/proc/net/tcp`, `tcp6`), a UDP socket bound to it (`/proc/net/udp`, `udp6`; a group's member binds the
+group's port), a listening AF_UNIX stream of the abstract name (`/proc/net/unix`, `@NAME` with __SO_ACCEPTCON),
+waited for while the server lives, up to 30 s. parity (z_pong, z_sub_thr, z_sub, z_queryable over tcp), perf
+(`server_socket` per transport: tcp, udp, multicast's group port, the program transport's name) and fanin
+(wz_fanin's subscriber over tcp) start their client sides on it; their `SETTLE_S` and `LISTEN_SETTLE_S` are gone.
+
+**Not done here.** The Windows runner (`windows/perf_matrix.ps1`) keeps the plan's `settle_s`
+(`WINDOWS_SETTLE_S`): it reads no listener table yet (`Get-NetTCPConnection -State Listen`,
+`Get-NetUDPEndpoint` are its facts). perf_probe's group cells keep their one-sided wait (the client lists the
+server as a peer): its server roles say no heard line and its client reads no start line, and perf_probe is the
+Windows runner's program too, so the line and the start come with that runner's step. fanin's `PUB_SETTLE_S`
+is wz_fanin's own wait before its first put, a publisher's match to make in `conformance/host-bench/wz_fanin.rs`.
+
+**Expected.** No change to either library: no size or receive Ir effect. Over a group the counts start where
+both ends hear each other, so no put of a span reaches a receiver that drops it; nodrop's counts are taken at the
+publisher's leave, not at a listening time.
+
+### 2.1g Runs side by side in one tree
+
+Main ran nodrop, rtt and subprofile at once in one tree; each said "the pico library did not build": every mode
+built into the same `target/pico-compare` (the pico build, `bin/`, the logs) and one run's build overwrote what
+another was building or reading. The structure now (`pico-compare.sh`, THE BUILD LOCK): one lock file,
+`$out/.build.lock`, held exclusive by a build and shared by a run from its start to its end (`bench_lock`); the
+libraries, the shipped arm and the bench programs are built once for a tree (`bench_build`: a stamp of the
+commit, the uncommitted changes, the submodules and the settings that choose a build, looked at again under the
+exclusive lock), so runs of one tree read the same build side by side; parity, perf, run-text, batch and fanin
+build their own arms afresh under the lock (`bench_build_locked`); a run directory carries the script's process
+(`bench_run_dir`), so two runs started in one second do not share one. A build waits for the runs that read the
+previous one to end; it never writes under them. Two selftest arms hold it: two builders of one set build once,
+and a build waits for a run that holds the lock shared.
+
+### 2.1h The integration branch's modes on the one start and build path
+
+The merge of the integration branch (`c313912d8e`) brought modes and rows of other lanes into the two files this
+lane had moved onto readiness and the build lock. They ride on that path, none beside it: the build of the
+libraries is named by its modes (`rtt`, `thr`, `nodrop`, `profile`, `tids`), so `run-text` and
+`subprofile-c` no longer build the pico library they do not read; `subprofile-c` builds the zenoh-c family's
+arms under the exclusive lock (`subprofile_c_build` through `bench_build_locked`, as `parity c` builds them)
+and its runs start on readiness from `subprofile_bin`, as subprofile's do (count_sub and paced_pub read the
+ready, heard and end lines on both families, `bench_api.h`); perf's paced throughput cell starts its publisher
+on the subscriber's listed socket. The Python selftest layer rule (`docs/deterministic-tests.md` section 10)
+came with the merge: `readiness.py`'s wait read the host's clock in its selftest, so `await_listed` takes the
+clock and the sleep it reads its bound on, and the selftest hands its own; the one host fact left, a listener of
+the selftest's own read back from `/proc/net/tcp`, is the script's subject, a row of kind `system` with
+`socket` alone.
+
+### 2.1i What main's runs of the merged tree found
+
+Three things the merged tree's runs and gates refused, each fixed where it lies:
+
+- `subprofile-c` did not build count_sub against zenoh-c: `bench_api.h` stated zenoh-c's publication,
+  subscription and batching but not its threads, so count_sub took the spin of a library of one thread and
+  called `zp_spin_once`, which zenoh-c has not. The zenoh-c family now states `Z_FEATURE_MULTI_THREAD 1`: it
+  reads its links on tasks of its own, as `bench_member_look` already said.
+- A host that keeps perf on PATH and refuses it (`perf_event_paranoid` 4) ended each perf run's subscriber
+  before it was ready, a failed run where the fact is a leg not measured. `subprofile_refusal` runs each
+  tool's words (`subprofile_words`, the one place they are written, the window run's included) on `true`
+  before any run, and a tool the host refuses is `NOT-MEASURED` with the first two lines it said; the other
+  tools run.
+- The layer gate found `heap_sites.py`'s selftest reaching a process: its attribution reads `node.size`,
+  which the gate joins by name to `ap_matrix.py`'s `size` method, as the file imports that module to run
+  the routers. The reader and its selftest are now `massif_sites.py`, which imports no runner, and
+  `heap_sites.py` only runs the routers and reads each file through it (3.2). And `perf_matrix.py` reached
+  a thread: `super().__init__` in `Undelivered` and `NotOffered` is a bare `.__init__`, which the gate
+  joins to every `__init__` of the modules the file imports, `capability_cost_gate.Builds`'s thread pool
+  among them; the two call `Lost.__init__`, which the gate resolves to `parity.py`.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -165,6 +455,43 @@ are 2,698, +1,055; read +393, final +325, request +174, reply +146, register +90
 `b950b95bef` went with section 8 of `c-abi-architecture.md`, and the face's turn that replaced it
 costs as much (1,015, 1,012). zenoh-pico's line moved 253 between the two runs (its wait +183), the
 host's pace, not its code.
+
+### 2.3a The read through the relay
+
+The relay's runs (2.1a to 2.1c; `host-20261128T044745`, `045402`, `045857`, `061512`, the last below) read
+the same stages to a few instructions in every run, one socket read a get on both arms:
+
+| stage | wz | zenoh-pico | wz - pico |
+|---|---:|---:|---:|
+| probe | 880.7 | 874.8 | 6 |
+| entry | 766.4 | 295.4 | 471 |
+| register | 1,264.0 | 1,107.6 | 156 |
+| request | 2,154.0 | 2,270.9 | -117 |
+| wait | 1,644.3 | 751.8 | 893 |
+| executor | 1,000.7 | 202.7 | 798 |
+| read | 1,200.8 | 1,390.3 | -190 |
+| decode | 1,249.0 | 1,730.2 | -481 |
+| reply | 2,621.9 | 1,430.1 | 1,192 |
+| final | 580.5 | 1,772.2 | -1,192 |
+| unclassified | 1.0 | 3.7 | -3 |
+| **line** | 13,363.2 | 11,829.6 | 1,534 (**1.13**) |
+
+Ranked by the excess: the read task's turn (wait and executor, one turn a get on both arms) **+1,691**, 2.77
+times zenoh-pico's 954; reply +1,192; entry +471; register +156. zenoh-pico's wait and executor fell by 600
+from G0's run (its extra reads gone), wz's by 53, as 2.1a expected. The queryable's peer line reads 0.95.
+
+**The turn moved to another lane.** The turn's cost (G2 and G6) and the open (1.17 on the opprofile run of
+`9223fdc082`: zenoh-pico 49,777, wz 58,244 per open) are redesigned as structure in the lane
+`turn-structure-1128`, the read task's turn and the open path together. Not this lane's to start. What this lane
+read of the open, for that lane: wz's open on G0's run (`host-20261128T034036`, 58,134 per open, the same
+figure as now; zenoh-pico's open of that run, 206,126, was the pre-readiness idle executor and is no reference)
+lies, by function name and with the shared bodies left apart, about 14,200 in the tables and their places
+(`lend_session`, `ArenaPlan::put`, `TableLender::lend_stride`, `Arena::cell_spans`, `lend_rows`, `Registry::new`),
+9,600 in the link's life machine (`sce_rust_runtime`'s turn, enter, select and exit), 7,100 in the read task's turns
+during the open (`link_wait` 1,309, `face_turn` 1,095), 3,800 in the configuration and endpoint, 3,500 in the
+reads, 2,200 in the writes and 5,300 in memcpy, memset and the allocator (memcpy 3,168, its largest callers
+`assemble` 673, `lend_session` 423, `engine_of` 377, `Registry::new` 274); zenoh-pico's stages of the open
+need rules for open in `op_stages.tsv` and one run, the other lane's first step.
 
 ### 2.4 What wz still pays more for (main)
 
@@ -240,7 +567,8 @@ line (D5). The targets are zenoh-pico's stage figure on main's run at most; wher
   are re-read from the first relay run (main's three runs of `opprofile get`), and G2 and G6 take that
   sum against zenoh-pico's in place of 2.4's excess.
 
-Order: G0 and the relay (2.1a) done. G1 (a) with G3 (they share the gate's key); G1 (b) and (c), G5,
+Order on the relay's read (2.3a): G2 with G6, the largest, moved to `turn-structure-1128` with the open; this lane
+keeps G1, G3 and G5. Before that move the order was: G0 and the relay (2.1a) done. G1 (a) with G3 (they share the gate's key); G1 (b) and (c), G5,
 then G2 with G6 (one read task), judged per turn on the relay's runs. Expected after G1, G2, G3, G5 and G6 at their pico targets, on main's other stages: about
 10,470 against 12,478 (0.84; this table's arithmetic: the line less 1,196 + 673 + 472 + 471 + 147),
 before the document's lower targets. That arithmetic is G0's run; the relay's runs restate it.
@@ -256,7 +584,7 @@ stock configuration document) against `zenohd` at the pinned version, with upstr
 and `z_pub_thr` as its two clients and 1,024-byte samples, so a difference is the router's. The
 figure says how much, not where; no document reads where.
 
-### 3.2 The read: `scripts/host-bench/heap_sites.py`
+### 3.2 The read: `scripts/host-bench/heap_sites.py` and `massif_sites.py`
 
 `heap_sites.py run --bin-dir <an ap_matrix run's bin directory> --run DIR` runs each arm's router
 under valgrind's massif (`--peak-inaccuracy=0`, so the peak snapshot is the exact peak) twice, in
@@ -266,8 +594,9 @@ given to one site, the first frame under the allocator that is not allocator plu
 allocator, `alloc`, `core`, `std`, `hashbrown`); the sites are summed by crate and by module (the
 first two segments of a Rust path), and the load phase is read past the idle phase module by module.
 A byte massif left below its threshold is a site named by the plumbing frame above it, so the sites
-add up to the peak. The selftest (`heap_sites.py --selftest`, a Layer C0 leg) holds the reader and
-the attribution.
+add up to the peak. The reader is `massif_sites.py` (`read LOAD [IDLE]` reads files already made), and
+its selftest (`massif_sites.py --selftest`, a Layer C0 leg) holds the reader and the attribution;
+`heap_sites.py` runs the routers and has no selftest of its own (2.1i).
 
 Massif, as `win-budget/heap.md` 1 read the pico preset: the shim counts and cannot say where. Massif
 slows the router, so a queue that fills under the real rate
@@ -328,9 +657,16 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | file | what |
 |---|---|
 | `scripts/host-bench/op_stages.py`, `op_stages.tsv` | the stage reader and the get's rules (section 2.1) |
-| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line |
-| `scripts/host-bench/heap_sites.py` | the router's heap peak by site (section 3.2) |
-| `scripts/run-ci.sh` | the Layer C0 legs of the two selftests |
+| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial` and `subprofile_window_trial`: runs started on readiness by the shared `bench_*` helpers (sections 2.1b, 2.1c); the build dispatch names `rtt` and `thr`; every other mode's dialer on its listener (`bench_ready`, `bench_listening`, 2.1e) |
+| `scripts/host-bench/bench_window.h`, `count_sub.c`, `paced_pub.c` | the start on readiness: the ready line, the instant and the end line (2.1c); count_sub's line said always (2.1e); the line `now`, count_sub's member heard and its end on the line and the publisher's leave (2.1f) |
+| `scripts/host-bench/readiness.py`, `parity.py`, `perf_matrix.py`, `fanin.py` | the server side's socket listed by the kernel, per transport, which the client side starts on (2.1f); the wait's clock handed (2.1h) |
+| `docs/deterministic-tests/python-system-layer.tsv` | the row of `readiness.py`, kind `system`, `socket` (2.1h) |
+| `scripts/host-bench/bench_api.h` | `bench_wait_matching`: a publisher's first subscriber by its matching status (2.1d), on a group a member heard (2.1e); the members listed on every build (2.1f) |
+| `scripts/host-bench/nodrop.py` | a trial's publisher started on count_sub's ready line (2.1e) |
+| `scripts/host-bench/get_relay.c` | the get's link (section 2.1a), its port the system's (2.1b) |
+| `scripts/host-bench/op_probe.c` | `-a -`: the instant read once ready, a get's queryable known first (2.1b); the queryable ends on a line (2.1c) |
+| `scripts/host-bench/heap_sites.py`, `massif_sites.py` | the router's heap peak by site: the runs, and the reader with its selftest (section 3.2, 2.1i) |
+| `scripts/run-ci.sh` | the Layer C0 legs of the selftests (op_stages, massif_sites, readiness) |
 
 ## 5. Steps landed
 
@@ -554,3 +890,19 @@ store gone from each of three arms, bytes down or level.
   The harness measures the open now; O0 is a read of that run's callgrind files by function and
   call arc, which lie on the measuring host and are read where the run is (this lane reaches no
   host), and O1 and O2 are written from O0's read, not from the estimates of 6.5.
+||||||| c313912d8e
+| `77e911202c` | 2.1b | `op_probe.c` `-a -`: ready first (a get's queryable known by the querier's matching listener, the querier undeclared before the count), then the instant from standard input; every exit prints why (codes, waits, the instant, SIGTERM's phase and operations begun), `first_error=`, `peers_at_end=`, `refused=`; `get_relay.c` binds port 0, says the port it holds, `ended=`; `opprofile_trial` starts each process on the previous one's readiness, writes the instant through `opprofile_gate`, ends the queryable by a second line, retries an attempt with what each process said | six arms of `pico-compare.sh selftest`: `opprofile_said` skips valgrind's lines (red if it reads the file's last line), `opprofile_ready` answers 0 for a process that says ready, 1 for one that ends unready, 2 for one past its bound (red if a look order or a code changes), `opprofile_gate` hands a reader its start and end lines and takes a line after its reader ended without a SIGPIPE (red if the gate is opened write-only); the programs themselves are verified by main's three runs of `opprofile get` |
+| `11094e671a` | 2.1c | `op_probe.c`: the queryable under `-a -` ends on the next line of its input, not on its end, which the script's held gate never gives; `pico-compare.sh`: the build dispatch names `rtt` and `thr` for the upstream examples, `run-text` builds its own, `selftest` and any other mode nothing | one selftest arm: a reader of a held gate sees no end of input after two lines (red if the gate is held write-only and closed, or opened by the reader alone); the queryable's `in_window=` is verified by main's runs of `opprofile get`, the dispatch by `pico-compare.sh selftest` exiting 0 on a tree with no build |
+| `a5fbd233f5` | 2.1c | `bench_window.h`: `bench_await_start`, `bench_await_end_line`, `bench_end_line_due` over `read(2)`; `count_sub.c` and `paced_pub.c` take `-a -`, `op_probe.c` uses the shared ones; `pico-compare.sh`: `bench_gate`, `bench_ready`, `bench_launch_ready`, `bench_stop`, `bench_settled`, `bench_said` shared, `opprofile_trial` rewritten on them, `subprofile_window_trial` the callgrind run of subprofile on readiness with retries | the selftest arms of 2.1b renamed to the shared helpers, the ready line now `ready to start`; two new arms: `bench_launch_ready` starts CMD on its gate, returns once ready, and its process reads the instant and the end line written after (red if the gate is not its input or the wait returns early), and a line of a start missed ("ready 802 ms after the start instant") is not readiness (red if the ready pattern loosens); the programs by main's runs of `opprofile get` and `subprofile` |
+| `c077d8bc14` | 2.1d | `bench_api.h` `bench_wait_matching` (a matching listener on zenoh-pico and wz, the status polled on zenoh-c, spins on a library of one thread) and its four answers; `paced_pub.c` drops `sleep(1)` for it, `-M`; `op_probe.c` `await_subscriber` for every `-a -` operation but get and open; `opprofile_trial` starts count_sub on readiness with one instant for every operation, `PICO_CMP_OPPROF_LEAD_S` and `_SETTLE_S` removed | no new unit test (C programs under no harness, and the script's helpers are those of 2.1c, which the selftest holds); verified by main's runs of `opprofile` (every operation's peer and op lines measured, no attempt line in the report) and `subprofile` (the callgrind window run ready by the match) |
+| `a9337f5491` | 2.1e | `bench_window.h` `bench_say_ready`, which count_sub calls with or without `-a -`; `profile`, `tids` and `subprofile_trial` (strace, perf stat, perf record) start paced_pub on that line, `subprofile_trial` without its `lead` and reporting a subscriber not ready in its `.pub`; `nodrop.py` `trial` reads the line off the pipe (`await_ready`), so parity's no-drop cells too; `rtt` and `thr` start z_ping and z_pub_thr on `bench_listening` (`bench_port_listening` over `/proc/net/tcp`, `tcp6`); `bench_api.h` `bench_endpoint_is_group`, `bench_wait_member` and `BENCH_MEMBER_HEARD`, `bench_wait_matching` taking `on_group`, passed by paced_pub and op_probe | three selftest arms: a table's LISTEN row on the port is a listener and an established row on another port is not, nor a port absent (red if the state test or the suffix match changes); a python listener on a port of `bench_port` is found (red if the hex form or the kernel tables read change); a process that ends unbound answers 1 and "the listener ..." (red if the alive check goes); the programs by main's runs of `nodrop`, `profile`, `rtt`, `thr`, `subprofile`, and `opprofile put,none` with `PICO_CMP_TRANSPORT=multicast` (each op line measured, no attempt line) |
+| `1ec148ce93` | 2.1f | `bench_api.h` `bench_members` and `bench_wait_members` on every build, op_probe's peer count through them; `count_sub.c`: the member-heard line on a group, no `-d`, the end on a line and the publisher's leave (`-L`); `bench_window.h` `bench_read_start` and the line `now`, which paced_pub takes; `pico-compare.sh` `bench_line`, `bench_heard`, profile and tids on a gate with an end line, `subprofile_trial` on readiness with `now`, the window runs and opprofile's group ops on the heard line; `nodrop.py` writes the end line | three selftest arms of `pico-compare.sh selftest`: over tcp `bench_heard` waits for no line (red if the transport test goes), on a group a heard line is heard (red if the pattern changes), a ready line alone is not (red if the pattern loosens to the ready line); the programs by main's runs of `opprofile put,none` with `PICO_CMP_TRANSPORT=multicast`, `subprofile` both transports, `nodrop`, `profile`, `tids` |
+| `d822d14c38` | 2.1f | `readiness.py`: the kernel's tables of tcp, udp and unix sockets and the wait on them; parity, perf (`server_socket`, `Matrix.await_server`) and fanin start their client sides on it, `SETTLE_S` and `LISTEN_SETTLE_S` gone, the Windows plan's `settle_s` kept as `WINDOWS_SETTLE_S`; a Layer C0 leg | `readiness.py --selftest`: a LISTEN row is a listener and an established row is not (red if the state test goes), a bound udp socket is listed whatever its state, a listening unix stream of the name is and a connected one is not (red if the flag test goes), a server that ended or ran out its bound answers why, the endpoint's kind and port, and this process's own listener found in the real tables (red if the hex port read changes); the runners by main's `parity`, `perf` and `fanin` runs |
+| (this commit) | 2.3a | the relay's stage table and the ranking; G2, G6 and the open moved to `turn-structure-1128`, with this lane's read of wz's open by function | none (a note) |
+| `a441ccdb1a` | 2.1g | `pico-compare.sh`: `bench_lock`, `bench_tree_stamp`, `bench_build`, `bench_build_locked`, `bench_run_dir`; the libraries, the shipped arm, the bench programs, the examples, get_relay and the zenoh-c family built once per tree stamp under the exclusive lock, parity, perf, run-text, batch and fanin under it every time, every run under the shared lock | two selftest arms: two builders of one set leave `start end` once (red if the stamp is not looked at again under the exclusive lock, or the lock goes), and a build under the lock waits for a reader that holds it shared (`read done start end`; red if the build takes no lock or the reader takes none); the modes by main's concurrent runs of `nodrop`, `rtt` and `subprofile` in one tree |
+| `ec9a1dc558` | 2.1h | the merge of `c313912d8e`: the build of the libraries named by its modes; `subprofile-c` built under `bench_build_locked` and run from `subprofile_bin` on readiness; perf's paced throughput cell on the listed socket | the selftest arms of 2.1f and 2.1g unchanged; the modes by main's `pico-compare.sh selftest`, `opprofile` and `subprofile` on the merged tree |
+| `b7ae57dc31` | 2.1h | `await_listed` reads its bound on a `clock` and looks `LOOK_S` apart with a `sleep` a caller may hand, the host's by default; the row of `readiness.py` in `python-system-layer.tsv` | `readiness.py --selftest` on a clock that moves only when the wait sleeps: a server that ended unbound answers why with no look waited (red if the alive check moves after the sleep), one unbound past two looks answers the bound (red if the bound is read on another clock), one that binds during the first look is ready at the next (red if the tables are not read again after a look); the layer gate's `--check` holds the row both ways |
+| `c278e6798a` | 2.1i | `bench_api.h`: the zenoh-c family states `Z_FEATURE_MULTI_THREAD 1` | no unit test (a header under no harness); main's `subprofile-c` builds count_sub and paced_pub on both arms |
+| `80290f972f` | 2.1i | `subprofile_words` and `subprofile_refusal`; `subprofile` reports a refused tool `NOT-MEASURED` before its runs | two selftest arms over a PATH of stand-ins: a perf that says "Error:" and the paranoid line and exits 255 answers 1 with its first two lines (red if the probe reads the exit only, or the awk takes a blank line), a valgrind that exits 0 is no refusal (red if the probe reads output as refusal) |
+| `e72dc8cd20` | 2.1i | `massif_sites.py` split from `heap_sites.py`, the Layer C0 leg moved | `massif_sites.py --selftest`, the arms of 3.2 unchanged; the layer gate's `--check` with no row for either file |
+| `e5180fa7e2` | 2.1i | `Undelivered` and `NotOffered` call `Lost.__init__` | `perf_matrix.py --selftest` unchanged; the layer gate's `--check` with the row `clock,random,process` |
