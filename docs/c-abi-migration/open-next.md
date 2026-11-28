@@ -1,0 +1,273 @@
+# Lane open-next: the open under zenoh-pico's
+
+The lane follows `query-heap.md` 6.7 and 6.8 (lane open-path-1128), whose regions took the walk
+of a plan off every preset open. The branch is `open-next-1128`, from int-1128m `cd4e64b41a`.
+Nothing is built or run by this lane: the figures are main's run of
+`scripts/pico-compare.sh opprofile open` on int-1128m `ba6ca3fc43` (`host-20261128T113536`,
+the wz arm the size gate's `pico-client-coop-nostd` with `abi/peer` and
+`abi/multicast-transport`, a region-only build), read from its `open-{P,W}-{20,120}.callgrind`
+files and their `inclusive-{no,yes}` tables: an open is the 120-run less the 20-run over 100,
+every fat-LTO node of one name summed, call arcs and call counts read with
+`callgrind_annotate --tree=caller` and `--tree=calling` on the same pair. Main's run of the base
+`cd4e64b41a` (`host-20261128T132214`), against which each step is measured, reads P 50,937
+against W 54,654 (1.07): every stage below within 220 of this run but the read task's turns,
+10,074 (+1,501), which follow the wall clock (W was late 99 times of 120 in that run).
+
+## 1. The gap, by stage
+
+P 50,432 against W 53,454 an open (1.06). W's open, exclusive, by what each function is:
+
+| stage | an open | the largest bodies |
+|---|---:|---|
+| the tables lent at the open | 7,460 | `TableLender::lend_stride` 1,116, `Arena::cell_spans` 867, `Arena::lend_rows` 840, `lend_session` 769, `Registry::new` 752, `lend_seqs` 573, `RawRows::retain` 479, `TableLender::cell_spans` 357, `RowLender::next_raw` 186, `OwnSpans::carve_raw` 186, `lend_set` 165, `DirectFaces::lent_in` 147 |
+| the link's life, interpreted by the SCE engine | 9,626 | `enter_states_from_rows` 1,347, `Turn::run` 1,173, `select_transition_from_rows` 1,053, `Turn::take_event` 997, `exit_active` 718, `EngineHost` 1,700 |
+| the handshake's codec and the link's I/O | 9,373 | `UnicastRx::dispatch_datagram` 816, `StreamDriver::recv_with` 782, `read_declare` 519, the codec's readers and writers |
+| the first declarations dispatched | 3,962 | `dispatch_event_but_samples` 500, the remote tables' `dispatch_iteration_event_with_local` 508 |
+| the read task's turns within the open | 8,573 | `CoopEngine::link_wait` 1,332, `face_turn` 1,090, `open_links` 490, `next_due_ms` 465, `step_pump` 434, `drive_link` 427, `place_link_session` 388 |
+| copies and fills | 3,829 | `memcpy` 3,226, `memset` 471, `memcmp` 107 |
+| the configuration and the endpoint's text | 2,549 | `find_byte` 484, `from_utf8` 375 (251 of it the probe's `zp_config_insert`), `read_dial_host` 291 and its `Text::number` 110, `kept_text` 230 |
+| the resolver and the dial | 1,653 | `getaddrinfo` 960 inclusive, `dial_step`, `begin_initiator` |
+| the read task's thread | 2,048 | `pthread_create` 415, its stack and TLS, the cancellation points |
+| the probe's close of each open | 1,418 | `close` 233, `end_links` 230, the tables' drops |
+| the allocator | 903 | `malloc`, `free` and their bodies |
+| the ABI's open | 1,109 | `assemble` 430, `z_open` 427 |
+| the rest | 951 | the probe's and the thread's formatting |
+
+zenoh-pico pays about 15,000 of its open in its allocator and about 4,000 formatting locators;
+wz pays neither. Its lead is spent in the lends, the moves and the turns.
+
+## 2. What the open does that the build already knows
+
+**Every lend checked, and refused at length.** A region-only build opens every session in a region
+laid out when it was compiled: its arena is reserved at the region's sum and every table is lent
+the rows the region counted for it, so no lend of such an open is refused. Each lend still pays
+the refusal's machinery. Per open, 36 tables are lent through `TableLender::lend_stride` (31 of
+them by `lend_seqs`, the registry's and the dial face's set's lines) and 17 tables of buffers
+through `TableLender::cell_spans`. `lend_stride` calls `Arena::lend_rows`, out of line, which
+answers a `Result<(NonNull<u8>, u32), LendRefused>` through memory; `cell_spans` calls
+`Arena::cell_spans`, which answers a `Result<CellSpans, LendRefused>` the same way. About 54 Ir
+a table and 72 a table of buffers, for a bump of a cursor and one comparison with what is left.
+
+**Each part built and then moved.** `memcpy` is W's largest body. By caller and call count, an
+open: `assemble` 4 calls (416) and the move out of `lend_session`'s `Result` (257),
+`engine_of` 1 (377), `Registry::new` 2 (262), `lend_session` 2 (250), its own `Result` (173)
+and the copy of the region's plan into its frame (`lay_region_plan`'s `clone_from`, 87),
+`place_link_session` 3 (208), `read_declare` 3 (195). The registry is built on the stack, lent
+its rows there, and moved into `SessionLent`, into `Core`, and into the engine's place.
+
+**The endpoint read three times.** The door's check and the engine's row each read the text with
+`kept_text` (345 inclusive each, `find_byte` 460 of the two: two full scans of the text for
+`#` and `?` a reading); the dial reads the row's text again with `read_dial_host` (401).
+`2a18cdf0bb` holds why the door's check stays apart from the engine's reading (the door's codes
+come before the open's own refusals); the scans and the dial's reading do not have that reason.
+
+**The admission compares what no config can change.** `OpenRegions::admitted` compares the
+config's `SessionLimits` with the set's (`memcmp` 107) where no config of the build states a
+limit. Small; left for a later step.
+
+## 3. Steps
+
+| step | change | expected an open | bytes |
+|---|---|---:|---|
+| N1 | a lend is a bump: `Arena::take_rows` and `Arena::take_cells` lend the span with one comparison and answer `None` where they lend nothing, inlined where `TableLender` and `Arena` lend; why a lend was refused is worked out out of line, only when it was (`Arena::refusal`, `Arena::cells_refusal`), with the refusals of today's order and values | -1,000 to -1,400 (`lend_rows` gone from 36 lends, the two `Result`s through memory gone from 17 tables of buffers) | about neutral: the checks move, the refusal's making leaves the two hot bodies |
+| N2 | the region's plan read where it lies: `lend_session` reads the admitted region's plan by reference, and copies no plan into its frame where the open is by a region | -100 to -150 (the 87 of the copy and the plan's making) | -20 to -60 |
+| N3 | an endpoint's text scanned once for its cuts: `PicoEndpoint::read` finds the first `#` and the first `?` before it in one scan | -150 to -200 (one scan of the text less in each of the two readings) | about neutral |
+| N4 | O3, the dial's reading made once: the engine reads each dial row's text into the dial's typed target as it writes the row, and the dial takes it | -150 to -250, and one reading less at each redial | a few bytes of each dial row |
+| N5 | O6, each part built where it lies: the engine's place lent first, the registry and the core's parts written there, none built on the stack and moved | -1,500 to -1,900 | negative (no stack copies), the frames smaller |
+| N6 | O1c whole: the region's lines placed at their offsets over the arena (`place_seqs`), as a client's region places them | -1,000 to -1,500 after N1 | about +250 B of offsets a shape, so only once the checked walk leaves the image |
+
+The read task's turns within the open (8,573) shrink with `query-heap.md` 6.3's T2 and T3, and the
+SCE engine's 9,626 with O4 (`sce-seam.md`). From the base's 54,654, N1 to N3 take W to about
+53,000 (1.04), N5 to about 51,300 (1.01), N6 with T2 and T3 (the turns' 10,074) to about 48,300
+(0.95). Every step is judged by `opprofile open`
+against `cd4e64b41a`, by `subprofile`'s receive (no step of a receive moves) and by the size
+gate's preset cases.
+
+## 4. Steps landed
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `eda133ddbb` | the design | sections 1 to 3: the open by stage, what it does that the build knows, steps N1 to N6 | none (a note) |
+| `280a8f3603` | N1 | `Arena::take_rows` (inlined) lends rows with one test and answers `None` where `lend_rows` refuses; `TableLender::lend_stride` lends through it and no longer calls `lend_rows`; `Arena::refusal` (cold, out of line) makes the reason in the order `lend_rows` judged it (the ceiling, then what is left or the address space, then a 32-bit count). `Arena::cell_spans` answers `Option<CellSpans>` and `Arena::cells_refusal` (cold) the bytes asked and left, for `lend_byte_cells_of` and the lender alike | wz-session-core `bounded::tests::the_arena_and_a_lender_refuse_a_count_past_32_bits_alike` (64-bit hosts: rows of no bytes past `u32::MAX` refused as `OverCeiling { ceiling: u32::MAX }` by `Arena::lend` and by a lender, nothing taken, and `u32::MAX` rows lent; red if the bump takes a count past 32 bits or the refusal is judged in another order); `a_lender_refuses_a_table_of_buffers_as_its_arena_does` (red if the lender's refusal of buffers has other figures than the arena's, or a table of buffers is lent after the first refusal); the refusal tests before it (`a_lend_past_the_ceiling_or_the_arena_is_refused_and_takes_nothing`, `a_lender_counts_a_tables_bytes_off_the_stride_of_its_rows`, `a_lender_lends_no_kind_of_table_after_its_first_refusal`) unchanged |
+| `db2975794d` | N2 | `lend_session` reads an admitted region's plan where the region keeps it (`ShapeRegion::plan`), and makes a plan in its frame only for an open laid out from its config (`runtime-plan`, tests); `lay_admitted_on` is gone, `lay_region_plan` and `ArenaPlan::take_on` are the tests' alone, `RegionPlan` is `pub(crate)` | wz-capi-coop `tests::arena::a_region_with_the_engines_places_holds_every_row_an_open_lays_out` now compares the plan an open reads (`region().plan()`) with the plan an open over the config lays out, in the region's form (`as_an_open_reads`; red if the region's plan differs from it); every open by a region (`an_open_by_a_set_of_regions_takes_the_region_of_its_shape` and the region-only legs) reserves and lends by that plan |
+| `c847566da7` | N3 | `wz_session_core::locator_grammar::split_locator_and_config` (out of line) cuts an endpoint's text into its locator, up to the first `?` or `#`, and its config, all after the first `#`, scanning the text up to its first cut once for both separators and only the metadata after a `?` again for the `#`; `PicoEndpoint::read` takes both cuts from it where it cut the text at its first `#` and then scanned the head again for a `?` | wz-session-core `locator_grammar::tests::an_endpoint_is_cut_into_its_locator_and_config_as_two_cuts_read_it` (every order of the two separators, none, both at the start, a second `#`, a non-ASCII text: red if the locator is cut at a `?` past the first `#`, keeps a `?`, or the config is read from a later `#` or from the metadata); wz-capi-pico `endpoint::tests` (the kept texts of TCP, UDP and raweth endpoints) unchanged |
+| `e4a27623b8` | N5, first part | `lend_session` writes `SessionLent` whole in a place of the open's frame (`&mut MaybeUninit<SessionLent>`) and answers `Result<(), ArenaRefused>`; `assemble` reads it there once (`assume_init`), so no `Result` of the lend is mapped into the open's error and moved out into its frame | no new branch: every open and every refused lend (`tests::arena`, the region-only legs, `tests::on_use`) runs through the one call site |
+| `5af56285f1` | N1's bytes | `Arena::lend`, `Arena::vacant` and `Arena::lend_byte_cells_of` lend as a set of one table through a `TableLender` (`table`, `lend_stride`, `byte_cells_of`, then `finish`), so `Arena::lend_rows`, which carried a second inline copy of N1's bump, is gone and the bump is written once, in `lend_stride`; `Arena::cell_spans`, whose one caller is now `TableLender::cell_spans`, is written into it (`#[inline(always)]`) | wz-session-core `bounded::tests` and `placed::tests` unchanged in what they assert: every refusal of `Arena::lend`, `vacant` and the tables of buffers keeps its figures and its order, now judged by the lender's one body (`the_arena_and_a_lender_refuse_a_count_past_32_bits_alike`, `a_lender_refuses_a_table_of_buffers_as_its_arena_does`, `a_lend_past_the_ceiling_or_the_arena_is_refused_and_takes_nothing`) |
+| `4a96700d03` | section 5's read | `PICO_CMP_SEPARATE_THREADS=1` runs the op role of `opprofile` under callgrind's `--separate-threads=yes`; the role's line is the sum of its threads' totals, and beside it `op_stages.py threads` gives, per thread slot, the Ir per operation, the read task's turns per operation (calls of `_zp_unicast_read_task_fn` on P, `*CoopEngine*>::face_turn` on W, `PICO_CMP_OPPROF_THREAD_TURN_<P\|W>` for others) and what the thread started in; then each thread's top functions, and an operation's stages for every thread as one and for each | `op_stages.py --selftest`: calls counted from `calls=`, three synthetic thread files read as 50, 25 (2.00 turns) and 3 Ir per operation, a slot only the larger run had counted from nothing, `--thread all` the sum, refusals of a run of one file, a missing thread and an arm not P or W; `pico-compare.sh selftest`: `opprofile_ir` sums thread files (42) and reads one file otherwise, `opprofile_calls` sums calls (3) |
+| `65e49986de` | N5b, the lock in two steps | `init_lock_at` on the host's in-place and `std` mutexes (`wz-host-sync`), the kernel's (`wz-capi-port` `os.rs`) and `OneThreadLock`: the lock made where it stays and its value's place handed back; `os::mutex_place_in`; `LockForm::init_lock_at`, with `init_at` (the maker form, its check of the place written) provided over it | `a_mutex_made_in_two_steps_holds_what_was_written_at_its_place` in `in_place`, `std_lock` and `os` (red if the place handed back lies outside the mutex or the mutex is made held), `form::tests::each_forms_lock_made_in_two_steps_holds_what_was_written` (both forms), `one_thread_lock`'s `a_lock_made_in_place_holds_the_value_written_there` (now in two steps); the maker-form tests unchanged |
+| `926cda2283` | N5b, the engine's state where it stays | `SharedClaim` is the place of a held value of the heap (`try_new`) or of counted memory (`placed`), written at `value` and held by `written`; its drop gives back the heap's memory or the count of the memory and drops no value (`Shared::placed_with` and `SharedClaim::made` are gone). After the open's last refusal `assemble` claims the engine's place, makes its lock (`CoreLock::init_lock_at`) and writes `Core`, its `TransportState` and its `SessionState` field by field from the locals they were made in, a pattern naming every field; `engine_of` takes the claim and the written state, guards the key arena by the lock (`CoreLock::guard_keys`), writes the engine's other fields and holds it | `kept::tests::a_placed_claim_let_go_of_before_its_value_is_written_gives_its_count_back` (new: red if a claim's drop frees a place it did not allocate, keeps the memory's count or drops a value), `a_value_made_from_its_place_lies_there` and the claim tests through `value` and `written`; every open (`tests::arena`, the region-only legs, `tests::on_use`) through the one path |
+
+N3 (one scan of an endpoint's text for its cuts) was not taken in the first round: about -150 an open for a
+body of its own in the doors, where the preset cases must shrink; it goes with N4, whose reading
+of the dial's target makes the same scan.
+
+**Expected of N1 and N2, not measured.** Open Ir from 54,654 by about -1,100 to -1,550 (N1: the
+36 lends through `lend_stride` lose `lend_rows`' call and its `Result` through memory, about 28
+Ir each, and the 17 tables of buffers the refusal's making; N2: the plan's copy, 87, and its
+making). `subprofile`'s receive does not move (no receive lends). The preset cases' bytes: N1
+about neutral (the bump is written into `lend_stride` and `lend_rows`, the refusal's making
+leaves both for one cold body); N2 -20 to -60 on the region-only cases (no vacant plan made and
+copied in `lend_session`) and more on a `runtime-plan` case (no `take_on` in the open).
+
+**Expected of N3 and the first part of N5, not measured.** N3: each reading of an endpoint (the
+door's check and the engine's row, two an open) scans the text once where it scanned it for the
+`#` and its head again for the `?`: one `find_byte` over a `tcp/` locator of about 18 bytes
+less a reading, about -150 to -230 an open (`find_byte` was 460 for two readings of two scans
+each). Bytes about neutral: the two cuts written into `PicoEndpoint::read` become one call, the new
+body is the scan for two bytes and its slices, and `find_byte` stays for the pairs and the scheme.
+The first part of N5: the move out of the lend's `Result` (257 in `assemble`) and the lend's own
+(173), about -250 to -430, provided the one copy left, from the place of the frame into `lent`
+(`assume_init`, a whole copy of a local no later code reads), is merged by the compiler's
+stack-move of a dead local; if main's run still names a `memcpy` of `SessionLent`'s size under
+`assemble`, that copy is the next part's to remove. Bytes slightly negative (no large `Result`
+mapped into the open's error). From the base's 54,654, N1 to these: about 52,450 to 53,150.
+
+**N4 read against the code: the open's premise does not hold.** The open dials once, so writing the
+dial's typed target with the row moves the open's one reading of the text and removes none: the
+-150 to -250 section 3 counted for N4 were N3's scans, now taken. What N4 still gives is a reading
+less at each redial (a dial after a lost link, a turn out of Backoff), which no measured open
+makes, and it costs: `DialTarget::Named` borrows its host from the text, so a row would keep an
+owned form (offsets into its text); the reader is the stack's (`LinkPlan::new` picks
+`read_dial_host` or `read_dial_address` by `SessionLinks::resolves`), which the body that writes
+the rows (`open_source::write_text`, generic over nothing) does not know; and a text the reader
+refuses must keep its refusal in the row until the dial, since the open binds its ports before it
+dials (`open_links`) and a listen's refusal comes first. Not taken: it grows the preset cases for no
+open. It goes with a measure of redials if one is made.
+
+**N5, what is left.** `assemble` still builds `Core` in its frame from the parts (`memcpy` 4 calls,
+416) and `engine_of` copies it into the lock's cell (`CoreLock::init_at`, `state.write(Confined(core))`,
+377); `Registry::new` builds the registry in its frame (262), which `lend_session` then writes into
+`SessionLent`. Each is built where it lies only where the place is handed to the code that makes
+it: today the lock's cell is reached through a maker closure (`LockForm::init_at`,
+`wz_capi_port::os::mutex_in`, `OneThreadLock::init_at`), and a closure that takes the parts holds
+them moved into itself, as many copies as the frame's `Core`. The step, in order:
+
+1. The lock made in two phases: each lock form makes its lock where it stays and hands back the
+   value's cell (`NonNull<MaybeUninit<T>>`) for the caller to write: the host's mutex
+   (`wz_host_sync::Mutex::init_at`), the kernel's (`kernel` in `wz-capi-port`), `OneThreadLock`.
+2. The engine's place made first (`Shared::placed_with` and `SharedClaim::made` in
+   `wz-runtime-coop`'s `kept.rs`, the count written and `NonNull<Self>` handed back before any
+   field), every refusal of the open answered before it, and the engine's fields written in the
+   open's straight line, `Core` as one struct expression written into the cell, so each part is
+   copied once, from the local it was made in into its place.
+3. `Registry::new` handed the place of `SessionLent`'s registry (N5c).
+
+Expected after the three: -650 to -900 an open more (377, the frame's `Core`, the registry's 262),
+the frames of `assemble` and `engine_of` smaller, bytes negative. Not taken this round: step 1
+changes the lock of every host form (POSIX, Windows, the kernel's) in `wz-capi-port` and step 2 the
+engine's place in `wz-runtime-coop` together, which this lane writes without a build; it is the
+lane's next step, and its tests are the lock forms' (a lock made in two phases holds and lets go
+as one made with a maker) and every open's.
+
+**N1's bytes, read again.** Main's run of N1 and N2 against `cd4e64b41a` read the open at 53,407
+(-1,247) and the client case and the API twin +124 and +126 B. Read against the code, not measured: N1
+wrote `take_rows` (`#[inline(always)]`) into both bodies that lend rows, `Arena::lend_rows`, which
+`Arena::lend` and `Arena::vacant` still called out of line, and `TableLender::lend_stride`, so the
+bump was written twice, and it added two cold bodies with their calls (`Arena::refusal`,
+`Arena::cells_refusal`); N2 takes the plan's making and its copy out of `lend_session`, so it is not
+the growth. `5af56285f1` lends every table of an arena through the lender's one body, removing
+`lend_rows` and `Arena::cell_spans`' own body. Expected: the preset cases at or below the base, the
+open about N1 and N2's 53,407 (the 36 lends were inline in `lend_stride` already).
+
+**N5b, landed; expected, not measured.** `engine_of`'s copy of `Core` into the lock's cell (`memcpy`
+377) is gone, and with it the frame's `Core`: `assemble`'s copies of the large parts (416, four
+calls) now land in the cell, so -350 to -450 an open; bytes negative (one copy less, no closure's
+environment, `engine_of` and `assemble` with smaller frames). The registry is still built in
+`Registry::new`'s frame (262) and copied through `lend_session`'s (250) and `SessionLent`.
+
+**N5c, not taken this round.** `Registry::new` (the build that lends its tables, `wz_lent`) builds
+the registry in its frame and answers it by value, and `lend_session` writes `SessionLent` whole
+(`MaybeUninit::new`), which `assemble` copies out (`assume_init`). Built where it lies, the
+registry is written field by field into `SessionLent`'s place, whose other fields are written the
+same way, and a refusal after it drops it there; `assemble` then reads the lend where it lies, which
+changes how each of its refusals lets the lend go (today a drop of the local `lent`). That is one
+step of its own, with its tests the refusals of the registry's lend (`tests::arena`), so it is
+the lane's next.
+
+**N6 read against the code: its premise holds, its size does not.** The zenoh-pico preset opens
+by regions and links no walk: `config-policy` is the one feature of `wz-capi-pico` that names
+`wz-capi-coop?/runtime-plan` (off in the preset), and `wz-capi-coop`'s `listen` and `group` no
+longer name it. The trade, by section 3's figure: the lines' offsets a shape, about +250 B, over
+the preset's four shapes (the dial role, a `tcp/` listener with and without a dial, a group;
+`udp-listen` is off in the preset), about +1 KB of data, against what N1 left of the 31 lends by
+`lend_seqs`: a bump, a comparison and a call each, about 20 to 28 Ir, so -650 to -870 an open.
+Under the size target (the preset cases shrink) N6 in that form is not taken. It pays only where
+the offsets are not stored a shape; the first read is whether the four shapes' registry lines
+differ by more than the counts of the faces' sets (`Registry::new`, `lend_set`), so that one
+table of strides with the shape's counts multiplied in at the open places them.
+
+## 5. The read task's turns within the open
+
+10,074 an open in the base's run, 8,573 in the run section 1 reads (+1,501 with W late 99 of 120:
+the opens ran back to back, and how much one wait of the read task gathers follows the clock).
+`open_links` (490) is the opening thread's own wait for the handshake; the read task starts once
+`open_links` returns, and each of its turns is a whole read (`read_faces::<true>`: the read slot
+tried, `wait_on_faces`, `face_turn`'s look and its pump's step, the session's bookkeeping): one with
+nothing come yet, one or more for the declarations the router sends after the open, and one at the
+close that stops it. zenoh-pico's read task in the same window blocks in its link's receive and
+decodes what came; it gathers no wait set and runs no look.
+
+Two ways the stage comes down, in this order:
+
+1. **The read first** (main's, before any change): the stage split by thread (`callgrind`'s
+   `--separate-threads=yes` on the open's pair) and the read task's
+   turns counted an open, so the turns are named and not inferred from the clock. A turn whose wait
+   found nothing and whose look found nothing due is the turn pico's task does not make.
+2. **T2 and T3** (`query-heap.md` 6.3), which make every such turn cheaper: T2, the pass's owed
+   question (the ledger's due and counts, the jobs' next due, the ports to ask, a retraction owed)
+   held as atomics by their writers under `&mut Core` and read with no lock; T3, the pump's due kept
+   between its services and read again only where its step armed or moved a timer, where
+   `TransportTimers::next_due_ms` (465 an open) polls the handshake's tracker and reads
+   `ReadUnder::of`'s three words at every turn, `wz-session-core`'s `transport_timers.rs`.
+   Expected: 150 to 250 and about 150 a turn; over the open's turns, -800 to -1,500.
+
+Neither is taken by this lane this round: both are the turn-structure lane's steps (T2 and T3 not
+begun there), and T3 changes `wz-session-core`'s drive, which every engine steps.
+
+The read of step 1 is `PICO_CMP_SEPARATE_THREADS=1 scripts/pico-compare.sh opprofile open`
+(`4a96700d03`): the open's line by thread slot, and the read task's turns an open as the calls of
+its turn function in its own thread. T2 and T3 are designed against that reading.
+
+## 6. The request to SCE (O4): the link's machines turned without rows
+
+For main to forward to an SCE session; it restates `sce-seam.md` section 10 against this run, and
+names the machines, the transitions and the Ir.
+
+**Which machines.** Two documents of wz run on every open, each `sce:kind="statechart"`, neither with
+a `<parallel>` or a `<history>`:
+
+- `sources/session/session_fsm_unicast.scxml` (`wz_session_core::drive::SessionEngine`), the
+  transport's handshake: `Init` to `LinkOpening` (`outbound.start`), to `Opening`, entered at
+  `SentInitSyn` (`link.opened`, `send_init_syn` on entry), to `GotInitAck` (`init_ack.received`,
+  `send_open_syn` on entry), to `Established` (`open_ack.received`); at the probe's close,
+  `Established` to `Closing` (`session.close`) and `Closing` to `Closed` (`link.lost` or
+  `closing.timeout`).
+- `sources/session/unicast_link.scxml` (`wz_session_core::link_life::UnicastLink`), the link's life:
+  `Idle` to `Dialing` (`link.open`), a dial made (`dial.made`) and `Dialing` to `Handshaking`
+  (`handshake.begun`), `Handshaking` to `Up` (`handshake.done`), and at the close `Up` to
+  `Closed` (`link.close`).
+
+About a dozen transitions an open, each a turn of SCE's Rust runtime that reads the document's rows:
+`select_transition_from_rows`, `exit_states_from_rows`, `enter_states_from_rows` and `exit_active`
+(`backends/rust/runtime/src/helpers/microstep.rs`), `entry_path` (`helpers/tables.rs`), the event
+queued and taken again (`Turn::take_event`, `engine.rs`, and the host's queue and store).
+
+**What SCE must change.** For a document of this class (SCE ADR 0148, "a machine whose document
+leaves Appendix D's main loop one step per event takes a reactive turn"), the generator prints the
+turn as code: a `match` over the active leaf and the event whose arm runs the source chain's exit
+actions, the transition's content and the target chain's entry actions, all fixed when generated
+(no parallel or history makes them depend on the configuration), and stores the target leaf; an
+event an action raises in the turn is taken in the same call, not queued through the host. No row,
+exit set or entry path is read at a turn. Chosen per document where it is the smaller form, with
+an exhaustive differential test against the table form (every state and event of both documents,
+the actions' order and the stored leaf compared).
+
+**Expected.** Of the stage's 9,626 an open, the bodies that walk rows and queue events
+(`enter_states_from_rows` 1,347, `Turn::run` 1,173, `select_transition_from_rows` 1,053,
+`Turn::take_event` 997, `exit_active` 718, `EngineHost` 1,700: 6,988, with `exit_states_from_rows`
+and `entry_path` about 880 more) leave; the arms' own work, the host's duties and a `match` a
+turn stay: about 1,800 to 2,800 an open, so -6,800 to -7,800, W from the landed steps' 52,450 to
+53,150 to about 44,700 to 46,350 (P 50,937). Measured by `scripts/pico-compare.sh opprofile open`
+(those rows gone from the open), the size gate's sessions area not above its reading before, and
+the `link_life` and `dial_in_flight` tests unchanged. Nothing in wz changes until SCE lands the
+form and a pin move brings it (`sce-seam.md` section 5).

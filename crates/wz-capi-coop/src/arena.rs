@@ -805,9 +805,9 @@ pub struct ArenaRegion {
 /// region's plan is the open, which takes it on into a plan that lists no row ([`OpenPlan`]), so
 /// the region lists none either and a build's constant holds its sums and its layers' rows alone.
 #[cfg(feature = "runtime-plan")]
-type RegionPlan = OpenPlan;
+pub(crate) type RegionPlan = OpenPlan;
 #[cfg(not(feature = "runtime-plan"))]
-type RegionPlan = ArenaPlan;
+pub(crate) type RegionPlan = ArenaPlan;
 
 /// A plan of no rows of the form a region keeps ([`RegionPlan`]).
 #[cfg(feature = "runtime-plan")]
@@ -819,16 +819,15 @@ const fn region_plan() -> RegionPlan {
     ArenaPlan::vacant()
 }
 
-/// Lay a region's plan `laid` over `plan`, the plan an open made, as the open takes the region:
-/// every sum and every layer's rows of it, and nothing of what `plan` held.
-#[cfg(feature = "runtime-plan")]
+/// Lay a region's plan `laid` over `plan`, a plan a test made, as a plan laid out for the region's
+/// config would hold it: every sum and every layer's rows of it, and nothing of what `plan` held.
+#[cfg(all(test, feature = "runtime-plan"))]
 fn lay_region_plan<const ROWS: usize>(plan: &mut ArenaPlan<ROWS>, laid: &RegionPlan) {
     plan.take_on(laid);
 }
-#[cfg(not(feature = "runtime-plan"))]
+#[cfg(all(test, not(feature = "runtime-plan")))]
 fn lay_region_plan(plan: &mut ArenaPlan, laid: &RegionPlan) {
-    // Stored whole over the plan the open made, so the optimiser drops that plan's making: a
-    // build without `runtime-plan` lists no rows, and its open's plan is this one alone.
+    // The region keeps a plan of the form the test's is: stored whole over it.
     plan.clone_from(laid);
 }
 
@@ -968,18 +967,11 @@ impl ShapeRegion {
         self.plan.reserved_bytes()
     }
 
-    /// Lay out on `plan`, an open's plan as made, this region's rows, its places among them, for
-    /// an open whose config the region's holder admitted ([`RegionSet::admitted`]): the admission
-    /// is asked once, where the open chose the region.
-    #[cfg(feature = "runtime-plan")]
-    pub(crate) fn lay_admitted_on<const ROWS: usize>(&self, plan: &mut ArenaPlan<ROWS>) {
-        lay_region_plan(plan, &self.plan);
-    }
-
-    /// See the form of a build that lays its plans out at the open.
-    #[cfg(not(feature = "runtime-plan"))]
-    pub(crate) fn lay_admitted_on(&self, plan: &mut ArenaPlan) {
-        lay_region_plan(plan, &self.plan);
+    /// The region's plan, its places among its rows, which an open whose config the region's holder
+    /// admitted ([`RegionSet::admitted`]) reads where the region keeps it: the admission is asked
+    /// once, where the open chose the region, and the open copies no plan.
+    pub(crate) const fn plan(&self) -> &RegionPlan {
+        &self.plan
     }
 
     /// The bytes of the runtime's span and of the engine's place the region laid out.
@@ -2218,9 +2210,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
-    /// out itself, listing as many of its listed rows as this plan lists: what an open by a region
-    /// lays out, the region's plan made when the build was compiled.
-    #[cfg(feature = "runtime-plan")]
+    /// out itself, listing as many of its listed rows as this plan lists: a plan of one form read
+    /// in another, as a test compares a region's plan with one an open laid out.
+    #[cfg(all(test, feature = "runtime-plan"))]
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
         let ArenaPlan {
             rows,
