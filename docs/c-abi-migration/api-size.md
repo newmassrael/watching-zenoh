@@ -1,0 +1,203 @@
+# The API twin's size by feature: where `pico-api-coop-nostd` exceeds zenoh-pico, and the steps (api-size)
+
+Status: a reading, a design and two landed steps, 2026-11-28, lane api-size-1128 (from
+`origin/main` with `int-1128m` merged). Nothing here was built, run or measured by this lane:
+every current figure is read from a report named in section 1, every expected figure is an
+estimate that says its basis. It extends `size-steps.md` section 7.1 (the row of
+`pico-api-coop-nostd`) and the feature notes (`feat-mcast.md`, `feat-peer.md`,
+`feat-query.md`, `feat-adv.md`, `feat-conn-scout.md`, `twin-areas.md`) and changes none of them.
+
+## 1. Readings
+
+| reading | source | what it gives |
+|---|---|---|
+| the API twin by area, owner and body | `explain-pico-api-coop-nostd.json`, built 2026-11-28 on `sessions-shape-1128` with integration m (zenoh-pico `6a881c21dad1`, cc 13.3.0) | the areas below, each owner's bodies, the generic copies |
+| the client case by area | `explain-pico-client-coop-nostd.json`, the same build, and two earlier explains of the same day (10:17 and 13:23) | section 3 |
+| what each feature adds | `per-feature-pico-api-coop-nostd.json` (2026-11-27, base `pico-client-coop-nostd`, 28 steps) | section 2 |
+| the listing of the API twin | `objdump -d --inlines` of the shipped library | the shipped library carries no line table, so the listing names functions and no inlined frame or line (section 5.1) |
+
+| area | wz | zenoh-pico | ratio | over |
+|---|---:|---:|---:|---:|
+| sessions | 268,078 | 55,128 | 4.86 | +212,950 |
+| doors | 153,537 | 61,195 | 2.51 | +92,342 |
+| driver | 110,422 | 26,087 | 4.23 | +84,335 |
+| codec | 71,041 | 36,707 | 1.94 | +34,334 |
+| transport | 61,702 | 27,246 | 2.26 | +34,456 |
+| keyexpr | 11,965 | 14,439 | 0.83 | -2,474 |
+| language | 59,961 | 59,485 | 1.01 | +476 |
+
+### 1.1 The run plan (main's)
+
+The per-feature report is older than the steps of 2026-11-28 (`feat-mcast.md` F3 to F9,
+`twin-areas.md` TD1 to TD5, the D9 ledger rules, `ext-body-rules` and `multicast-send-hold`,
+which its chain does not step yet). Main reads it again on the integration that carries this lane:
+
+```
+python3 scripts/lib/size_ledger_gate.py --per-feature pico-api-coop-nostd
+python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd pico-client-coop-nostd
+```
+
+The first is run by hand on one host (it builds a library and a reference a step). The table this
+note needs from it is, for each step, `wz_added`, `pico_added` and `excess` by area (the JSON's
+`steps[]`), and from the explain the `generics` of each area (a generic's copies by bytes) and the
+owners' bodies, by which section 4's steps are read.
+
+## 2. The excess by feature (per-feature report, 2026-11-27)
+
+The client base already exceeds zenoh-pico by +32,923 in sessions, +20,287 in doors, +11,151 in
+transport and +6,761 in driver (`size-steps.md` sections 3 to 6 are that case's). Each step below
+is what the feature adds to wz less what its switch adds to zenoh-pico, by area:
+
+| feature | sessions | doors | transport | driver | keyexpr | codec | language | sum |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `multicast-transport` | 49,676 | 3,578 | 13,041 | 39,161 | 189 | 19,114 | 11,273 | 136,032 |
+| `query` | 26,060 | 13,008 | 2,719 | 6,396 | -15 | 16,205 | 5,557 | 69,930 |
+| `advanced` | 14,173 | 39,461 | 755 | 4,651 | 19 | 188 | 7,574 | 66,821 |
+| `peer` | 29,712 | 475 | -287 | 14,159 | -13 | 1,119 | 2,892 | 48,057 |
+| `scout` | 6,769 | 8,137 | 1,857 | 12,580 | -18 | 3,600 | 8,200 | 41,125 |
+| `connectivity` | 18,544 | 14,736 | -2,730 | 6,131 | 0 | -148 | 4,405 | 40,938 |
+| `queryable` | 15,865 | 8,189 | 249 | 1,536 | 217 | 5,096 | 853 | 32,005 |
+| `multi-thread` | 19,155 | 1,911 | -1,417 | 7,788 | 5 | -35 | 919 | 28,326 |
+| `liveliness` | 12,582 | 1,788 | 926 | 563 | -517 | -4,741 | 1,740 | 12,341 |
+| `accept-cookie` | 3,653 | 4 | 4,576 | 596 | 0 | 2,063 | 288 | 11,180 |
+| `udp-listen` | 938 | 62 | 0 | 7,268 | 0 | 0 | 1,868 | 10,136 |
+| `liveliness-get` | 4,683 | 997 | 192 | 754 | -3 | 23 | 1,885 | 8,531 |
+| `advanced-node-clock` | 557 | 2,421 | 293 | 2,456 | 0 | 0 | 456 | 6,183 |
+| `link-admission` | 1,090 | 28 | 3,172 | 359 | 0 | 62 | 117 | 4,828 |
+| `advanced-source-retention` | 384 | 2,713 | 0 | 274 | 0 | 0 | 286 | 3,657 |
+| `tx-probe` | 772 | 0 | 1,501 | 129 | 0 | 64 | 12 | 2,478 |
+| `multicast-locator-keys` | 2,213 | 14 | -3 | 94 | 0 | 0 | -43 | 2,275 |
+| `tx-stream-owed` | 15 | 0 | 0 | 1,827 | 0 | 0 | 0 | 1,842 |
+| `tx-held-wait` | 921 | -7 | 149 | 724 | 0 | 10 | -135 | 1,662 |
+| `handshake-regions` | -46 | 0 | 610 | 82 | 0 | 619 | 73 | 1,338 |
+| `dial-in-flight` | 45 | 29 | -3 | 957 | 0 | 0 | 283 | 1,311 |
+| `config-limits` | 194 | 1,011 | 0 | -12 | 0 | -1 | 0 | 1,192 |
+| `tx-expiry-run` | 142 | 0 | 101 | 34 | 0 | 0 | 7 | 284 |
+| `dial-address-reader` | -202 | 0 | 0 | 452 | 0 | 0 | 0 | 250 |
+| `tx-fragment-credit` | 10 | 0 | 146 | 26 | 0 | 25 | 0 | 207 |
+| `query-replies-with-final` | -44 | 0 | 97 | 9 | 0 | 0 | -1 | 61 |
+| `interest-answer` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `face-send-places` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Two groups:
+
+- **zenoh-pico's own switches** (`multicast-transport` to `liveliness`, with `liveliness-get`,
+  which zenoh-pico carries inside `Z_FEATURE_LIVELINESS`): +484,106. Each has a feature note; their
+  steps are section 4.
+- **wz's own behaviours, which no zenoh-pico switch has** (`accept-cookie` to
+  `query-replies-with-final`, 17 steps): +48,884, and `ext-body-rules` and
+  `multicast-send-hold` beside them, which the chain does not step yet. Section 4.1 is their
+  question.
+
+## 3. The client case's transport area: 22,607 to 27,181 on 2026-11-28
+
+Read by owner across the day's three explains of `pico-client-coop-nostd`. No body of the
+transport grew by more than 200 bytes: the area took code from sessions by the ledger's rules.
+
+| change | transport | sessions | source |
+|---|---:|---:|---|
+| `transport_tx` and its seven sub-owners named transport (10:17 to 13:23) | +2,512 | -2,512 | the ledger rule placing `wz_session_core::transport_tx` |
+| D9 (owner-delegated, 2026-11-28): `link_life` and its sub-owners, `chain_staging`, `unicast_transport`, `datagram_peer`, `session_init_params`, `peer_init_caps`, `session_timeouts` named transport (13:23 to 16:52) | about +4,440 | about -4,440 | `size-steps.md` section 8, item 6 |
+| SS-0: `unicast_link` and `session_fsm_unicast` by the module that includes them, out of `sce_rust_runtime::engine` | +546, -546 | 0 | `size-steps.md` section 8, item 1 |
+| code that changed | about +100 | | `session_actions` +193, `drive` +70, `transport_tx` -135, `tx_lease::acquire` -59, `emit_on_link` -50 |
+
+The whole library fell from 192,093 to 187,762 bytes in the same readings. The transport row's
+ratchet moves with the ruling that moved the rules (D9), not with a change of code.
+
+## 4. Steps by feature, largest first
+
+### 4.1 D-API-1, the owner's: which behaviours the like-for-like twin carries
+
+`pico-api-coop-nostd` reads its features from `configs/profiles/host-peer.conf`
+(`pico_windows_package.LIKE_PROFILE`). That profile turns on every behaviour of the second group of
+section 2, which `configs/zenoh-pico_defconfig` turns off, and says why: the release library
+ships them, and "the comparison with zenoh-pico like for like is made on the zenoh-pico preset,
+which leaves them off". The ruling of 2026-11-28 (`size-steps.md`, head) makes the twin a win
+target on zenoh-pico's preset bundle. The two do not agree on the twin: built from `host-peer` it
+carries +48,884 (2026-11-27, two behaviours more since) that no zenoh-pico build has.
+
+Two forms, for the owner:
+
+- (a) the twin is the preset with the four zenoh-pico switches the Windows package turns on (peer,
+  advanced, unstable API, connectivity), each wz behaviour off as in the preset; each behaviour
+  the release ships is held apart over it by a row of its own, as the release doors are
+  (`RELEASE_DOORS`), and `--size-features` checks the release profile against the twin plus
+  both lists. The twin then measures form alone.
+- (b) the twin stays the release's behaviours, and its win target is read as twin less the
+  behaviours' rows.
+
+This lane takes neither: it changes what a gate grades and what the Windows like-for-like DLL is.
+
+### 4.2 `multicast-transport` (+136,032)
+
+| body or family | bytes (2026-11-28) | step | whose |
+|---|---:|---|---|
+| `Core::join_group` | 18,996 (driver 9,628, sessions 8,523): `runtime_posix::multicast` 5,527, `group_locator` 2,355, `host_group` 1,721, `engine::group` 1,697, `engine` 1,592, `group_drive::stage` 1,245, `transport::state` 1,149, `locator_grammar` 920 | `feat-mcast.md` F5's rest (the join built in its place) and `peer-rows.md` R5 (the group a row of the face table) | feat-mcast; see 5.1 |
+| `GroupRun::step` closure 2 (the group's walk) | 12,255 (transport 5,215, sessions 4,895: `multicast_dispatch` 3,656) | the receive of a group: F3's hand landed; what is left is the walk's own form, which a group's row (R5) reads as a link's | R5 |
+| `TxRoute::write_n_msg`, `emit_fragment_chain`, `flush_conduit` | two copies each, 4,683 (one over the link's runtime, one over the group's `dyn BoxedLinkDriver`), excess 2,227 | one transmit pipeline for a link and a group: `feat-mcast.md` F7 | group-link-writer |
+| `MemberRecords::record` | 4,987 | D3 keeps the member scope; the heapless vector inlined into it (1,738) is `lang-rt.md`'s | lang-rt |
+| the reply drains a group's records owe | the second copy of each drain | **AS-3, landed** (section 6) | this lane |
+
+### 4.3 `query` and `queryable` (+101,935)
+
+`feat-query.md` Q1 to Q5 landed. Left in the API twin: `hand_lent_reply` 4,780,
+`get_on_wire` 5,489, `hand_lent_query` 2,342, `fan_get` (liveliness get) 3,358,
+`declare_queryable_on` 3,173, and `lent_response` 6,442 with `lent_request` 2,842 in the codec.
+New here: the face-kind copies of the read's record bodies (`FaceRecords::dispatch` 1,878 in two
+copies, `owe_staged_finals` 1,008 in two, `owe_final` 336 in two): **AS-5 (next)**, one body for
+each, taking the face's facts (its plane and generation) and its replies as `registry::reply_sink`
+hands them, the kind's own part (`record_peer`, `keep_request_keys`) a call through the kind; off
+the Push path, so receive Ir does not move. Expected -800 to -1,300.
+
+### 4.4 `advanced` (+66,821) with its two behaviours
+
+`feat-adv.md` holds its steps. The largest bodies today: `declare_subscriber_state` 9,265,
+`advanced_subscriber::host` 9,369, `advanced_cache::ring` 8,826, `ze_declare_advanced_publisher`
+6,743, `time_range` 5,772 (`decimal_digits` 1,789, `parse_edge` 1,601). The `_time` grammar is
+contract C72 (`feat-adv.md` A17). No step is added here.
+
+### 4.5 `peer` (+48,057), `scout` (+41,125), `connectivity` (+40,938)
+
+`feat-peer.md` S1 and S2, `twin-areas.md` TD1 to TD5 and TL1 to TL4, and `feat-conn-scout.md`
+SC1 to SC5, CN1 to CN4 and K1, K2 landed or are designed there. Left large: `drive_link` 8,902,
+`open_links` 6,709, `accept_links` 3,355, `link_wait` 4,388 (`size-steps.md` SS-11 and
+`arch-l0-driver.md` 6b), `FaceLinkRow`'s clone 3,701 and `link_of_row` 3,581 (CN1's), `z_scout`
+3,276 and `window_hellos` 2,845.
+
+### 4.6 `multi-thread` (+28,326)
+
+`wz_host_sync` holds 15,486 bytes of the driver area in 113 bodies, against 1,570 in the client.
+DR-4 took the port sets' locks through `with_called`; the doors' own locks still take the typed
+guard's exchange in line: `Connectivity::declare` 567, `declare_subscriber_state` 453,
+`fire_adv_miss` 383, `on_late_publisher` 380, `CancellationToken::cancel` 241,
+`MissRooms::remove` 200. **AS-6 (next)**: each door crate's lock helper (`connectivity::lock`,
+`CancellationToken::lock`, `wz_ext_pubsub::sync::lock_or_panic`) takes the lock through one called
+body of `wz-host-sync` that hands back the typed guard (`Mutex::lock_called`, its release the
+guard's drop as now), so condition variables keep the guard they wait with. Expected -1,000 to
+-2,500; receive Ir 0, as no Push takes these locks. `size-steps.md` AD-4 (one lock a session at
+the facade) is the larger form after it.
+
+### 4.7 `liveliness` (+12,341) and `liveliness-get` (+8,531)
+
+`fan_get` over the liveliness get's closure (3,358) is the get's fan with a closure type of its
+own: with `feat-query.md`'s gets, one fan for every get.
+
+## 5. Premises read against the code
+
+### 5.1 `Core::join_group` by line: not from this listing
+
+`feat-mcast.md` 8.2 leaves the rest of F5 to the line reading of `Core::join_group`. The listing
+of 2026-11-28 was taken from the shipped library, which the cost gate strips (`strip_debug`), so it
+names each function and no inlined frame: the 18,996 bytes cannot be split by line from it. The
+explain's owners split them by module (4.2). The line reading needs the listing of the build with
+its line tables, before the strip (`objdump -d -l --inlines` of the unstripped
+`libwz_capi_pico.so` the explain reads). Until then F5's rest is not started here.
+
+## 6. Steps landed in this lane
+
+| step | commit | what changed | bytes expected | receive Ir | tests that hold it |
+|---|---|---|---|---|---|
+| **AS-3** one reply drain for every face kind | `5b77de5866` | `registry::FaceReplies` names the three sinks a face's staged replies leave through; `registry::reply_sink` hands a link's actions and a group's replies to the registry's drains as one object (`&dyn FaceReplies`) where the build has groups, and the link's own sink where links are the only kind. Every caller of `Registry::flush_pending_replies`, `settle`, `dispatch` and `dispatch_to` (the direct read, the round's dispatch, a group's dispatch, `settle_faces`) passes it, so the session core's `flush_pending_replies`, `drain_declare_replies` and `drain_query_replies` are compiled once | API twin -1,300 to -2,000 (sessions, transport, language: the second copies of `drain_declare_replies` 650, 218, 266 and of `drain_query_replies` 217, and of the registry's own drains); client 0 (no group: the same sink type as before, borrowed once more, which the forwarding impls inline) | 0: a run of Pushes stages no reply and sends none; a reply's send in a build with groups is one call through the object | no branch is new: the type of the sink is the build's. The reply paths of both kinds run in `tests::group::asked` (a member's query answered, its Final after the reply), `tests::direct_receive` (a query handed to two queryables, its Final after both) and `tests::group::a_members_subscriber_is_announced_on_the_group_and_retracted_from_it` |
+| **AS-4** one wait for an undeclared row | `9d1a8b6625` | `CoopEngine::wait_until_let_go` takes the table read as `&dyn Fn(&CoopTables) -> bool` and reads `releases().settled()` itself, which each of its four callers passed as the same closure; three copies (one a kind of row) become one | API twin -400 to -600 (the copies read 501 in sessions and 393 in driver over three bodies) | 0: an undeclaration's wait is never on the read | `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (the wait's loop), `a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself` (the delivering thread), `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it`, `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it`, `tests::get::a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer` |
+
+Next, in order: AS-5 (4.3), AS-6 (4.6), then D-API-1 once ruled.
