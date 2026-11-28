@@ -462,6 +462,12 @@ on any host; none joins a group), `cargo test -p wz-capi-coop host_group` with `
 both crates (`wz-runtime-posix` with `host-multicast`); the explain report's `bind_joined`, `bind_sender` and `Plan::resolve` bodies (gone
 from the twin) and `bind_link`'s, against -1,500 at least in the driver area.
 
+For TL2: `cargo test -p wz-runtime-coop link_cells`, `.. link_storage`, `.. sync` (with the
+crate's test features), `cargo test -p wz-capi-coop` in the default build and with `threads`
+(every open now lends to an `OnLent` kind; `redial_heap`, `redial_wait` and `dial_in_flight`
+are the wrapped stacks), clippy of both crates, and the explain report's driver area of
+`pico-api-coop-nostd` (the bodies section 9.3 names for TL2).
+
 For TD5: `cargo test -p wz-host-sync` (the pool's tests run real threads), clippy of
 `wz-host-sync` on unix and on the Windows target the lanes build it for; the explain report's
 `start_reader` body (2,206 B in the driver area), against -1,500 at least.
@@ -594,6 +600,26 @@ lends the buffers and the cells before any link opens (`crates/wz-capi-coop/src/
 whose cells and buffers are the lent table's alone (a link before the lend refused, as one past the
 table is), which the C ABI's at-open form names; the plain kinds keep both arms for the stacks
 whose sessions lend nothing (the MCU nodes, the runtime's own tests).
+
+TL2 as landed: `CellSource::ORIGIN` (`CellOrigin::Heap`, `TableOrHeap`, `Table`) replaces the
+`LENDS` flag, and `head_of` picks the maker by it when the build is compiled, a source of a table
+alone through `lent_head` (out of line, the table's claim and no maker of the heap). `LentCells`
+and `LentBuffers` (`Rx` `LinkRx`, `Tx` `LinkTxStore`: no `RxBuffer` or `TxBuffer` sum) are the
+sources of `OnLent<K>`, whose ports and groups are `K`'s, under the lock kind `LinksLent<K>`
+(`crates/wz-runtime-coop/src/sync.rs`). The C ABI's at-open form names them
+(`crates/wz-capi-coop/src/form.rs` `SessionLock`, `crates/wz-capi-coop/src/lib.rs` `LinkCount`),
+the open hands the plan's tables to them (`lent_from`'s `LentBuffers::lent`, the cells as
+`LentCells`), and the three test stacks that wrap the host's links (`Refusals`,
+`SlowRefusals`, `SlowDials`) hand the cells and their size on as they hand the buffers, since a
+link of theirs opened in no cell is now refused, not placed on the heap. Tests:
+`a_lent_source_makes_no_cell_of_the_heap` (`link_cells`; red if `head_of` makes a `Table`
+source's cell as `TableOrHeap`), `the_lent_source_opens_a_link_of_the_tables_alone`
+(`link_storage`; red if `LentBuffers::buffers` falls back on a link's own),
+`a_kind_whose_links_parts_are_the_lent_tables_is_its_kind_in_all_else` (`sync`). Expected:
+the twin's driver area loses `own_link_buffers`, `heap_link_buffers`, the `Owned` arms of every
+buffer access and `head_in`'s heap arm (section 9.3's -1,500 to -3,000); `heap_head` stays while
+anything of the build calls `CellRc::try_on_heap`. Receive Ir: one arm a buffer access, so lower or
+equal.
 
 ## 10. The release profile's behaviours as contract-switches rows
 
