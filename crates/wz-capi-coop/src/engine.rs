@@ -55,8 +55,8 @@ use crate::arena::OpenPlan;
 use crate::arena::EnginePlace;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenStorage,
-    PlanFrom, TransportTables,
+    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
+    OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
@@ -320,11 +320,11 @@ mod replies;
 mod queries;
 
 mod registry;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 use crate::region::RegionField;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 use crate::region::{RegionBlock, StateRegion};
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 // The values the state owns and its tasks reach by handles, as fields of the region.
 #[cfg(not(wz_lent))]
@@ -350,14 +350,14 @@ pub(crate) use state_places::OwnState;
 /// open lends neither from its arena: the region at the head of the arena's block where the build
 /// fixes the session's shape, which holds the registry too, or a state of the session's own the
 /// allocator gives where its tables take their memory on use.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type StateLayout = StateRegion;
 /// See the form of a build without `tables-on-use`.
 #[cfg(wz_on_use)]
 type StateLayout = OwnState;
 /// What holds that state and drops it in place after every owner written in it: the region's
 /// block, whose memory its arena gives back, or the state's own allocation, which it gives back.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type StateHold = RegionBlock<StateRegion>;
 /// See the form of a build without `tables-on-use`.
 #[cfg(wz_on_use)]
@@ -366,9 +366,9 @@ type StateHold = OwnBlock<OwnState>;
 /// How the session's state holds its registry: by value where the open lent its tables from the
 /// arena or where they take their memory at their first row, and by the handle of the field of the
 /// session's region where the build laid it out (`crate::region`), which drops it in place.
-#[cfg(any(feature = "runtime-plan", feature = "tables-on-use"))]
+#[cfg(any(wz_lent, wz_on_use))]
 type RegistryHold = Registry;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type RegistryHold = RegionField<Registry>;
 
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
@@ -656,8 +656,14 @@ fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option
 /// The policies a session `CoopEngine::open` opens from `config` runs under: the one place that
 /// open decides them. The build defaults: the config is what the ABI read from its own keys and
 /// values, not a zenoh document with a `zext` member, and it has no field for a policy yet; the
-/// ABI's door for one is a key of its own.
-#[cfg(any(feature = "runtime-plan", feature = "listen", feature = "group", test))]
+/// ABI's door for one is a key of its own. Read by an open laid out from its config
+/// (`runtime-plan`) and by the shape of a session that takes faces where the build keeps the round
+/// (`arena::PlanShape::of`).
+#[cfg(any(
+    feature = "runtime-plan",
+    test,
+    all(wz_round, any(feature = "listen", feature = "group"))
+))]
 pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
     SessionPolicy::defaults()
 }
@@ -953,7 +959,7 @@ struct SessionLent {
 /// The plain tables of a session's state, lent by an open's one lender
 /// (`SessionRows::lent_from`): the ends of its legs and their callbacks, and the Finals its
 /// queryables hold, where the arena lends them
-/// (`runtime-plan`; a region holds them otherwise, `StatePlaces::tables`), and the ring of the
+/// (`wz_lent`; a region holds them otherwise, `StatePlaces::tables`), and the ring of the
 /// advanced publishers' caches. None where the tables take their memory on use, whose open lends
 /// nothing.
 #[cfg(not(wz_on_use))]
@@ -1012,7 +1018,7 @@ fn lend_session(
     #[cfg(not(feature = "runtime-plan"))]
     let mut plan = ArenaPlan::vacant();
     match from {
-        OpenFrom::Region(region) => region.rows().lay_out_on(&mut plan, config)?,
+        OpenFrom::Region(region) => region.lay_admitted_on(&mut plan),
         #[cfg(any(feature = "runtime-plan", test))]
         OpenFrom::Config(holds) => {
             plan.count(config, resolve_limits(config))?;
@@ -1036,13 +1042,13 @@ fn lend_session(
     // The registry and the key arena lie in the region the build lays out, the head of the one
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let (mut arena, state) = SessionArena::reserve_after::<StateRegion>(&plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
     // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose
     // arena is their last field).
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let state = unsafe { RegionBlock::<StateRegion>::within(state) };
     // Where the tables take their memory on use, the places of the state's own values and the key
     // budget lie in a state of the session's own, a zeroed block of the open's memory, the one
@@ -1118,10 +1124,7 @@ fn lend_session(
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
-    #[cfg(all(
-        feature = "queryable",
-        not(any(feature = "runtime-plan", feature = "tables-on-use"))
-    ))]
+    #[cfg(all(feature = "queryable", not(any(wz_lent, wz_on_use))))]
     let tables = unsafe { StatePlaces::tables(region_places, plan.session()) };
     // Where the tables take their memory on use, each plain table is counted as the plan counts
     // its rows and takes them at its first row, none of them in the state.
@@ -1241,7 +1244,7 @@ fn lend_session(
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its registry yet; the block is held after the handle (`SessionLent`, then `Core`).
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let registry = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
@@ -5144,7 +5147,8 @@ pub(crate) struct OpenHolds<'h> {
 /// with it, which the open takes whole, or (`runtime-plan`) the config's rows and after them the
 /// places the open's holds name.
 enum OpenFrom<'h> {
-    Region(&'h OpenRegion),
+    /// A region whose admission of the config the open asked as it chose it.
+    Region(&'h ShapeRegion),
     #[cfg(any(feature = "runtime-plan", test))]
     Config(OpenHolds<'h>),
 }
@@ -7373,7 +7377,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             key_ids,
             OpenStorage {
                 memory,
-                plan: PlanFrom::Config(&HeldPlaces::NONE),
+                plan: PlanFrom::config(&HeldPlaces::NONE),
             },
         )
     }
@@ -7415,6 +7419,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         OpenRegion::laid(rows, &holds)
     }
 
+    /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
+    /// each of `shapes`, in their order, laid out under `limits` as [`Self::open_region`] lays one
+    /// out with the ABI's places `held`, and the limits once. A shape refused before it came, or
+    /// one the limits or the places refuse, keeps its refusal in its place. A `const fn`, so a
+    /// build that states its regions as a constant has them laid out when it is compiled.
+    pub const fn open_regions<const N: usize>(
+        limits: SessionLimits,
+        shapes: [Result<PlanShape, ArenaRefused>; N],
+        held: HeldPlaces,
+    ) -> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
+        Self::open_regions_over::<L, N>(limits, shapes, held)
+    }
+
+    /// [`Self::open_regions`], the links' cells laid out for the links of `S`
+    /// ([`Self::open_region_over`]).
+    pub const fn open_regions_over<S: CoopLinks, const N: usize>(
+        limits: SessionLimits,
+        shapes: [Result<PlanShape, ArenaRefused>; N],
+        held: HeldPlaces,
+    ) -> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
+        let mut regions = [const { Err(ArenaRefused::TooLarge) }; N];
+        let mut at = 0;
+        while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
+            shapes.split_at_checked(at),
+            regions.split_at_mut_checked(at),
+        ) {
+            *place = match *stated {
+                Ok(shape) => match ArenaRegion::of(shape, limits) {
+                    Ok(rows) => match Self::open_region_over::<S>(rows, held) {
+                        Ok(region) => Ok(region.into_region()),
+                        Err(refused) => Err(refused),
+                    },
+                    Err(refused) => Err(refused),
+                },
+                Err(refused) => Err(refused),
+            };
+            at = at.saturating_add(1);
+        }
+        OpenRegions::laid(limits, regions)
+    }
+
     /// What an open of this engine lays out after the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places `held`,
     /// the runtime's span of `runtime` bytes where the arena holds it, the engine's own place and
@@ -7441,6 +7486,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// The region an open takes whole once it admitted its config, laid out with the places of this
+    /// engine over the links its maker named (`Self::open_region_over`): those this open is
+    /// handed.
+    fn by_region<'r>(region: &'r ShapeRegion, #[cfg(not(wz_on_use))] links: &L) -> OpenFrom<'r> {
+        #[cfg(not(wz_on_use))]
+        debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(links));
+        debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
+        OpenFrom::Region(region)
+    }
+
+    /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
+    /// limits size, the cells of `links`, the span the runtime's `tables` are placed in and the
+    /// ABI's places `held` names ([`Self::open_holds`]).
+    #[cfg(any(feature = "runtime-plan", test))]
+    fn from_config<'h>(
+        #[cfg(not(wz_on_use))] links: &L,
+        held: &'h HeldPlaces,
+        #[cfg(not(wz_on_use))] tables: RuntimeTables,
+    ) -> Result<OpenFrom<'h>, OpenError> {
+        #[cfg(not(wz_on_use))]
+        let holds = Self::open_holds(
+            links.link_cell_bytes(),
+            held,
+            tables
+                .placed_bytes::<C>()
+                .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
+        );
+        #[cfg(wz_on_use)]
+        let holds = Self::open_holds(held);
+        Ok(OpenFrom::Config(holds))
+    }
+
     /// `Self::open_in` (a build with `runtime-plan`), its config read from `source` inside the
     /// open, once, before anything else: a host that builds the config from its own values hands
     /// the source (a maker of the config is one), so neither the config nor its endpoints' texts
@@ -7460,14 +7537,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// ([`CoopDrive::handle_place`]) and places for its objects of the session's entities
     /// ([`PlaceLender::claim_place`]). They are reserved with the session, and an open whose arena cannot
     /// hold them opens nothing.
-    pub fn open_made_in(
+    pub fn open_made_in<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let engine = Self::assemble_from(links, clock, entropy, source, policy, key_ids, storage)?;
         Self::open_assembled(engine)
@@ -7476,14 +7553,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`Self::assemble`] of the input `source` makes, made in this frame, which has returned
     /// before the first link is opened.
     #[inline(never)]
-    fn assemble_from(
+    fn assemble_from<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         source.open_with(|input| {
             Self::assemble(links, clock, entropy, input, policy, key_ids, storage)
@@ -7512,14 +7589,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the session and its texts read and written into the rows the arena lends for them by one
     /// body of no type parameter, so no line of the ABI's is in this body.
     #[inline(never)]
-    pub fn assemble(
+    pub fn assemble<S: RegionSet + ?Sized>(
         mut links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
         let OpenInput { config, endpoints } = input;
@@ -7545,24 +7622,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(wz_round))]
         let tables = RuntimeTables::of(&config);
         let from = match plan {
-            PlanFrom::Region(region) => {
-                // Laid out with the places of this engine over the links its maker named
-                // (`Self::open_region_over`): those this open is handed.
+            // The first region that admits the config, the regions asked once here.
+            PlanFrom::Regions(regions) => Self::by_region(
+                regions.admitted(&config).map_err(OpenError::Arena)?,
                 #[cfg(not(wz_on_use))]
-                debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(&links));
-                debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
-                OpenFrom::Region(region)
-            }
-            #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
-            PlanFrom::Config(held) => OpenFrom::Config(Self::open_holds(
-                links.link_cell_bytes(),
+                &links,
+            ),
+            #[cfg(any(feature = "runtime-plan", test))]
+            PlanFrom::Config(held) => Self::from_config(
+                #[cfg(not(wz_on_use))]
+                &links,
                 held,
-                tables
-                    .placed_bytes::<C>()
-                    .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
-            )),
-            #[cfg(all(any(feature = "runtime-plan", test), wz_on_use))]
-            PlanFrom::Config(held) => OpenFrom::Config(Self::open_holds(held)),
+                #[cfg(not(wz_on_use))]
+                tables,
+            )?,
+            // The first region that admits the config where one does; the config's own rows
+            // otherwise.
+            #[cfg(feature = "runtime-plan")]
+            PlanFrom::RegionsElseConfig { regions, held } => match regions.admitted(&config) {
+                Ok(region) => Self::by_region(
+                    region,
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                ),
+                Err(_) => Self::from_config(
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                    held,
+                    #[cfg(not(wz_on_use))]
+                    tables,
+                )?,
+            },
         };
         #[cfg(not(wz_on_use))]
         let runtime_bytes = from.places().runtime;

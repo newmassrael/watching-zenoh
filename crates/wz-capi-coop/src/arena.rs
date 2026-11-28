@@ -159,7 +159,7 @@ use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram
 use wz_runtime_coop::RuntimePlace;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::TableLender;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_lent)]
@@ -507,7 +507,7 @@ const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// open.
 const LINK_ROWS: usize = (4 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
 /// The round's records where the arena lends them, the callbacks they owe, its keys and the round
-/// itself, where the open places them in the arena (`runtime-plan`); a region holds them otherwise:
+/// itself, where the open places them in the arena (`wz_lent`); a region holds them otherwise:
 /// the round keeps no area, since every record is read where it lies, and a round of one thread
 /// keeps its records in itself.
 #[cfg(wz_round)]
@@ -516,7 +516,7 @@ const LANE_ROWS: usize = ((RECORD_BYTES != 0) as usize + 3) * cfg!(wz_lent) as u
 #[cfg(not(wz_round))]
 const LANE_ROWS: usize = 0;
 /// The places the session lends its Router and, where its links run as tasks, its registry in for
-/// a step, where the open places them in the arena (`runtime-plan`); a region holds them otherwise.
+/// a step, where the open places them in the arena (`wz_lent`); a region holds them otherwise.
 const STEP_LEND_ROWS: usize = cfg!(wz_lent) as usize * (1 + cfg!(wz_round) as usize);
 /// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
 /// whose chains each take a buffer of their own at their first fragment.
@@ -544,7 +544,7 @@ const HANDED_ROWS: usize = 3 * cfg!(all(
     not(wz_on_use)
 )) as usize;
 /// The application's tables apart from the session's one table set: the declaration watchers,
-/// where the arena lends them (`runtime-plan`).
+/// where the arena lends them (`wz_lent`).
 const OBSERVER_ROWS: usize = cfg!(wz_lent) as usize;
 /// The faces' tables of the legs of the pending gets, of a build that asks (`query`), where the
 /// arena lends them (`wz_lent`): one that asks nothing holds no table of legs, and a region
@@ -556,11 +556,11 @@ const GET_ROWS: usize = cfg!(all(feature = "query", wz_lent)) as usize;
 /// it holds the first set, and one whose tables take their memory on use counts both.
 const FACE_ROWS: usize = cfg!(wz_lent) as usize * (1 + TAKES_FACES as usize);
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]), and their places, one
-/// for each set of face tables, where the arena lends them (`runtime-plan`); a region holds its
+/// for each set of face tables, where the arena lends them (`wz_lent`); a region holds its
 /// one set's place otherwise.
 const ROOM_ROWS: usize = 1 + cfg!(wz_lent) as usize;
 /// The peers' tables, and the pools their rows lie in where the faces share them with the one span
-/// naming where those rows lie, where the arena lends them (`runtime-plan`): the aliases' and the
+/// naming where those rows lie, where the arena lends them (`wz_lent`): the aliases' and the
 /// declarations' pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
     cfg!(wz_lent) as usize * (1 + (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize);
@@ -574,7 +574,7 @@ const OWED_ROWS: usize = (cfg!(all(
     any(feature = "listen", feature = "group")
 )) && SHARES_ROWS) as usize;
 /// The session's declarations, the session's one table set and the key arena, where the arena
-/// lends them (`runtime-plan`; `ArenaPlan::put_entities`).
+/// lends them (`wz_lent`; `ArenaPlan::put_entities`).
 const ENTITY_ROWS: usize = 2 * cfg!(wz_lent) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
@@ -640,7 +640,7 @@ const LODGING_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
 /// The Finals the queryables' plane holds and the requests a dispatch refused (`queryable`), where
-/// the arena lends them (`runtime-plan`); a region holds them otherwise.
+/// the arena lends them (`wz_lent`); a region holds them otherwise.
 const FINAL_ROWS: usize = 2 * cfg!(all(feature = "queryable", wz_lent)) as usize;
 /// The count the arena is kept by and the span the session's runtime is placed in
 /// (`ArenaPlan::holding_runtime`): none where the tables take their memory on use, which reserves
@@ -723,27 +723,34 @@ impl Default for HeldPlaces {
 }
 
 /// Where an open's arena comes from and where its rows come from
-/// ([`CoopEngine::open_made_in`](crate::CoopEngine::open_made_in)).
-pub struct OpenStorage {
+/// ([`CoopEngine::open_made_in`](crate::CoopEngine::open_made_in)), the regions it may open by
+/// of type `S` ([`PlanFrom`]).
+pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
     /// The memory the session's one block is reserved from: its arena, after the region where the
     /// build fixes the session's shape, or, where the tables take their memory on use, the state
     /// its own values lie in, the tables taking theirs of the allocator at their first row.
     pub memory: &'static dyn ArenaMemory,
     /// Where the rows of the session's tables, and those of the places held after them, come
     /// from.
-    pub plan: PlanFrom,
+    pub plan: PlanFrom<S>,
 }
 
 /// Where the rows of an open's arena come from ([`OpenStorage::plan`]): the rows of the session's
 /// tables and after them the links' cells, the faces' rooms, the ABI's places, the runtime's span
 /// and the engine's place ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding`]).
-#[derive(Clone, Copy, Debug)]
-pub enum PlanFrom {
-    /// The region the build laid out when it was compiled, its places with it ([`OpenRegion`]):
-    /// the open lays out no row. An open of a config that dials more endpoints than it holds rows
-    /// for, or whose other numbers or limits are not the region's, is refused under the limit that
-    /// differs.
-    Region(&'static OpenRegion),
+///
+/// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of a number of them
+/// the type states ([`OpenRegions`] of an array), so the open that asks them is made for that
+/// number and a build of one shape admits its config by one comparison, or one region alone
+/// ([`OpenRegion`]).
+#[derive(Debug)]
+pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
+    /// The regions the build laid out when it was compiled, one for each shape of session it
+    /// opens, their places with them: the open takes whole the first region whose shape admits
+    /// its config and lays out no row. An open of a config that dials more endpoints than the
+    /// regions hold rows for, or whose other numbers or limits are not a region's, is refused
+    /// under the limit that differs ([`RegionSet::region_of`]).
+    Regions(&'static S),
     /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
     /// after them the engine's places and the ABI's places named here: a build with
     /// `runtime-plan`, whose image carries the walk of the rows. The places are named where they
@@ -751,6 +758,37 @@ pub enum PlanFrom {
     /// is a word and a tag whichever way its rows come, and no image copies them on the way.
     #[cfg(any(feature = "runtime-plan", test))]
     Config(&'static HeldPlaces),
+    /// [`Self::Regions`] where a region admits the config, and otherwise the config's own rows
+    /// laid out at the open and after them the ABI's places `held` names, as [`Self::Config`]
+    /// lays them out: a build whose config may state a limit or a policy, whose sessions of the
+    /// shapes and limits it knows are laid out once, when it is compiled, and every other at its
+    /// open. `held` is the ABI's places the regions were laid out with.
+    #[cfg(feature = "runtime-plan")]
+    RegionsElseConfig {
+        /// The regions of the shapes and the limits the build knows.
+        regions: &'static S,
+        /// The ABI's places, laid out after the rows of a config no region admits.
+        held: &'static HeldPlaces,
+    },
+}
+
+// By hand: a derive would ask `S: Clone`, which a set of no stated number of regions is not, and
+// the plan holds only references.
+impl<S: ?Sized + 'static> Clone for PlanFrom<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: ?Sized + 'static> Copy for PlanFrom<S> {}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl PlanFrom {
+    /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the type of
+    /// the regions it names is the default one.
+    pub const fn config(held: &'static HeldPlaces) -> Self {
+        Self::Config(held)
+    }
 }
 
 /// The rows of a session's tables a build knows when it is compiled: the plan of a session of
@@ -758,9 +796,82 @@ pub enum PlanFrom {
 /// so an open by it runs none of the walk.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArenaRegion {
-    plan: ArenaPlan,
+    plan: RegionPlan,
     shape: PlanShape,
     limits: SessionLimits,
+}
+
+/// The plan a region keeps. Where the open lays its plans out (`runtime-plan`) the one reader of a
+/// region's plan is the open, which takes it on into a plan that lists no row ([`OpenPlan`]), so
+/// the region lists none either and a build's constant holds its sums and its layers' rows alone.
+#[cfg(feature = "runtime-plan")]
+type RegionPlan = OpenPlan;
+#[cfg(not(feature = "runtime-plan"))]
+type RegionPlan = ArenaPlan;
+
+/// A plan of no rows of the form a region keeps ([`RegionPlan`]).
+#[cfg(feature = "runtime-plan")]
+const fn region_plan() -> RegionPlan {
+    OpenPlan::blank()
+}
+#[cfg(not(feature = "runtime-plan"))]
+const fn region_plan() -> RegionPlan {
+    ArenaPlan::vacant()
+}
+
+/// Lay a region's plan `laid` over `plan`, the plan an open made, as the open takes the region:
+/// every sum and every layer's rows of it, and nothing of what `plan` held.
+#[cfg(feature = "runtime-plan")]
+fn lay_region_plan<const ROWS: usize>(plan: &mut ArenaPlan<ROWS>, laid: &RegionPlan) {
+    plan.take_on(laid);
+}
+#[cfg(not(feature = "runtime-plan"))]
+fn lay_region_plan(plan: &mut ArenaPlan, laid: &RegionPlan) {
+    // Stored whole over the plan the open made, so the optimiser drops that plan's making: a
+    // build without `runtime-plan` lists no rows, and its open's plan is this one alone.
+    plan.clone_from(laid);
+}
+
+/// Whether a session of `shape` opens in a region laid out for `laid`. A region holds a row of
+/// text for each endpoint it may dial, so a config that dials fewer leaves rows unwritten, and one
+/// that dials more is refused under `MAX_STATIC_CONNECT`; any other number not the region's is
+/// refused under [`ArenaLimit::ShapeDiffersFromBuild`], whose rows would be sized for another
+/// session.
+fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
+    hold(ArenaLimit::MaxStaticConnect, shape.dials, laid.dials)?;
+    // The handshakes a config admits size nothing for a session that listens on nothing
+    // (`links_for`), which a region of no listener lays out for any.
+    let accept_pending = if shape.listens == 0 {
+        laid.accept_pending
+    } else {
+        shape.accept_pending
+    };
+    let undialled = PlanShape {
+        dials: laid.dials,
+        accept_pending,
+        ..shape
+    };
+    if undialled != *laid {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
+    Ok(())
+}
+
+/// Whether a session of `stated` limits opens in a region laid out under `laid`: limits not the
+/// region's are refused under [`ArenaLimit::LimitsDifferFromBuild`], whose rows would be sized for
+/// another session.
+fn admit_limits(laid: &SessionLimits, stated: &SessionLimits) -> Result<(), ArenaRefused> {
+    if stated == laid {
+        Ok(())
+    } else {
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::LimitsDifferFromBuild,
+            why: UnlentRows::NoCeiling,
+        })
+    }
 }
 
 impl ArenaRegion {
@@ -768,8 +879,9 @@ impl ArenaRegion {
     /// refuses it: the rows of its tables, which an open by it takes once the engine's places are
     /// laid out after them ([`OpenRegion`]).
     pub const fn of(shape: PlanShape, limits: SessionLimits) -> Result<Self, ArenaRefused> {
-        match ArenaPlan::planned(shape, &limits) {
-            Ok(plan) => Ok(Self {
+        let mut plan = region_plan();
+        match plan.lay_out(shape, &limits) {
+            Ok(()) => Ok(Self {
                 plan,
                 shape,
                 limits,
@@ -794,85 +906,104 @@ impl ArenaRegion {
         &self.shape
     }
 
-    /// Lay out on `plan`, an open's blank plan or [`ArenaPlan::vacant`] as made, this region's
-    /// rows for an open of `config`, the plan [`ArenaPlan::count`] would lay out for a config of
-    /// the region's shape and limits, refused as [`Self::admit`] refuses the config.
-    #[cfg(feature = "runtime-plan")]
+    /// Lay out on `plan`, an open's plan or [`ArenaPlan::vacant`] as made, this region's rows for
+    /// an open of `config`, refused as [`Self::admit`] refuses the config: what an open lays out
+    /// by the region before the engine's places are laid out after its tables, which the tests
+    /// read a region's rows by. An open takes the region with its places ([`OpenRegion`]).
+    #[cfg(all(test, feature = "runtime-plan"))]
     pub(crate) fn lay_out_on<E: EndpointList, const ROWS: usize>(
         &self,
         plan: &mut ArenaPlan<ROWS>,
         config: &CoopConfig<E>,
     ) -> Result<(), ArenaRefused> {
         self.admit(config)?;
-        plan.take_on(&self.plan);
+        lay_region_plan(plan, &self.plan);
         Ok(())
     }
 
-    /// Lay out on `plan`, [`ArenaPlan::vacant`] as made, this region's rows for an open of
-    /// `config`, the plan [`ArenaPlan::count`] would lay out for a config of the region's shape
-    /// and limits, refused as [`Self::admit`] refuses the config.
-    #[cfg(not(feature = "runtime-plan"))]
+    /// See the form of a build that lays its plans out at the open.
+    #[cfg(all(test, not(feature = "runtime-plan")))]
     pub(crate) fn lay_out_on<E: EndpointList>(
         &self,
         plan: &mut ArenaPlan,
         config: &CoopConfig<E>,
     ) -> Result<(), ArenaRefused> {
         self.admit(config)?;
-        // Stored whole over the plan the open made, so the optimiser drops that plan's making:
-        // a build without `runtime-plan` lists no rows, and its open's plan is this one alone.
-        plan.clone_from(&self.plan);
+        lay_region_plan(plan, &self.plan);
         Ok(())
     }
 
-    /// Whether a session of `config` opens in this region. A region holds a row of text for each
-    /// endpoint it may dial, so a config that dials fewer leaves rows unwritten, and one that dials
-    /// more is refused under `MAX_STATIC_CONNECT`; any other number of the config, or limits, not
-    /// the region's is refused under [`ArenaLimit::ShapeDiffersFromBuild`] or
-    /// [`ArenaLimit::LimitsDifferFromBuild`], whose rows would be sized for another session. What
-    /// an open whose rows are a type's fields asks in place of a plan: it lays out nothing.
+    /// Whether a session of `config` opens in this region: its shape (`admit_shape`), then its
+    /// limits (`admit_limits`). What an open whose rows are a type's fields asks in place of a
+    /// plan: it lays out nothing.
     pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
-        let shape = PlanShape::of(config);
-        hold(ArenaLimit::MaxStaticConnect, shape.dials, self.shape.dials)?;
-        // The handshakes a config admits size nothing for a session that listens on nothing
-        // (`links_for`), which a region of no listener lays out for any.
-        let accept_pending = if shape.listens == 0 {
-            self.shape.accept_pending
-        } else {
-            shape.accept_pending
-        };
-        let undialled = PlanShape {
-            dials: self.shape.dials,
-            accept_pending,
-            ..shape
-        };
-        if undialled != self.shape {
-            return Err(ArenaRefused::Limit {
-                limit: ArenaLimit::ShapeDiffersFromBuild,
-                why: UnlentRows::NoCeiling,
-            });
-        }
-        if config.limits != self.limits {
-            return Err(ArenaRefused::Limit {
-                limit: ArenaLimit::LimitsDifferFromBuild,
-                why: UnlentRows::NoCeiling,
-            });
-        }
-        Ok(())
+        admit_shape(&self.shape, PlanShape::of(config))?;
+        admit_limits(&self.limits, &config.limits)
     }
 }
 
-/// The region an open by it lays out nothing for: the rows of a session's tables
-/// ([`ArenaRegion`]) and after them every place the session's engine keeps beside those tables
+/// The region of one shape of session an open by it lays out nothing for: the rows of the
+/// session's tables and after them every place the session's engine keeps beside those tables
 /// (its links' cells, its faces' rooms, the ABI's places, its runtime's span, its own place and its
 /// planes'), laid out as an open over a config lays them out ([`ArenaPlan::holding_cells`],
-/// [`ArenaPlan::holding`]). Each is the size of a type of the engine or a constant of the ABI, so
-/// a build that states its region as a constant has every row laid out when it is compiled. Made
-/// by the engine that opens by it ([`CoopEngine::open_region`](crate::CoopEngine::open_region));
-/// an open by it compares the config with the region ([`Self::admit`]) and takes the plan whole.
+/// [`ArenaPlan::holding`]), and the shape it was laid out for. The limits it was laid out under
+/// are its holder's: one region's ([`OpenRegion`]), or one set of them for every region of a
+/// build ([`OpenRegions`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ShapeRegion {
+    plan: RegionPlan,
+    shape: PlanShape,
+    places: OpenPlaces,
+}
+
+impl ShapeRegion {
+    /// The numbers of the config the region was laid out for.
+    pub const fn shape(&self) -> &PlanShape {
+        &self.shape
+    }
+
+    /// The bytes the arena of an open by the region reserves: its tables' rows and its places'.
+    /// `None` past the address space.
+    pub const fn reserved_bytes(&self) -> Option<usize> {
+        self.plan.reserved_bytes()
+    }
+
+    /// Lay out on `plan`, an open's plan as made, this region's rows, its places among them, for
+    /// an open whose config the region's holder admitted ([`RegionSet::admitted`]): the admission
+    /// is asked once, where the open chose the region.
+    #[cfg(feature = "runtime-plan")]
+    pub(crate) fn lay_admitted_on<const ROWS: usize>(&self, plan: &mut ArenaPlan<ROWS>) {
+        lay_region_plan(plan, &self.plan);
+    }
+
+    /// See the form of a build that lays its plans out at the open.
+    #[cfg(not(feature = "runtime-plan"))]
+    pub(crate) fn lay_admitted_on(&self, plan: &mut ArenaPlan) {
+        lay_region_plan(plan, &self.plan);
+    }
+
+    /// The bytes of the runtime's span and of the engine's place the region laid out.
+    pub(crate) const fn places(&self) -> OpenPlaces {
+        self.places
+    }
+
+    /// The bytes of each link's cells the region laid out, `0` for a table it holds none of.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn cell_bytes(&self) -> LinkCells<usize> {
+        self.plan.transport.cell_bytes
+    }
+}
+
+/// The region an open by it lays out nothing for, and the limits it was laid out under: a region
+/// of one shape ([`ShapeRegion`]), made by the engine that opens by it
+/// ([`CoopEngine::open_region`](crate::CoopEngine::open_region)) from the rows of its tables
+/// ([`ArenaRegion`]). Each place is the size of a type of the engine or a constant of the ABI, so
+/// a build that states its region as a constant has every row laid out when it is compiled; an
+/// open by it compares the config with the region ([`Self::admit`]) and takes the plan whole.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenRegion {
-    rows: ArenaRegion,
-    places: OpenPlaces,
+    region: ShapeRegion,
+    limits: SessionLimits,
 }
 
 /// The bytes of the two places an open lends by their size after its tables: the span its
@@ -889,17 +1020,26 @@ impl OpenRegion {
     /// `rows` with the places `holds` names laid out after its tables, as an open over a config
     /// lays them out (`crate::engine::lay_out_open`), and refused as that refuses them.
     pub(crate) const fn laid(
-        mut rows: ArenaRegion,
+        rows: ArenaRegion,
         holds: &crate::engine::OpenHolds<'_>,
     ) -> Result<Self, ArenaRefused> {
-        match crate::engine::lay_out_open(&mut rows.plan, holds) {
+        let ArenaRegion {
+            mut plan,
+            shape,
+            limits,
+        } = rows;
+        match crate::engine::lay_out_open(&mut plan, holds) {
             Ok(()) => Ok(Self {
-                rows,
-                places: OpenPlaces {
-                    #[cfg(not(wz_on_use))]
-                    runtime: holds.runtime,
-                    engine: holds.engine,
+                region: ShapeRegion {
+                    plan,
+                    shape,
+                    places: OpenPlaces {
+                        #[cfg(not(wz_on_use))]
+                        runtime: holds.runtime,
+                        engine: holds.engine,
+                    },
                 },
+                limits,
             }),
             Err(refused) => Err(refused),
         }
@@ -907,40 +1047,154 @@ impl OpenRegion {
 
     /// The rows of the session's tables the region lays out ([`ArenaPlan::tables`]).
     pub const fn tables(&self) -> TableRows {
-        self.rows.tables()
+        self.region.plan.tables()
     }
 
     /// The limits a session of the region opens under, and no other.
     pub const fn limits(&self) -> &SessionLimits {
-        self.rows.limits()
+        &self.limits
     }
 
     /// The bytes the arena of an open by the region reserves: its tables' rows and its places'.
     /// `None` past the address space.
     pub const fn reserved_bytes(&self) -> Option<usize> {
-        self.rows.plan.reserved_bytes()
+        self.region.reserved_bytes()
     }
 
-    /// Whether a session of `config` opens in this region ([`ArenaRegion::admit`]).
+    /// Whether a session of `config` opens in this region: its shape, then its limits, as
+    /// [`ArenaRegion::admit`] asks them and an open by the region asks them
+    /// ([`RegionSet::admitted`]).
     pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
-        self.rows.admit(config)
+        self.admitted(config).map(|_| ())
     }
 
-    /// The region's rows, its places among them, as an open takes them
-    /// (`ArenaRegion::lay_out_on`).
-    pub(crate) const fn rows(&self) -> &ArenaRegion {
-        &self.rows
+    /// The region of its shape, as an open that admitted its config takes it.
+    pub const fn region(&self) -> &ShapeRegion {
+        &self.region
     }
 
-    /// The bytes of the runtime's span and of the engine's place the region laid out.
-    pub(crate) const fn places(&self) -> OpenPlaces {
-        self.places
+    /// The region of its shape alone, its limits left to the holder of a set of regions laid out
+    /// under them ([`OpenRegions`]).
+    pub(crate) const fn into_region(self) -> ShapeRegion {
+        let Self { region, limits: _ } = self;
+        region
+    }
+}
+
+/// The regions of every shape of session a build opens, laid out when it is compiled under the one
+/// set of limits each of its sessions opens under: a region of each shape ([`ShapeRegion`]) and
+/// the limits once, so a build of several shapes holds one copy of them. A shape whose region its
+/// limits or the engine's places refuse keeps that refusal in its place, which an open of a config
+/// of that shape is refused under. Made by the engine that opens by them
+/// ([`CoopEngine::open_regions`](crate::CoopEngine::open_regions)); an open by them takes the first
+/// region that admits its config ([`RegionSet::admitted`]).
+#[derive(Debug)]
+pub struct OpenRegions<R: ?Sized = [Result<ShapeRegion, ArenaRefused>]> {
+    limits: SessionLimits,
+    regions: R,
+}
+
+impl<const N: usize> OpenRegions<[Result<ShapeRegion, ArenaRefused>; N]> {
+    /// `regions`, each laid out under `limits`.
+    pub(crate) const fn laid(
+        limits: SessionLimits,
+        regions: [Result<ShapeRegion, ArenaRefused>; N],
+    ) -> Self {
+        Self { limits, regions }
     }
 
-    /// The bytes of each link's cells the region laid out, `0` for a table it holds none of.
-    #[cfg(not(wz_on_use))]
-    pub(crate) const fn cell_bytes(&self) -> LinkCells<usize> {
-        self.rows.plan.transport.cell_bytes
+    /// What the first region the build's limits or the engine's places refused was refused under,
+    /// `None` where every shape has its region: a build that opens by its regions alone asks it
+    /// when it is compiled, so a shape it cannot lay out is refused then and not at an open.
+    pub const fn refused(&self) -> Option<ArenaRefused> {
+        let mut at = 0;
+        while let Some((_, [region, ..])) = self.regions.split_at_checked(at) {
+            if let Err(refused) = region {
+                return Some(*refused);
+            }
+            at = at.saturating_add(1);
+        }
+        None
+    }
+}
+
+impl OpenRegions {
+    /// The limits every region was laid out under, and a session of them opens under.
+    pub const fn limits(&self) -> &SessionLimits {
+        &self.limits
+    }
+
+    /// The region of each shape, or what it was refused under, in the order an open asks them.
+    pub const fn regions(&self) -> &[Result<ShapeRegion, ArenaRefused>] {
+        &self.regions
+    }
+}
+
+/// The regions an open by them takes its region from ([`PlanFrom::Regions`]): a set of them laid
+/// out under one set of limits ([`OpenRegions`]), or one region alone ([`OpenRegion`]). The open
+/// asks it once, the numbers of its config read once.
+pub trait RegionSet {
+    /// The region a session of `shape` under `limits` opens in: the first whose shape admits it
+    /// (`admit_shape`), `limits` then held to those the region was laid out under
+    /// (`admit_limits`). A session no region admits is refused under what the first region
+    /// refused it for, that region's own refusal where the build could not lay it out; a set of
+    /// no region refuses every session as of another shape.
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused>;
+
+    /// [`Self::region_of`] a session of `config`, its numbers read once ([`PlanShape::of`]).
+    fn admitted<E: EndpointList>(
+        &self,
+        config: &CoopConfig<E>,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        self.region_of(PlanShape::of(config), &config.limits)
+    }
+}
+
+/// Asked over as many regions as `R` holds: where `R` is an array the open is made for its
+/// number, so a build of one shape admits a session by one comparison of shapes and one of limits,
+/// and walks no list.
+impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
+    #[inline]
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        let mut first = None;
+        for held in self.regions.as_ref() {
+            let tried = match held {
+                Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
+                Err(refused) => Err(*refused),
+            };
+            match tried {
+                Ok(region) => return admit_limits(&self.limits, limits).map(|()| region),
+                Err(refused) => {
+                    if first.is_none() {
+                        first = Some(refused);
+                    }
+                }
+            }
+        }
+        Err(first.unwrap_or(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        }))
+    }
+}
+
+impl RegionSet for OpenRegion {
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        admit_shape(&self.region.shape, shape)?;
+        admit_limits(&self.limits, limits)?;
+        Ok(&self.region)
     }
 }
 
@@ -3711,6 +3965,50 @@ impl PlanShape {
         }
     }
 
+    /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
+    /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
+    /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.
+    /// [`Self::over_udp`] makes the endpoint a `udp/` one.
+    pub const fn listening(
+        dials: usize,
+        max_faces: usize,
+        accept_pending: usize,
+        batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            listens: 1,
+            max_faces,
+            accept_pending,
+            ..Self::dial_only(dials, batch, policy)
+        }
+    }
+
+    /// This session with every endpoint it listens on a `udp/` one, each a port the stack binds.
+    #[cfg(feature = "udp-listen")]
+    pub const fn over_udp(self) -> Self {
+        Self {
+            udp_listens: self.listens,
+            ..self
+        }
+    }
+
+    /// A session that joins one group whose largest batch is `group_batch`, advertising `batch`,
+    /// dialling and listening on nothing and admitting no face besides the group's, under
+    /// `policy`: what a member of a group of an ABI holds.
+    #[cfg(feature = "group")]
+    pub const fn joining(
+        batch: u16,
+        group_batch: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            groups: 1,
+            group_batch,
+            ..Self::dial_only(0, batch, policy)
+        }
+    }
+
     /// Whether the session gives its dial role's face a link ([`dials`]).
     const fn dial_role(&self) -> bool {
         dials_of(self.dials, self.listens, self.groups)
@@ -4202,7 +4500,7 @@ unsafe fn give_arena_back(kept: NonNull<Kept>) {
 impl SessionArena {
     /// Reserve the arena `plan` lays out from `memory`. Refused, having taken nothing, when the
     /// arena is past the address space or the memory has none to give.
-    #[cfg(any(feature = "runtime-plan", test))]
+    #[cfg(any(wz_lent, test))]
     pub(crate) fn reserve<const ROWS: usize>(
         plan: &ArenaPlan<ROWS>,
         memory: &'static dyn ArenaMemory,
@@ -4215,7 +4513,7 @@ impl SessionArena {
     /// session's open sizes at run time take one reservation, given back whole by the arena's last
     /// holder (`Self::keep`), so the region's owner drops the `T` in place and gives back nothing.
     /// Refused as an arena alone is, having taken nothing.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     pub(crate) fn reserve_after<T: ZeroEmpty>(
         plan: &ArenaPlan,
         memory: &'static dyn ArenaMemory,
@@ -4227,7 +4525,7 @@ impl SessionArena {
 
     /// Reserve an arena of `bytes` from `memory`. Refused, having taken nothing, when the memory has
     /// none to give.
-    #[cfg(any(feature = "runtime-plan", test))]
+    #[cfg(any(wz_lent, test))]
     pub(crate) fn of_bytes(
         bytes: usize,
         memory: &'static dyn ArenaMemory,
@@ -4385,14 +4683,14 @@ mod tests {
     }
 
     /// The allocator, its reservations written over with a byte that is not zero.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     struct Dirty;
 
     /// The byte [`Dirty`] writes over what it reserves.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     const DIRTY: u8 = 0xa5;
 
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     impl ArenaMemory for Dirty {
         fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
             let base = AllocatorMemory.reserve(layout)?;
@@ -5005,7 +5303,7 @@ mod tests {
     /// What `a_region_and_its_arena_are_one_reservation_given_back_whole` reserves from: the
     /// allocator, its reservations written over as [`Dirty`]'s are, counting what it gives and
     /// what it is given back.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     struct OneBlock {
         reserves: core::sync::atomic::AtomicUsize,
         reserved: core::sync::atomic::AtomicUsize,
@@ -5013,7 +5311,7 @@ mod tests {
         released: core::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     impl ArenaMemory for OneBlock {
         fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
             let base = Dirty.reserve(layout)?;
@@ -5039,7 +5337,7 @@ mod tests {
     /// plan's bytes, and the block given back once, whole, when the arena is let go. Turned red by
     /// a region reserved apart from its arena, by a head left as the memory wrote it, or by a
     /// release of a layout other than the one reserved.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     #[test]
     fn a_region_and_its_arena_are_one_reservation_given_back_whole() {
         use core::sync::atomic::{AtomicUsize, Ordering};

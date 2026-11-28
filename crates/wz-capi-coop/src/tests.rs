@@ -3294,7 +3294,7 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(
+            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(
                 crate::arena::HeldPlaces::handle(layout),
             ))),
         },
@@ -3382,7 +3382,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(held))),
+                plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
             },
         )
         .expect("the session opens")
@@ -3472,7 +3472,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         OpenKeyIds::none(),
         OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(held))),
+            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
         },
     )
     .expect("the session opens");
@@ -3766,7 +3766,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
             },
         )
     };
@@ -4369,7 +4369,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
     .err();
@@ -4413,7 +4413,7 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
     .expect("a listener opens once it is bound");
@@ -4595,7 +4595,7 @@ pub(crate) mod redial_heap;
 mod redial_wait;
 // The state of a session whose shape the build fixes: a build that plans at the open has none,
 // and one whose tables take their memory on use holds a state of its own instead (`on_use`).
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 mod region;
 mod replay;
 #[cfg(wz_round)]

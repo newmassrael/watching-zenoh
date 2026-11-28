@@ -225,6 +225,15 @@ fn kept_text<'a>(
     if read.is_malformed() {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
+    // A text with no config and no metadata is its own kept text: nothing is left out or put in
+    // order, so it is answered where it lies, held to the bound `kept` holds a text to.
+    if read.locator.len() == endpoint.len() {
+        return if endpoint.len() <= wz_session_core::caps::MAX_LOCATOR_LEN {
+            Ok(endpoint)
+        } else {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        };
+    }
     let mut fits = true;
     read.write_text("#", |piece| fits = fits && keep_piece(kept, piece));
     if fits {
@@ -473,6 +482,26 @@ mod tests {
             };
             assert_eq!(checked_endpoint(endpoint), expected, "{endpoint}");
         }
+    }
+
+    /// A text with no config and no metadata is kept where it lies, with nothing written into the
+    /// row, by the door's check and by the engine's reading alike, and refused past the bound a
+    /// kept text is held to, as a text the reading writes is. Turned red by a plain text copied
+    /// into the row, or one past the bound let through.
+    #[test]
+    fn a_plain_text_is_kept_where_it_lies_up_to_the_bound() {
+        let written = "tcp/127.0.0.1:9000";
+        let mut kept = wz_session_core::locator_directory::LocatorText::new();
+        let read = kept_text(written, &mut kept);
+        assert!(read.is_ok_and(|text| core::ptr::eq(text, written)));
+        assert!(kept.is_empty(), "nothing is written into the row");
+        assert_eq!(checked_endpoint(written), Ok(()));
+        let mut row = wz_session_core::locator_directory::LocatorText::new();
+        assert!(core::ptr::eq(engine_text(written, &mut row), written));
+        assert!(row.is_empty(), "the engine's reading writes nothing either");
+        let host = "h".repeat(MAX_LOCATOR_LEN);
+        let long = format!("tcp/{host}:9000");
+        assert_eq!(checked_endpoint(&long), Err(Z_ERR_SYSTEM_OUT_OF_MEMORY));
     }
 
     /// Every link's keys have room among the values a reading keeps.

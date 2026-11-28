@@ -507,7 +507,8 @@ and the turn's: `enter_states_from_rows` 1,347, `Turn::run` 1,173, `select_trans
 `exit_states_from_rows` 458, `UnicastLink::input` 441, `entry_path` 422. The handshake is a linear
 path (dial, InitSyn out, InitAck in, OpenSyn out, OpenAck in, up), one input at a time, each walked
 through the document's tables: the selection from candidate rows, the exit and entry sets read off
-rows, the event queued and taken again.
+rows, the event queued and taken again. Main's open run on int-1128m (`host-20261128T094002`,
+`query-heap.md` section 6.7) reads the same bodies at 8,161 of W's 58,448 an open (P 50,004).
 
 **What is asked.** The form `docs/sce-proposals/compiled-reactive-turn.md` proposes for a machine
 of the reactive class (SCE ADR 0148): its turn printed as its own transition body, a `match` over

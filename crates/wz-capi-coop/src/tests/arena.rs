@@ -68,7 +68,7 @@ fn open_dialling(
         SessionPolicy::defaults(),
         crate::arena::OpenStorage {
             memory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
 }
@@ -207,7 +207,7 @@ fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Config(Box::leak(Box::new(held))),
+                    plan: PlanFrom::config(Box::leak(Box::new(held))),
                 },
             )
             .expect("the session opens");
@@ -293,7 +293,7 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
             core::mem::size_of::<crate::engine::OwnState>()
         };
-        #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+        #[cfg(not(any(wz_lent, wz_on_use)))]
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(
                 core::mem::size_of::<crate::region::StateRegion>(),
@@ -3364,7 +3364,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(&HeldPlaces::NONE),
                 },
             )
             .err();
@@ -3414,7 +3414,7 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
                 policy,
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(&HeldPlaces::NONE),
                 },
             )
             .err();
@@ -3522,6 +3522,24 @@ fn other_than_preset() -> SessionLimits {
     other
 }
 
+/// `plan` as a region keeps it: where the open lays its plans out a region lists no row
+/// (`arena::RegionPlan`), as the open's plan that takes it on lists none, so what a region lays out
+/// is the plan's sums and its layers' rows, the number of its rows among them, and no list.
+fn as_a_region_keeps(plan: ArenaPlan) -> ArenaPlan {
+    #[cfg(feature = "runtime-plan")]
+    {
+        let mut open = crate::arena::OpenPlan::blank();
+        open.take_on(&plan);
+        let mut kept = ArenaPlan::vacant();
+        kept.take_on(&open);
+        kept
+    }
+    #[cfg(not(feature = "runtime-plan"))]
+    {
+        plan
+    }
+}
+
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
@@ -3537,7 +3555,8 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     let most = ArenaPlan::of(
         &preset_client(caps::MAX_STATIC_CONNECT),
         &SessionLimits::PICO_PRESET,
-    );
+    )
+    .map(as_a_region_keeps);
     assert!(most.is_ok(), "CONTROL: the preset lays a client out");
     assert_ne!(
         preset_client(1).accept_pending,
@@ -3610,11 +3629,9 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let region = SimEngine::open_region(preset_rows(), held).expect("the engine's places lay out");
     let at_open =
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
+    region.admit(&config).expect("the region admits its own");
     let mut taken = ArenaPlan::vacant();
-    region
-        .rows()
-        .lay_out_on(&mut taken, &config)
-        .expect("the region admits its own");
+    region.region().lay_admitted_on(&mut taken);
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
@@ -3628,7 +3645,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the places take bytes past the tables"
     );
-    assert_eq!(taken, at_open);
+    assert_eq!(taken, as_a_region_keeps(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
@@ -3674,7 +3691,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Region(region),
+                    plan: PlanFrom::Regions(region),
                 },
             )
         };
@@ -3708,6 +3725,294 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
             "a refused open dials nothing"
         );
     });
+}
+
+/// A set of regions admits a config by the first region whose shape admits it, the config's limits
+/// held to the set's once that region is found; a config no region admits is refused under what
+/// the first region refused it for, the refusal a shape kept where the build could not lay it out
+/// among them. Turned red by a set that takes a later region over the first that admits, that
+/// skips a region's refusal for a later one's, or that admits a config of other limits.
+#[test]
+fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
+
+    let client = |batch| {
+        Ok(PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            batch,
+            &SessionPolicy::defaults(),
+        ))
+    };
+    assert_eq!(
+        preset_client(1).batch_size,
+        1024,
+        "CONTROL: the preset's client advertises the first region's batch"
+    );
+    let kept = SimEngine::open_regions(
+        SessionLimits::PICO_PRESET,
+        [Err(ArenaRefused::TooLarge), client(1024), client(512)],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(kept.refused(), Some(ArenaRefused::TooLarge));
+    let kept: &OpenRegions = &kept;
+    let batch_of =
+        |set: &OpenRegions, config: &CoopConfig| set.admitted(config).map(|r| r.shape().batch);
+    assert_eq!(batch_of(kept, &preset_client(1)), Ok(1024));
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                batch_size: 512,
+                ..preset_client(caps::MAX_STATIC_CONNECT)
+            }
+        ),
+        Ok(512)
+    );
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                batch_size: 256,
+                ..preset_client(1)
+            }
+        ),
+        Err(ArenaRefused::TooLarge),
+        "refused under the first region's refusal"
+    );
+    assert_eq!(
+        batch_of(
+            kept,
+            &CoopConfig {
+                limits: other_than_preset(),
+                ..preset_client(1)
+            }
+        ),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::LimitsDifferFromBuild,
+            why: UnlentRows::NoCeiling,
+        })
+    );
+    let laid = SimEngine::open_regions(
+        SessionLimits::PICO_PRESET,
+        [client(1024), client(512)],
+        HeldPlaces::NONE,
+    );
+    assert_eq!(laid.refused(), None);
+    let laid: &OpenRegions = &laid;
+    assert_eq!(
+        batch_of(
+            laid,
+            &CoopConfig {
+                batch_size: 512,
+                ..preset_client(caps::MAX_STATIC_CONNECT + 1)
+            }
+        ),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::MaxStaticConnect,
+            why: UnlentRows::OverCeiling {
+                value: caps::MAX_STATIC_CONNECT + 1,
+                ceiling: caps::MAX_STATIC_CONNECT,
+            },
+        }),
+        "refused under the first region's refusal, not the second's"
+    );
+}
+
+/// Each region of a set holds what the region of its shape alone holds: the same arena, so a set
+/// lays out no row a region would not. Turned red by a set that lays a shape out under other
+/// limits or without the engine's places.
+#[test]
+fn a_set_of_regions_holds_what_each_region_alone_holds() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
+
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+        .expect("the engine's places lay out");
+    let set: &OpenRegions =
+        &SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+    assert_eq!(set.limits(), alone.limits());
+    match set.regions() {
+        [Ok(region)] => {
+            assert_eq!(region, alone.region());
+            assert_eq!(region.reserved_bytes(), alone.reserved_bytes());
+        }
+        other => panic!("one region laid out, not {other:?}"),
+    }
+}
+
+/// A set of regions admits a session by the same region whether its type states their number (an
+/// array, as a build's set is) or not (a slice), and a region alone admits as a set of its one
+/// shape: the open is made for the type of the regions it is handed, and every form asks the
+/// shape, then the limits. Turned red by a form that admits by another rule than the others.
+#[test]
+fn every_form_of_a_set_of_regions_admits_by_one_rule() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
+
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+        .expect("the engine's places lay out");
+    let sized = SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+    let unsized_set: &OpenRegions = &sized;
+    let shape_of =
+        |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| *region.shape());
+    assert_eq!(
+        shape_of(sized.admitted(&preset_client(1))),
+        Ok(shape),
+        "CONTROL: the set admits a session of its own shape"
+    );
+    let sessions = [
+        preset_client(1),
+        preset_client(caps::MAX_STATIC_CONNECT),
+        preset_client(caps::MAX_STATIC_CONNECT + 1),
+        CoopConfig {
+            batch_size: 512,
+            ..preset_client(1)
+        },
+        CoopConfig {
+            limits: other_than_preset(),
+            ..preset_client(1)
+        },
+    ];
+    for config in &sessions {
+        let by_set = shape_of(sized.admitted(config));
+        assert_eq!(shape_of(unsized_set.admitted(config)), by_set);
+        assert_eq!(shape_of(alone.admitted(config)), by_set);
+    }
+}
+
+/// An open handed a set of regions takes the region of its config's shape and reserves the plan
+/// that config lays out, and refuses a config of other limits before it dials; with the config's
+/// own rows beside the set (`runtime-plan`), that config opens by its rows. A stand-in serves one
+/// session, so each open that dials has one of its own at the address. Turned red by an open by a
+/// set that reserves another region's arena, opens a config of other limits by a region, or
+/// refuses one the set does not admit where the walk is beside it.
+#[test]
+fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
+    use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let other_batch = if sim.config().batch_size == 512 {
+            1024
+        } else {
+            512
+        };
+        let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
+            sim.config().limits,
+            [
+                Ok(PlanShape::of(&CoopConfig {
+                    batch_size: other_batch,
+                    ..sim.config()
+                })),
+                Ok(PlanShape::of(&sim.config())),
+            ],
+            HeldPlaces::NONE,
+        )));
+        let open_by = |config: CoopConfig, plan: PlanFrom| {
+            sim.try_open_made_in(
+                sim.entropy(),
+                move || config,
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan,
+                },
+            )
+        };
+        let router = sim.stand_in(CatchAll::None);
+        let engine =
+            open_by(sim.config(), PlanFrom::Regions(own)).expect("the session opens by its region");
+        let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
+        drop(engine);
+        drop(router);
+        let other = || CoopConfig {
+            limits: other_than_preset(),
+            ..sim.config()
+        };
+        assert_eq!(
+            open_by(other(), PlanFrom::Regions(own)).err(),
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::LimitsDifferFromBuild,
+                why: UnlentRows::NoCeiling,
+            }))
+        );
+        #[cfg(feature = "runtime-plan")]
+        {
+            let either = PlanFrom::RegionsElseConfig {
+                regions: own,
+                held: &HeldPlaces::NONE,
+            };
+            let router = sim.stand_in(CatchAll::None);
+            let engine = open_by(sim.config(), either).expect("the session opens by its region");
+            assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
+            drop(engine);
+            drop(router);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = open_by(other(), either).expect("the session opens by its config's rows");
+            let plan = sim_plan(&other()).expect("the other limits lay an arena out");
+            assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+        }
+    });
+}
+
+/// A listener's shape is the shape of a config that listens on one stream endpoint with those
+/// numbers, whether it dials or not, and an udp listener's that of one on `udp/`; the handshakes
+/// are compared as the regions compare them, a session that listens holding its own. Turned red by
+/// a constructor that leaves a number of the config out of the shape, which no config's region
+/// would then admit.
+#[test]
+fn a_listeners_shape_is_the_shape_of_its_config() {
+    use crate::arena::PlanShape;
+
+    let listener = |dials: usize, listen: &str| CoopConfig {
+        endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
+        listen: vec![String::from(listen)],
+        max_faces: 3,
+        accept_pending: 2,
+        ..client_config()
+    };
+    for dials in [0, 1] {
+        let config = listener(dials, "tcp/127.0.0.1:7447");
+        assert_eq!(
+            PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults()),
+            PlanShape::of(&config),
+            "{dials} dials"
+        );
+        #[cfg(feature = "udp-listen")]
+        {
+            let config = listener(dials, "udp/127.0.0.1:7447");
+            assert_eq!(
+                PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults())
+                    .over_udp(),
+                PlanShape::of(&config),
+                "{dials} dials on udp"
+            );
+        }
+    }
+}
+
+/// A group member's shape is the shape of a config that joins one group of that batch, its
+/// handshakes left to the region as a session that listens on nothing leaves them. Turned red by a
+/// constructor that leaves the group or its batch out of the shape.
+#[cfg(feature = "group")]
+#[test]
+fn a_group_members_shape_is_the_shape_of_its_config() {
+    use crate::arena::PlanShape;
+
+    let config = CoopConfig {
+        endpoints: Vec::new(),
+        groups: vec![group_join(2_048)],
+        max_faces: 0,
+        ..client_config()
+    };
+    assert_eq!(
+        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()),
+        PlanShape {
+            accept_pending: 0,
+            ..PlanShape::of(&config)
+        }
+    );
 }
 
 /// A group whose members' keyexprs are each their own counts every member's aliases at its face's

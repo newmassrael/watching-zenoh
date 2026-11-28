@@ -1007,3 +1007,186 @@ the check's copy into the stack's row: about -600. W from 58,448 to about 55,000
 comparison of the limits and `take_on` now linked in a `runtime-plan` build, and the region's
 constant (its sums, its layers' rows, its shape and limits, no list of rows) in its data: about
 +1 KB on the preset cases that listen or join a group, until O1b takes the walk out.
+
+### 6.8 Steps landed (lane open-path-1128)
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `c79aea115d` | O0 and the design | 6.7: main's open run on int-1128m read by stage and by call arc, the open doing each job once (O1 to O6); section 5's rows, which a merge had left after section 6 behind a conflict marker, put back in their table | none (a note) |
+| `c5c74da24e` | O1 | `PlanFrom::RegionElseConfig` (`runtime-plan`): the open asks the region's admission of the config once (`assemble`), takes the region whole where it admits it (`OpenFrom::Admitted`, `ArenaRegion::lay_admitted_on`) and lays any other config's rows out at the open (`CoopEngine::from_config`, the one body of both); `ArenaRegion` keeps its plan in the open's form (`RegionPlan`, no list of rows) where the open lays its plans out. wz-capi-pico lays out the dial role's region in every build of the cooperative engine and hands it, with the ABI's places, to a build that may listen, join a group or state a policy | `tests::arena::an_open_by_a_region_else_its_config_takes_the_region_it_admits_and_lays_out_any_other` (`runtime-plan`, each seed: the config the region was laid out for opens and reserves its plan; one of other limits, which the region alone refuses, opens and reserves its own plan; red if the fallback refuses or reserves the region's arena); `tests::arena::a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone` and `a_region_with_the_engines_places_holds_every_row_an_open_lays_out` compare what a region lays out with a plan in the form a region keeps (`as_a_region_keeps`); wz-capi-pico `session::preset_region_tests::the_dial_roles_region_lays_out_under_the_opening_limits` (red if the build's limits refuse the region or it is laid out under limits no config opens under) |
+| `e38eaa9c10` | O2 | `endpoint::checked_endpoint` answers `Kept` (the text is its own kept text, or the reading makes another); `read_open` and `open_request` fold it over the stated and the scouted endpoints and `OpenRequest::reading` hands the engine `Kept::reading`: `open_source::as_written` where every text is kept as written, `engine_text` otherwise; `kept_text` answers a text with no config and no metadata where it lies, held to `MAX_LOCATOR_LEN` | `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` (red if a plain text is copied into the stack's row or one past the bound passes); `endpoint::tests::the_verdict_hands_the_engine_the_text_the_door_read` (each text: the verdict's reading writes what `engine_text` writes; red if a text the reading shortens or reorders is judged as written); `session::unicast_endpoint_tests::the_engine_reads_each_text_as_picos_link_does` through the verdict; the check's tests answer `Kept::AsWritten` where they answered `()` |
+
+Main verifies each by `scripts/pico-compare.sh opprofile open` (W an open, expected about 55,000:
+`ArenaPlan::count` and `lay_out_open`'s rows gone from a dial role's open, `engine_text` gone and
+the check's `keep_piece` with it), by `subprofile` (receive unchanged), and by the size gate's
+`pico-client-coop-nostd` case (about +1 KB, 6.7).
+
+**O1 taken off, O1b begun.** `c5c74da24e` alone grows the preset cases that listen or join a
+group by about 1 KB for its -3,000 an open, so it was reverted (`f990eb1d87`) and comes back with
+O1b, under which the preset case shrinks too.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `f990eb1d87` | O1 off | the revert of `c5c74da24e`: a `runtime-plan` open lays out every plan at the open again | those of the tree before `c5c74da24e` |
+| `bbb4b80c78` | O1b-1 | where the tables lie is read apart from when the plan is laid out: every item that differed by `any(runtime-plan, tables-on-use)` reads `wz_lent` and `wz_on_use` (the registry's region, the state's places, `SessionArena::reserve` and `of_bytes`), and `build.rs` chooses `Lent` for `runtime-plan`, `listen` or `group` alike. No build changes form: `listen` and `group` still name `runtime-plan` | `faces_lend_tests::a_build_that_takes_faces_lends_its_tables` (`listen` or `group`, without `tables-on-use`: red if the build script reads where the tables lie from `runtime-plan` alone, which O1b-2 would then turn into the region's form for a peer) |
+
+**O1b-2, what is left.**
+
+1. `wz-capi-coop`: `listen` and `group` no longer name `runtime-plan`; a build of either lays its
+   plans out by a region and lends its tables (`wz_lent`). The walk (`ArenaPlan::count`,
+   `OpenFrom::Config`, `CoopEngine::open` and its kin) stays `runtime-plan`'s; the crate's
+   tests keep it through `test`. Read before: `tests/on_use.rs` near its line 266 names a build of
+   both features, and every test reached with `listen` that calls `OpenPlan`, `blank` or
+   `take_on`, which are `runtime-plan`'s alone.
+2. `PlanFrom::Regions(&'static [OpenRegion])`: the engine asks each region's admission in order
+   and takes the first that admits the config (the shape is the engine's to read, not the ABI's),
+   refused under the first region's refusal where none does. A region's place in the list is a
+   build constant; the regions keep their plans in the form without a list of rows (`RegionPlan`
+   of `c5c74da24e`, taken again by cherry-pick).
+3. `wz-capi-pico`: `peer` no longer names `wz-capi-coop?/runtime-plan` (`config-policy` still
+   does), and `OPENS_BY_REGION` is every build of the cooperative engine without `config-policy`.
+   The preset's shapes, each a region over `HostLinks` (and over `AppLinks` with
+   `app-transport`), as `open_on_coop` makes the config: the dial role (`MAX_STATIC_CONNECT`
+   dials, no face besides), a `tcp/` listener that dials (faces `admitted_faces - 1`) and one that
+   does not (faces `admitted_faces`), the same two on `udp/` where the build has `udp-listen`
+   (`PlanShape::udp_listens`), and a group (`groups` 1, `group_batch` the multicast batch, no dial).
+   A config of limits other than the opening limits is refused under `LimitsDifferFromBuild` as a
+   client build's is; a peer build with `config-limits` and without `config-policy` opens under
+   the preset's bound, as a client build of it does.
+4. `config-policy` builds keep the walk and take O1's `RegionElseConfig` over the same list.
+
+Measured by: the size gate's preset cases (the walk's text against the regions' data: a region
+without a list of rows is its layers' rows, its sums, its shape and its limits; read the walk's
+bytes off `size_ledger_gate.py --explain` before step 3 to know whether five regions are under it,
+and keep one copy of the limits for every region where they are not), `opprofile open`
+(`ArenaPlan::count` and `lay_out_open`'s rows gone from every preset open, about -3,000 an open),
+and `subprofile`'s receive, unchanged.
+
+**O1b-2 landed, and the open-only-by-region rule.** Main's ruling on the open question: no
+behaviour changes for a limit a config states. A build with `config-limits` (the release,
+host-peer-ext) keeps the walk as the fallback for a config whose limits no region was laid out
+under. A build without it (the zenoh-pico preset turns it off) has no config that can state a
+limit, so its open takes a compile-time region only and the walk leaves the image. The rule is
+written once in wz-capi-pico: `OPENS_BY_REGION` is every build of the cooperative engine that has
+neither `config-policy` nor `config-limits`, and `config-limits` now names
+`wz-capi-coop?/runtime-plan` as `config-policy` does. One consequence: a client build with
+`config-limits` and without `config-policy` used to refuse a stated limit
+(`LimitsDifferFromBuild`) and open its tables at the preset's bound. It now opens a stated limit
+from its rows at the open, and opens at `PICO_PRESET` the way every build with the key does. No
+named preset is that build.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `4c6f434d9b` | O1b-2 step 1 | `wz-capi-coop`: `listen` and `group` no longer name `runtime-plan`; where the tables lie stays `wz_lent` (`build.rs`), and the row constants' comments name `wz_lent` where the code reads it | `faces_lend_tests::a_build_that_takes_faces_lends_its_tables` (O1b-1's) now runs in a `listen` or `group` build without `runtime-plan`; every `listen` and `group` leg of the non-default gate compiles that form |
+| `e72be411c0` | O1 again (step 3) | cherry-pick of `c5c74da24e` (same Change-Id). `RegionPlan` (a region keeps no list of rows where the open lays its plans out), `lay_admitted_on`, and the dial role's region in every build of the cooperative engine | as in `c5c74da24e`'s row above |
+| `0828028c67` | step 2 | `ShapeRegion` (a region of one shape: plan, shape, the engine's places), `OpenRegion` = a `ShapeRegion` and its limits, `OpenRegions` = the regions of a build's shapes and ONE copy of their limits (a `?Sized` set, `CoopEngine::open_regions_over` lays each shape out under the set's limits, a refused shape keeps its refusal in its place). `PlanFrom::Regions` (every build) and `PlanFrom::RegionsElseConfig` (`runtime-plan`). The open asks the admission once, in `assemble` (`OpenRegions::admitted`: the config's numbers read once, the first region whose shape admits it, then the limits; else the first region's refusal), and `lend_session` lays the admitted region with no second admission (`OpenFrom::Region(&ShapeRegion)`) | `tests::arena::a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape` (red if a later region is taken over the first that admits, a later refusal replaces the first region's, or other limits are admitted); `a_set_of_regions_holds_what_each_region_alone_holds` (red if a set lays a shape out under other limits or without the places); `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` (each seed: the open reserves its own shape's plan, refuses other limits before it dials, and with `runtime-plan` opens them by their rows) |
+| `f841984b55` | step 4 | wz-capi-pico: `peer` no longer names `runtime-plan`. The preset's shapes, each from the same helpers `open_on_coop` sizes its config by (`faces_besides_dial`, `admitted_faces`, `admitted_handshakes`, `pico_unicast_batch`, `pico_multicast_batch`, now `const`): the dial role; with `peer` a stream listener that dials and one that does not; with `udp-listen` the same two on `udp/`; with `multicast-transport` a group's member. Their regions over `HostLinks` and over `AppLinks` (`app-transport`). `Regions` where `OPENS_BY_REGION`, `RegionsElseConfig` otherwise. A region-only build that cannot lay a shape out is refused when it is compiled. wz-capi-coop: `PlanShape::listening`, `over_udp` (`udp-listen`), `joining` (`group`); `RegionElseConfig` taken out | wz-capi-coop `tests::arena::a_listeners_shape_is_the_shape_of_its_config` and `a_group_members_shape_is_the_shape_of_its_config` (red if a constructor leaves a number of the config out of the shape, which no region would then admit); wz-capi-pico `session::preset_region_tests::every_shape_of_the_build_has_its_region_under_the_opening_limits` and `the_builds_shapes_are_each_their_own_and_the_dial_roles_comes_first`; the `opening_limits_tests` and `object_slot`'s two-querier assertions now read `config-limits` alone. The listening and group opens of every region-only build (`-default,os-host,peer,...` legs, `files::listener_multipeer::`) are the end-to-end check that each shape `open_on_coop` makes is admitted |
+
+**What the package moves (O2, O1b-1, O1b-2, against `9817c64957`), expected, not yet measured.**
+
+- Open Ir (`opprofile open`, whose wz arm is the preset client with `abi/peer` and
+  `abi/multicast-transport`, now a region-only build): `ArenaPlan::count` (2,829 inclusive) and
+  `lay_out_open`'s rows go. In their place come the admission (`PlanShape::of`, a comparison of
+  the dial role's shape, one comparison of the limits) and one copy of the region's plan. About
+  -2,500 to -2,900 an open on top of O2's measured -690: W from 58,448 to about 55,000 to 55,300
+  against P 50,004 (1.10 to 1.11).
+- Receive Ir (`subprofile`): no step of a receive moves.
+- The size ledger's areas (function bytes): the API twin (peer, group, no `config-limits`) drops
+  the walk's runtime code (`lay_out` and `put`, `put_entities`, `seq_bytes` and `put_table`
+  as called at run time, `lay_out_open` at run time, `from_config`, the config arm of
+  `lend_session`, `CoopEngine::open` and its kin) and gains `OpenRegions::admitted`. The
+  client case keeps the same function bytes give or take the admission's loop (tens of bytes),
+  so its +189 from O2 stands. Nothing in O1b-2 takes bytes off a client, which never had the walk.
+- The capability-cost gate's whole text (`size`'s first column, so `.rodata` too): each region
+  is a `ShapeRegion` constant in `.rodata` (an `ArenaPlan` with no list of rows, a `PlanShape`
+  and two words of places, about 0.5 KB), with one `SessionLimits` for the set. The twin has four
+  shapes (no `udp-listen`, no `app-transport`), about +2 KB of data against the walk's code. The
+  net is the walk's bytes less about 2 KB. If `size_ledger_gate.py --explain` shows the walk under
+  about 2 KB on the twin, the next step is to share the regions' common rows, not the limits,
+  which are already shared.
+
+**The package's reds at `73c24614cb`, and their repair.** Main's verification of the package found
+three; each is repaired at its cause.
+
+1. `resolve_policy` was built for `listen` and `group` but read only by an open laid out from
+   its config (`runtime-plan`, the crate's tests) and by `PlanShape::of` where a session that
+   takes faces keeps the round (`wz_round`). Once `peer` stopped naming `runtime-plan`, every
+   build with `listen` or `group` and no round (the pico peer, `app-transport,group`, the API
+   twin) carried it unread under `-D warnings`. Its `cfg` is now the union of its readers'.
+2. `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` (`runtime-plan`) dialled a second
+   session at a stand-in whose one session the first open's close had ended, and waited on an
+   address no session answered. A stand-in serves one session (`held_keys` drops it and makes
+   another for the same reason); each open of the test that dials now has its own.
+3. The client case measured 184,762 against the base's 184,183: +579, of which O2 is +189. The
+   expectation above (the same function bytes, give or take a loop) was wrong. `assemble` matches
+   every arm of `PlanFrom` whatever the ABI hands it, so the client's image carried two
+   admissions: `PlanFrom::Region` (`OpenRegion::admit`, which no ABI used any more) and
+   `PlanFrom::Regions` (`OpenRegions::admitted`, a loop over a slice whose length is read at
+   run time, with the first refusal kept), each with its own inlined `PlanShape::of` and
+   equality of `SessionLimits`. The repair makes the number of regions a fact of the type: the
+   open is made for the type of the regions it is handed (`PlanFrom<S>`, `OpenStorage<S>`,
+   `S: RegionSet`), wz-capi-pico hands its `OpenRegions<[_; PRESET_SHAPES]>`, and a client's
+   set of one shape is admitted by one comparison of shapes and one of limits, the loop folded
+   away when the set's number is one. `PlanFrom::Region` is gone: a region alone is a
+   `RegionSet` too, opened through `Regions`, and an open by its config alone pins the default
+   type of regions (`PlanFrom::config`).
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `41f53b9de0` | red 1 | `resolve_policy` built where `runtime-plan`, `test`, or `wz_round` with `listen` or `group` | every `listen` and `group` leg of the non-default gate without the round compiles with no item unread |
+| `7345e9432a` | red 2 | a stand-in for each open of `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` that dials | the test itself, under `runtime-plan` (red if an open by the set's region or by the config's rows reserves another plan, or if any of them waits on an address no session answers) |
+| `4f2c76398f` | red 3 | `RegionSet` (`region_of` a shape and limits, `admitted` a config) for `OpenRegions<R>` of any `R` that is a list of regions (an array or a slice) and for `OpenRegion`; `PlanFrom` and `OpenStorage` generic over the regions' type, defaulting to the slice; `open_made_in`, `assemble` made for it; `PlanFrom::Region` taken out and every test that opened by one region opens by it through `Regions`; the sim's opens take any `RegionSet`; wz-capi-pico hands `PresetRegions` by its own type | `tests::arena::every_form_of_a_set_of_regions_admits_by_one_rule` (a set of one shape as an array, the same set as a slice, and the region alone admit the same region or refusal for its own config, more dials, more dials than the region holds, another batch and other limits; red if one form admits by another rule); the earlier set tests now reach the admission through the trait |
+
+Expected after the repair, not yet measured: the client case's function bytes back to the base's
+plus O2's +189, give or take a test of whether the one region was laid out (the region's
+`Result` is data the engine reads through a reference, which no compile-time fold reaches; about
+ten bytes). The receive's Ir does not move (no receive step changed). The open's Ir loses the
+second admission's call and the loop's control on the client. A peer or the API twin builds one
+admission for its number of shapes (three to six), where the loop may be unrolled; the walk it
+replaced is far larger.
+
+**Main's measure of the package at `372dd6faf2`, and its two reds.** Against `9817c64957`: open Ir
+58,448 to 53,548 (W/P 1.17 to 1.07), the API twin 678,698 to 671,457 (-7,241), receive 3,195
+unchanged, the client case 184,183 to 184,297 (+114). Two reds:
+
+1. `object_slot::tests::the_arena_a_listening_session_opens_by_row_measured` read a listener's
+   rows by `ArenaPlan::rows`, which a plan lists only where the build lays its plans out at the
+   open (`runtime-plan`) or in wz-capi-coop's own tests. A `peer` build no longer names
+   `runtime-plan`, so the test did not compile under `-default,os-host,peer,...`. It now reads
+   the build's regions, the arena a region-only build opens by: it moved to
+   `session::preset_region_tests` (`PRESET_REGIONS` is private to `session`) under the same name, so the
+   commands that run it by name (`base-rss.md` M4, `win-budget/rss.md` R5) still find it. For
+   each shape it prints the shape, its tables' layers under the opening limits, the bytes those
+   tables take and the bytes the region reserves; row by row only where a list is kept (a build
+   with `config-policy` or `config-limits`, which names `runtime-plan`); then a listener's open
+   against its region's bytes. A region-only build has no list of rows to print: R5's page map by
+   row reads a build with `config-limits` added, whose rows are laid out by the same walk (under
+   `PICO_PRESET`, that build's opening limits, and not the preset's bound).
+2. The client case grew by O2's text. O2 (`e38eaa9c10`) answered a verdict from the door's check
+   (`Kept`: a comparison of the kept text with the written one at each check, folded over every
+   endpoint, the stated and the scouted), carried the reading it chose in `OpenRequest`, and linked
+   `open_source::as_written` beside `engine_text`: +189 on a client, which the region steps' -75
+   did not cover. The verdict is taken out; what stays of O2 is `kept_text`'s answer of a text
+   with no config and no metadata where it lies, so neither the check nor the engine's reading
+   copies a plain text into a row of the stack. The engine reads each endpoint again by
+   `engine_text`, as before O2, whose first steps (the scheme's keys and the scan of the text) are
+   the part of the reading a plain text still costs. Reading the endpoint once is O3's: the
+   config reader converts it once into the form the dial takes, and the engine's reading, the
+   verdict and the reading's slot in `OpenEndpoints` all go with it, where a verdict here only
+   chose between two readings at a cost in text.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `b38706edc1` | red 1 | the arena measurement moved to `session::preset_region_tests`, read off `PRESET_REGIONS`: shape, tables' layers, tables' and region's bytes, rows where kept, a listener's open against `RegionSet::region_of` its shape | none (an ignored measurement); written to compile in every `peer` build of the cooperative engine, the row list under `config-policy` or `config-limits` alone |
+| `4ab38cf0a6` | red 2 | `endpoint::Kept`, its fold in `read_open` and `open_request`, `OpenRequest::reading` and `unicast_endpoints`' reading parameter taken out; `checked_endpoint` answers `()`; the engine is handed `engine_text` | `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` now holds the check and the engine's reading too (red if either copies a plain text into a row or answers another text); `the_verdict_hands_the_engine_the_text_the_door_read` gone with the verdict; the check's tests answer `()` again; `unicast_endpoint_tests` as before O2 |
+
+Expected, not measured: the client case at about the base's 184,183 less 40 (the package's +114,
+less O2's +189, plus the fast path's 30 to 40 bytes that stay), so no preset case grows; the API
+twin loses O2's verdict too (about -150 more). Open Ir rises from 53,548 by the engine's second
+reading of the one endpoint without its copy, about +250 (W/P about 1.075); the receive does not
+move. One candidate is left on the client: a region-only build's set of regions holds a `Result`
+for each shape, which the build's own assertion proves is `Ok`, so the open tests a refusal no
+such build can hold (about ten bytes). Proving it by type needs a set of laid-out regions of its
+own type: a second `RegionSet` impl over `[ShapeRegion; N]` beside the one over any
+`AsRef<[Result<ShapeRegion, ArenaRefused>]>` is refused by coherence (an upstream impl of
+`AsRef` for arrays could make them overlap).

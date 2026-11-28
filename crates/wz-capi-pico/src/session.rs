@@ -182,7 +182,7 @@ pub(crate) const fn pico_unicast_batch(limits: &SessionLimits) -> u16 {
 /// The batch size pico's Join advertises on a group: its `BATCH_MULTICAST_SIZE` as the open's
 /// snapshot `limits` holds it (`PICO_MULTICAST_BATCH_BYTES`).
 #[cfg(feature = "multicast-transport")]
-fn pico_multicast_batch(limits: &SessionLimits) -> u16 {
+const fn pico_multicast_batch(limits: &SessionLimits) -> u16 {
     pico_batch(limits.pico_multicast_batch_bytes())
 }
 
@@ -424,16 +424,13 @@ pub(crate) const fn opening_limits() -> SessionLimits {
     }
 }
 
-/// Whether every session of the build opens by the region of its tables the build lays out when it
-/// is compiled (`PRESET`), its limits the region's and no other: a build of the cooperative engine
-/// that states no policy, listens on nothing and joins no group, whose open walks no plan.
+/// Whether every session of the build opens by the region of its shape the build lays out when it
+/// is compiled (`PRESET`), its limits the regions' and no other: a build of the cooperative engine
+/// whose config states neither a policy nor a limit (`config-policy`, `config-limits`), whose
+/// open walks no plan, whatever role it takes.
 const OPENS_BY_REGION: bool = cfg!(all(
     not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
+    not(any(feature = "config-policy", feature = "config-limits"))
 ));
 
 /// Whether a config states its session's limits through the limits key (`config-limits`).
@@ -453,29 +450,9 @@ mod opening_limits_tests {
     /// A build without the limits key opens under the bound too (the test below).
     #[test]
     fn a_session_opens_under_picos_limits() {
-        #[cfg(all(
-            feature = "config-limits",
-            not(all(
-                not(feature = "engine-tokio"),
-                not(any(
-                    feature = "config-policy",
-                    feature = "peer",
-                    feature = "multicast-transport"
-                ))
-            ))
-        ))]
+        #[cfg(feature = "config-limits")]
         assert_eq!(opening_limits(), SessionLimits::PICO_PRESET);
-        #[cfg(any(
-            not(feature = "config-limits"),
-            all(
-                not(feature = "engine-tokio"),
-                not(any(
-                    feature = "config-policy",
-                    feature = "peer",
-                    feature = "multicast-transport"
-                ))
-            )
-        ))]
+        #[cfg(not(feature = "config-limits"))]
         assert_eq!(opening_limits(), SessionLimits::PICO_PRESET_BOUND);
         let mut probe = SessionLimits::defaults();
         if probe.select_max_faces(Quota::at_most(10)).is_ok() {
@@ -488,15 +465,7 @@ mod opening_limits_tests {
     /// queryables with the admin space's, one publisher, two declared keys and one get. Turned red
     /// by a preset that opens them at the bound the Kconfig keeps. A build that opens by its region
     /// opens at the bound instead (the test below).
-    #[cfg(all(
-        feature = "config-limits",
-        any(
-            feature = "engine-tokio",
-            feature = "config-policy",
-            feature = "peer",
-            feature = "multicast-transport"
-        )
-    ))]
+    #[cfg(feature = "config-limits")]
     #[test]
     fn a_session_opens_its_entity_tables_at_the_parity_programs_counts() {
         let opening = opening_limits();
@@ -525,15 +494,7 @@ mod opening_limits_tests {
     /// holds two: one for the reliable chain zenoh-pico's parity programs send and one for the
     /// message it rejoined while its records are handed out; a config raises it to the bound.
     /// Turned red by a preset that opens them at the bound the Kconfig keeps.
-    #[cfg(all(
-        feature = "config-limits",
-        any(
-            feature = "engine-tokio",
-            feature = "config-policy",
-            feature = "peer",
-            feature = "multicast-transport"
-        )
-    ))]
+    #[cfg(feature = "config-limits")]
     #[test]
     fn a_session_opens_two_reassembly_buffers() {
         let mut probe = SessionLimits::defaults();
@@ -550,11 +511,7 @@ mod opening_limits_tests {
     /// Turned red by a region laid out under `PICO_PRESET`.
     #[cfg(all(
         not(feature = "engine-tokio"),
-        not(any(
-            feature = "config-policy",
-            feature = "peer",
-            feature = "multicast-transport"
-        ))
+        not(any(feature = "config-policy", feature = "config-limits"))
     ))]
     #[test]
     fn a_session_of_a_region_build_opens_each_table_at_the_presets_bound() {
@@ -2486,7 +2443,7 @@ fn app_links_on<C>(
 /// its connect endpoints that answers, and this ABI's config names one. A session that listens and
 /// dials nothing gives every one to the links it accepts; its dial face holds no peer.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> usize {
+pub(crate) const fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> usize {
     match admitted {
         None => 0,
         Some(admitted) if dials => admitted.saturating_sub(1),
@@ -2613,120 +2570,331 @@ mod unicast_endpoint_tests {
     }
 }
 
-/// The rows of every session a build that states no policy, listens on nothing and joins no group
-/// opens over the links of `S`, laid out when it is compiled: such a build opens each session
-/// under the pico preset (`opening_limits`) as a client that dials at most the endpoints the build
-/// admits (`MAX_STATIC_CONNECT`), advertising the preset's batch and admitting no face besides its
-/// dial, under the build's policies, the only ones a build that states none opens under; after its
-/// tables, the places its engine keeps beside them and the places of this ABI's handle and objects
-/// (`crate::object_slot::held_places`), so its open lays out no row.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
+/// The shape of the dial role's session: one that dials at most the endpoints the build admits
+/// (`MAX_STATIC_CONNECT`), advertising the preset's batch and admitting no face besides its dial,
+/// under the build's policies, as `open_on_coop` makes the config of a session that listens on
+/// nothing and joins no group, a client's and a peer's alike.
+#[cfg(not(feature = "engine-tokio"))]
+const fn dial_role_shape(
+    limits: &SessionLimits,
+) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+    Ok(wz_capi_coop::arena::PlanShape::dial_only(
+        wz_session_core::caps::MAX_STATIC_CONNECT,
+        pico_unicast_batch(limits),
+        &SessionPolicy::defaults(),
     ))
-))]
-const fn preset_over<S: wz_capi_coop::CoopLinks>(
-) -> Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> {
-    let limits = opening_limits();
-    match wz_capi_coop::arena::ArenaRegion::of(
-        wz_capi_coop::arena::PlanShape::dial_only(
-            wz_session_core::caps::MAX_STATIC_CONNECT,
-            pico_unicast_batch(&limits),
-            &SessionPolicy::defaults(),
-        ),
-        limits,
-    ) {
-        Ok(rows) => Engine::open_region_over::<S>(
-            rows,
-            crate::object_slot::held_places(SessionPlace::LAYOUT),
-        ),
+}
+
+/// The shape of a session that listens on one stream endpoint and, where `dials`, dials as well,
+/// as `open_on_coop` makes its config: the faces its limits admit, the one it dials among them
+/// (`faces_besides_dial`), and the handshakes they admit at once. Refused as the open refuses
+/// limits that admit no face or handshake.
+#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+const fn listener_shape(
+    limits: &SessionLimits,
+    dials: bool,
+) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+    let faces = match wz_capi_coop::arena::admitted_faces(limits) {
+        Ok(faces) => faces,
+        Err(refused) => return Err(refused),
+    };
+    let handshakes = match wz_capi_coop::arena::admitted_handshakes(limits) {
+        Ok(handshakes) => handshakes,
+        Err(refused) => return Err(refused),
+    };
+    Ok(wz_capi_coop::arena::PlanShape::listening(
+        if dials {
+            wz_session_core::caps::MAX_STATIC_CONNECT
+        } else {
+            0
+        },
+        faces_besides_dial(Some(faces), dials),
+        handshakes,
+        pico_unicast_batch(limits),
+        &SessionPolicy::defaults(),
+    ))
+}
+
+/// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "udp-listen"))]
+const fn udp_listener_shape(
+    limits: &SessionLimits,
+    dials: bool,
+) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+    match listener_shape(limits, dials) {
+        Ok(shape) => Ok(shape.over_udp()),
         Err(refused) => Err(refused),
     }
 }
 
-/// The region of every session of such a build over the host's links.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
+/// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
+/// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
+/// batch pico's Join advertises (`pico_multicast_batch`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "multicast-transport"))]
+const fn group_shape(
+    limits: &SessionLimits,
+) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+    Ok(wz_capi_coop::arena::PlanShape::joining(
+        pico_unicast_batch(limits),
+        pico_multicast_batch(limits) as usize,
+        &SessionPolicy::defaults(),
     ))
-))]
-const PRESET: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
-    preset_over::<HostLinks>();
+}
 
-/// The region of every session of such a build over the program's transport, whose links' cells
-/// are its own and not the host's (`app-transport`).
+/// The shapes of every session this build opens on the cooperative engine under `limits`, in the
+/// order an open asks their regions: the dial role's; with `peer`, a stream listener that dials
+/// and one that does not; with `udp-listen`, the same two on `udp/`; with
+/// `multicast-transport`, a group's member. A client build opens the dial role's alone.
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "peer")))]
+const fn preset_shapes(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1] {
+    [dial_role_shape(limits)]
+}
+/// See the shapes of a client build.
 #[cfg(all(
     not(feature = "engine-tokio"),
-    feature = "app-transport",
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
+    feature = "peer",
+    not(feature = "udp-listen"),
+    not(feature = "multicast-transport")
 ))]
-const PRESET_APP: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
+const fn preset_shapes(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 3] {
+    [
+        dial_role_shape(limits),
+        listener_shape(limits, true),
+        listener_shape(limits, false),
+    ]
+}
+/// See the shapes of a client build.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "udp-listen",
+    not(feature = "multicast-transport")
+))]
+const fn preset_shapes(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 5] {
+    [
+        dial_role_shape(limits),
+        listener_shape(limits, true),
+        listener_shape(limits, false),
+        udp_listener_shape(limits, true),
+        udp_listener_shape(limits, false),
+    ]
+}
+/// See the shapes of a client build.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    not(feature = "udp-listen"),
+    feature = "multicast-transport"
+))]
+const fn preset_shapes(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 4] {
+    [
+        dial_role_shape(limits),
+        listener_shape(limits, true),
+        listener_shape(limits, false),
+        group_shape(limits),
+    ]
+}
+/// See the shapes of a client build.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    feature = "udp-listen",
+    feature = "multicast-transport"
+))]
+const fn preset_shapes(
+    limits: &SessionLimits,
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 6] {
+    [
+        dial_role_shape(limits),
+        listener_shape(limits, true),
+        listener_shape(limits, false),
+        udp_listener_shape(limits, true),
+        udp_listener_shape(limits, false),
+        group_shape(limits),
+    ]
+}
+
+/// How many shapes of session the build opens ([`preset_shapes`]).
+#[cfg(not(feature = "engine-tokio"))]
+const PRESET_SHAPES: usize = preset_shapes(&opening_limits()).len();
+
+/// The regions of every shape of session the build opens, laid out when it is compiled under the
+/// limits a config that states none opens under (`opening_limits`), held once for them all. An
+/// array of their number, which the open is made for (`wz_capi_coop::arena::RegionSet`): a client
+/// build's one shape is admitted by one comparison and no list is walked.
+#[cfg(not(feature = "engine-tokio"))]
+type PresetRegions = wz_capi_coop::arena::OpenRegions<
+    [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
+>;
+
+/// The regions of the build's shapes over the links of `S`: after each one's tables, the places
+/// its engine keeps beside them and the places of this ABI's handle and objects
+/// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
+/// states neither a policy nor a limit opens every session by them; one whose config may lays out
+/// at the open each session none of them admits (`PlanFrom::RegionsElseConfig`).
+#[cfg(not(feature = "engine-tokio"))]
+const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
+    let limits = opening_limits();
+    Engine::open_regions_over::<S, PRESET_SHAPES>(
+        limits,
+        preset_shapes(&limits),
+        crate::object_slot::held_places(SessionPlace::LAYOUT),
+    )
+}
+
+/// The build's regions over the host's links.
+#[cfg(not(feature = "engine-tokio"))]
+const PRESET: PresetRegions = preset_over::<HostLinks>();
+
+/// The build's regions over the program's transport, whose links' cells are its own and not the
+/// host's (`app-transport`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+const PRESET_APP: PresetRegions =
     preset_over::<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>>();
 
-// A build whose limits lay the preset out no arena is refused when it is compiled, not at every
-// open.
+// A build that opens by its regions alone and whose limits lay a shape out no arena is refused
+// when it is compiled, not at every open of that shape.
 #[cfg(all(
     not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
+    not(any(feature = "config-policy", feature = "config-limits"))
 ))]
 const _: () = assert!(
-    PRESET.is_ok(),
-    "the pico preset lays out no arena under this build's limits"
+    PRESET.refused().is_none(),
+    "the pico preset lays out no arena for a shape of this build under its limits"
 );
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "app-transport",
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
+    not(any(feature = "config-policy", feature = "config-limits"))
 ))]
 const _: () = assert!(
-    PRESET_APP.is_ok(),
-    "the pico preset lays out no arena over the program's transport under this build's limits"
+    PRESET_APP.refused().is_none(),
+    "the pico preset lays out no arena for a shape of this build over the program's transport"
 );
 
-/// The preset's rows where an open refers to them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
-static PRESET_REGION: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
-    PRESET;
+/// The build's regions where an open refers to them.
+#[cfg(not(feature = "engine-tokio"))]
+static PRESET_REGIONS: PresetRegions = PRESET;
 
-/// The preset's rows over the program's transport where an open refers to them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "app-transport",
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
-static PRESET_APP_REGION: Result<
-    wz_capi_coop::arena::OpenRegion,
-    wz_capi_coop::arena::ArenaRefused,
-> = PRESET_APP;
+/// The build's regions over the program's transport where an open refers to them.
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
+
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod preset_region_tests {
+    use super::{opening_limits, preset_shapes, PRESET, PRESET_REGIONS};
+
+    /// Every shape of session the build opens has its region, laid out under the limits a session
+    /// opens under when its config states none, and one copy of them: a build that states neither
+    /// a policy nor a limit opens every session by them, and one that may opens every session of
+    /// those shapes and limits by them and walks no plan for it. Turned red by a shape the build's
+    /// limits refuse, which leaves every session of it to the walk or refuses it, or by regions
+    /// laid out under other limits, which admit no session.
+    #[test]
+    fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
+        assert_eq!(PRESET.refused(), None);
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+        assert_eq!(*regions.limits(), opening_limits());
+        assert_eq!(
+            regions.regions().len(),
+            preset_shapes(&opening_limits()).len()
+        );
+        for (region, shape) in regions
+            .regions()
+            .iter()
+            .zip(preset_shapes(&opening_limits()))
+        {
+            let region = region.as_ref().expect("the shape's region lays out");
+            assert_eq!(Ok(*region.shape()), shape);
+        }
+    }
+
+    /// No two shapes of the build are one, and the first is the dial role's, a client's and a
+    /// peer's that listens on nothing: an open asks the regions in order and takes the first that
+    /// admits its config, so a shape listed twice would leave a region no open takes. Turned red by
+    /// a shape listed twice or the dial role's moved after a listener's.
+    #[test]
+    fn the_builds_shapes_are_each_their_own_and_the_dial_roles_comes_first() {
+        let shapes = preset_shapes(&opening_limits());
+        let shapes: Vec<_> = shapes
+            .iter()
+            .map(|shape| shape.expect("the build's limits admit each shape"))
+            .collect();
+        assert_eq!(shapes.first().map(|shape| shape.listens), Some(0));
+        assert_eq!(shapes.first().map(|shape| shape.groups), Some(0));
+        for (at, shape) in shapes.iter().enumerate() {
+            assert!(
+                shapes.iter().skip(at + 1).all(|other| other != shape),
+                "shape {at} is listed again"
+            );
+        }
+    }
+
+    /// The arena each session the build opens reserves, by the region of its shape: the shape, the
+    /// rows of its tables under the opening limits by layer, and row by row where the build keeps a
+    /// list of them (one that lays plans out at the open, `config-policy` or `config-limits`); the
+    /// bytes those tables take and the bytes the region reserves, the engine's places and the ABI's
+    /// after the tables; then the bytes a real open of a listener reserved against its region's,
+    /// which are one where the open took the region whole. Run with `cargo test -p wz-capi-pico
+    /// --lib the_arena_a_listening_session_opens_by_row_measured -- --ignored --nocapture` under
+    /// the features and limits of the build to read.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[ignore = "a measurement printed for reading, not a check"]
+    fn the_arena_a_listening_session_opens_by_row_measured() {
+        use super::{
+            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
+            z_session_loan, z_session_move,
+        };
+        use wz_capi_coop::arena::{ArenaPlan, RegionSet};
+
+        let limits = opening_limits();
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+        for (region, shape) in regions.regions().iter().zip(preset_shapes(&limits)) {
+            let region = region.as_ref().expect("the shape's region lays out");
+            let shape = shape.expect("the build's limits admit each shape");
+            let tables = ArenaPlan::planned(shape, &limits).expect("the shape's tables lay out");
+            std::println!("arena-region: {shape:?}");
+            std::println!("arena-region:   transport {:?}", tables.transport());
+            std::println!("arena-region:   session {:?}", tables.session());
+            #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+            for row in tables.rows() {
+                std::println!(
+                    "arena-region:   {:<36} {:<52} {:>6} x {:>7} = {:>9}",
+                    row.part(),
+                    row.basis(),
+                    row.count,
+                    row.entry_bytes,
+                    row.bytes().unwrap_or(usize::MAX),
+                );
+            }
+            std::println!(
+                "arena-region:   tables {}, region {}",
+                tables.reserved_bytes().unwrap_or(usize::MAX),
+                region.reserved_bytes().unwrap_or(usize::MAX)
+            );
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
+        let listener = listener_shape(&limits, false).expect("the build's limits admit a listener");
+        let laid = regions
+            .region_of(listener, &limits)
+            .ok()
+            .and_then(|region| region.reserved_bytes())
+            .unwrap_or(usize::MAX);
+        std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+}
 
 /// Open `request` on the cooperative engine and install the session in `zs`: a session dialled
 /// over the sockets of the system the build runs on (`crate::coop_host`), and with `peer` one that listens on the `tcp/` endpoint of its
@@ -2941,35 +3109,25 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         },
         None => PicoLinks::Left(links),
     };
-    // A build that may state a policy, listen or join a group lays out each session's rows from
-    // its config at the open.
-    #[cfg(not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    )))]
-    let plan = {
-        // The region whose links' cells are those of the stack the config chose.
-        #[cfg(feature = "app-transport")]
-        let preset = match &links {
-            PicoLinks::Left(_) => &PRESET_REGION,
-            PicoLinks::Right(_) => &PRESET_APP_REGION,
-        };
-        #[cfg(not(feature = "app-transport"))]
-        let preset = &PRESET_REGION;
-        match preset {
-            Ok(region) => wz_capi_coop::arena::PlanFrom::Region(region),
-            Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(*refused)),
-        }
+    // The regions whose links' cells are those of the stack the config chose.
+    #[cfg(feature = "app-transport")]
+    let regions: &'static PresetRegions = match &links {
+        PicoLinks::Left(_) => &PRESET_REGIONS,
+        PicoLinks::Right(_) => &PRESET_APP_REGIONS,
     };
-    #[cfg(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))]
-    let plan = wz_capi_coop::arena::PlanFrom::Config(
-        const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    );
+    #[cfg(not(feature = "app-transport"))]
+    let regions: &'static PresetRegions = &PRESET_REGIONS;
+    // A build whose config states neither a policy nor a limit opens every session by the region
+    // of its shape, and its image carries no walk of the rows.
+    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+    let plan = wz_capi_coop::arena::PlanFrom::Regions(regions);
+    // One whose config may opens by a region each session one admits, and lays out any other from
+    // its config at the open.
+    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+    let plan = wz_capi_coop::arena::PlanFrom::RegionsElseConfig {
+        regions,
+        held: const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
+    };
     // A host's session arena is the system's fresh pages, zero as handed, so the open writes no
     // row it does not use and a page no row uses is never resident; an image's is its heap's,
     // written where a row must read empty.

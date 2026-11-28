@@ -237,9 +237,10 @@ os-host = [
 # ones with `udp-listen` below (`wz-capi-coop`'s `listen`, `docs/capi-pico-on-coop-engine.md`
 # step L4). What only the tokio engine has (a group, the secure and the other links, gossip)
 # selects it by its own feature.
-# A session that may listen is laid out from its config at the open (`wz-capi-coop`'s
-# `runtime-plan`); a client build's arena is the region the build lays out when it is compiled.
-peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen", "wz-capi-coop?/runtime-plan"]
+# Each shape of session a peer opens (the dial role, a listener that dials and one that does not, a
+# group's member) is a region the build lays out when it is compiled, as a client's dial role is;
+# only a config that may state a policy or a limit lays a session out at the open.
+peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
 # that group as the session's one transport, as pico's listen of a UDP endpoint with an
@@ -650,8 +651,8 @@ unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-inf
 # statement. Both engines take the policies the open hands them, so it selects neither. The doors
 # select policies after the build, so their domains keep every value the build does not leave out
 # (`wz-session-core/policy-selection`); without them each such policy is its build default alone.
-# A stated limit sizes the session's arena, so the cooperative engine lays it out from the config
-# at the open (`wz-capi-coop`'s `runtime-plan`) and not from the region the build lays out.
+# A stated limit sizes the session's arena, so the cooperative engine lays out at the open a session
+# no region the build lays out admits (`wz-capi-coop`'s `runtime-plan`).
 config-policy = [
     "wz-capi-core?/config-policy",
     "wz-capi-coop?/runtime-plan",
@@ -745,8 +746,11 @@ outbound-key-canon = [
 # of the zenoh preset: on in a build that names nothing and off in the zenoh-pico preset, whose
 # config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
 # opens each table at the preset's bound (`session::opening_limits`). This crate reads the key on
-# either engine, so the core's feature only carries the name.
-config-limits = ["wz-capi-core?/config-limits"]
+# either engine, so the core's feature only carries the name. A stated limit sizes the session's
+# arena, so the cooperative engine lays out at the open a session whose limits no region the build
+# lays out was laid out under (`wz-capi-coop`'s `runtime-plan`); without the key no config states
+# one, and every session opens by a region.
+config-limits = ["wz-capi-core?/config-limits", "wz-capi-coop?/runtime-plan"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
 # a group's sockets keep the host's hop limit and carry no traffic class.

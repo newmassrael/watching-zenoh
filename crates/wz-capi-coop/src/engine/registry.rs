@@ -304,7 +304,7 @@ impl FaceTables {
     /// `Self::lend` lends it rows, or until the on-use form counts them (`counted`), the peer's
     /// held to `limits`. Not inlined: the peer's tables, nearly all of the set, are written where
     /// they lie by `init_in`, and of the set only its gets are a value in this frame.
-    #[cfg(any(feature = "runtime-plan", feature = "tables-on-use"))]
+    #[cfg(any(wz_lent, wz_on_use))]
     #[inline(never)]
     fn rowless_in<'p>(place: &'p mut MaybeUninit<Self>, limits: &SessionLimits) -> &'p mut Self {
         let at = place.as_mut_ptr();
@@ -327,7 +327,7 @@ impl FaceTables {
     ///
     /// # Safety
     /// `place` holds all zero bytes, and nothing else reaches it.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     #[inline(never)]
     unsafe fn rowless_over_zero<'p>(
         place: &'p mut MaybeUninit<Self>,
@@ -411,14 +411,14 @@ mod owed;
 // their first row, and the sets of the faces that come counted as each comes.
 #[cfg(wz_on_use)]
 mod counted;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) mod placed;
 
 /// The sets of face tables a session whose shape the build fixes holds: the dial role's face's
-/// alone, a build of that form taking no face beside it (`listen` and `group` each name
-/// `runtime-plan`). What its region keeps the sets and a place of each face's room for
+/// alone, a build of that form taking no face beside it (`listen` and `group` each lend their
+/// tables, `wz_lent`). What its region keeps the sets and a place of each face's room for
 /// (`RegistryRegion`, `StatePlaces`).
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
 
 /// A face as the dispatch of its link or group names it: the place of its set and its id, read

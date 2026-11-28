@@ -127,25 +127,27 @@ mod engine;
 mod lodging;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub mod region;
-// Two facts of a build choose the session's tables: where their counts come from (the build's
-// region, or the config the open lays its plan out from, `runtime-plan`) and when they take their
-// memory (at the open, or at each table's first row, `tables-on-use`). The policy that answers both
-// is stated once, by the build script (`build.rs`, `TablePolicy`), as the cfg of its name: `wz_lent`
-// where the open lends the tables from the arena it lays out from its config, `wz_on_use` where they
-// take their memory on use, and neither where the region the build lays out places them. Every item
-// that differs by the policy reads its name, and every item that differs by where the counts come
-// from reads `runtime-plan`, so the two are read apart.
+// Three facts of a build choose the session's tables: where they lie (fields of the region the
+// build lays out, or lent from the session's arena, which a plan laid out at the open and a session
+// that takes faces beside its dial role's both need), when they take their memory (at the open, or
+// at each table's first row, `tables-on-use`), and when their counts are laid out (when the build
+// is compiled, or at the open from the config, `runtime-plan`). The policy that answers the first
+// two is stated once, by the build script (`build.rs`, `TablePolicy`), as the cfg of its name:
+// `wz_lent` where the open lends the tables from its arena, `wz_on_use` where they take their
+// memory on use, and neither where the region the build lays out places them. Every item that
+// differs by the policy reads its name, and every item that differs by when the counts are laid out
+// reads `runtime-plan`, so the facts are read apart.
 /// The storage policy of the session's registry, named once so every table of it and the rows each
-/// is given agree on it: lent from the arena where the open lays the arena out from its config and
-/// lends its tables from it (`wz_lent`), placed in the region the build lays out where the build
-/// fixes the session's shape (`region`), and taken from the allocator at each table's first row
-/// where the tables take their memory on use (`wz_on_use`).
+/// is given agree on it: lent from the arena the open reserves by its plan (`wz_lent`), placed in
+/// the region the build lays out where the build fixes the session's shape (`region`), and taken
+/// from the allocator at each table's first row where the tables take their memory on use
+/// (`wz_on_use`).
 #[cfg(wz_lent)]
 pub(crate) type RowPolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose open lends its tables.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) type RowPolicy = wz_session_core::bounded::Region;
 /// See the form of a build whose open lends its tables.
 #[cfg(wz_on_use)]
@@ -170,6 +172,27 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at their first row"
 );
+// A session that takes faces beside its dial role's lends its tables from its arena whenever its
+// plan is laid out, held by name: where the tables lie is the policy's, not `runtime-plan`'s.
+#[cfg(all(
+    test,
+    any(feature = "listen", feature = "group"),
+    not(feature = "tables-on-use")
+))]
+mod faces_lend_tests {
+    use core::any::TypeId;
+
+    /// A build that takes faces beside its dial role's lends its tables from the arena, its faces'
+    /// sets coming from pools the arena lends, whether or not it lays its plans out at the open.
+    /// Turned red by a build script that reads where the tables lie from `runtime-plan` alone.
+    #[test]
+    fn a_build_that_takes_faces_lends_its_tables() {
+        assert_eq!(
+            TypeId::of::<crate::RowPolicy>(),
+            TypeId::of::<wz_session_core::bounded::Lent>()
+        );
+    }
+}
 // The policy of a build that names both features, held by name: where the counts come from and
 // when the memory is taken are two facts, and the second is `tables-on-use`'s (`build.rs`).
 #[cfg(all(test, feature = "tables-on-use", feature = "runtime-plan"))]
