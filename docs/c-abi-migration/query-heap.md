@@ -146,8 +146,8 @@ another port. Every exit of `op_probe` prints why: a refusal with the library's 
 declaration, the querier, its listener and status), the instant missed or not given, a wait that ran out,
 and SIGTERM from the script's timeout (an async-signal-safe line naming the phase and the operations
 begun). The last line adds `first_error=` when an operation failed and `peers_at_end=`, the peers the
-session lists after the span; the queryable's adds `refused=`; the relay's adds `ended=` (querier-closed
-on a run's end).
+session lists after the span; the queryable's adds `refused=`; the relay's adds `ended=` (querier-closed or
+queryable-closed on a run's end, 2.1c).
 
 **Not read to its end.** What a wz querier's `z_get` does when the session knows no queryable for the
 key (whether the route asks no face and finals at once): the readiness makes it moot for the count, and
@@ -157,6 +157,57 @@ a get that fails now shows as `failed=` with its code.
 instruction a get on both arms (the store of the operations begun, for the SIGTERM line); the readiness
 work (the querier, its listener, the Interest) is the same in both runs of an arm and cancels. The three
 runs read as runs 1 and 2 did, and a slow start delays a run instead of failing it.
+
+### 2.1c The start on readiness, one mechanism for every window
+
+Main's three runs of 2.1b read the op role well and stable (zenoh-pico 11,829.6, wz 13,363.2 per get,
+1.13; the relay's releases equal its requests; `ended=querier-closed` on zenoh-pico, `queryable-closed`
+on wz, the side whose close the relay reads first after the querier's Close). Three things were red.
+
+**The queryable's role had no total.** Every peer line was NOT-MEASURED with no `in_window=` in any run.
+`op_probe`'s queryable waited for its standard input to END after its window, while the script wrote a
+second line and held the FIFO open for writing (`bench_gate` opens it both ways, so that a line written
+after its reader ended raises no SIGPIPE); the processes the script starts inherit that descriptor too, so
+the end never came, `timeout(1)`'s SIGTERM ended the queryable after the run's whole life bound, and its
+handler's line replaced the line that carries `in_window=`. The script and the program disagreed on what
+ends the queryable; the line is the one that can hold, so the program now waits for the next line (or the
+input's end), and a selftest arm holds the premise: a reader of a held gate sees no end of input.
+
+**The selftest built the examples.** The build dispatch of `pico-compare.sh` named the modes that build
+their own arms and the bench modes, and sent every other mode, `selftest` among them, to the upstream
+examples' build (`z_ping` and three more), which needs the libraries a measuring mode builds first. Only
+`rtt` and `thr` run those examples; they are now named, `run-text` joins the modes that build their own
+(`perf_build`), and every other mode builds nothing.
+
+**subprofile fixed its instant in advance.** Its callgrind run took the window's instant when the
+subscriber started (the lead plus three seconds), and on the integration run the publisher was not ready
+by it (`open_lead_ms` absent, `window_lead_ok` NOT-MEASURED): the hole 2.1b closed for opprofile, in the
+other mode. Both modes now run one mechanism:
+
+- `bench_window.h`: `bench_await_start` prints `<program>: ready to start ...` and reads the instant,
+  `bench_await_end_line` the receiver's end, `bench_end_line_due` a look between spins for the
+  single-threaded loop; standard input is read a byte at a time with `read(2)`, so no stdio buffer holds a
+  line where `poll(2)` would not see it. `op_probe`, `count_sub` and `paced_pub` take `-a -` through it;
+- `pico-compare.sh`: `bench_gate`, `bench_ready` (the one ready line, so a line of a start missed is not
+  readiness), `bench_launch_ready` (CMD on its gate, awaited until ready, why it was not), `bench_stop`,
+  `bench_settled` and `bench_said`. `opprofile_trial` and `subprofile_window_trial` are each a run of them;
+- `subprofile_window_trial`: count_sub under callgrind is ready once its subscriber is declared, paced_pub
+  once its publisher is; the instant is the guard plus `PICO_CMP_SUBPROF_START_MS` (2000) from then, written
+  to both; the subscriber keeps its session until a second line, written once the publisher has ended; an
+  attempt that fails is a line of the report and starts again on another port, up to
+  `PICO_CMP_SUBPROF_TRIES` (3), each readiness bounded by `PICO_CMP_SUBPROF_READY_S` (60).
+  `PICO_CMP_SUBPROF_WAIT_S` and the guard's bound under the old two-second lead are gone. The tools that
+  count the whole process (strace, perf) share no instant and keep their two-second lead.
+
+**Not done here.** The peer of opprofile's other operations, count_sub, is still given
+`PICO_CMP_OPPROF_LEAD_S` to listen, and paced_pub still sleeps a second after its open for the
+subscriber's declaration on zenoh-pico (`BENCH_WAIT_MATCHING` asks only on zenoh-c): neither fixes an
+instant, both are waits a readiness could replace (a publisher's matching status, as the get's querier
+reads its queryable's).
+
+**Expected.** No change to either library: no size or receive Ir effect. The queryable's role is read
+again (the line of 2.1a), the op role's lines as before; subprofile's callgrind lines as before, a slow
+start delaying a run instead of failing it; `selftest` builds nothing and passes on a tree with no build.
 
 ### 2.2 The stages
 
@@ -384,9 +435,10 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | file | what |
 |---|---|
 | `scripts/host-bench/op_stages.py`, `op_stages.tsv` | the stage reader and the get's rules (section 2.1) |
-| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial`: the run started on readiness (section 2.1b) |
+| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial` and `subprofile_window_trial`: runs started on readiness by the shared `bench_*` helpers (sections 2.1b, 2.1c); the build dispatch names `rtt` and `thr` |
+| `scripts/host-bench/bench_window.h`, `count_sub.c`, `paced_pub.c` | the start on readiness: the ready line, the instant and the end line (2.1c) |
 | `scripts/host-bench/get_relay.c` | the get's link (section 2.1a), its port the system's (2.1b) |
-| `scripts/host-bench/op_probe.c` | `-a -`: the instant read once ready, a get's queryable known first (2.1b) |
+| `scripts/host-bench/op_probe.c` | `-a -`: the instant read once ready, a get's queryable known first (2.1b); the queryable ends on a line (2.1c) |
 | `scripts/host-bench/heap_sites.py` | the router's heap peak by site (section 3.2) |
 | `scripts/run-ci.sh` | the Layer C0 legs of the two selftests |
 
@@ -400,3 +452,5 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
 | `1d2dd2fb7d` | 2.1a | `get_relay.c`: the get's link, holding what the queryable sends while a get is outstanding and writing it to the querier in one send once the get's ResponseFinal is among it; `opprofile_trial` starts it for every get run, `opprofile_relay_ok` makes a run NOT-MEASURED when an answer escaped it, `opprofile_reads` reports the querier's socket reads per get; `record.txt` names the link | no unit test (a C program under no harness of its own); its verdict is main's three runs of `opprofile get`: the relay's `releases` equal its `requests` and the gets in every run, `recv` per get 1.000 on both arms, and the line of each arm the same in the three runs |
 | `77e911202c` | 2.1b | `op_probe.c` `-a -`: ready first (a get's queryable known by the querier's matching listener, the querier undeclared before the count), then the instant from standard input; every exit prints why (codes, waits, the instant, SIGTERM's phase and operations begun), `first_error=`, `peers_at_end=`, `refused=`; `get_relay.c` binds port 0, says the port it holds, `ended=`; `opprofile_trial` starts each process on the previous one's readiness, writes the instant through `opprofile_gate`, ends the queryable by a second line, retries an attempt with what each process said | six arms of `pico-compare.sh selftest`: `opprofile_said` skips valgrind's lines (red if it reads the file's last line), `opprofile_ready` answers 0 for a process that says ready, 1 for one that ends unready, 2 for one past its bound (red if a look order or a code changes), `opprofile_gate` hands a reader its start and end lines and takes a line after its reader ended without a SIGPIPE (red if the gate is opened write-only); the programs themselves are verified by main's three runs of `opprofile get` |
+| `11094e671a` | 2.1c | `op_probe.c`: the queryable under `-a -` ends on the next line of its input, not on its end, which the script's held gate never gives; `pico-compare.sh`: the build dispatch names `rtt` and `thr` for the upstream examples, `run-text` builds its own, `selftest` and any other mode nothing | one selftest arm: a reader of a held gate sees no end of input after two lines (red if the gate is held write-only and closed, or opened by the reader alone); the queryable's `in_window=` is verified by main's runs of `opprofile get`, the dispatch by `pico-compare.sh selftest` exiting 0 on a tree with no build |
+| `a5fbd233f5` | 2.1c | `bench_window.h`: `bench_await_start`, `bench_await_end_line`, `bench_end_line_due` over `read(2)`; `count_sub.c` and `paced_pub.c` take `-a -`, `op_probe.c` uses the shared ones; `pico-compare.sh`: `bench_gate`, `bench_ready`, `bench_launch_ready`, `bench_stop`, `bench_settled`, `bench_said` shared, `opprofile_trial` rewritten on them, `subprofile_window_trial` the callgrind run of subprofile on readiness with retries | the selftest arms of 2.1b renamed to the shared helpers, the ready line now `ready to start`; two new arms: `bench_launch_ready` starts CMD on its gate, returns once ready, and its process reads the instant and the end line written after (red if the gate is not its input or the wait returns early), and a line of a start missed ("ready 802 ms after the start instant") is not readiness (red if the ready pattern loosens); the programs by main's runs of `opprofile get` and `subprofile` |
