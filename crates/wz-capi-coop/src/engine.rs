@@ -330,6 +330,8 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 mod state_places;
 #[cfg(all(feature = "query", wz_lent))]
 pub(crate) use registry::set_get_bytes;
+#[cfg(wz_lent)]
+use registry::RegistryRows;
 #[cfg(feature = "local-queryable")]
 use registry::LOCAL_FACE;
 #[cfg(wz_lent)]
@@ -1002,8 +1004,9 @@ impl SessionRows {
 /// was lent before a refusal goes back with the arena. Out of line and generic over nothing: one
 /// body for every stack and source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
-/// What was lent is written whole in `lent`, the place the open keeps it in, and nothing is
-/// written on a refusal: no answer of the lend holds it, to be copied out into the open's frame.
+/// What was lent is written in `lent`, the place the open keeps it in, field by field from the
+/// local each part was made in, and the registry by its maker where the lend keeps it
+/// (`Registry::init_at`), the last of the lend's refusals: a refusal leaves nothing written there.
 #[inline(never)]
 fn lend_session(
     lent: &mut core::mem::MaybeUninit<SessionLent>,
@@ -1233,19 +1236,52 @@ fn lend_session(
         #[cfg(feature = "queryable")]
         plane: asked,
     };
+    // The runtime's place and the engine's, lent before the registry: from the registry on nothing
+    // of the lend refuses, so the registry, written where the lend keeps it, is let go of there by
+    // its maker alone (`Registry::init_at`). Every span an arena lends starts on one alignment, so
+    // the order they are lent in moves none of the bytes the plan counts.
+    #[cfg(not(wz_on_use))]
+    let runtime = arena
+        .runtime_place(runtime_bytes)
+        .map_err(ArenaRefused::Lend)?;
+    #[cfg(not(wz_on_use))]
+    let engine = arena
+        .engine_place(engine_bytes)
+        .map_err(ArenaRefused::Lend)?;
+    #[cfg(not(wz_on_use))]
+    let memory = engine.memory;
+    // SAFETY: the span was lent above to the lodging places alone, and `memory` is the count of the
+    // memory it lies in, held by the session's engine for as long as the engine lends from the
+    // places.
+    #[cfg(not(wz_on_use))]
+    let lodgings = unsafe { lodgings.kept_by(memory) };
+    #[cfg(wz_on_use)]
+    let lodgings = LodgingPlaces::own(plan.places().lodging());
+    let at = lent.as_mut_ptr();
     // The application's tables, lent from the rows the plan counts for them: the session's
-    // one table set among them, which holds its subscribers and its queryables.
+    // one table set among them, which holds its subscribers and its queryables. The registry is
+    // written where the lend keeps it, never in this frame.
+    // SAFETY: `at` is the place the open keeps the lend in, aligned and valid for writes of one and
+    // reached by nothing but this body, so the registry's field is too; the arena and the key arena
+    // its tables are lent from stand until after it is let go of (the lend holds the arena in a
+    // field after the registry's, and the open's state after the lend).
     #[cfg(wz_lent)]
-    let registry = Registry::new(
-        resolve_limits(config),
-        arena.arena_mut(),
-        keys,
-        plan.tables(),
-        plan.gets(),
-        plan.peers(),
-        delivery,
-    )
-    .map_err(ArenaRefused::Lend)?;
+    let registered = unsafe {
+        Registry::init_at(
+            NonNull::new_unchecked(addr_of_mut!((*at).registry)),
+            resolve_limits(config),
+            arena.arena_mut(),
+            keys,
+            RegistryRows {
+                app: plan.tables(),
+                gets: plan.gets(),
+                peers: plan.peers(),
+            },
+            delivery,
+        )
+    };
+    #[cfg(wz_lent)]
+    registered.map_err(ArenaRefused::Lend)?;
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its registry yet; the block is held after the handle (`SessionLent`, then `Core`).
@@ -1271,57 +1307,82 @@ fn lend_session(
         plan.peers(),
         delivery,
     )?;
-    #[cfg(not(wz_on_use))]
-    let runtime = arena
-        .runtime_place(runtime_bytes)
-        .map_err(ArenaRefused::Lend)?;
-    #[cfg(not(wz_on_use))]
-    let engine = arena
-        .engine_place(engine_bytes)
-        .map_err(ArenaRefused::Lend)?;
-    #[cfg(not(wz_on_use))]
-    let memory = engine.memory;
-    // SAFETY: the span was lent above to the lodging places alone, and `memory` is the count of the
-    // memory it lies in, held by the session's engine for as long as the engine lends from the
-    // places.
-    #[cfg(not(wz_on_use))]
-    let lodgings = unsafe { lodgings.kept_by(memory) };
-    #[cfg(wz_on_use)]
-    let lodgings = LodgingPlaces::own(plan.places().lodging());
-    *lent = core::mem::MaybeUninit::new(SessionLent {
-        #[cfg(not(wz_on_use))]
-        runtime,
-        #[cfg(not(wz_on_use))]
-        engine,
-        transport,
-        room_places,
-        steps,
-        #[cfg(wz_round)]
-        samples,
+    // SAFETY: as above, `at` is the lend's place, valid for writes of each of its fields: nothing
+    // refuses from here, and each field but the registry, which its maker wrote above where the
+    // lend lends the registry, is written once, below, from the local it was made in.
+    unsafe {
+        addr_of_mut!((*at).transport).write(transport);
         #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
-        router,
-        keys,
-        #[cfg(feature = "queryable")]
-        plane,
-        registry,
-        handle_place,
-        #[cfg(wz_on_use)]
-        handle_block,
-        places,
-        lodgings,
-        #[cfg(feature = "link-admission")]
-        links: plan.links(),
-        #[cfg(feature = "listen")]
-        tx_pool_short: plan.tx_pool_short(),
-        #[cfg(feature = "advanced-cache")]
-        cache,
-        #[cfg(not(wz_lent))]
-        state,
+        addr_of_mut!((*at).router).write(router);
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
-        face_rows: plan.peers().sets(),
+        addr_of_mut!((*at).face_rows).write(plan.peers().sets());
+        addr_of_mut!((*at).keys).write(keys);
+        #[cfg(not(wz_lent))]
+        addr_of_mut!((*at).registry).write(registry);
+        #[cfg(feature = "queryable")]
+        addr_of_mut!((*at).plane).write(plane);
+        addr_of_mut!((*at).handle_place).write(handle_place);
+        #[cfg(wz_on_use)]
+        addr_of_mut!((*at).handle_block).write(handle_block);
+        addr_of_mut!((*at).places).write(places);
+        addr_of_mut!((*at).lodgings).write(lodgings);
+        #[cfg(feature = "link-admission")]
+        addr_of_mut!((*at).links).write(plan.links());
+        #[cfg(feature = "listen")]
+        addr_of_mut!((*at).tx_pool_short).write(plan.tx_pool_short());
+        #[cfg(feature = "advanced-cache")]
+        addr_of_mut!((*at).cache).write(cache);
+        addr_of_mut!((*at).room_places).write(room_places);
+        addr_of_mut!((*at).steps).write(steps);
+        #[cfg(wz_round)]
+        addr_of_mut!((*at).samples).write(samples);
         #[cfg(not(wz_on_use))]
-        arena,
-    });
+        addr_of_mut!((*at).runtime).write(runtime);
+        #[cfg(not(wz_on_use))]
+        addr_of_mut!((*at).engine).write(engine);
+        #[cfg(not(wz_lent))]
+        addr_of_mut!((*at).state).write(state);
+        #[cfg(not(wz_on_use))]
+        addr_of_mut!((*at).arena).write(arena);
+    }
+    // Each field of the lend is written above, one statement each, or by the registry's maker: a
+    // field added and not there fails this pattern.
+    let _every_field_is_written = |lent: &SessionLent| {
+        let SessionLent {
+            transport: _,
+            #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
+                router: _,
+            #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+                face_rows: _,
+            keys: _,
+            registry: _,
+            #[cfg(feature = "queryable")]
+                plane: _,
+            handle_place: _,
+            #[cfg(wz_on_use)]
+                handle_block: _,
+            places: _,
+            lodgings: _,
+            #[cfg(feature = "link-admission")]
+                links: _,
+            #[cfg(feature = "listen")]
+                tx_pool_short: _,
+            #[cfg(feature = "advanced-cache")]
+                cache: _,
+            room_places: _,
+            steps: _,
+            #[cfg(wz_round)]
+                samples: _,
+            #[cfg(not(wz_on_use))]
+                runtime: _,
+            #[cfg(not(wz_on_use))]
+                engine: _,
+            #[cfg(not(wz_lent))]
+                state: _,
+            #[cfg(not(wz_on_use))]
+                arena: _,
+        } = lent;
+    };
     Ok(())
 }
 
