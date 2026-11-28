@@ -85,7 +85,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(LIB))
 
 import perf_matrix as pm  # noqa: E402  -- D10's reading, verdict and ratchet
-from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list  # noqa: E402
+from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, foreign_tasks, task_seconds  # noqa: E402
 from parity import BARE_NUMBER, MIN_REPORTS, RTT_TAGGED, Lost, Process  # noqa: E402
 
 TABLE = ROOT / "deploy" / "ap_superiority.json"
@@ -157,6 +157,8 @@ LOAD = "ap_load"
 #: must hold for its 99th percentile.
 PROBE_US = 1000
 MIN_PROBES = 100
+#: The share of a side's CPUs over a stream's window at which that side, not the one the figure reads, bound it.
+SIDE_SATURATED = 0.9
 #: The keys the churn declarer cycles its tokens through.
 CHURN_KEYS = 1000
 #: The queries the getter keeps outstanding in its rate phase.
@@ -809,9 +811,29 @@ def window_median(lines: list[str], figure: str) -> float:
     return median
 
 
+def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, window_s: float, router_cpus: int,
+                  server_cpus: int) -> str | None:
+    """Why a stream's figure reads the harness rather than the preset, or None. The router pair's figure is the
+    router's, so its subscribers, upstream's programs on the server side, must have had CPU to spare; the API pair's
+    is the programs', so its router, zenohd in both arms, must have. A side that used at least SIDE_SATURATED of
+    its CPUs over the window bounded the stream, and the cell says so instead of crediting either arm with it."""
+    if pair == "router":
+        side, used, cpus = "subscribers' (server)", subscriber_cpu_s, server_cpus
+    else:
+        side, used, cpus = "router", router_cpu_s, router_cpus
+    share = used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
+    if share < SIDE_SATURATED:
+        return None
+    return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream read "
+            f"that side, not the {pair}'s: give it more CPUs")
+
+
 def flows_figures(sink: list[str], driver: list[str]) -> dict[str, float]:
-    """The flows cell from the window's lines: the sink's median delivery rate, and the 99th percentile
-    of the round trips of the probes the driver mixed into its load."""
+    """The flows cell from two windows' lines: the sink's median delivery rate under the whole load, and the 99th
+    percentile of the round trips of the probes the driver mixed into the paced keys alone (`--paced-only`). Under
+    the whole load the publisher holds back on a full queue, so a probe's round trip there is the queue's depth over
+    the rate, a figure of the rate already read; over the paced keys it is the router's latency under a thousand
+    keys."""
     rtts = ap_values(driver, "rtt_us")
     if len(rtts) < MIN_PROBES:
         raise Lost(f"{len(rtts)} probe round trip(s) in the window, fewer than {MIN_PROBES}")
@@ -1113,6 +1135,7 @@ class Stream:
     window_s: float
     routers: list[Process]
     clients: list[Process]
+    cpu_subscribers: float = 0.0
 
     @property
     def delivered(self) -> float:
@@ -1222,8 +1245,10 @@ class Runner:
         finally:
             for p in publishers + subscribers + routers[::-1]:
                 p.stop()
-        if None in cpu0 or None in cpu1:
-            raise Lost("a program of the stream ended inside the window")
+        ended = [p for p, a, b in zip(routers + subscribers + publishers, cpu0, cpu1) if a is None or b is None]
+        if ended:
+            more = f" and {len(ended) - 1} other program(s)" if len(ended) > 1 else ""
+            raise Lost(f"{ended[0].out_path.name} ended inside the window ({pm.last_words(ended[0].text())}){more}")
         rates = []
         for i, (lines, mark) in enumerate(zip(texts, marks)):
             reports = window_rates(lines, mark)
@@ -1232,7 +1257,7 @@ class Runner:
             rates.append(statistics.median(reports))
         used = [b - a for a, b in zip(cpu0, cpu1)]
         return Stream(rates, sum(used[:len(routers)]), sum(used[len(routers):]), window, routers,
-                      subscribers + publishers)
+                      subscribers + publishers, sum(used[len(routers):len(routers) + len(subscribers)]))
 
     def pingpong(self, pair: str, topo: str, arm: str, label: str, size: int) -> tuple[list[float], list[Process]]:
         """z_pong and z_ping of the cell's arm around its routers: the round trips z_ping printed."""
@@ -1466,14 +1491,17 @@ class Runner:
         """The figures of body() from a run in which the pinned CPUs were used by nothing else
         (nodrop.py's rule), up to MAX_RUNS runs; a program's own failure is lost at once."""
         reasons = []
+        mine = {int(tid) for tid in os.listdir("/proc/self/task")}
         for _ in range(MAX_RUNS):
+            tasks0 = task_seconds()
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
             figures, own = body()
             wall = time.monotonic() - wall0
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
             if foreign <= FOREIGN_LIMIT:
                 return figures
-            reasons.append(f"the pinned CPUs were {foreign * 100:.0f}% used by something else")
+            who = foreign_tasks(tasks0, task_seconds(), set(self.cpus), mine)
+            reasons.append(f"the pinned CPUs were {foreign * 100:.0f}% used by something else ({who})")
             time.sleep(5)
         raise pm.Disturbed("no valid run in " + str(MAX_RUNS) + ": " + "; ".join(reasons))
 
@@ -1494,6 +1522,7 @@ class Runner:
 
             def body():
                 s = self.stream(pair, topo, arm, label, size, subs=subs)
+                self.refuse_harness_bound(pair, s)
                 return self.stream_figures(pair, s), s.own()
             return self.timed(body)
         if workload == "lat":
@@ -1517,13 +1546,17 @@ class Runner:
 
             def body():
                 s = self.stream(pair, topo, arm, label, 8, subs=value, pubs=value, cpus=cpus)
+                self.refuse_harness_bound(pair, s, len(side[:value]))
                 return {"msgs_per_s": s.delivered}, s.own()
             return self.timed(body)
         if workload == "flows":
+            drive = ["flows-drive", "--keys", str(value), "--probe-us", str(PROBE_US)]
+
             def body():
-                sink, driver, procs = self.windowed(pair, topo, arm, label, ["flows-sink"],
-                                                    ["flows-drive", "--keys", str(value), "--probe-us", str(PROBE_US)])
-                return flows_figures(sink, driver), sum(p.own_seconds() for p in procs)
+                sink, _, loaded = self.windowed(pair, topo, arm, f"{label}.load", ["flows-sink"], drive)
+                _, probes, paced = self.windowed(pair, topo, arm, f"{label}.paced", ["flows-sink"],
+                                                 [*drive, "--paced-only"])
+                return flows_figures(sink, probes), sum(p.own_seconds() for p in loaded + paced)
             return self.timed(body)
         if workload == "query":
             def body():
@@ -1549,6 +1582,14 @@ class Runner:
             held = s.routers if pair == "router" else s.clients
             return {"heap_peak_kib": sum(heap_peak(p) for p in held) / 1024}
         raise Lost(f"no harness measures {cell}")
+
+    def refuse_harness_bound(self, pair: str, s: Stream, router_cpus: int | None = None) -> None:
+        """Skipped when the side a stream's figure does not read was saturated (`harness_bound`)."""
+        bound = harness_bound(pair, s.cpu_routers, s.cpu_subscribers, s.window_s,
+                              router_cpus or len(cpu_list(self.args.router_cpus)),
+                              len(cpu_list(self.args.server_cpus)))
+        if bound is not None:
+            raise Skipped(bound)
 
     def idle(self, pair: str, arm: str, label: str) -> dict[str, float]:
         if pair == "router":
@@ -2048,6 +2089,24 @@ def cmd_selftest() -> int:
            raises(Lost, lambda: query_figures(asked, 101)) and raises(Lost, lambda: query_figures(asked[:-1], 100)))
     expect("the churn figure is the watcher's median rate",
            window_median([f"ap tokens_per_s {r}" for r in (5, 1, 3, 4, 2)], "tokens_per_s") == 3.0)
+    expect("a router-pair stream whose subscribers' side was saturated read the harness, not the router",
+           harness_bound("router", 1.0, 36.0, 10.0, 8, 4) is not None
+           and harness_bound("router", 79.0, 35.0, 10.0, 8, 4) is None)
+    expect("an API-pair stream whose router was saturated read the router, not the programs",
+           harness_bound("api", 72.0, 39.0, 10.0, 8, 4) is not None
+           and harness_bound("api", 0.0, 40.0, 10.0, 0, 4) is None)
+    import nodrop
+    stat_line = "4242 (kworker/12:1-events) S 2 0 0 0 -1 69238880 0 0 0 0 30 20 " + " ".join(["0"] * 23) + " 12 0"
+    parsed = nodrop.task_stat(stat_line)
+    expect("a task's stat line gives its name, the CPU it last ran on and its CPU seconds",
+           parsed is not None and parsed[0] == "kworker/12:1-events" and parsed[1] == 12
+           and abs(parsed[2] - 50 / nodrop.CLOCK_TICKS) < 1e-9 and nodrop.task_stat("4242 (cut") is None)
+    before = {1: ("kworker/12:1", 12, 1.0), 2: ("cc1", 13, 0.0), 3: ("runner", 12, 0.0), 4: ("elsewhere", 2, 0.0)}
+    after = {1: ("kworker/12:1", 12, 1.5), 2: ("cc1", 13, 2.0), 3: ("runner", 12, 9.0), 4: ("elsewhere", 2, 9.0),
+             5: ("born-late", 12, 7.0)}
+    expect("the foreign tasks are those that lived through the run on a pinned CPU, not the runner's, most first",
+           foreign_tasks(before, after, {12, 13}, {3}) == "cc1 2.00 s, kworker/12:1 0.50 s"
+           and foreign_tasks(before, before, {12}, set()) == "no task that lived through the run")
     store = plugin_document("storage_manager", 7447, "/z/libzenoh_plugin_storage_manager.so", None)
     rest = plugin_document("rest", 7447, "/z/libzenoh_plugin_rest.so", 8000)
     expect("a plugin document is the router document with zenohd's section of the plugin, required",

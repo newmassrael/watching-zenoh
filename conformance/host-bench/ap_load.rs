@@ -14,7 +14,9 @@
 //!   on `ap/flows-echo`.
 //! * `flows-drive` publishes on `--keys` keys `ap/flows/<i>` at mixed rates (every hundredth
 //!   key back to back, every tenth of the others at 100 Hz, the rest at 10 Hz) and a probe every
-//!   `--probe-us` on the paced keys in turn, and reports each probe's round trip.
+//!   `--probe-us` on the paced keys in turn, and reports each probe's round trip. With
+//!   `--paced-only` the keys published back to back are left out, so the probes ride a fixed
+//!   offered load and their round trips are the router's, not the depth of a full queue.
 //! * `query-serve` answers every query on `ap/query` with one reply of `--payload-size` bytes.
 //! * `query-get` times `--samples` queries one at a time after `--warmup` seconds, then counts
 //!   the queries it completes in `--window` seconds with `--inflight` of them outstanding.
@@ -73,6 +75,9 @@ struct Args {
     /// flows-drive: the microseconds between two probes.
     #[arg(long, default_value = "1000")]
     probe_us: u64,
+    /// flows-drive: publish the paced keys alone, none back to back.
+    #[arg(long)]
+    paced_only: bool,
     /// query-get: the seconds of queries before the timed ones.
     #[arg(short, long, default_value = "1")]
     warmup: f64,
@@ -226,7 +231,9 @@ fn flows_drive(session: &Session, args: &Args) {
     let mut paced = Vec::new();
     for i in 0..args.keys {
         if i % 100 == 0 {
-            hot.push(i);
+            if !args.paced_only {
+                hot.push(i);
+            }
         } else if i % 10 == 0 {
             fast[(i / 10) % 10].push(i);
             paced.push(i);
