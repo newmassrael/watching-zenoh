@@ -2662,6 +2662,26 @@ enum PlainBy<'r> {
     },
 }
 
+/// What a publish that found no outbound slot for its put sends again after each wait
+/// (`CoopEngine::wait_for_slots`): the one thing its two waits differ in, so one loop serves both.
+#[cfg(feature = "listen")]
+enum Again<'a, 'p, C: ClockSource + 'static, D: ?Sized + DynSink> {
+    /// The fan-out of `put` from the face it stopped at, under the session, through `tx`, what
+    /// the publish holds of the faces.
+    Fan {
+        put: &'a Publication<'p>,
+        tx: LinkTx<'a, C, D>,
+    },
+    /// One face's leg over `alone`, the one wire that face's held send place holds, with nothing
+    /// of the session held (`CoopEngine::send_leg_alone`); `place` is the face's mark.
+    #[cfg(not(wz_round))]
+    Alone {
+        leg: &'a LinkLeg<'p>,
+        alone: &'a Wire<C, D>,
+        place: u64,
+    },
+}
+
 /// One put as each of the session's links is sent it ([`CoopEngine::send_on_links`]): the key as
 /// the session's tables name it, and how it rides.
 struct LinkLeg<'a> {
@@ -10026,9 +10046,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         match fanned.then {
             Then::Done => outcome,
             #[cfg(feature = "listen")]
-            Then::WaitForSlots { left_us, .. } => {
-                self.wait_for_slots(&publication, run, waits, left_us, outcome, tx)
-            }
+            Then::WaitForSlots { left_us, .. } => self.wait_for_slots(
+                Again::Fan {
+                    put: &publication,
+                    tx,
+                },
+                run,
+                waits,
+                left_us,
+                outcome,
+            ),
             // Only a fan-out whose sends wait for no slot stops at a face, which a build that
             // listens on nothing never makes.
             #[cfg(not(feature = "listen"))]
@@ -10074,25 +10101,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         row.keep_plan(epoch, named);
     }
 
-    /// Send `put` on from the face whose link found every outbound slot of the session held, and
-    /// the faces after it, waiting each time with nothing of the session held until a link that
-    /// holds a slot for a frame its stream has not finished has room or input
-    /// (`LinkSupervisor::owing_waits`, the wait its own step makes for its room): its stack then
-    /// takes what it owes, written by its step or by this publish, which has every link write what
-    /// it owes before it tries again, so the slot is back. The faces before were sent it already, and are not again. Past the
-    /// deadline, or with no link whose room can be waited on, the put is sent as any blocking send
-    /// past its wait is. Each try sends through `tx`, what the publish holds of the faces: where
-    /// a publish holds one face's send place at a time (`direct`), that face's, which stays held
-    /// across the wait as a blocking send's transmit lock does.
+    /// Send what `again` names again after a wait for an outbound slot, until it is sent or its
+    /// wait is spent: the fan-out of a put from the face whose link found every outbound slot of the
+    /// session held, the faces before it being sent it already, or one face's leg sent with nothing
+    /// of the session held (`Self::send_leg_alone`). Each pass waits with nothing of the session
+    /// held until a link that holds a slot for a frame its stream has not finished has room or
+    /// input (`waits`, `LinkSupervisor::owing_waits`, the wait its own step makes for its room,
+    /// `left_us` at most): its stack then takes what it owes, written by its step or by this
+    /// publish, which has every link write what it owes before it sends again, so the slot is back.
+    /// Past the deadline, or with no link whose room can be waited on, the put is sent as any
+    /// blocking send past its wait is. A fan-out sends under the session through what the publish
+    /// holds of the faces: where a publish holds one face's send place at a time (`direct`), that
+    /// face's, which stays held across the wait as a blocking send's transmit lock does. A leg sent
+    /// alone takes the session only to read the clock and the links' waits, and to have every link
+    /// write what it owes.
     #[cfg(feature = "listen")]
     fn wait_for_slots(
         &self,
-        put: &Publication<'_>,
+        again: Again<'_, '_, C, SinkOf<L>>,
         mut run: PublishRun,
         mut waits: OwingWaits,
         mut left_us: u64,
         mut outcome: Result<usize, FanoutError>,
-        tx: LinkTx<'_, C, SinkOf<L>>,
     ) -> Result<usize, FanoutError> {
         #[cfg(test)]
         let _waiting = SlotWaiting::begin(&self.takes);
@@ -10109,15 +10139,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.live() else {
                 return outcome;
             };
-            let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            // A fan-out marks the publish as the session's holder for as long as it holds the
+            // session, as its first pass did; a leg sent alone holds the session for no send.
+            let publishing = match again {
+                Again::Fan { .. } => Some(SendingOn::enter(&self.sending_on, Holder::Publish)),
+                #[cfg(not(wz_round))]
+                Again::Alone { .. } => None,
+            };
             let now_us = core.0.now_us();
             core.0.transport.links.write_owed_now();
             let pass = run.waited(waited, now_us);
-            let (more, again) = self.fan_out_in(&mut core.0, put, None, pass, tx);
-            if more.is_err() {
-                outcome = more;
-            }
-            let fanned = run.fanned(again, || now_us);
+            // Where the send stopped again, and the clock its next wait is read from: the reading
+            // before a fan-out, and one after a leg sent alone, whose send the session was let go
+            // of for.
+            let (stuck, stuck_us) = match again {
+                Again::Fan { put, tx } => {
+                    let (more, stuck) = self.fan_out_in(&mut core.0, put, None, pass, tx);
+                    if more.is_err() {
+                        outcome = more;
+                    }
+                    (stuck, now_us)
+                }
+                #[cfg(not(wz_round))]
+                Again::Alone { leg, alone, place } => {
+                    drop(core);
+                    if !self.send_alone(leg, alone, pass.face_send(place, false), &mut outcome) {
+                        return outcome;
+                    }
+                    let Some(taken) = self.live() else {
+                        return outcome;
+                    };
+                    core = taken;
+                    (Some(place), core.0.now_us())
+                }
+            };
+            let fanned = run.fanned(stuck, || stuck_us);
             waits = match fanned.then {
                 Then::WaitForSlots { .. } => core.0.transport.links.owing_waits(),
                 Then::Done => OwingWaits::new_static(),
@@ -10371,7 +10427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Send `leg` over `alone`, the one link `tx` holds, with nothing of the session held, in
     /// `run` (`Self::alone_run`): nothing when the link was not `up`, and a link with no
-    /// outbound slot waited on as [`Self::wait_alone`] waits. `outcome` is what the publish
+    /// outbound slot waited on as [`Self::wait_for_slots`] waits. `outcome` is what the publish
     /// came to before the leg, which a failed send replaces.
     #[cfg(not(wz_round))]
     fn send_leg_alone(
@@ -10394,10 +10450,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &mut outcome,
         );
         // Only a send that waits for no slot stops, which a build that listens on nothing never
-        // makes.
+        // makes. Its first wait is read as each after it is, under a take of the session: the
+        // clock, and the waits of the links that hold the outbound slots.
         #[cfg(feature = "listen")]
         if stopped {
-            return self.wait_alone(leg, alone, run, place, outcome);
+            let Some(core) = self.live() else {
+                return outcome;
+            };
+            let mut run = run;
+            let Then::WaitForSlots { left_us, .. } =
+                run.fanned(Some(place), || core.0.now_us()).then
+            else {
+                return outcome;
+            };
+            let waits = core.0.transport.links.owing_waits();
+            drop(core);
+            return self.wait_for_slots(
+                Again::Alone { leg, alone, place },
+                run,
+                waits,
+                left_us,
+                outcome,
+            );
         }
         #[cfg(not(feature = "listen"))]
         let _ = stopped;
@@ -10426,54 +10500,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             *outcome = sent.outcome;
         }
         sent.stop
-    }
-
-    /// [`Self::wait_for_slots`] for a leg sent with nothing of the session held
-    /// ([`Self::publish_alone`]), on the face whose place is `place`: the session taken only to
-    /// read the clock and the links' waits, and to have every link write what it owes, and the
-    /// leg sent again once a link was waited on, until it is sent or its wait is spent.
-    #[cfg(all(not(wz_round), feature = "listen"))]
-    fn wait_alone(
-        &self,
-        leg: &LinkLeg<'_>,
-        alone: &Wire<C, SinkOf<L>>,
-        mut run: PublishRun,
-        place: u64,
-        mut outcome: Result<usize, FanoutError>,
-    ) -> Result<usize, FanoutError> {
-        #[cfg(test)]
-        let _waiting = SlotWaiting::begin(&self.takes);
-        loop {
-            let Some(core) = self.live() else {
-                return outcome;
-            };
-            let Then::WaitForSlots { left_us, .. } =
-                run.fanned(Some(place), || core.0.now_us()).then
-            else {
-                return outcome;
-            };
-            let waits = core.0.transport.links.owing_waits();
-            drop(core);
-            let waited = !waits.is_empty();
-            if waited {
-                let ms = u32::try_from(left_us.div_ceil(1_000)).unwrap_or(u32::MAX);
-                #[cfg(test)]
-                self.takes.slot_wait(waits.len(), ms);
-                self.rooms.waits().wait(&waits, ms);
-                #[cfg(test)]
-                self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
-            }
-            let Some(core) = self.live() else {
-                return outcome;
-            };
-            let now_us = core.0.now_us();
-            core.0.transport.links.write_owed_now();
-            drop(core);
-            let how = run.waited(waited, now_us).face_send(place, false);
-            if !self.send_alone(leg, alone, how, &mut outcome) {
-                return outcome;
-            }
-        }
     }
 
     /// Send `leg` to the session's links by `pass` (`Self::fan_out_in`), each face marked as the
