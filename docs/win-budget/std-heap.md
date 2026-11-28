@@ -259,6 +259,14 @@ lane that takes it (section 4).
 | RSS | **measure** | **measure** | 4,888 KiB | as above | S4, S6 | `crates/wz-capi-c` | SH7 |
 | Ir per received message | **measure** | **measure** | 4,042 (window harness) | as above | S6 on the engine of section 8 | `crates/wz-capi-c` | SH7 |
 
+How the four cells are read, both libraries built as `pico-compare.sh parity c` builds them (zenoh-c's default
+build from the source of `scripts/zenoh-c-oracle.pin`, `wz-capi-c` for `configs/zenoh-c_defconfig`;
+`docs/upstream-parity.md` 5b): text, heap peak and RSS are that run's `text`, `heap_peak_<workload>` and
+`rss_kib_<workload>` cells, over upstream's examples, judged by `kit_compare.py`; Ir per received message is
+`pico-compare.sh subprofile-c`, subprofile's callgrind window on `count_sub` and `paced_pub` (BENCH_ZENOHC) built
+against the same two libraries, its `per` and `net` figures and W over P. zenoh-pico's column is the pico
+preset's reading of section 3.1, not a third arm of these runs.
+
 ### 3.3 Zenoh preset (Rust API)
 
 | budget | wz now | upstream zenoh | zenoh-pico | target | structure | files | lane |
