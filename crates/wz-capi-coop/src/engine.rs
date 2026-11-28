@@ -171,7 +171,7 @@ use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::transport::ActionsCell;
 pub use wz_runtime_coop::transport::{EndpointAt, EndpointRefusal, Refusal};
 use wz_runtime_coop::transport::{
-    LinkCalls, TransportFaces, TransportRefusal, TransportSession, WalkRefusal, WireMaking,
+    LinkCalls, TransportFaces, TransportRefusal, TransportSession, WireMaking,
 };
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
@@ -5687,10 +5687,20 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink>
 
 /// The session ends, for the reason the caller's `last` was left holding: what the moves of the
 /// links answer (`Core::poll_links`, `Core::carry_out`). The reason is the walk's refusal, a
-/// value of a few words with no text, written where the caller keeps it; its text is read once,
-/// when the session ends with it (`Core::walk_ended`).
+/// value of a few words that names the endpoint by its row, written where the caller keeps it
+/// and made the open's when the session ends with it (`walk_ended`).
 #[cfg(wz_round)]
 struct SessionEnds;
+
+/// The refusal a session whose walk over its endpoints ended ends with: the walk's last,
+/// `refusal`, which names the endpoint it passed by its row; no endpoint at all when the walk
+/// passed none. Out of line, cold and generic over nothing: the open and the read of every engine
+/// end a session in this one body.
+#[cold]
+#[inline(never)]
+fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
+    refusal.map_or(OpenError::NoEndpoint, OpenError::from)
+}
 
 /// The dial of a face as its step read it: the answer of the dial, kept for the handshake the
 /// face's life asks for next, and the endpoint it dialled, which names the reason a refusal
@@ -5722,7 +5732,7 @@ struct RoundLinkIo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     at: usize,
     id: FaceId,
     read: &'a mut ReadDial<L::Pump>,
-    last: &'a mut Option<WalkRefusal>,
+    last: &'a mut Option<TransportRefusal>,
 }
 
 #[cfg(wz_round)]
@@ -5745,8 +5755,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for RoundL
     /// reason.
     fn give_up_dial(&mut self, row: usize) {
         if let Some(endpoint) = self.core.transport.links.end_dial(self.at, row) {
-            *self.last = Some(WalkRefusal::endpoint(
-                Some(endpoint),
+            *self.last = Some(TransportRefusal::unreachable(
+                EndpointAt::from(&endpoint),
                 Refusal::NoAnswerInTime,
             ));
         }
@@ -5757,7 +5767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for RoundL
         let why = self.core.transport.end_handshake(self.at);
         self.core.run_tasks();
         self.core.transport.links.put_link(self.at, Link::Idle);
-        *self.last = Some(WalkRefusal::endpoint(Some(DialEndpoint::Listed(row)), why));
+        *self.last = Some(TransportRefusal::unreachable(EndpointAt::Dial(row), why));
     }
 
     /// zenoh-pico's client reopens whatever ended its link: a lease that ran out, a read that
@@ -5766,7 +5776,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for RoundL
     fn lose(&mut self, ends_session: bool) {
         self.core.lose_face_link(self.at, self.id);
         if ends_session {
-            *self.last = Some(WalkRefusal::endpoint(None, Refusal::LinkLost));
+            *self.last = Some(TransportRefusal::unreachable(
+                EndpointAt::Unnamed,
+                Refusal::LinkLost,
+            ));
         }
     }
 
@@ -5919,11 +5932,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         at: usize,
         row: usize,
         read: &mut ReadDial<L::Pump>,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> LinkInput {
         match self.transport.dial_row(at, row) {
             Err(why) => {
-                *last = Some(WalkRefusal::endpoint(Some(DialEndpoint::Listed(row)), why));
+                *last = Some(TransportRefusal::unreachable(EndpointAt::Dial(row), why));
                 LinkInput::DialRefused
             }
             // Put in the face where it was asked (`LinkSupervisor::ask_dial`).
@@ -5934,24 +5947,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 LinkInput::DialMade
             }
             Ok(Some(Err(refused))) => {
-                *last = Some(WalkRefusal::endpoint(
-                    Some(DialEndpoint::Listed(row)),
+                *last = Some(TransportRefusal::unreachable(
+                    EndpointAt::Dial(row),
                     Refusal::Link(refused),
                 ));
                 LinkInput::DialRefused
             }
         }
-    }
-
-    /// The refusal a session whose walk over its endpoints ended ends with: the walk's last,
-    /// `refusal`, naming the endpoint it passed by its row; no endpoint at all when the walk
-    /// passed none. Out of line and cold: the open and the read end a session here.
-    #[cold]
-    #[inline(never)]
-    fn walk_ended(&self, refusal: Option<WalkRefusal>) -> OpenError {
-        refusal.map_or(OpenError::NoEndpoint, |refusal| {
-            OpenError::from(refusal.refused())
-        })
     }
 
     /// Begin the handshake of the link the dial of the face at `at`, numbered `id`, made: the
@@ -5965,7 +5967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         at: usize,
         id: FaceId,
         read: &mut ReadDial<L::Pump>,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> LinkInput {
         let endpoint = read.dialled.take();
         let Some(answered) = read.answer.take() else {
@@ -5988,7 +5990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     TransportRefusal::NoTask(_) => HandshakeRefusal::Task,
                     _ => HandshakeRefusal::Endpoint,
                 };
-                *last = Some(WalkRefusal::of(endpoint, refused));
+                *last = Some(refused);
                 LinkInput::HandshakeRefused(why)
             }
         }
@@ -6005,7 +6007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         redial_ms: Option<u64>,
         now_us: u64,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> Result<(), SessionEnds> {
         let links = &self.transport.links;
         if self.links_settled.is_some_and(|settled| {
@@ -6135,7 +6137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         redial_ms: Option<u64>,
         now_us: u64,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> Result<(), SessionEnds> {
         #[cfg(test)]
         self.link_polls.set(self.link_polls.get() + 1);
@@ -6170,7 +6172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         at: usize,
         now_us: u64,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> Result<(), SessionEnds> {
         let now_ms = now_us / 1000;
         let Some(face) = self.transport.links.face(at) else {
@@ -6210,7 +6212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         at: usize,
         input: LinkInput,
         now_us: u64,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> Result<(), SessionEnds> {
         let Some(face) = self.transport.links.face_mut(at) else {
             return Ok(());
@@ -6230,7 +6232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         effects: Effects,
         read: &mut ReadDial<L::Pump>,
         now_us: u64,
-        last: &mut Option<WalkRefusal>,
+        last: &mut Option<TransportRefusal>,
     ) -> Result<(), SessionEnds> {
         let Some(id) = self.transport.links.face(at).map(|face| face.id) else {
             return Ok(());
@@ -6241,8 +6243,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // (`RoundLinkIo::give_up_dial`).
         if matches!(read.answer, Some(Err(_))) {
             if let Some(Err(refused)) = read.answer.take() {
-                *last = Some(WalkRefusal::endpoint(
-                    read.dialled.take(),
+                *last = Some(TransportRefusal::unreachable(
+                    EndpointAt::of_dial(read.dialled.take().as_ref()),
                     Refusal::Link(refused),
                 ));
             }
@@ -8414,7 +8416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .give_face(0, LinkInput::Open, now_us, &mut last)
                 .is_err()
             {
-                return Err(core.walk_ended(last));
+                return Err(walk_ended(last));
             }
             // Open once the dial's link is up, or once the node it reached is held by a face that
             // came first (a peer that listens and dials its own listener's peer).
@@ -8425,7 +8427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 core.run_tasks();
                 let now_us = core.now_us();
                 if core.poll_links(None, now_us, &mut last).is_err() {
-                    return Err(core.walk_ended(last));
+                    return Err(walk_ended(last));
                 }
             }
         }

@@ -1216,9 +1216,9 @@ pub(super) struct DirectSlot<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// endpoint it reached beside its life's row: nothing in a build without `listen`, whose
     /// endpoint is the life's row alone.
     opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Why the last endpoint tried came to no link: what the session ends with when the life ends
-    /// it, the endpoint named by its row (`WalkRefusal::refused`).
-    refusal: Option<WalkRefusal>,
+    /// Why the last endpoint tried came to no link, the endpoint named by its row: what the
+    /// session ends with when the life ends it.
+    refusal: Option<TransportRefusal>,
     /// When the life is next to be looked at, on the session's clock in microseconds.
     life_due_us: u64,
     /// When the pump's own deadlines fall next: 0 for a pump not stepped yet, `u64::MAX` while no
@@ -1551,7 +1551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
         let begun = match transport.begin_dial(transport.endpoints.dial_text(row)) {
             Ok(begun) => begun,
             Err(why) => {
-                self.keep_refusal(Some(DialEndpoint::Listed(row)), why);
+                self.keep_refusal(EndpointAt::Dial(row), why);
                 return LinkInput::DialRefused;
             }
         };
@@ -1573,13 +1573,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
         Some(self.answered(endpoint, answer))
     }
 
-    /// Keep why `endpoint` (none for a refusal no endpoint names) came to no link, `why`: what
-    /// the session ends with when its life ends it. Out of line and cold: each way the life gives
-    /// up on an endpoint keeps its refusal here.
+    /// Keep why the endpoint `at` names ([`EndpointAt::Unnamed`] for a refusal no endpoint names)
+    /// came to no link, `why`: what the session ends with when its life ends it. Out of line and
+    /// cold: each way the life gives up on an endpoint keeps its refusal here.
     #[cold]
     #[inline(never)]
-    fn keep_refusal(&mut self, endpoint: Option<DialEndpoint>, why: Refusal) {
-        self.refusal = Some(WalkRefusal::endpoint(endpoint, why));
+    fn keep_refusal(&mut self, at: EndpointAt, why: Refusal) {
+        self.refusal = Some(TransportRefusal::unreachable(at, why));
     }
 
     /// The answer of a dial of `endpoint`: the link kept until its handshake is begun, or why
@@ -1595,7 +1595,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
                 LinkInput::DialMade
             }
             Err(refused) => {
-                self.keep_refusal(Some(endpoint), Refusal::Link(refused));
+                self.keep_refusal(EndpointAt::from(&endpoint), Refusal::Link(refused));
                 LinkInput::DialRefused
             }
         }
@@ -2226,14 +2226,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
     fn give_up_dial(&mut self, row: usize) {
         if let Some(endpoint) = self.core.transport.links.end_dial(self.slot.at(), row) {
             self.slot
-                .keep_refusal(Some(endpoint), Refusal::NoAnswerInTime);
+                .keep_refusal(EndpointAt::from(&endpoint), Refusal::NoAnswerInTime);
         }
     }
 
     fn end_handshake(&mut self, row: usize) {
         let at = self.slot.at();
         let why = self.core.transport.end_handshake(at);
-        self.slot.keep_refusal(Some(DialEndpoint::Listed(row)), why);
+        self.slot.keep_refusal(EndpointAt::Dial(row), why);
         // The record lets go of the link while the place still holds its parts, so what the
         // link's session counted is read through the place as it goes.
         self.core.transport.links.put_link(at, Link::Idle);
@@ -2263,7 +2263,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
         }
         self.slot.drop_link(&self.face.site);
         if ends_session {
-            self.slot.keep_refusal(None, Refusal::LinkLost);
+            self.slot
+                .keep_refusal(EndpointAt::Unnamed, Refusal::LinkLost);
         }
     }
 
@@ -3738,7 +3739,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             Err(SessionEnded) => {
                 io.slot.life_due_us = u64::MAX;
-                Err(io.core.walk_ended(io.slot.refusal.take()))
+                Err(walk_ended(io.slot.refusal.take()))
             }
         }
     }
@@ -3829,7 +3830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     TransportRefusal::NoTask(_) => Refused::Task,
                     _ => Refused::Endpoint,
                 };
-                slot.refusal = Some(WalkRefusal::of(Some(endpoint), refused));
+                slot.refusal = Some(refused);
                 LinkInput::HandshakeRefused(why)
             }
         }

@@ -101,17 +101,23 @@ impl EndpointAt {
         }
     }
 
-    /// The endpoint a dial reached or a link was taken on, as `endpoint` names it: one of the
-    /// session's own to dial or to listen on, by its row, which the open wrote in the config's
-    /// order; one named apart; none for `None`.
+    /// The endpoint a dial reached or a link was taken on, as `endpoint` names it
+    /// ([`EndpointAt::from`]); none for `None`.
     pub fn of_dial(endpoint: Option<&DialEndpoint>) -> Self {
-        match endpoint {
-            None => Self::Unnamed,
-            Some(DialEndpoint::Listed(row)) => Self::Dial(*row),
+        endpoint.map_or(Self::Unnamed, Self::from)
+    }
+}
+
+/// The endpoint a dial reached or a link was taken on: one of the session's own to dial or to
+/// listen on, by its row, which the open wrote in the config's order, or one named apart.
+impl From<&DialEndpoint> for EndpointAt {
+    fn from(endpoint: &DialEndpoint) -> Self {
+        match *endpoint {
+            DialEndpoint::Listed(row) => Self::Dial(row),
             #[cfg(feature = "listen")]
-            Some(DialEndpoint::Port(row)) => Self::Listen(*row),
+            DialEndpoint::Port(row) => Self::Listen(row),
             #[cfg(feature = "listen")]
-            Some(DialEndpoint::Named(_)) => Self::Named,
+            DialEndpoint::Named(_) => Self::Named,
         }
     }
 }
@@ -164,73 +170,6 @@ impl From<HandshakeEnd> for Refusal {
             HandshakeEnd::Closed(reason) => Refusal::HandshakeClosed(reason),
             HandshakeEnd::Ended => Refusal::HandshakeEnded,
             HandshakeEnd::NoAnswerInTime => Refusal::NoAnswerInTime,
-        }
-    }
-}
-
-/// Why the walk over a session's endpoints passed an endpoint, kept until the walk ends the
-/// session with it: the endpoint passed, as its dial names it, and why. The refusal the session
-/// ends with names the endpoint by its row ([`Self::refused`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WalkRefusal {
-    endpoint: Option<DialEndpoint>,
-    why: WalkCause,
-}
-
-/// Why a walk passed an endpoint ([`WalkRefusal`]): what a dial, its handshake or the link it
-/// made came to, in the shape of the [`TransportRefusal`] the session ends with, the endpoint's
-/// text left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WalkCause {
-    /// The endpoint could not be used, for this reason.
-    Endpoint(Refusal),
-    /// No face was left to run the link's session in.
-    NoEndpoint,
-    /// The platform gave no entropy for the link's cookie key.
-    EntropyUnavailable,
-    /// The session's runtime had no task for the link's session.
-    NoTask(SpawnRefusal),
-    /// The heap had no room for the link's shared handle.
-    HeapRefused,
-}
-
-impl WalkRefusal {
-    /// `endpoint` could not be used, for `why`; `None` for a refusal no endpoint names (a
-    /// link lost with no endpoint dialled again).
-    pub fn endpoint(endpoint: Option<DialEndpoint>, why: Refusal) -> Self {
-        Self {
-            endpoint,
-            why: WalkCause::Endpoint(why),
-        }
-    }
-
-    /// What `refused`, the refusal of a dial of `endpoint` or of the beginning of its link's
-    /// handshake, leaves to keep: its reason, with no text, which `endpoint` names again when
-    /// the walk ends. A refusal of an endpoint is one to dial whatever the refusal was raised as.
-    pub fn of(endpoint: Option<DialEndpoint>, refused: TransportRefusal) -> Self {
-        let why = match refused {
-            TransportRefusal::Unreachable(refused)
-            | TransportRefusal::Listen(refused)
-            | TransportRefusal::Group(refused) => WalkCause::Endpoint(refused.why),
-            TransportRefusal::NoEndpoint => WalkCause::NoEndpoint,
-            TransportRefusal::EntropyUnavailable => WalkCause::EntropyUnavailable,
-            TransportRefusal::NoTask(why) => WalkCause::NoTask(why),
-            TransportRefusal::HeapRefused => WalkCause::HeapRefused,
-        };
-        Self { endpoint, why }
-    }
-
-    /// The refusal the session ends with: the endpoint passed, by its row, and why.
-    pub fn refused(&self) -> TransportRefusal {
-        match self.why {
-            WalkCause::Endpoint(why) => TransportRefusal::Unreachable(EndpointRefusal::new(
-                EndpointAt::of_dial(self.endpoint.as_ref()),
-                why,
-            )),
-            WalkCause::NoEndpoint => TransportRefusal::NoEndpoint,
-            WalkCause::EntropyUnavailable => TransportRefusal::EntropyUnavailable,
-            WalkCause::NoTask(why) => TransportRefusal::NoTask(why),
-            WalkCause::HeapRefused => TransportRefusal::HeapRefused,
         }
     }
 }
@@ -318,6 +257,14 @@ pub enum TransportRefusal {
     NoTask(SpawnRefusal),
     /// The heap had no room for a link's shared handle.
     HeapRefused,
+}
+
+impl TransportRefusal {
+    /// The endpoint `at` names could not be dialled, for `why`: what the walk over a session's
+    /// endpoints keeps of each endpoint it passes, the last of which the session ends with.
+    pub const fn unreachable(at: EndpointAt, why: Refusal) -> Self {
+        Self::Unreachable(EndpointRefusal::new(at, why))
+    }
 }
 
 /// What the transport reads of the session's half of a link beyond what its supervisor asks
@@ -554,35 +501,17 @@ mod tests {
         );
     }
 
-    /// A walk's refusal keeps a dial's or a handshake's reason, and the refusal it ends the
-    /// session with names the endpoint passed by its row; one no endpoint caused is the session's
-    /// as it was raised. Turned red by a reason lost or changed on the way, or by the endpoint
-    /// named by another row or role.
+    /// The walk over a session's endpoints keeps each endpoint it passes as the refusal of an
+    /// endpoint to dial, by its row, and that refusal is smaller than one row of text: the walk
+    /// moves no text. Turned red by the endpoint named in another role, or a text kept in it.
     #[test]
-    fn a_walks_refusal_names_the_endpoint_it_passed_by_its_row() {
-        let dialled = TransportRefusal::Unreachable(EndpointRefusal::new(
-            EndpointAt::Dial(1),
-            Refusal::Link(LinkOpenError::Refused),
-        ));
-        let kept = WalkRefusal::of(Some(DialEndpoint::Listed(1)), dialled.clone());
-        assert_eq!(kept.refused(), dialled);
-        let lost = WalkRefusal::endpoint(None, Refusal::LinkLost);
+    fn a_walks_refusal_is_the_unreachable_endpoint_by_its_row() {
+        let why = Refusal::Link(LinkOpenError::Refused);
         assert_eq!(
-            lost.refused(),
-            TransportRefusal::Unreachable(EndpointRefusal::new(
-                EndpointAt::Unnamed,
-                Refusal::LinkLost
-            ))
+            TransportRefusal::unreachable(EndpointAt::from(&DialEndpoint::Listed(1)), why),
+            TransportRefusal::Unreachable(EndpointRefusal::new(EndpointAt::Dial(1), why))
         );
-        for raised in [
-            TransportRefusal::NoEndpoint,
-            TransportRefusal::EntropyUnavailable,
-            TransportRefusal::NoTask(SpawnRefusal::NoTaskCell),
-            TransportRefusal::HeapRefused,
-        ] {
-            let kept = WalkRefusal::of(Some(DialEndpoint::Listed(0)), raised.clone());
-            assert_eq!(kept.refused(), raised);
-        }
+        assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
     }
 
     /// A handshake's end reads as the refusal of its endpoint with the same reason.
