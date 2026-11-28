@@ -5048,13 +5048,21 @@ fn entity_ids_of_zero_hand_out_one_first_and_end_at_the_last() {
     assert_eq!(EntityIds::from_next(Some(7)).next(), Some(7));
 }
 
-/// Plane bounds of zero bytes bind no plane; bounds from rows bind each plane to its own count.
-/// Turned red by `of_filter` reading a bound uninverted.
+/// Plane bounds of zero bytes bind no plane; bounds from rows bind an entity's filter to its
+/// plane's count and a key listener's to the key listeners' rows. Turned red by `of_filter`
+/// reading a bound uninverted.
 #[test]
 fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     let unbound = PlaneBounds::UNBOUND;
-    assert_eq!(unbound.of_filter(Plane::Subscribers, false), usize::MAX);
-    assert_eq!(unbound.of_filter(Plane::Subscribers, true), usize::MAX);
+    assert_eq!(
+        unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
+        usize::MAX
+    );
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        usize::MAX
+    );
     let rows = TableRows {
         publishers: 3,
         queriers: 2,
@@ -5062,17 +5070,21 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
         ..small_rows()
     };
     let bound = PlaneBounds::of(&rows);
-    assert_eq!(bound.of_filter(Plane::Subscribers, false), 3);
+    assert_eq!(bound.of_filter(Plane::Subscribers, FilterOwner::Entity), 3);
     assert_eq!(
         bound.of_filter(
             Plane::Queryables {
                 complete_required: false
             },
-            false
+            FilterOwner::Entity
         ),
         2
     );
-    assert_eq!(bound.of_filter(Plane::Subscribers, true), 1);
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        1
+    );
 }
 
 /// A session's tables of the region policy, their rows and their key arena, as a region of the
