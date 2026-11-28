@@ -3153,9 +3153,10 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
 
 /// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
 /// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
-/// stand-in. The CONTROL is the waits of the open and of the steps that brought the session to
-/// rest, taken before the read. Turned red by a record that leaves out a wait a read asks, or one
-/// that counts its inputs otherwise than the set the wait is given.
+/// stand-in and, in a build with `threads` and `query`, the session's wake its open made. The
+/// CONTROL is the waits of the open and of the steps that brought the session to rest, taken
+/// before the read. Turned red by a record that leaves out a wait a read asks, or one that counts
+/// its inputs otherwise than the set the wait is given.
 #[test]
 fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
     each_seed(|seed| {
@@ -3175,7 +3176,7 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
         let waits = sim.take_asked_waits();
         let lone = AskedWait {
             bound_ms: 100,
-            inputs: 1,
+            inputs: 1 + usize::from(cfg!(all(feature = "threads", feature = "query"))),
         };
         assert!(
             !waits.is_empty() && waits.iter().all(|wait| *wait == lone),

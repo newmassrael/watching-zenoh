@@ -5241,7 +5241,7 @@ pub(crate) const fn link_task_bytes<C: ClockSource + 'static>() -> usize {
 /// The waits a read of a session `config` opens makes at once, reserved at its open so that none
 /// grows after it: the link of each face the session may hold (the dial role's and each one
 /// `max_faces` admits, accepted or attached after the open), each port, each group, and the
-/// clock's word waited on beside them.
+/// session's wake waited on beside them (`Core::wake`).
 pub(crate) fn read_wait_room(config: &CoopConfig<impl EndpointList>) -> usize {
     config
         .max_faces
