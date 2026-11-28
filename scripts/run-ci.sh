@@ -21216,6 +21216,7 @@ layer_q_qemu_mcu_e2e() {
     )
     local probe_built=0
     local plane pmachine pcpu ptarget pbin
+    local -a pvalues
     for plane in "${probe_lanes[@]}"; do
         IFS=':' read -r pmachine pcpu ptarget <<< "$plane"
         if ! grep -q "^${ptarget}$" <<< "$installed"; then
@@ -21223,7 +21224,15 @@ layer_q_qemu_mcu_e2e() {
                 || fail=1
             continue
         fi
-        if cargo build --release \
+        # The limits the probe states (its tables are its stack), from the one table the
+        # no-allocator gate builds it by, so the build booted here is the build judged there.
+        if ! mapfile -t pvalues < <(python3 scripts/lib/no_allocator_link_gate.py \
+            --build-values --image mcu-noheap-probe --target "$ptarget"); then
+            echo "  Q.0.${pmachine} build mcu-noheap-probe ${ptarget} FAIL (its build values could not be read)" >&2
+            fail=1
+            continue
+        fi
+        if env "${pvalues[@]}" cargo build --release \
             --manifest-path deploy/mcu-noheap-probe/Cargo.toml \
             --target "$ptarget" --bin mcu-noheap-probe --quiet; then
             echo "  Q.0.${pmachine} build mcu-noheap-probe ${ptarget} OK (no global allocator)"
