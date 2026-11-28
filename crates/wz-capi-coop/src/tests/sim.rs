@@ -28,12 +28,12 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wz_capi_port::SessionDrive;
+use wz_capi_port::{PeerLists, SessionDrive};
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
     spawn_session, Dialled, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
-    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, WaitOn,
+    PendingDial, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, WaitOn,
 };
 use wz_runtime_coop::session_runtime::{new_session_actions, SessionEntropy, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
@@ -55,7 +55,7 @@ use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
 use super::{client_config, params, CatchAll, Seen, ROUTER_ZID};
-use crate::{CoopConfig, CoopEngine, EngineHold};
+use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
 /// Where the router stand-in accepts, which the session under test dials.
 pub(super) const STAND_IN_AT: SocketAddr =
@@ -88,6 +88,9 @@ const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
 /// The engine a simulated test opens.
 pub(super) type SimEngine = CoopEngine<SimLinks, SetClock>;
+
+/// The engine a simulated test opens over links whose dials it plans ([`Sim::open_dialling`]).
+pub(super) type DialEngine = CoopEngine<DialLinks, SetClock>;
 
 /// A clock that reads what the test set, in microseconds, and moves only when the test moves it.
 #[derive(Clone)]
@@ -445,6 +448,7 @@ impl SessionDatagramLink for SimEnd {
 }
 
 /// The links of the session under test, on the simulated network.
+#[derive(Clone)]
 pub(super) struct SimLinks {
     net: Net,
     host: IpAddr,
@@ -517,6 +521,186 @@ impl LinkWaits for SimWaits {
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let _ = (on, timeout_us);
         true
+    }
+}
+
+/// What a dial of [`DialLinks`] meets, from the dial on: the plan the test set last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DialPlan {
+    /// The link is made as the dial begins, as the plain network makes it.
+    Made,
+    /// The call that begins the dial holds its caller for this many milliseconds of the
+    /// session's clock and is then refused: a host whose connect retries a refusal before it
+    /// answers. The call moves the clock itself, as the host's clock would move under it.
+    HeldThenRefused(u64),
+    /// Begun at once, and refused at the first ask once this many milliseconds of the session's
+    /// clock have passed since it began.
+    RefusedAfter(u64),
+    /// Begun at once, and made at the first ask once this many milliseconds of the session's
+    /// clock have passed since it began.
+    MadeAfter(u64),
+    /// Begun at once and never answered: a connect to a host that does not answer. Made the
+    /// waiting way it would hold its caller for good, which fails the test.
+    Unanswered,
+}
+
+/// The plan the dials of [`DialLinks`] meet and how many met it, shared by the test and the
+/// links of its session.
+#[derive(Clone)]
+pub(super) struct Dials(Arc<Mutex<(DialPlan, usize)>>);
+
+impl Dials {
+    /// Dials made as the plain network makes them, none counted yet.
+    pub(super) fn new() -> Self {
+        Self(Arc::new(Mutex::new((DialPlan::Made, 0))))
+    }
+
+    /// Meet every dial from now on with `plan`, counting from none.
+    pub(super) fn plan(&self, plan: DialPlan) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (plan, 0);
+    }
+
+    /// The dials begun or made since the plan was last set.
+    pub(super) fn count(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).1
+    }
+
+    /// The plan a dial made now meets, the dial counted.
+    fn met(&self) -> DialPlan {
+        let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        book.1 += 1;
+        book.0
+    }
+}
+
+/// What the links of the simulated network pump.
+type SimPump = CellRc<SimEnd, crate::LinkCount>;
+
+/// The links of the session under test on the simulated network, whose dials meet the plan of
+/// a [`Dials`] on the session's clock.
+pub(super) struct DialLinks {
+    links: SimLinks,
+    clock: SetClock,
+    dials: Dials,
+}
+
+/// A dial of [`DialLinks`]: one the plain network made as it began, one answered at the first ask
+/// once the session's clock reaches a reading, or one that answers nothing (never answered, or
+/// answered already).
+pub(super) enum PlannedDial {
+    /// Made as it began.
+    Now(Dialled<SimPump, crate::LinkCount>),
+    /// Answered at the first ask once the session's clock reads `at_us`: made to `to` over
+    /// `links`, or refused.
+    Later {
+        at_us: u64,
+        made: bool,
+        to: Locator,
+        links: SimLinks,
+        clock: SetClock,
+    },
+    /// Never answered, or answered already.
+    Silent,
+}
+
+impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
+    fn poll(&mut self) -> Option<Result<OpenedLink<SimPump, crate::LinkCount>, LinkOpenError>> {
+        let answer = match self {
+            Self::Now(dial) => return dial.poll(),
+            Self::Silent => return None,
+            Self::Later {
+                at_us,
+                made,
+                to,
+                links,
+                clock,
+            } => {
+                if clock.now_us() < *at_us {
+                    return None;
+                }
+                if *made {
+                    links.open_initiator(*to)
+                } else {
+                    Err(LinkOpenError::Refused)
+                }
+            }
+        };
+        *self = Self::Silent;
+        Some(answer)
+    }
+}
+
+impl From<OpenedLink<SimPump, crate::LinkCount>> for PlannedDial {
+    fn from(opened: OpenedLink<SimPump, crate::LinkCount>) -> Self {
+        Self::Now(Dialled::new(opened))
+    }
+}
+
+impl DialLinks {
+    /// The dial to `to` answered `ms` of the session's clock from now, made or refused.
+    fn later(&self, to: Locator, ms: u64, made: bool) -> PlannedDial {
+        PlannedDial::Later {
+            at_us: self.clock.now_us().saturating_add(ms.saturating_mul(1000)),
+            made,
+            to,
+            links: self.links.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+}
+
+impl SessionLinks<crate::LinkCount> for DialLinks {
+    type Pump = SimPump;
+
+    type Dial = PlannedDial;
+
+    wz_runtime_coop::with_heap_link_seams! {
+        type Waits = SimWaits;
+
+        fn waits(&self) -> SimWaits {
+            self.links.waits()
+        }
+    }
+
+    fn open_acceptor(
+        &self,
+        port: u16,
+    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
+        self.links.open_acceptor(port)
+    }
+
+    // The waiting way: the call returns with the answer, the clock moved by the while it waited.
+    fn open_initiator(
+        &self,
+        to: Locator,
+    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
+        match self.dials.met() {
+            DialPlan::Made => self.links.open_initiator(to),
+            DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
+                self.clock.advance_ms(ms);
+                Err(LinkOpenError::Refused)
+            }
+            DialPlan::MadeAfter(ms) => {
+                self.clock.advance_ms(ms);
+                self.links.open_initiator(to)
+            }
+            DialPlan::Unanswered => {
+                panic!("a dial made the waiting way to a peer that never answers holds its caller for good")
+            }
+        }
+    }
+
+    fn begin_initiator(&self, to: Locator) -> Result<PlannedDial, LinkOpenError> {
+        match self.dials.met() {
+            DialPlan::Made => self.links.open_initiator(to).map(Into::into),
+            DialPlan::HeldThenRefused(ms) => {
+                self.clock.advance_ms(ms);
+                Err(LinkOpenError::Refused)
+            }
+            DialPlan::RefusedAfter(ms) => Ok(self.later(to, ms, false)),
+            DialPlan::MadeAfter(ms) => Ok(self.later(to, ms, true)),
+            DialPlan::Unanswered => Ok(PlannedDial::Silent),
+        }
     }
 }
 
@@ -613,15 +797,45 @@ impl Sim {
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
         CoopEngine::open(
-            SimLinks {
-                net: self.net.clone(),
-                host: SESSION_HOST,
-            },
+            self.links(),
             self.clock.clone(),
             SeededEntropy(self.seed),
             config,
         )
         .expect("the session opens")
+    }
+
+    /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
+    /// the open's own dial meets the plan as it stands when the open is made.
+    pub(super) fn open_dialling(
+        &self,
+        config: CoopConfig,
+        dials: &Dials,
+    ) -> EngineHold<DialEngine> {
+        CoopEngine::open(
+            self.dial_links(dials),
+            self.clock.clone(),
+            SeededEntropy(self.seed),
+            config,
+        )
+        .expect("the session opens")
+    }
+
+    /// The links of a session on the simulated network.
+    fn links(&self) -> SimLinks {
+        SimLinks {
+            net: self.net.clone(),
+            host: SESSION_HOST,
+        }
+    }
+
+    /// [`Self::links`], whose dials meet what `dials` plans on the simulation's clock.
+    fn dial_links(&self, dials: &Dials) -> DialLinks {
+        DialLinks {
+            links: self.links(),
+            clock: self.clock.clone(),
+            dials: dials.clone(),
+        }
     }
 
     /// [`Self::open`] in the memory and by the plan `storage` names (`CoopEngine::open_made_in`):
@@ -633,10 +847,7 @@ impl Sim {
         storage: crate::arena::OpenStorage,
     ) -> EngineHold<SimEngine> {
         CoopEngine::open_made_in(
-            SimLinks {
-                net: self.net.clone(),
-                host: SESSION_HOST,
-            },
+            self.links(),
             self.clock.clone(),
             SeededEntropy(self.seed),
             move || config,
@@ -758,9 +969,9 @@ impl Sim {
 
     /// Step `engine` with the bound `most_ms` and turn the world after each step, until
     /// `done`, the clock standing still.
-    pub(super) fn steps_until(
+    pub(super) fn steps_until<L: CoopLinks + 'static>(
         &self,
-        engine: &SimEngine,
+        engine: &CoopEngine<L, SetClock>,
         most_ms: u32,
         what: &str,
         done: impl FnMut() -> bool,
@@ -770,9 +981,9 @@ impl Sim {
 
     /// [`Self::steps_until`], the clock moved on by `step_ms` after each step: a step's bound
     /// of time passes for each.
-    pub(super) fn steps_with_time(
+    pub(super) fn steps_with_time<L: CoopLinks + 'static>(
         &self,
-        engine: &SimEngine,
+        engine: &CoopEngine<L, SetClock>,
         step_ms: u32,
         what: &str,
         done: impl FnMut() -> bool,
@@ -780,9 +991,9 @@ impl Sim {
         self.steps(engine, step_ms, u64::from(step_ms), what, done);
     }
 
-    fn steps(
+    fn steps<L: CoopLinks + 'static>(
         &self,
-        engine: &SimEngine,
+        engine: &CoopEngine<L, SetClock>,
         most_ms: u32,
         advance_ms: u64,
         what: &str,
@@ -949,4 +1160,111 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
         !end.recv_with(&mut |_: &[u8]| {}),
         "nothing is lent once no datagram waits"
     );
+}
+
+/// A dial meets the plan the test set, on the session's clock: made as it begins by default; begun
+/// and made, or refused, at the first ask once the plan's while has passed and not before; held,
+/// the call moves the clock by the while itself and is refused; begun and never answered, it
+/// answers nothing however far the clock moves. A dial answers once, and the count runs from the
+/// plan's setting. Turned red by a planned dial answered before its time or answered twice, and by
+/// a held dial that leaves the clock where it was.
+#[test]
+fn a_dial_meets_its_plan_on_the_session_clock() {
+    let sim = Sim::new(0x5eed_d1a1);
+    let dials = Dials::new();
+    let links = sim.dial_links(&dials);
+    let to = Locator::udp(STAND_IN_AT);
+
+    let mut dial = links
+        .begin_initiator(to)
+        .expect("the plain network makes the link");
+    assert!(matches!(dial.poll(), Some(Ok(_))), "made as it began");
+    assert!(dial.poll().is_none(), "a dial answers once");
+    assert_eq!(dials.count(), 1);
+
+    dials.plan(DialPlan::MadeAfter(30));
+    let mut dial = links.begin_initiator(to).expect("the dial begins");
+    sim.advance_ms(29);
+    assert!(dial.poll().is_none(), "not made before its time");
+    sim.advance_ms(1);
+    assert!(matches!(dial.poll(), Some(Ok(_))), "made at its time");
+    assert!(dial.poll().is_none(), "a dial answers once");
+
+    dials.plan(DialPlan::RefusedAfter(30));
+    let mut dial = links.begin_initiator(to).expect("the dial begins");
+    sim.advance_ms(29);
+    assert!(dial.poll().is_none(), "not refused before its time");
+    sim.advance_ms(1);
+    assert!(
+        matches!(dial.poll(), Some(Err(LinkOpenError::Refused))),
+        "refused at its time"
+    );
+
+    dials.plan(DialPlan::HeldThenRefused(2_000));
+    let before = sim.clock.now_us();
+    assert!(matches!(
+        links.begin_initiator(to),
+        Err(LinkOpenError::Refused)
+    ));
+    assert_eq!(
+        sim.clock.now_us() - before,
+        2_000_000,
+        "the call held its caller for the plan's while"
+    );
+
+    dials.plan(DialPlan::Unanswered);
+    let mut dial = links.begin_initiator(to).expect("the dial begins");
+    sim.advance_ms(3_600_000);
+    assert!(
+        dial.poll().is_none(),
+        "a dial never answered answers nothing"
+    );
+    assert_eq!(dials.count(), 1, "counted from the plan's setting");
+}
+
+/// A session over links whose dials it plans is stepped as any other: its link lost to a lease
+/// that ran out, it dials again, and a dial answered 200 ms of the session's clock after it began
+/// brings the session back only then. The CONTROL is the 150 ms of steps after the dial began,
+/// in which the new stand-in hears nothing. Turned red by a planned dial made as it begins, and
+/// by steps of the world that leave out an engine of planned links.
+#[test]
+fn a_session_dials_again_over_a_dial_answered_later() {
+    let sim = Sim::new(0x5eed_d1a2);
+    let dials = Dials::new();
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_dialling(
+        CoopConfig {
+            lease_ms: 600,
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        },
+        &dials,
+    );
+    sim.steps_until(&engine, 10, "the stand-in to see the subscriber", || {
+        router.seen(|s| s.declares >= 1)
+    });
+
+    dials.plan(DialPlan::MadeAfter(200));
+    router.freeze();
+    sim.steps_with_time(&engine, 10, "the lease to run out", || {
+        engine.peer_identities().is_empty()
+    });
+    drop(router);
+    let router = sim.stand_in(CatchAll::None);
+    sim.steps_with_time(&engine, 10, "the dial again", || dials.count() >= 1);
+    for _ in 0..15 {
+        SessionDrive::step_once(&*engine, 10).expect("a session without its read task steps");
+        sim.turn();
+        sim.advance_ms(10);
+    }
+    assert_eq!(
+        router.seen(|s| s.declares),
+        0,
+        "CONTROL: nothing reached the stand-in before the dial was answered"
+    );
+    sim.steps_with_time(&engine, 10, "the session to declare again", || {
+        router.seen(|s| s.declares >= 1)
+    });
+    assert_eq!(dials.count(), 1, "the dial under way was not begun again");
 }
