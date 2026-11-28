@@ -429,3 +429,47 @@ would make each of those copies one of about 16 bytes: an estimated -800 to -1,2
 case, in sessions and transport. It changes `wz-runtime-coop`'s `EndpointRefusal`, read by
 `wz-capi-core`, `wz-session-mcu` and the tokio runtime, and what a refusal tells a program that
 prints it: a ruling for the main session, not a step of this lane.
+
+### 9.5 The ruling on 9.4: a refusal names its endpoint by role and row
+
+The main session ruled on 9.4: a refusal names its endpoint by its role and its row of the config
+(a small id) and not by a copy of its text; the text is read where it is needed, at the door that
+reports the refusal, from the config row it came from; the C ABIs' result codes and the text a
+refusal reads as stay what they were, byte for byte; `wz-runtime-coop`'s public `Display` may
+change its form, and every field a reader had is kept, by reference. The branch merged open-next
+`db3f03a72d` (its merge of main `7dad16d25f`, already merged here) before the steps below.
+
+What the doors report, read before the steps: the C ABI over this engine reports a refused open by
+a code alone (`wz-capi-pico`'s `coop_open_refusal` matches the refusal's kind and never reads its
+endpoint), so its reported text is none, before and after; the codes are held by a test. The one
+reader of the text is a Rust program that prints a refusal: it reads it now through the config it
+opened the session with (`CoopConfig::endpoint_text`) and `EndpointRefusal::reads_as`, which
+writes what the refusal's `Display` wrote when it held the text, the text cut at the last whole
+character within `MAX_LOCATOR_LEN` bytes and then the reason, held by the old literal texts.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `2bc0276f88` | R1, a dial's caller names the endpoint | `dial::begin`, `LinkSupervisor::begin_dial`, `TransportState::begin_dial`, `dial_row` and `open_group` answer the `Refusal` (why) and no `TransportRefusal`: they are handed a text and not told which endpoint it is; the dial role (`DirectSlot::dial_row`, `Core::dial_endpoint`), `attach_face` and `group_joining` name the endpoint in the refusal they make; `LinkPlan::refused` is gone | wz-runtime-coop `faces::tests::a_dial_begins_at_an_address_or_refuses_a_name_it_cannot_reach` and the two dial-in-flight tests (red if `begin` answers another reason than `dial_step`'s); wz-capi-coop `tests::a_dial_refused_at_once_names_its_endpoint_and_its_cause`, `tests::group::a_group_endpoint_read_as_no_group_is_refused_by_its_reason` |
+| `c290971052` | R2, the refusal by row | `EndpointRefusal` holds `EndpointAt` (`Unnamed`, `Dial(row)`, `Listen(row)`, `Group(row)`, `Named` for an endpoint the program named to `attach_face`) and is `Copy`; `reads_as(text)` gives a `RefusalRead` that prints the old form; `Display` of a refusal alone names the row (`endpoint 1 to dial: no answer in time`), and `Refusal` and `EndpointAt` have their own; `CoopConfig::endpoint_text` reads a row of the config; the open names a text longer than a row by its row of its list (views then strings, each role from 0); the groups by their place, which is their row (joined in the config's order, joined again in place); `TransportState::endpoint_text` and `walk_refused` are gone, and `cells_exhausted` and `dialled` read no text | wz-runtime-coop `transport::tests::a_refusal_reads_as_its_endpoints_text_to_a_rows_length` (red if `RefusalRead::fmt` cuts elsewhere or writes the separator for no text), `a_refusal_names_its_endpoint_by_its_row_and_holds_no_text` (red if a port is named as a dial, the roles of `of_role` swap, or the refusal holds a row of text); wz-capi-coop `open_source::tests::a_refused_text_is_named_by_its_row_of_its_list` (red if the rows are counted per part of a list or across roles), `tests::an_endpoint_refusal_reads_as_its_endpoint_and_its_reason` (the old literal texts, through `reads_as`), and each open's refusal read through the config (`read_through`) as its old text: `a_dial_refused_at_once_names_its_endpoint_and_its_cause`, `an_endpoint_text_longer_than_a_row_is_refused_by_name` (with `attach_face`'s `Named` read with the caller's text), `a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on` (`listen` without `udp-listen`), `a_build_without_groups_refuses_a_session_that_joins_one` (no `group`), `tests::group::a_group_the_stack_does_not_join_fails_the_open_by_name` (`group`, `app-transport`, `threads`); wz-capi-pico `coop_open_refusal_tests::a_refused_endpoint_is_a_failed_transport_whichever_it_names` (the code of each endpoint refusal, every row) |
+| `30f7dc48fc` | R3, the walk keeps a `TransportRefusal` | `WalkRefusal` and `WalkCause` are gone: the walk over the endpoints, the slot of a direct face and the round's `last` keep the `TransportRefusal` itself, which names its row (`TransportRefusal::unreachable`, `EndpointAt::from(&DialEndpoint)`); a handshake's refusal is kept as raised (every one of that path names its endpoint already or names none); `walk_ended` is one cold function generic over nothing, where it was one per engine type | wz-runtime-coop `transport::tests::a_walks_refusal_is_the_unreachable_endpoint_by_its_row` (red if a dial's row is named as a port's, or the refusal holds a text); the walk's end by every open refused at its dial above |
+
+**Expected, not measured.** On the client case (`pico-client-coop-nostd`): R1 -70 to -160
+(`begin`'s refusal is a 24-byte `Refusal` and no call of the text's copy; the dial role keeps the
+reason with no match over a 104-byte value); R2 -500 to -900 (`EndpointRefusal::new` and its cut
+loop go, the walk's end reads no row, `cells_exhausted` and `dialled` read no text, and every
+copy of an `OpenError` or a `TransportRefusal` at a `?` moves about 40 bytes, not 104); R3 -80
+to -200 (the matches of `WalkRefusal::of` and `refused`, and the per-engine copies of
+`walk_ended`). Together about -650 to -1,250, in sessions and transport. More on the API twin,
+whose build adds `attach_face`, the listen rows and the groups, each a site that moved a text. The
+`Display` and `RefusalRead` bodies are linked only into a program that prints a refusal: none in
+the C library. Receive Ir 0. The open's Ir: one argument more per endpoint written (the row), a
+few Ir an endpoint; only a refused open takes another path.
+
+**What sets the size now.** On a 64-bit target an `EndpointRefusal` is about 40 bytes: `EndpointAt`
+16 (a row is a `usize`, the index type of `DialEndpoint` and the session's texts) and `Refusal`
+24, which `GroupLocatorError`'s `&'static str` keys (`BadValue`, `KeyNotCarried`) set. An
+`OpenError` is no smaller than its arena's refusal either (`ArenaRefused::Lend`'s `LendRefused`,
+about 24). Rows of `u16` would take 8 bytes off each refusal and cost a conversion at each site
+that names one; a key of `GroupLocatorError` held as a small enum would take `Refusal` to a few
+bytes. Neither is taken here: the first is a measure for the main session's next reading, the
+second is `wz-session-core`'s group grammar, outside this lane.
