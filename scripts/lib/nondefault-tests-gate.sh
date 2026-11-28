@@ -612,7 +612,7 @@ object-pool|files::ext_handles_across_threads::"
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.
     # NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|--lib"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|"
     # The same build is a library without the send's behaviours zenoh-pico's transport does not
     # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
     # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
