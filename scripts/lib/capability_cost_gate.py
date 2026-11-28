@@ -1300,12 +1300,12 @@ CASES: tuple[Case, ...] = (
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
+         # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
+         # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC,
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS,
                  *COOP_REMOVED),
-         # The release profile states its sessions' limits through the key (`config-limits`):
-         # the control that holds the client cases' absence of its reader to a symbol that exists.
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
@@ -1399,7 +1399,9 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
+         # The crate's defaults state a session's limits through the key (`config-limits`): the
+         # control that holds every other case's absence of its reader to a symbol that exists.
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
