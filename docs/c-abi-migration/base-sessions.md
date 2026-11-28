@@ -418,11 +418,17 @@ ledger only as an area grown by its sum, and only past the area's tolerance.
 `scripts/lib/inline_copies_gate.py` reads the copies themselves, so such a change is refused by
 the family's name in the commit that makes it.
 
-**What it reads.** Each case of `deploy/inline_copies.json` (the four cases of the size ledger),
-from the build that keeps its debug sections (the cost gate's case target, as in 6.2), through the
-size ledger's own reader of `.debug_info` (`read_frames`), which now names each frame's function
-by its linkage name through DW_AT_abstract_origin and DW_AT_specification and gives each frame its
-own entry. 6.2 read the text of `objdump -d -l --inlines`; the gate reads the same inline trees
+**What it reads.** Each case of `deploy/inline_copies.json` (each a case of the size ledger),
+from the build that keeps its debug sections (the cost gate's case target, as in 6.2), as the size
+ledger's own reader of `.debug_info` read it (`dwarf_reading`), which now names each frame's
+function by its linkage name through DW_AT_abstract_origin and DW_AT_specification and gives each
+frame its own entry. The ledger parses a case's debug sections once, for its areas, and writes the
+wz frames it read as the case's frames record (`frames-<case>.json.gz` beside its explain reports,
+with the sha256 of the library it read); the gate reads that record and parses no debug section,
+so Layer C1cs, whose shard reads 1,114 s of its 1,200 s, pays one parse per case, not two. A
+record of another build than the case's target holds, of another case or of no function is
+refused, so a record an earlier build left is never read as this build's; the gate's leg runs
+after the ledger's and leans on its record, not its verdict. 6.2 read the text of `objdump -d -l --inlines`; the gate reads the same inline trees
 from the entries the ledger already places every byte by, so the fact has one reader, the extent of
 a copy is the ranges DWARF states for it rather than runs of instructions grouped by line, and no
 tool's text format is parsed.
@@ -451,14 +457,16 @@ carried under `debt-pico-host-size-ceiling`. Every family 6.4 took out of line r
 the threshold in the API twin in 6.2 (the smallest, I-LOC's `split_once_byte`, 7 copies and 1,100
 bytes), so a step of 6.4 undone is refused there even where the client case holds too few copies.
 
-**Where it runs.** Layer C1cs, a leg beside the size ledger after the cost gate's builds
-(`--check`, sharded as the ledger is); Layer C0 runs `--selftest`.
+**Where it runs.** Layer C1cs, the leg after the size ledger's (`--check`, sharded as the ledger
+is); Layer C0 runs `--selftest`. By hand, `size_ledger_gate.py --measure ID` writes the record the
+gate's `--measure ID` reads.
 
 **Landed** (branch `inline-gate-1128`, built and run by no lane yet):
 
 | step | commit | what it did | tests that hold it | size, receive Ir |
 |------|--------|-------------|--------------------|------------------|
 | H-GATE | `2005a9a5d6` | the gate, its table with the four cases' rows null (unfilled), the C0 and C1cs legs, the frame reader's function names and entries | `--selftest`: the family names; the frame reader on a synthetic DWARF 4 unit (a linkage name through the abstract origin, a C name with none, one copy of two ranges); a handed closure taken off and an own closure kept; a runtime function no family; nested copies counted once; an unnamed call apart; the grade (new family, over its row, hot over its row, hot with no row, unfilled, under its row, a row that can go); the hot names read under no family; the table's shape; the committed table | 0 and 0: no library code changes |
+| H-ONE-READ | `b67aea878b` | the ledger keeps the frames of its one reading of each case's wz build (`dwarf_reading`, `keep_frames`) as a gzip JSON record keyed by the library's sha256; the gate reads the record (`frames_of`) and no longer runs cargo or parses `.debug_info`; the table's cases are held to the ledger's | the ledger's `--selftest`: the record reads back as the frames it was written from, the same reading writes the same bytes, and a record that does not inflate, of another schema, with a row that is no frame or a string it lacks is refused; the gate's `--selftest`: the record of the same build and case is read, one of another build, another case, of no function or that does not read is refused; a table case outside the ledger is refused | 0 and 0; C1cs: one `.debug_info` parse per case instead of two |
 
 The rows are set from a measurement, never by hand: until the gate's `--measure` is run on the
 merged build and its rows committed, the C1cs leg fails each case with the rows it reads. That run is also where the hot names are read against the build's names, and a hot
