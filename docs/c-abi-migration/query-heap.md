@@ -341,3 +341,123 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `916c720d8f` | the design | this note: the stages, the read on two trees, steps G0 to G5 and H0 to H4 | none (a note) |
 | `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
 | `1d2dd2fb7d` | 2.1a | `get_relay.c`: the get's link, holding what the queryable sends while a get is outstanding and writing it to the querier in one send once the get's ResponseFinal is among it; `opprofile_trial` starts it for every get run, `opprofile_relay_ok` makes a run NOT-MEASURED when an answer escaped it, `opprofile_reads` reports the querier's socket reads per get; `record.txt` names the link | no unit test (a C program under no harness of its own); its verdict is main's three runs of `opprofile get`: the relay's `releases` equal its `requests` and the gets in every run, `recv` per get 1.000 on both arms, and the line of each arm the same in the three runs |
+
+## 6. The read task's turn and the open, by structure (lane turn-structure-1128)
+
+Status: design, 2026-11-28, on int-1128m `a3c33c58ac`. Nothing was built or run by this lane. The
+figures are the callgrind files of two opprofile runs left on the measuring host, read function by
+function (exclusive costs, the larger run less the smaller over the operations the larger did past
+it, every fat-LTO node of one name summed): the get through the relay (2.1a), `host-20261128T061512`
+on `2a30722364`, W 13,363.2 against P 11,829.6 (1.13), `recv` 0.999 a get on W and 0.998 on P; and
+the open, `host-20261128T034036` on `916c720d8f`. G2 and G6 of 2.5 are this section's.
+
+### 6.1 What a turn of the read task does for one get
+
+Through the relay a get is one readable event on the querier's one face: its Response and its
+ResponseFinal in one batch. The stages wait and executor of that run are the turn: W 1,644.3 + 1,000.7
+= 2,645 a get, P 751.8 + 202.7 = 955 (2.8 times). By function, W, a get:
+
+| part | function | own a get | what it does | does one readable event need it |
+|---|---|---:|---|---|
+| the task's loop | `run_body` (`ReaderBody::run` with `read_faces` and `read_quiet` folded in) | 496 | a whole read: the face table walked, the slots tried, the deliveries entered, the wait handed back, the ports and jobs asked, the quiet read entered again (its slots taken, its set gathered under the lock) | no: one pass of the run |
+| the look at the life | `CoopEngine::face_turn` (`life_turn` folded in) | 384 | under the session's lock: the face's end facts, the wait handed back, the clock, `next_input`, and, the ledger being owed, the bookkeeping: `sweep_gets`, `read_matching` (42 more, as `matching.moved` saw the count move), the face's rest mark, `settle_ledger`, `quiet_until` | no: the link is up and nothing of its life moved |
+| the wait worked out | `CoopEngine::link_wait` | 375 | the faces walked for held input, the session's lock, `idle_wait`: the wait set gathered again and the deadline found again | no: the run keeps its set |
+| the waits | `poll_on` 152, `poll` 48, `IdleWait::wait` 71, `PosixWaits::wait_ready` 50, the run's look at what its wait found 59, `LinkSupervisor::waited` 34 | 414 | two waits a get: the run's (on its kept set) and the whole read's (its set written anew) | one: the run's |
+| the step | `step_pump` 153, `TransportTimers::next_due_ms` 114 | 267 | the pump's own due checked, the Router lent, the batch taken; the pump's deadlines gathered again after the step | the step, yes; the deadlines only where the step moved one (8.14.6 Q3) |
+| the facts | `DirectSlot::tell_facts` 84, `pay_site` 22, `LinkSupervisor::read_node` 20 | 126 | what the step left of the link told to the face's place | only what moved |
+| the drain | `DirectSink::drain_pushes` | 91 | the session held again for `Registry::settle`, owed because the ResponseFinal set `after_pushes` (`engine/direct.rs:424`) | no: a Final stages nothing for the face's peer |
+| the clock | `PosixClock::now_us` 108 and `clock_gettime` 77 under it | 185 | six readings a get | one |
+| the session's lock | `CoopEngine::live` (eleven takes a get) and `LiveCore` | about 200 | each take above | the dispatch's, and one for the pass's owed question |
+
+**Why a get makes a whole turn.** The quiet read of 8.14 is already the readiness-driven loop: one
+wait on a kept set, one clock reading a pass, the ready face stepped with its slot held, no look at
+its life. A get leaves it: `Registry::gets_mut` reaches the face's pending gets through
+`Registry::face_mut`, which counts a write of the face's peer tables (`writing`,
+`engine/registry.rs:937-939`, `1112-1118`, `1220-1225`), and `hold_leg` takes it for every leg
+(`engine.rs:11224`). The count is what `Core::seen` hands the ledger (`engine.rs:5863-5868`), so the
+run's next pass finds `ledger.owes` (`engine/direct.rs:2770`) and returns, and the next read is a
+whole one: `link_wait`, a look that runs the bookkeeping (`direct.rs:3317`), and the quiet read
+entered again. One fact in two layers: a leg is the session's own ask, held in the face's table of
+gets, and nothing read off the peers' declarations depends on it, yet it moves the count those
+answers are cached by: the matching listeners are read again (`direct.rs:3366`) and the session's
+send epoch (`engine.rs:6897`) moves, so a write filter's planned put is planned again after every
+get. The read side was already made to write nothing for a reply (`DirectSink::event`'s Lease and
+KeepAlive arms, `Registry::split_unwritten` for the Response and the Final); the issue side was not.
+
+### 6.2 The turn as an event loop
+
+The target is the textbook loop, which the quiet read is for a quiet session and which every turn
+becomes:
+
+- **One wait, a ready set.** The run's kept set (every face's link, the ports, the session's wake)
+  waited on with nothing held; what it returns is the ready set.
+- **A handler per source.** A face's link ready: its slot taken, one step, what the step left
+  handed out, the slot let go of. A port ready: the whole read, which accepts. The wake ready: the
+  whole read. The wait's timeout: the timer that fell due, and only that one: a face's pump (its
+  own service), the bookkeeping's due (the gets' deadlines, the links' due), a job, the run's bound.
+- **The clock once a pass**, read after the wait and handed to every handler of the pass.
+- **Nothing the event did not touch.** No walk of the faces for held input, no wait set gathered
+  again, no look at a life that did not move, no bookkeeping that no count it follows moved. What
+  the bookkeeping follows is the peers' declarations, the face table's moves and time; a get's leg
+  is a timer (its deadline lowers the ledger's due, `Ledger::owe_leg_due`) and its end is the
+  delivery's (`gets_ended`), neither a write of the peers' tables.
+
+### 6.3 Steps of the turn
+
+Each is judged by the stages wait and executor of `scripts/pico-compare.sh opprofile get` through the
+relay (a get is one turn on both arms), and by the subprofile's receive, which no step may raise.
+
+| step | change | removes a get | wait + executor after |
+|---|---|---:|---:|
+| T1 | a leg held in a face's table of gets is no write of the face's peer tables (`Registry::gets_mut` reaches the face's tables with no count); the run's deadline is lowered at each pass to the ledger's due, so a get asked during the run bounds the run's next wait as the whole read's wait bounded it | the whole read a get: `link_wait`, the look and its bookkeeping, the second wait, the quiet read's entry, `read_matching`, three clock readings, about four takes of the lock: 1,200 to 1,400 | about 1,300 |
+| T2 | 8.14.6 Q4: the pass's owed question (the ledger's due and counts, the jobs' next due, the ports to ask, a retraction owed) held as atomics by their writers under `&mut Core`, read with no lock | the pass's take of the session's lock: 150 to 250 | about 1,100 |
+| T3 | 8.14.6 Q3: the step keeps the pump's due between its services, re-read only where the step armed or moved a timer (a count the pump keeps); the facts told only where they moved | `next_due_ms` and most of `tell_facts`: about 150 | about 950 |
+| T4 | a ResponseFinal puts off no drain: the Final ends its leg and stages nothing for the face's peer, so `after_pushes` is not set by it; first read: what `Registry::settle` drains, against every record a Final can follow in a frame | `drain_pushes` and its take of the lock: 100 to 190 | about 850 |
+| T5 | a timer armed from another thread earlier than the run's deadline (a get's deadline) wakes the run through the session's wake in its kept set, so the session's wait bound stops being the latency of such a deadline | none: a latency row | |
+
+After T1 to T4 the turn is at zenoh-pico's 955 or under, and the querier's line about 12,000 against
+11,830 before G1, G3 and G5. The size moves by tens of bytes either way: T1 removes `face_mut` and adds
+one comparison to the run's pass; T2 and T3 replace reads under the lock by loads.
+
+### 6.4 The open, by stage
+
+W 58,133.7 an open (`host-20261128T034036`, 100 opens past 20). zenoh-pico's arm in that run is not
+read: 14 opens past 20 in the window (119 late), 206,126 a counted open, its executor's idle spin
+among it; the brief's P 49,777 against W 58,244 is from a run this lane did not find on the host. W's
+open by what each function is, exclusive, an open:
+
+| stage | an open | the largest bodies |
+|---|---:|---|
+| the region: its plan and the tables lent from it | about 13,100 | `lend_session` 1,381, `ArenaPlan::put` 1,320, `TableLender::lend_stride` 1,116, `Arena::cell_spans` 867, `Arena::lend_rows` 840, `Registry::new` 823, `RawRows::retain` 637, `lend_seqs` 573, `ArenaPlan::put_entities` 530, `seq_bytes` 482, `ArenaPlan::lay_out` 428, `TableLender::cell_spans` 357 |
+| the link's life, interpreted by the SCE engine | 9,772 | `enter_states_from_rows` 1,347, `Turn::run` 1,173, `select_transition_from_rows` 1,053, `Turn::take_event` 997, `exit_active` 718, `EngineHost`'s store 605 and queue 465, `exit_states_from_rows` 458, `UnicastLink::input` 441, `entry_path` 422 |
+| the dial, the handshake's receive and send, the first turns | 9,294 | `link_wait` 1,309, `face_turn` 1,095, `UnicastRx::dispatch_datagram` 800, `StreamDriver`'s receive 796 and send 500, `FaceRecords::dispatch` 500, `open_links` 489, `TxLender::acquire` 324, the waits about 470 |
+| the handshake's codec, the first declarations read, the timers | 5,703 + 826 | `read_control` and `read_control_in_place` 790, `read_declare` 526, `TransportTimers::next_due_ms` 466, the lease's frame writer about 600, the first declarations dispatched (`dispatch_event_but_samples` 489, the remote subscribers' table 337) |
+| copies and fills | 3,686 | `memcpy` 3,168, `memset` 465 |
+| the configuration and the endpoint's text | 3,146 | `strtoul` 485, `kept_text` about 530, `from_utf8` 228, `getaddrinfo` 212, `zp_config_insert` 212, `read_dial_host` 205, `inet_aton_end` 138, the formatting of a number |
+| the read task's thread | 1,609 | `pthread_create` 259, its join, its stack and TLS, the cancellation points |
+| the rest | about 9,900 | the close the probe makes after each open (`close` 274, `end_links` 230), `assemble` 434, `step_pump` 433, `z_open` 430, `drive_link` 427, `place_link_session` 378, `tell_facts` 319, the clock 496, `open_request` 275, `last_placed` 249, the allocator under `getaddrinfo` and the thread 980 |
+
+The rows are names placed by what each function is, one run, no rules of `op_stages.tsv` (that table
+has no rows for open; O0 writes them).
+
+**What the open does more than once.** The region's plan is worked out at every open: the stride of
+every table and the span of every cell are computed again from the build's limits and the few
+configuration values that size rows, table by table and cell by cell (`cell_spans`, `lend_seqs`,
+`seq_bytes`), though they are a function of the build and of those values alone. The endpoint's text
+is written by the door (`kept_text`) and read again by the dial (`read_dial_host`). The engine's
+parts are built and then moved into their places (`memcpy` 3,168, the largest single body). The
+link's handshake is a linear path walked by an interpreter of row tables, an input at a time.
+
+### 6.5 Steps of the open
+
+| step | change | expected an open |
+|---|---|---:|
+| O0 | the read: rows of `op_stages.tsv` for open by these stages, the callers of `memcpy` and `memset` by call arc (the moves the open makes), and which of the region's bodies run per table and which per cell | none |
+| O1 | the region's plan once: each layer's rows a constant of the build (`TransportRows`, `SessionRows`, `PlaceRows`, 6a of `c-abi-architecture.md` section 5), the configuration's counts multiplied in once, each table lent at its offset with one bump and no walk of its cells | -6,000 to -9,000 |
+| O2 | each part built where it lies: the engine's parts written into their places as `Placed` writes a row, none built on the stack and moved | -1,500 to -2,500, by O0's read |
+| O3 | the endpoint parsed once: the door converts the locator into the dial's typed endpoint, which the dial takes as it is (the doors lane's configuration reader, one owner) | about -500 |
+| O4 | the link's handshake as compiled transitions, not interpreted rows: an SCE change reviewed by an SCE session, then a pin move (`sce-seam.md`, step T) | -4,000 to -6,000, SCE's |
+| O5 | the open's first turns are the read task's turns, and shrink with T1 to T3 | about -500 |
+
+Order: T1 first (the largest and the one that is a fault of the structure: a fact counted in a layer
+that does not own it), T4 after its read, then T2 and T3 (8.14.6 Q4 and Q3), T5; O0 before O1 to O3.
