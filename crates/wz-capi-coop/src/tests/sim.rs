@@ -57,8 +57,8 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, RoomAnswer, RoomPermit,
-    RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
+    RoomPermit, RoomWait, RxFrame, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -556,6 +556,12 @@ impl BoxedLinkDriver for SimEnd {
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         let peer = self.binding.peer()?;
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local, peer))
+    }
+
+    // The end reports itself as the UDP link it stands in for reports itself (`UdpDriver`), so a
+    // face's row reads its kind from the link the world gives as it reads it on a host.
+    fn link_subject(&self) -> Option<&LinkSubject> {
+        Some(LinkProto::Udp.subject())
     }
 }
 
