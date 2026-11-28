@@ -5,12 +5,14 @@
 //! `std` or without, which takes no memory when it is first taken on any host. A panic of its
 //! holder leaves it poisoned in a build with `std`; a build without `std` aborts on one.
 
-pub(crate) use wz_host_sync::{Mutex, MutexGuard};
+pub(crate) use wz_host_sync::{CalledGuard, Mutex};
 
 /// `mutex`, locked. A lock a panic of its holder poisoned panics here with `poisoned`: what it
-/// guards may be half changed.
-pub(crate) fn lock_or_panic<'a, T>(mutex: &'a Mutex<T>, poisoned: &str) -> MutexGuard<'a, T> {
-    let guard = mutex.lock();
+/// guards may be half changed. The take and the release are each a call of the host lock's one
+/// body (`Mutex::lock_called`): the ring and the subscriber's state are taken at many sites, a
+/// publication's and an advanced subscriber's, none of them a plain subscriber's receive.
+pub(crate) fn lock_or_panic<'a, T>(mutex: &'a Mutex<T>, poisoned: &str) -> CalledGuard<'a, T> {
+    let guard = mutex.lock_called();
     assert!(!mutex.is_poisoned(), "{poisoned}");
     guard
 }
@@ -18,8 +20,8 @@ pub(crate) fn lock_or_panic<'a, T>(mutex: &'a Mutex<T>, poisoned: &str) -> Mutex
 /// `mutex`, locked, a poisoned one as a healthy one: for a lock whose data no panic can leave half
 /// changed.
 #[cfg(feature = "advanced-recovery")]
-pub(crate) fn lock_past_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock()
+pub(crate) fn lock_past_poison<T>(mutex: &Mutex<T>) -> CalledGuard<'_, T> {
+    mutex.lock_called()
 }
 
 #[cfg(all(test, feature = "std"))]

@@ -77,7 +77,7 @@ use super::state::{
     Delivery, Miss, MissHandlers, OnSample, RecoveryRequest, SampleMissListener, State,
 };
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex, MutexGuard};
+use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
 use wz_capi_port::lodge::{Lodging, NoPlace, Strong, WeakRef};
 
@@ -220,7 +220,7 @@ impl<E: EngineHolder> Shared<E> {
         E::upgrade(&self.engine).map_or(0, |engine| engine.now_ms())
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> CalledGuard<'_, State> {
         lock_or_panic(&self.state, super::state::STATE_POISONED)
     }
 

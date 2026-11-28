@@ -32,7 +32,7 @@ use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
-use crate::sync::{lock_past_poison, Mutex, MutexGuard};
+use crate::sync::{lock_past_poison, CalledGuard, Mutex};
 
 /// R311y89 (review C3) — convert a `RecoveryConfig::query_timeout` `Duration`
 /// into the `QueryOptions::with_timeout_ms` `u32` ms value, clamped to
@@ -410,7 +410,7 @@ impl PendingGets {
     /// in `Drop` — where a second panic would abort the process. The data behind
     /// it is two sets of request ids with no cross-field invariant a panic can leave
     /// half-applied, so the poisoned guard is exactly as usable as a healthy one.
-    fn lock(&self) -> MutexGuard<'_, Option<InFlight>> {
+    fn lock(&self) -> CalledGuard<'_, Option<InFlight>> {
         lock_past_poison(&self.inner)
     }
 

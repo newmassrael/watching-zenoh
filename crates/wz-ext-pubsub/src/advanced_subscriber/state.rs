@@ -26,7 +26,7 @@ use wz_session_core::sink::SampleView;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::ring::{Order, RecordRing};
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex, MutexGuard};
+use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 
 mod sources;
 
@@ -313,7 +313,7 @@ pub type StateLock = Mutex<State>;
 
 /// The state under `lock`, locked. A lock a panic of its holder poisoned panics with the state's
 /// own message: what it guards may be half changed.
-pub fn lock_state(lock: &StateLock) -> MutexGuard<'_, State> {
+pub fn lock_state(lock: &StateLock) -> CalledGuard<'_, State> {
     lock_or_panic(lock, STATE_POISONED)
 }
 

@@ -93,7 +93,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_capi_port::lodge::{Lent, Strong};
-use wz_capi_port::os::{mutex_in, Mutex, MutexGuard};
+use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
@@ -671,8 +671,11 @@ pub(crate) struct Delivery {
     retired: AtomicBool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock()
+/// `mutex`, held until the guard drops, the take and the release each a call of the host lock's
+/// one body: the hub's locks are taken at a declaration, a face's event and an undeclaration, never
+/// at a sample, and at many sites.
+fn lock<T>(mutex: &Mutex<T>) -> CalledGuard<'_, T> {
+    mutex.lock_called()
 }
 
 impl Delivery {
