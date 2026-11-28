@@ -3023,9 +3023,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// [`Self::sweep_expired_queries`] without the drain: the fires of the
     /// entries swept are STAGED and left for the caller's own
     /// [`Self::drain_deferred_fires`]. For a caller that drains right after
-    /// anyway (the C ABI's per-event dispatch runs three sweeps and one
-    /// drain), so a frame that expires nothing does not pay a drain, with its
-    /// two lock acquisitions, per sweep.
+    /// anyway (the C ABI's deadline wake runs two sweeps and one drain), so a
+    /// wake that expires nothing does not pay a drain, with its two lock
+    /// acquisitions, per sweep.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries_staged(&self) -> usize {
         let now_ms = self.clock.now_monotonic_ms();

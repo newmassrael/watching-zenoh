@@ -4539,7 +4539,8 @@ impl SharedSession {
 
     /// One inbound iteration event for `id` — dispatched into that face's own
     /// session (and so its own observer, keeping the peer's keyexpr alias id
-    /// space private to it), then that face's expired `z_get`s are swept.
+    /// space private to it); at the face's deadline wake its expired `z_get`s
+    /// are swept too.
     ///
     /// # The sweep must live HERE, and only here
     ///
@@ -4566,9 +4567,11 @@ impl SharedSession {
     /// [`CApiForwarder::next_extra_deadline_ms`] /
     /// [`Self::next_reply_deadline_ms`], so an expiring `z_get` wakes the drive
     /// loop and lands here on time rather than on the ~3333 ms keepalive
-    /// cadence. Sweeping on EVERY event (not only a deadline wake) is
-    /// deliberate: it is idempotent and cheap when nothing is expired, and it
-    /// means inbound traffic also clears the table.
+    /// cadence. The sweeps run at that wake and only there: every wake that
+    /// finds a deadline due reports its lease check (`IterationEvent::Lease`),
+    /// and a frame that arrives in between cannot have expired a get. So when a
+    /// sweep is due is one fact, the face's earliest deadline, held by the wake,
+    /// and a received frame pays neither the sweeps nor a second drain.
     pub fn dispatch(&self, id: u64, event: IterationEvent<'_, '_>) {
         // Clone the session out of the lock first: the dispatch fires the C
         // subscriber callback, which may re-enter this session (`z_put` from
@@ -4598,42 +4601,37 @@ impl SharedSession {
             // form (`shared-key-ids`).
             #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
             session.actions().note_requests(&event);
+            // Read before the event is handed on: of the events a face's drive reports, only
+            // the lease check of a wake is due the sweeps below.
+            let deadline_wake = matches!(event, IterationEvent::Lease(_));
             session.dispatch_iteration_event(event);
-            // The sweeps only STAGE what they expire; the one drain at the end of
-            // this call runs it, so a frame that expires nothing pays one drain
-            // and not three.
-            #[cfg(feature = "query")]
-            session.sweep_expired_queries_staged();
-            // R311y533 — the LIVELINESS-GET table has the same deadline
-            // contract and, until this line, no enforcer under the C ABI.
-            // `z_liveliness_get` arms a 10 s default (pico's own rule for
-            // `timeout_ms == 0`), but the only host that ever swept the table
-            // was `wz-ap-demo`'s sweep ticker. Measured: upstream's
-            // `z_get_liveliness.c` on wz blocked in `z_recv` forever whenever
-            // the peer's snapshot did not terminate, because the C reply
-            // closure's `drop` — the thing that closes the channel — runs only
-            // when the pending entry's sink is dropped.
-            //
-            // Same thread and the same soundness argument as the query sweep
-            // directly above: firing a snapshot's synthetic timeout reply and
-            // its final invokes C callbacks, and this is the one thread on
-            // which that is allowed.
-            #[cfg(feature = "liveliness-get")]
-            session.sweep_expired_liveliness_gets_staged();
-            // R311y554 — the DRIVE-TASK half of the local-delivery hand-off.
-            //
-            // What a C thread staged on THIS face session (and, for an ABI whose
-            // plane drains on the drive task, a C-thread `z_put` whose
-            // `allowed_destination` allows local: it stages its subscriber fires
-            // and returns without running them, `LocalDeliveryDrain::DriveTask`,
-            // set in `face_up`). This is where they run. Explicit rather than
-            // left to the two sweeps above,
-            // because both are feature-gated (`query-get` / `liveliness-get`)
-            // and the hand-off must hold in EVERY feature subset that has a
-            // subscriber plane — which is all of them. Idempotent and cheap: an
-            // empty queue costs one length read, and the drain is re-entrant
-            // (a callback that publishes again is drained by the same loop).
-            session.drain_deferred_fires();
+            if deadline_wake {
+                // The sweeps only STAGE what they expire; the one drain after them runs it.
+                #[cfg(feature = "query")]
+                session.sweep_expired_queries_staged();
+                // R311y533 — the LIVELINESS-GET table has the same deadline
+                // contract and, until this line, no enforcer under the C ABI.
+                // `z_liveliness_get` arms a 10 s default (pico's own rule for
+                // `timeout_ms == 0`), but the only host that ever swept the table
+                // was `wz-ap-demo`'s sweep ticker. Measured: upstream's
+                // `z_get_liveliness.c` on wz blocked in `z_recv` forever whenever
+                // the peer's snapshot did not terminate, because the C reply
+                // closure's `drop` — the thing that closes the channel — runs only
+                // when the pending entry's sink is dropped.
+                //
+                // Same thread and the same soundness argument as the query sweep
+                // directly above: firing a snapshot's synthetic timeout reply and
+                // its final invokes C callbacks, and this is the one thread on
+                // which that is allowed.
+                #[cfg(feature = "liveliness-get")]
+                session.sweep_expired_liveliness_gets_staged();
+                // What the sweeps staged. What a C thread staged on THIS face session (R311y554,
+                // the drive-task half of the local-delivery hand-off: a get's wire leg, a
+                // declaration's replay, staged under `LocalDeliveryDrain::DriveTask`, set in
+                // `face_up`) is run by the drain that ends every dispatch, in every feature
+                // subset; this one is for the sweeps alone.
+                session.drain_deferred_fires();
+            }
         }
     }
 
@@ -12716,6 +12714,63 @@ mod send_deferral_tests {
             pushes_on(&mut up.tap),
             (0, 0),
             "a limited publish reaches no group"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "query"))]
+mod dispatch_wake_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
+    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
+    /// The get's deadline is a millisecond away and the test waits well past it before either
+    /// event, so no clock reading decides what the assertions read.
+    #[tokio::test]
+    async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
+        let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let finals = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&finals);
+        session
+            .query(
+                "wz/wake/sweep",
+                QueryOptions::default()
+                    .with_timeout_ms(1)
+                    .with_allowed_destination(Locality::Remote),
+                |_reply: &dyn ReplyView| {},
+                move |_rid| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the get is issued on the face");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        shared.dispatch(
+            face,
+            IterationEvent::Poll(&DriverLoopOutcome::SideEffectOnly),
+        );
+        assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
+
+        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            1,
+            "the wake sweeps the get whose deadline passed"
         );
     }
 }
