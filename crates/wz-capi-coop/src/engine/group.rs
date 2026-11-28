@@ -56,7 +56,8 @@ use wz_session_core::multicast_dispatch::MulticastMember;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_peer_lost::MulticastPeerId;
 use wz_session_core::multicast_reply_sink::{
-    asks_for_declarations, GroupKeyexprAnswers, MulticastReplyEnqueue, MulticastReplySink,
+    asks_for_declarations, GroupKeyexprAnswers, MulticastReply, MulticastReplyEnqueue,
+    MulticastReplySink,
 };
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
@@ -2455,7 +2456,7 @@ fn answer_asks<R: SessionRuntime, D: HeldFrame>(
         tx.join_ahead(shared);
         let mut keyexprs = shared.host().keyexprs.borrow_mut();
         keyexprs.asked(event);
-        keyexprs.take_declarations(|reply| tx.enqueue_declaration_reply(reply));
+        keyexprs.take_declarations(|reply| tx.enqueue_reply(MulticastReply::Declaration(reply)));
     }
 }
 

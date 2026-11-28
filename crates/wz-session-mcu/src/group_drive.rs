@@ -496,6 +496,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     fn enqueue(&self, item: MulticastTxItem) {
         self.push(item);
     }
+
+    // The queue holds owned items: a reply lent for the call is queued as its owned item, and one
+    // the wire cannot carry is not queued.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        if let Some(item) = reply.to_item() {
+            self.push(item);
+        }
+    }
 }
 
 /// Fixed-memory step S9c -- the multicast reply backing of the `session-slot`
@@ -674,6 +683,14 @@ impl Default for MulticastReplyQueue {
 impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
     fn enqueue(&self, item: MulticastTxItem) {
         self.push(item);
+    }
+
+    // As the heap form's: the reply lent for the call queued as its owned item.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        if let Some(item) = reply.to_item() {
+            self.push(item);
+        }
     }
 }
 

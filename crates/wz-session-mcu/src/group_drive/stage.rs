@@ -490,74 +490,11 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         multicast_tx_item_encoded(&item, |message| self.inner.admit_reply(message));
     }
 
-    // Written from where the reply lies into the frame: no copy of it is made on the heap.
-    #[cfg(any(feature = "codec-response", feature = "liveliness-token"))]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_tx::MulticastTxReply<'_>) {
-        let meta = reply.meta(&self.inner.params);
-        let tally = reply.tally();
-        reply.with_body(|body| {
-            self.inner
-                .admit_reply_body(meta, reply.bytes(), body, tally)
-        });
-    }
-
-    // Written from the reply's parts into the frame, as a link's writer writes one: no owned
-    // record of it is built. A reply the writer refuses is not sent.
-    #[cfg(feature = "codec-response")]
-    fn enqueue_reply_parts(&self, parts: wz_session_core::reply_stage::ReplyParts<'_>) {
-        let Ok(writer) = wz_session_core::lent_response::ResponseWriter::new(parts) else {
-            return;
-        };
-        let Ok(size) = writer.encoded_len() else {
-            return;
-        };
-        let meta = MulticastTxMeta::of_reply(parts.qos, &self.inner.params);
-        self.inner.admit_reply_body(
-            meta,
-            size,
-            &|sink: &mut wz_session_core::tx_buf::TxSink<'_>| writer.encode_tx(sink),
-            MulticastTxTally::of_reply_parts(&parts),
-        );
-    }
-
-    // Written from the borrowed reply into the frame, as the session with no allocator writes it
-    // to its link: no owned `Declare` of it is built.
-    #[cfg(feature = "liveliness-token")]
-    fn enqueue_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_token_reply(
-            token_id,
-            keyexpr,
-            interest_id,
-            |message| self.inner.admit_reply(message),
-        );
-    }
-
-    // Written from its parts by the writer of its kind, as a link's writer writes it. The core
-    // states this method wherever it declares subscribers too, which `client-subscriber` brings
-    // and every group build carries: without this body there the default would build the owned
-    // `Declare` and compile its encoder a second time.
-    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
-    fn enqueue_declaration_reply(
-        &self,
-        reply: wz_session_core::multicast_tx::DeclarationReply<'_>,
-    ) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_declaration_reply(reply, |message| {
-            self.inner.admit_reply(message)
-        });
-    }
-
-    // Written from its two numbers, as a link's writer writes it.
-    #[cfg(feature = "codec-response-final")]
-    fn enqueue_response_final(
-        &self,
-        request_id: wz_session_core::wire_id::RequestId,
-        qos: wz_session_core::sample::QosLevel,
-    ) {
-        let _ = wz_session_core::multicast_tx::multicast_tx_response_final(
-            request_id,
-            qos,
-            |message| self.inner.admit_reply(message),
-        );
+    // Written from where the reply lies into the frame by the writer of its kind, as a link's
+    // writer writes it: no owned record of it is built, and no copy of it is made on the heap.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        let _ = reply.encoded(|message| self.inner.admit_reply(message));
     }
 }
 
@@ -1149,13 +1086,14 @@ mod tests {
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::multicast_reply_sink::MulticastReply;
         use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxReply};
 
         let reply = DeclarationReply::Final { interest_id: 3 };
         let owned = reply.owned().expect("a final has its owned Declare");
         let lent_wire = wire(8);
         let (lent, _lent_link) = joined(&lent_wire, &SessionLimits::defaults());
-        lent.enqueue_declaration_reply(reply);
+        lent.enqueue_reply(MulticastReply::Declaration(reply));
         let owned_wire = wire(8);
         let (by_owned, _owned_link) = joined(&owned_wire, &SessionLimits::defaults());
         by_owned.enqueue(MulticastTxReply::DeclareReply(&owned).to_item());

@@ -424,11 +424,6 @@ group = [
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
-    # The engine's tables declare subscribers in every build (`wz-session-core/declare-subscriber`
-    # above), and a group's stage writes a declaration reply where it waits only under
-    # `wz-session-mcu`'s own name for that plane: without it the reply trait's owned default is
-    # taken, and every owned writer behind it is linked.
-    "wz-session-mcu/client-subscriber",
     "wz-session-core/peer-row-pools",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
