@@ -1321,7 +1321,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// Whether an insert would be refused for want of a slot. Where both columns are lent tables
-    /// the one body of every such table answers it ([`lent_is_full`]).
+    /// the one body of every such table answers it (`lent_is_full`).
     pub fn is_full(&self) -> bool {
         if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
             // SAFETY: `rows` is this table's rows column, a lent table.
