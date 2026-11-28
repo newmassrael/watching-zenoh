@@ -102,3 +102,10 @@ main session's verification reads it against `cd4e64b41a`.
 
 | step | commit | what it does | what its tests hold |
 |---|---|---|---|
+| AD1 | `1871d53648` | `CClosure<C>`'s drop is one call of `ffi::release(context, &mut drop, &mut released)`, `#[inline(never)]`, which runs the program's `drop(context)` once and then lets the owner's hold go; `released` is a `ManuallyDrop<Option<HeldIn>>`, taken only there, so a closure's drop glue is that call and holds no test of its own | `ffi.rs` `closure_tests`: `a_closure_lets_its_hold_go_after_its_drop_and_with_none` (a closure with no drop still lets its hold go; the program's drop runs while the closure is still counted: red if the hold goes first or the body returns early with no drop), `a_closure_whose_parts_are_handed_out_runs_no_drop` (`into_c_parts` leaves the drop to the row); the five tests before them hold the counts and the give-back unchanged |
+| AD2 | `c217c21d17` | `CoopEngine::stop_ticker` is `#[inline(never)]`: the two advanced undeclares and the subscriber's refusal call one body of the job table's walk, where two held a copy and the third a lock beside a call of `Tickers::stop` | the engine's ticker tests (`crates/wz-capi-coop/src/tests/ticker.rs`) hold the stop; nothing new to hold, as no branch changed |
+
+Expected, API twin against `cd4e64b41a`: AD1 -800 to -1,050 B (doors mostly; 43 copies of 34 B
+become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD2 -400 to -650 B
+(sessions area, `wz-capi-coop`). Client case: AD1 -20 to -60 B, AD2 0 (no ticker). Receive Ir: 0
+(neither body is on a sample's receive).
