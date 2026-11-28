@@ -245,9 +245,15 @@ stamped_engine() {
     pico_form
 }
 
-if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "${1:-}" != nodrop-c ] && [ "${1:-}" != parity ] && [ "${1:-}" != perf ] \
-    && [ "${1:-}" != batch ] && [ "${1:-}" != fanin ] && [ "${1:-}" != subprofile ] && [ "${1:-}" != opprofile ] \
-    && [ "${1:-}" != subprofile-c ] && [ "${1:-}" != selftest ]; then
+# The modes that run the pico family's examples and benches against the library at the top of this script name
+# themselves here and in the build of those programs below; every other mode builds its own arms or none.
+top_build=0
+if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
+    case "${1:-}" in
+        rtt | thr | nodrop | profile | tids) top_build=1 ;;
+    esac
+fi
+if [ "$top_build" = 1 ]; then
     resolve_wz_engine
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
@@ -408,7 +414,7 @@ case "${1:-}" in
             done
         done
         ;;
-    *)
+    rtt | thr)
         for example in z_ping z_pong z_pub_thr z_sub_thr; do
             for variant in P W; do
                 build_example "$example" "$variant"
