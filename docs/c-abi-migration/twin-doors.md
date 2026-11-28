@@ -402,3 +402,25 @@ zenoh-pico's machine calls its callback for each sample of the run under its sta
 (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 `static inline void __unsafe_ze_advanced_subscriber_deliver_and_flush(`). A delivery that takes
 the machine after the teardown reaches nothing.
+
+AS2, read (not yet written). Besides its owner and the sample closure counted in it, an advanced
+subscriber's place (`AdvSubKept`, `crates/wz-capi-pico/src/advanced.rs` @
+`pub(crate) struct AdvSubKept {`) keeps three parts, each lodged with a count of its own and a hold
+or keep of the place that the count's last let-go drops:
+
+- the host's part (`core`, `core_hold`): its counts are the contexts' (7.7), and they stand;
+- the miss listeners' set (`miss`, `miss_keep`), counted by the owner's `AdvSubState::miss`, by the
+  host's lent listener (`fire_adv_miss`, let go of by `let_go_miss_set`) and by each owned
+  listener's handle. The host's listener lives in the host's part, whose hold keeps the place, so
+  it needs no count of the set; the owner reaches the set through the place. Only an owned
+  listener's handle outlives the owner, and a keep of the place stands for it as one stands for
+  an anchor. So the set can be a field of the kept part, written with it and dropped with it,
+  with no lodging, no count and no `miss_keep`, each owned handle holding a keep of the place
+  parted into its one pointer (as `HeldIn::into_place` parts a hold; `KeptIn` needs the same
+  pair) and its room in `_pad[0]` as now. This goes: the set's lodging and `Strong<MissRooms>`'s
+  drop (229 B in 7.1), `lodge_miss_set`, `let_go_miss_place`, `let_go_miss_set` and the count's
+  traffic at each declare and drop of a listener (AS2a, the door alone);
+- the forms (`forms`, `forms_keep`), counted by the host's `FormsHandle` (`Kept::lodged`) and by
+  each entity's key, whose keep the engine's rows hold past the subscriber. Folding them into the
+  place's count asks the port's `Kept` for a form over a count kept elsewhere (the door's
+  `KeptIn`), a port change (AS2b).
