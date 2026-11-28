@@ -371,6 +371,27 @@ clock and the sleep it reads its bound on, and the selftest hands its own; the o
 the selftest's own read back from `/proc/net/tcp`, is the script's subject, a row of kind `system` with
 `socket` alone.
 
+### 2.1i What main's runs of the merged tree found
+
+Three things the merged tree's runs and gates refused, each fixed where it lies:
+
+- `subprofile-c` did not build count_sub against zenoh-c: `bench_api.h` stated zenoh-c's publication,
+  subscription and batching but not its threads, so count_sub took the spin of a library of one thread and
+  called `zp_spin_once`, which zenoh-c has not. The zenoh-c family now states `Z_FEATURE_MULTI_THREAD 1`: it
+  reads its links on tasks of its own, as `bench_member_look` already said.
+- A host that keeps perf on PATH and refuses it (`perf_event_paranoid` 4) ended each perf run's subscriber
+  before it was ready, a failed run where the fact is a leg not measured. `subprofile_refusal` runs each
+  tool's words (`subprofile_words`, the one place they are written, the window run's included) on `true`
+  before any run, and a tool the host refuses is `NOT-MEASURED` with the first two lines it said; the other
+  tools run.
+- The layer gate found `heap_sites.py`'s selftest reaching a process: its attribution reads `node.size`,
+  which the gate joins by name to `ap_matrix.py`'s `size` method, as the file imports that module to run
+  the routers. The reader and its selftest are now `massif_sites.py`, which imports no runner, and
+  `heap_sites.py` only runs the routers and reads each file through it (3.2). And `perf_matrix.py` reached
+  a thread: `super().__init__` in `Undelivered` and `NotOffered` is a bare `.__init__`, which the gate
+  joins to every `__init__` of the modules the file imports, `capability_cost_gate.Builds`'s thread pool
+  among them; the two call `Lost.__init__`, which the gate resolves to `parity.py`.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -563,7 +584,7 @@ stock configuration document) against `zenohd` at the pinned version, with upstr
 and `z_pub_thr` as its two clients and 1,024-byte samples, so a difference is the router's. The
 figure says how much, not where; no document reads where.
 
-### 3.2 The read: `scripts/host-bench/heap_sites.py`
+### 3.2 The read: `scripts/host-bench/heap_sites.py` and `massif_sites.py`
 
 `heap_sites.py run --bin-dir <an ap_matrix run's bin directory> --run DIR` runs each arm's router
 under valgrind's massif (`--peak-inaccuracy=0`, so the peak snapshot is the exact peak) twice, in
@@ -573,8 +594,9 @@ given to one site, the first frame under the allocator that is not allocator plu
 allocator, `alloc`, `core`, `std`, `hashbrown`); the sites are summed by crate and by module (the
 first two segments of a Rust path), and the load phase is read past the idle phase module by module.
 A byte massif left below its threshold is a site named by the plumbing frame above it, so the sites
-add up to the peak. The selftest (`heap_sites.py --selftest`, a Layer C0 leg) holds the reader and
-the attribution.
+add up to the peak. The reader is `massif_sites.py` (`read LOAD [IDLE]` reads files already made), and
+its selftest (`massif_sites.py --selftest`, a Layer C0 leg) holds the reader and the attribution;
+`heap_sites.py` runs the routers and has no selftest of its own (2.1i).
 
 Massif, as `win-budget/heap.md` 1 read the pico preset: the shim counts and cannot say where. Massif
 slows the router, so a queue that fills under the real rate
@@ -643,8 +665,8 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `scripts/host-bench/nodrop.py` | a trial's publisher started on count_sub's ready line (2.1e) |
 | `scripts/host-bench/get_relay.c` | the get's link (section 2.1a), its port the system's (2.1b) |
 | `scripts/host-bench/op_probe.c` | `-a -`: the instant read once ready, a get's queryable known first (2.1b); the queryable ends on a line (2.1c) |
-| `scripts/host-bench/heap_sites.py` | the router's heap peak by site (section 3.2) |
-| `scripts/run-ci.sh` | the Layer C0 legs of the selftests (op_stages, heap_sites, readiness) |
+| `scripts/host-bench/heap_sites.py`, `massif_sites.py` | the router's heap peak by site: the runs, and the reader with its selftest (section 3.2, 2.1i) |
+| `scripts/run-ci.sh` | the Layer C0 legs of the selftests (op_stages, massif_sites, readiness) |
 
 ## 5. Steps landed
 
@@ -666,3 +688,7 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `a441ccdb1a` | 2.1g | `pico-compare.sh`: `bench_lock`, `bench_tree_stamp`, `bench_build`, `bench_build_locked`, `bench_run_dir`; the libraries, the shipped arm, the bench programs, the examples, get_relay and the zenoh-c family built once per tree stamp under the exclusive lock, parity, perf, run-text, batch and fanin under it every time, every run under the shared lock | two selftest arms: two builders of one set leave `start end` once (red if the stamp is not looked at again under the exclusive lock, or the lock goes), and a build under the lock waits for a reader that holds it shared (`read done start end`; red if the build takes no lock or the reader takes none); the modes by main's concurrent runs of `nodrop`, `rtt` and `subprofile` in one tree |
 | `ec9a1dc558` | 2.1h | the merge of `c313912d8e`: the build of the libraries named by its modes; `subprofile-c` built under `bench_build_locked` and run from `subprofile_bin` on readiness; perf's paced throughput cell on the listed socket | the selftest arms of 2.1f and 2.1g unchanged; the modes by main's `pico-compare.sh selftest`, `opprofile` and `subprofile` on the merged tree |
 | `b7ae57dc31` | 2.1h | `await_listed` reads its bound on a `clock` and looks `LOOK_S` apart with a `sleep` a caller may hand, the host's by default; the row of `readiness.py` in `python-system-layer.tsv` | `readiness.py --selftest` on a clock that moves only when the wait sleeps: a server that ended unbound answers why with no look waited (red if the alive check moves after the sleep), one unbound past two looks answers the bound (red if the bound is read on another clock), one that binds during the first look is ready at the next (red if the tables are not read again after a look); the layer gate's `--check` holds the row both ways |
+| `c278e6798a` | 2.1i | `bench_api.h`: the zenoh-c family states `Z_FEATURE_MULTI_THREAD 1` | no unit test (a header under no harness); main's `subprofile-c` builds count_sub and paced_pub on both arms |
+| `80290f972f` | 2.1i | `subprofile_words` and `subprofile_refusal`; `subprofile` reports a refused tool `NOT-MEASURED` before its runs | two selftest arms over a PATH of stand-ins: a perf that says "Error:" and the paranoid line and exits 255 answers 1 with its first two lines (red if the probe reads the exit only, or the awk takes a blank line), a valgrind that exits 0 is no refusal (red if the probe reads output as refusal) |
+| `e72dc8cd20` | 2.1i | `massif_sites.py` split from `heap_sites.py`, the Layer C0 leg moved | `massif_sites.py --selftest`, the arms of 3.2 unchanged; the layer gate's `--check` with no row for either file |
+| `e5180fa7e2` | 2.1i | `Undelivered` and `NotOffered` call `Lost.__init__` | `perf_matrix.py --selftest` unchanged; the layer gate's `--check` with the row `clock,random,process` |
