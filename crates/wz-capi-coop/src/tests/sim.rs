@@ -1120,13 +1120,8 @@ impl Sim {
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
-        CoopEngine::open(
-            self.links(),
-            self.clock.clone(),
-            SeededEntropy(self.seed),
-            config,
-        )
-        .expect("the session opens")
+        CoopEngine::open(self.links(), self.clock(), self.entropy(), config)
+            .expect("the session opens")
     }
 
     /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
@@ -1136,13 +1131,8 @@ impl Sim {
         config: CoopConfig,
         dials: &Dials,
     ) -> EngineHold<DialEngine> {
-        CoopEngine::open(
-            self.dial_links(dials),
-            self.clock.clone(),
-            SeededEntropy(self.seed),
-            config,
-        )
-        .expect("the session opens")
+        CoopEngine::open(self.dial_links(dials), self.clock(), self.entropy(), config)
+            .expect("the session opens")
     }
 
     /// The session `config` opens over the engine's own IP links on the world's sockets, bound on
@@ -1153,8 +1143,8 @@ impl Sim {
             IpLinks::new(SESSION_HOST, NoDial)
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner(),
-            self.clock.clone(),
-            SeededEntropy(self.seed),
+            self.clock(),
+            self.entropy(),
             config,
         )
         .expect("the session opens")
@@ -1172,7 +1162,7 @@ impl Sim {
     fn dial_links(&self, dials: &Dials) -> DialLinks {
         DialLinks {
             links: self.links(),
-            clock: self.clock.clone(),
+            clock: self.clock(),
             dials: dials.clone(),
         }
     }
@@ -1207,7 +1197,7 @@ impl Sim {
     ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
         CoopEngine::open_made_in(
             self.links(),
-            self.clock.clone(),
+            self.clock(),
             entropy,
             source,
             policy,
@@ -1245,7 +1235,7 @@ impl Sim {
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
-            self.clock.clone(),
+            self.clock(),
         );
         // The stand-in's record outlives its session, which a close ends.
         let seen = session.seen.clone();
@@ -1298,8 +1288,9 @@ impl Sim {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
 
-    /// The simulation's clock, which a test reads where something it runs cannot reach the
-    /// simulation (`Self::beside_withheld_room`).
+    /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
+    /// here alone, and what a test reads where something it runs cannot reach the simulation
+    /// (`Self::beside_withheld_room`).
     pub(super) fn clock(&self) -> SetClock {
         self.clock.clone()
     }
