@@ -1,7 +1,7 @@
 # The API twin's driver area body by body, and the peer and twin designs' estimates by area (twin-areas)
 
-Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with steps TD1 and TD2 landed
-beside it (section 6). Nothing here was built, run or measured by this lane: every current figure is a
+Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with steps TD1, TD2, TD3 and TD5
+landed beside it and TD4 read by line (section 6). Nothing here was built, run or measured by this lane: every current figure is a
 reading named in section 1, every expected figure an estimate that says its basis. It extends
 `docs/c-abi-architecture.md` (sections 1 to 5), `docs/c-abi-migration/peer-proportion.md`,
 `peer-rows.md`, `feat-mcast.md`, `base-driver.md` and `arch-l0-driver.md`, and changes
@@ -97,9 +97,9 @@ ruling holds it, and a step that moves it up is not landed.
 |---|---|---|---:|---|---|
 | **TD1** | J7 | the runtime of every form whose read steps its faces and its groups itself (`not(wz_round)`) is `RuntimeForm::Taskless`, a build that joins groups too: since `feat-mcast.md`'s F4 the read builds and steps each group's session in its row of the read slots' table (`GroupPump`), and no group is a task there; the cells the open added for groups (`RuntimeForm::Opening`), the walks of many cells and the store that takes memory while the open lasts are the round form's alone | -3,500 to -4,500 (`Taking::take`, `run_among`, `claim_among`, `drop_among`, `TaskStore::try_new::<false>`, most of `RuntimeTables::runtime`); language -100 to -300; two allocations of the open fewer (the added cells' table and its `Taking` box) | none: the read never passes over the runtime's cells in this form | this lane, **landed** (section 6) |
 | TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the release build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, **landed** (section 6.2); it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
-| TD3 | J3 | one plan a group: the group's join resolves its locator's keys and the link's default interface once (`Plan::resolve`, `with_link_default_iface`) and makes both sockets from that plan, where `bind_joined` and `bind_sender` each resolve their own | -1,500 to -3,000 | none: a join only | this lane, after TD2 (the plan's questions are TD2's walks); `group-link-writer-1128` touches the same file |
-| TD4 | J1 | the typed lock's take and release at the doors out of line: a door enters the session through one non-generic body that takes the session's lock and one that lets it go (`docs/c-abi-architecture.md` P7, one session lock at the façade), where 88 door bodies each inline the exchange and a release on each exit path; the engine's sites on the read keep their exchange in line (`base-driver.md` section 2: the receive's 2,586 kept on purpose) | -6,000 to -10,000, read by line before it is promised: the owner view gives 25,311 B to `wz_host_sync` over 152 bodies and does not split them by site | none: no door is on the read; the read's sites are not touched | this lane with `arch-l4-facade.md` (F4 to F10 move the doors onto L3) |
-| TD5 | J1 | the read thread started by one non-generic body over the engine's handle: `spawn_fn::<F>` moves the read task's body into the thread record field by field in each `start_reader` copy (`start_reader`'s closure 2,206, `run_body` 1,081) | -1,000 to -2,000, read by line first | none: once at the read's start | this lane |
+| TD3 | J3 | one plan a group: the group's join resolves its locator's keys and the link's default interface once (`Plan::resolve`, `with_link_default_iface`) and makes both sockets from that plan, where `bind_joined` and `bind_sender` each resolve their own | -1,500 to -3,000 | none: a join only | this lane, **landed** (section 6.3) |
+| TD4 | J1 | the typed lock's take and release at the doors out of line: a door enters the session through one non-generic body that takes the session's lock and one that lets it go (`docs/c-abi-architecture.md` P7, one session lock at the façade), where 88 door bodies each inline the exchange and a release on each exit path; the engine's sites on the read keep their exchange in line (`base-driver.md` section 2: the receive's 2,586 kept on purpose) | -6,000 to -10,000, read by line before it is promised: the owner view gives 25,311 B to `wz_host_sync` over 152 bodies and does not split them by site | none: no door is on the read; the read's sites are not touched | read by line (section 6.5): 505 sites, about 17,700 B; the step is `arch-l4-facade.md`'s door entry, this lane's design in 6.5 |
+| TD5 | J1 | the free thread record found by one word of the pool, not by a walk of its 64 records: the line read (section 6.4) found `start_reader`'s 2,371 bytes to be one copy, not one a body type, and 1,981 of them the walk of `take_record` unrolled over the pool's constant 64 records, an exchange each | -1,700 to -1,900 | none: once at the read's start | this lane, **landed** (section 6.4) |
 | F4 (landed after the reading) | J2 | one shell for a group (`feat-mcast.md` section 7) | driver share about -2,760 of its -8,000 to -15,000 | a group's: one sink fewer | `feat-mcast.md` |
 | F5 | J2 | `Core::join_group` built in place | driver share about -3,650 | none | `feat-mcast.md` |
 | F7 | J2 | the group's send through the links' writer | driver share about -4,370 | none | `mcast-tx1.md` section 9 |
@@ -182,6 +182,123 @@ Tests: the table tests of the file (`a_link_reads_every_unicast_address_of_the_m
 functions; `the_hosts_list_answers_each_question_as_its_table_does` holds each question's walk
 of the host's list to the table read from it (red if a walk reads an entry otherwise than the
 table, or asks the index of another entry than the one that holds the address).
+
+### 6.3 TD3
+
+`crates/wz-runtime-posix/src/multicast.rs`: a group's join (`join` of `crates/wz-capi-coop/src/host_group.rs`)
+made its joined socket by `bind_joined` and its sender by `bind_sender`, and each resolved the
+locator's keys (`Plan::resolve`), the hop limit, the link's `multicast-link-requires-iface` rule
+and the link's default interface (`with_link_default_iface`, a walk of the host's interfaces since
+TD2) for itself; the sender's `#bind=` was read only after the group was joined. Now:
+
+- `Plan::for_link` is the link's rule and default interface, one function both forms of a link
+  socket call.
+- `LinkPlan::resolve` is everything a link's two sockets are made by, resolved once before either
+  exists: the plan of the keys with the link's interface, the hop limit and the address the sender
+  binds (`egress_local_addr`), so every refusal a key gives (`#iface=`, `#join=`, `#bind=`,
+  `#ttl=`, the rule) comes before any membership.
+- `bind_link` makes the joined socket (`joined_on`) and the sender (`sent_from`, the half of
+  `bind_sender` after its plan) from that one plan, the sender aimed at the joined socket's port
+  when the link named port 0; `host_group::join` calls it and marks the sender with `#dscp=` as
+  before. Both sockets stand on the same interface whatever the host's table says between the two,
+  which two readings did not promise.
+- `bind_joined` and `bind_sender` stay the public forms of one socket (the scouting forms and
+  their tests); the twin no longer instantiates them.
+
+Tests (`multicast.rs`):
+
+- `a_links_plan_holds_its_interface_hops_and_sender_address`: red if the link plan reads the
+  sender's address otherwise than from the plan both sockets are made by (the line
+  `let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;` of `LinkPlan::resolve`).
+- `a_links_refusals_come_before_either_socket`: the rule, a `#join=` and a `#bind=` of the other
+  family and a hop limit past a byte, each refused by `LinkPlan::resolve` and by `bind_link` as a
+  plan error; red if `bind_link` makes its joined socket before it resolves the sender's address
+  (on a host that cannot join on the loopback the `#bind=` case then answers the membership's
+  error).
+- `a_links_sender_is_made_from_the_links_plan`: bound to the address the plan filled, leaving by
+  it, loopback and hop limit applied, aimed at the group on the port handed; red if `sent_from`
+  reads a key of its own.
+- `a_link_to_an_address_that_is_no_group_is_refused_by_the_kernel` now holds `bind_link` to the
+  same membership error as `bind_joined`.
+
+Expected on the twin: one `Plan::resolve` (2,084 B in all areas on the section 1 reading) and one
+reading of the default interface instead of two, `bind_joined` (2,606) and `bind_sender` (1,975)
+replaced by `bind_link` and `sent_from`: -1,500 to -3,000 in the driver area, as section 4 said.
+The port-0 branch moved from `host_group::join` unchanged; no test joins a group (the host may
+have no multicast route), so it is held by the group tests that run on Layer M.
+
+### 6.4 TD5: the premise read by line, and the step it turned into
+
+Section 4 read `start_reader`'s 2,206 driver bytes as the read task's body moved into the thread
+record once a `start_reader` copy. The line read refutes that: the twin's library (the cost
+gate's `pico-api-coop-nostd` build of integration l, `objdump -d -l` of
+`libwz_capi_pico.so`) has one `start_reader` (2,371 bytes in all areas), and 1,331 of them are
+`core/src/slice/iter/macros.rs` and 650 `core/src/sync/atomic.rs`: `take_record`'s
+`pool.iter().find(..compare_exchange..)` over `PROCESS.records`, whose length is the constant
+`THREADS` (64), unrolled into 64 exchanges at the one place a spawn is compiled. The move of the
+body is a few dozen bytes; `run_body` is the read task's own work inlined (its 1,117 driver bytes
+are the faces' read), not a wrapper.
+
+So TD5 is the pool's form (`crates/wz-host-sync/src/lib.rs`):
+
+- `ThreadPool` is the records and one word, `taken`, bit `i` set from the take of `records[i]`
+  until its last end lets go. `take_record` reads the lowest clear bit and sets it by one
+  exchange of the word (a retry only when another take moved the word), and reads no record but
+  the one it takes.
+- A record's `holders` still says which ends hold it (the handle, the thread); the last
+  `let_go` clears the record's bit, through the pool's word and the record's index that the take
+  wrote, as it writes the body and its run. The allocator's occupancy and the record's ends are
+  two facts of two layers, as a block's count and its allocator's map are.
+- The process's words keep the section, the pool's word and the first record in the head's 128
+  bytes (asserted), and assert that `THREADS` records have a bit each.
+
+Tests: `a_take_answers_the_lowest_free_record_and_the_last_end_gives_it_back` (a pool of three:
+the lowest free record is taken, both ends hold it, a bit stays set while one end holds the
+record, a full pool refuses, the record given back is taken again; red if `let_go` clears the
+bit before its last end, or never, or if `take_record` ignores the word);
+`a_full_pool_refuses_a_thread_and_its_records_come_back` now counts free records by the word, so
+it holds the give-back of a joined and of a detached thread through it;
+`the_process_section_lies_on_the_page_of_the_first_thread_record` reads the first record in the
+pool.
+
+Expected on the twin: `start_reader` from 2,371 to about 450 bytes (the walk's 1,981 for a loop of
+some 60), -1,700 to -1,900 in the driver area; no receive instruction moves (a spawn is once a
+read task). A spawn reads one word instead of up to 64, which matters only to a process that
+starts many threads.
+
+### 6.5 TD4 read by line
+
+The same `objdump -d -l` read of the twin's library, every instruction placed by its source line:
+`wz-host-sync`'s lines hold 17,679 bytes, of which 16,537 are four lines of `RawLock`: the
+take's `try_lock` exchange and its branch to `lock_contended` (`lib.rs` 177 and 178, 6,306 bytes)
+and the release's swap and its branch to `wake_waiter` (238 and 239, 9,480). They lie in 128
+functions at 231 take sites and 274 release sites (a release on each exit path), about 35 bytes a
+site. By the function they are inlined in:
+
+| holder | take sites | release sites | functions |
+|---|---:|---:|---:|
+| the doors of `wz_capi_pico` | 68 | 74 | 40 |
+| the engine's `CoopEngine` bodies (the doors' entries and the read's) | 64 | 88 | 29 |
+| the extension planes (`wz_ext_*`) | 28 | 26 | 11 |
+| the engine's other bodies | 25 | 23 | 17 |
+| the `extern "C"` doors | 18 | 26 | 15 |
+| `wz_capi_port` | 18 | 20 | 5 |
+| the read task (`run_body`) | 0 | 8 | 1 |
+| the rest (drops, the condition variable, the critical section) | 10 | 9 | 10 |
+
+A call to an out-of-line take or release is about 8 bytes at its site against about 35 inline,
+so the doors', the extensions' and `wz_capi_port`'s 278 sites hold about 7,500 bytes of the step;
+the engine's 200 sites hold about 7,000 more, of which only the read's sites must stay in line (`base-driver.md`
+section 2). The design (`arch-l4-facade.md` P7, one session lock at the façade): `RawLock` gains
+`lock_outlined` and `unlock_outlined`, each `#[inline(never)]` and non-generic, and the typed
+lock a guard form whose take and drop call them; a door enters the session through the façade's
+one entry, which takes that form, and the read keeps `lock` and `unlock` in line. Estimate -6,000
+to -9,000 in the driver area; receive instructions unchanged (no read site moves); a door's call
+about 4 instructions more (a call and its return each way). What main measures before it lands:
+the receive count of `ir-receive.md` (must not move), the put's count on `pico-client-coop-nostd`
+(the price, to state), and the explain report's `wz_host_sync` owner line of the twin (21,816 B
+on the integration l reading), read again after the façade's entry is the doors' one path, since
+the sites move with `arch-l4-facade.md`'s F4 to F10.
 
 ## 7. The peer and twin designs' estimates by area
 
@@ -327,3 +444,12 @@ This lane built and ran nothing. For TD1:
 For TD2: `cargo test -p wz-runtime-posix interfaces` (the unix tests read the host's own list),
 clippy of `wz-runtime-posix`, and the explain report's `wz_runtime_posix::interfaces` owner line
 (4,518 on this reading) in `pico-api-coop-nostd` and `pico-peer-coop`.
+
+For TD3: `cargo test -p wz-runtime-posix multicast` (the three new tests and the no-group test run
+on any host; none joins a group), `cargo test -p wz-capi-coop host_group` with `group`, clippy of
+both crates; the explain report's `bind_joined`, `bind_sender` and `Plan::resolve` bodies (gone
+from the twin) and `bind_link`'s, against -1,500 at least in the driver area.
+
+For TD5: `cargo test -p wz-host-sync` (the pool's tests run real threads), clippy of
+`wz-host-sync` on unix and on the Windows target the lanes build it for; the explain report's
+`start_reader` body (2,206 B in the driver area), against -1,500 at least.
