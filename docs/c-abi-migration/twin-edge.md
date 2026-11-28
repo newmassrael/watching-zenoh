@@ -139,35 +139,54 @@ says so: no step is on a received message's path.
 | TE2 | `refactor(session-core)`: a row's inline text a `Copy` value of bytes and a length (`InlineText<N>`), not a `heapless::String` | connectivity -2,000 to -3,000 (`FaceLinkRow::clone` 3,701 to some 900 to 1,400, the byte copies of `of_group_member` and of each row built); RAM unchanged (the same length word and bytes) | `face::tests::a_text_held_in_place_is_copied_and_compared_by_its_text` (red where a text reads or compares by bytes past its length, or holds a text past its bound); the row tests unchanged |
 | TE3 | `refactor(session-core)`: one reader of address text, `wz_session_core::address_text`, moved from `wz_runtime_coop::locator_text` with its differential tests; the runtime's locators and the scout's multicast locator read through it (`lang-rt.md` L2, the scout's half) | scout -1,700 to -2,100 (`core::net`'s 2,035 and `parse_multicast_locator`'s 987 down to about 170, against the moved readers the client does not link, some 1,000); the full case's `core::net` parser stays until TE4 | `address_text::tests::the_readers_of_either_family_read_what_core_reads` and the moved `the_ipv4_reader_reads_what_core_reads`, `the_ipv6_reader_reads_what_core_reads`, `the_octet_reader_takes_four_octets_and_refuses_a_fifth`; `scouting_host::tests::the_multicast_locator_grammar_is_exact` with a scope, a config part and a leading zero; the dial tests unchanged |
 | TE4 | `refactor(runtime-posix)`: a group's `#iface=` read by the same reader (`read_ipv4_addr`, `read_ipv6_addr`, `read_ip_addr`) | multicast-transport -2,000 to -2,400 (`core::net`'s parser, 2,356 in the full case, once no caller is left), less where another caller keeps it | `address_text`'s bare readers against `core::net` (the same test); the group plan's tests unchanged |
-| TE5 | one row a face (section 6) | connectivity -1,000 to -2,000 code; RAM one row (some 360 bytes) a face place and a member a member row | designed, not landed |
-| TE6 | a group's texts held by the group (section 6) | connectivity -800 to -1,500 code; RAM some 170 bytes a member row | designed, not landed |
+| TE5 | `refactor(capi-coop)`: one row a face; `face_plane::Untold` holds two stamps (section 6) | connectivity -1,000 to -2,000 code (`note_went`'s clone, `take_first`'s, the moves of `Option<(u64, FaceLinkRow)>`, one `Untold` for two); RAM one row (some 360 bytes) a face place and a member a member row; client 0 (no step of it is built without `connectivity`) | `told::face_told_tests::a_departure_is_told_by_the_row_the_face_came_up_with`, `an_arrival_and_a_departure_untold_together_are_told_by_one_row`, `a_loss_no_watcher_hears_lets_the_row_go`, `a_departed_place_is_spent_once_its_departure_is_told`; `group::told_tests::a_member_that_came_and_went_untold_is_told_by_its_row`; `face_plane`'s place tests over stamps |
+| TE6 | a group's texts held by the group (section 6) | connectivity -800 to -1,500 code; RAM some 170 bytes a member row | the design's premise does not hold as written (section 6); redesigned, not landed |
+| TE4b | `refactor(session-core)`: each rule of the address grammar out of line (`ipv4_address`, `ipv6_groups`, `ipv6_address`) | multicast-transport: the readers TE4 put at three `#iface=` sites become calls of the bodies the client already links; client 0 to -300 (one copy of `ipv4_address` and of `ipv6_groups` where each was inlined twice, against a call of `ipv6_address`, some +15, where it was inlined once) | the readers' differential tests (TE3's) unchanged |
+| TE4c | `refactor(session-core)`: a group endpoint's group, `join=` and `bind=` read by `address_text` (`group_locator`) | multicast-transport -2,000 to -2,400 (`core::net`'s parser keeps no caller in the step); scout, connectivity and client 0 | `group_locator::tests::the_group_and_its_joins_are_read_as_core_reads_them` (red where the group reader takes a leading-zero octet or an empty scope, or refuses a scope or a zero-led port) |
+| TE8 | `refactor(session-core)` + `refactor(capi-pico)`: `text_out::SliceText` (`FixedText`'s contract over lent bytes, one body for every length) and `ConnText::written` through it, both passes, the second into an allocation of the length the first counted | connectivity -400 to -1,000 (the door's `dyn TextOut` vtables of `FixedText<64>` and `String` and `String`'s growth, against `SliceText`'s `write_str` and the `TextOut` methods the row's ends reach, called statically); client 0 | `text_out::tests::a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not`, `a_text_over_lent_bytes_writes_as_a_fixed_sink_does`; `connectivity::told_tests::an_end_at_or_past_the_bound_is_held_whole` and the long pipe end of `a_links_ends_are_written_where_they_are_handed_out` |
+| TE9 | the open's `GroupText` through the open's one reading of an endpoint (section 6) | connectivity -600 to -900; client must stay 0 | designed, not landed |
 | TE7 | `refactor(capi-pico)`: the scout config's numbers through one out-of-line reader (`config_number`), `what` the number when it fits a byte | scout -300 to -600 (one of the two integer readers inlined into `ScoutConfig::read`, 1,337), and the same in the open that scouts | `scout::tests::a_scout_mask_is_its_number_when_it_fits_a_byte` (red where a mask past a byte is cut to its low byte); the trim test unchanged |
 
 Order: TE1 to TE4 are form only and independent; TE5 before TE6 (both change the cooperative
-engine's rows); TE7 independent.
+engine's rows); TE7 independent; TE4b and TE4c repay what the main session measured of TE4
+(section 7.1); TE8 and TE9 are the door's and the open's text, independent of the rest.
 
 ## 6. Designed, not landed
 
-**TE5, one row a face.** `face_plane::Untold<T>` holds the row a departure went as beside its
-stamp, so that a departure is told after the face's facts went. Under I2 (a place is not reused
-until its departure is told) the place's face is the one its untold changes are of, so the row
-need be held once, by the place: `Untold` holds two stamps (`came`, `went`), the cooperative
-face holds its row (`Face::row`, moved out of `UpFacts` as it comes up and kept until its
-departure is told, through the `departed` mark), and the hand-out reads the row where the face
-keeps it (`Announced::As` and `UntoldChange::Came`/`Went` carry no row). A group's member row
-holds its member once in the same way. What it takes out: `note_went`'s clone, `take_first`'s
-clone, a row of some 360 bytes a face place, and the moves of an `Option<(u64, FaceLinkRow)>`
-inside `Untold`. Its tests: `face_plane`'s place tests over stamps, and the cooperative engine's
-`told` tests reading the row a departure is told by (red where a departure is told by another row
-than the one the face came up with).
+**TE5, one row a face** is landed (section 7).
 
 **TE6, a group's texts held by the group.** `RowEnds::Member` holds the group's locator and the
-row holds the endpoint the group was joined by, copied into every member's row. A member's row
-names its group (its index among the session's groups, which a rejoin keeps, `keep_untold_of`)
-and the readers that write a member's link read the group's texts where the group keeps them: the
-pico door from its hub (`GroupText`, as it does now), `LinkSnapshot::of_row` and the port's
-snapshot gathering from the engine (`SessionEngine::group_texts(index)`, a new answer). It changes
-`FaceLinkRow`'s readers in four crates, so it waits for TE5.
+row holds the endpoint the group was joined by, copied into every member's row. The design named
+the group by its index and had the readers ask the engine for its texts
+(`SessionEngine::group_texts(index)`). That premise does not hold for one of the readers: the
+port's watcher of snapshots made of rows (`wz_capi_port::face_rows::snapshots_of_rows`, the
+`Gathering`) is a sink of the face plane, told `(kind, &NumberedRow)` with no lock held and with
+no reach of the engine, and a gathering that held the engine would close a cycle (the engine
+holds the plane, the plane its sinks, the sink the engine). Its row must carry what it reads.
+The sound shape is a pointer, not an index: the group's texts (its locator and its endpoint,
+`GroupLabel` in the cooperative engine, fixed for the session's life) are placed once where the
+group is joined, and a member's row holds a counted handle to them (`FaceLinkRow::group`, which
+replaces `group_endpoint` and `RowEnds::Member::src`); `write_src`, `write_dst` and
+`LinkSnapshot::of_row` read through it, a row of a snapshot engine holds its own, and copying a
+row is a count. It changes `FaceLinkRow`'s public shape and its readers in four crates
+(session-core, capi-coop, capi-port, capi-pico), and the counted handle needs an atomic count on
+every target the row is built for (`target_has_atomic = "ptr"`, or the portable one the runtime
+already carries), so it is its own lane's step, not one of this lane's. A smaller step that is
+sound now: a member's row holds the group's endpoint once and writes its `src` from it (the
+locator is the endpoint without its metadata and config, as `LinkSnapshot::of_row` already reads
+it), which takes one text copy out of `of_group_member`; not taken here, as it keeps the row's
+size (`RowEnds` is as large as its `Written` arm).
+
+**TE9, the open's group text through the open's reading.** `GroupText::of` writes the group's
+text by `PicoEndpoint::read` and `write_text("")` through `text_len` and `text`, so
+`write_text`, generic over its `put`, has three copies in a build with `connectivity` (the
+open's `kept_text`, `text_len`, `text`) and one in the client. One body is `write_text` taking
+`&mut dyn FnMut(&str)`; that makes the client's one copy a call through a pointer, some +30 to
++60 bytes in the client, which the rule that no case grows refuses. The client-neutral shape: the
+group's text written by the open's own `kept_text` (one closure type, one `write_text`), with
+the separator a parameter of it and the group's bound its `kept` buffer's (a group text is held
+to `GROUP_ROW_LEN`, past `MAX_LOCATOR_LEN`), so `kept_text` is generic over that buffer's bound
+alone. Not landed: the bound of the buffer is the open's lane's (`open-next`) to move.
 
 ## 7. Where the steps stand
 
@@ -178,6 +197,31 @@ snapshot gathering from the engine (`SessionEngine::group_texts(index)`, a new a
 | TE3 | `refactor(session-core): Read every address text by one reader` | as planned: `wz_session_core::address_text` holds the readers moved from `wz_runtime_coop::locator_text` (`read_socket_addr_v4`, `read_socket_addr_v6`, the IPv6 and IPv4 address readers, the cursor and its number and port readers) and answers a socket address of either family by its bracket (`read_socket_addr`), a port (`read_port`) and a bare address (`read_ipv4_addr`, `read_ipv6_addr`, `read_ip_addr`); `locator_text` reads its addresses and ports through it, and `parse_multicast_locator` its group. This is `lang-rt.md` L2, and `feat-conn-scout.md`'s SC6 | `the_readers_of_either_family_read_what_core_reads` (each reader against `core::net`'s `FromStr` over both families' shapes); the moved differential tests and the octet test unchanged in what they assert; `the_multicast_locator_grammar_is_exact` now with a scoped group, a config part and a leading zero, each answered as `SocketAddr`'s reader answers it |
 | TE4 | `refactor(runtime-posix): Read a group's iface address by the one reader` | as planned: `iface_selector_v4`, `iface_selector_v6` and `fill_unspecified` read an `#iface=` that is an address through `read_ipv4_addr`, `read_ipv6_addr` and `read_ip_addr` | the bare readers' differential test (TE3's); the group plan's tests unchanged |
 | TE7 | `refactor(capi-pico): Read a scout config's numbers by one reader` | as planned: `config_number` (out of line) reads both numeric keys as `u64`, `what` taken when it fits a byte | `a_scout_mask_is_its_number_when_it_fits_a_byte` (leading zeros and a `+` taken, 255 read, 256, `-1` and the empty value leave the default) |
+| TE5 | `refactor(capi-coop): Hold one row a face and its changes as stamps` | as designed: `face_plane::Untold` holds the stamps of its arrival and departure alone, `take_first` answers the change's `FaceEventKind` and `announced` an `Announced` with no row (`AsItWent` in place of `As(row)`), and `UntoldChange` is gone; the cooperative face's three `connectivity` fields are one, `told::FaceTold` (the row it came up with, its `Untold`, `departed`), whose row is moved out of what the link says at bring-up (`CameUp`, so `UpFacts` holds no row), kept past the facts while the departure is untold, cloned for an arrival and taken out for the departure; a loss no watcher hears lets the row go with the facts, as before; a group's `MemberRow` tells both changes by the member it keeps | the four `face_told_tests` (a departure told by the row the face came up with, both changes untold told by one row, a loss heard by none, a departed place spent only once told); the moved row tests (`only_a_row_that_names_its_link_stands`, `a_snapshot_from_the_facts_keeps_what_the_link_said_beyond_its_row`) now over `FaceTold`; `a_member_that_came_and_went_untold_is_told_by_its_row`; `face_plane`'s place tests over stamps (`a_place_tells_its_arrival_before_its_departure`) |
+| (lint) | `test(session-core): Write the separator of an address test as a char` | TE1's `every_sink_writes_an_address_as_the_formatter_does` pushed `" "` onto a `String` (clippy `single_char_add_str`, red under `-D warnings` and in the nondefault `heap` set) | the test unchanged in what it asserts |
+| TE4b | `refactor(session-core): Read each rule of address text in one body` | `ipv4_address`, `ipv6_groups`, `ipv6_address` `#[inline(never)]`, as `Text::number` is | the differential tests unchanged |
+| TE4c | `refactor(session-core): Read a group endpoint's addresses by one reader` | `parse_group_locator` reads the group by `read_socket_addr`, a `join=` by `read_ip_addr`, a `bind=` by `read_socket_addr`; `core::str::FromStr` is no longer imported there | `the_group_and_its_joins_are_read_as_core_reads_them` |
+| TE8 | `refactor(session-core): Write text into lent bytes through one sink`, `refactor(capi-pico): Write a link end past the bound at its length` | `SliceText` (bytes lent and a count; `finish` answers `Ok` only with nothing refused; out-of-line `write_str` that writes nothing past a refusal); `ConnText::written` takes `impl Fn(&mut SliceText<'_>)`, writes into `[u8; MAX_LOCATOR_LEN]` and, past it, into `vec![0; needed]` boxed, handed over as the allocation; the door links no `dyn TextOut` for its ends | `a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not`, `a_text_over_lent_bytes_writes_as_a_fixed_sink_does`, `an_end_at_or_past_the_bound_is_held_whole` |
+
+### 7.1 What the main session measured of TE1 to TE4 and TE7, and what repays it
+
+`size_ledger_gate.py --per-feature` at `441f2fb7f9` against `cd4e64b41a`: the API twin
+658,075 to 656,209 (-1,866); the excess over zenoh-pico of `connectivity` 25,912 to 23,902, of
+`scout` 16,821 to 15,259, of `peer` 39,060 to 37,709; but `multicast-transport` 97,682 to
+101,140 (+3,458) and the client 182,670 to 182,688 (+18). Read in the code, not measured:
+
+- `multicast-transport`: TE4 put `read_ipv4_addr`, `read_ipv6_addr` and `read_ip_addr` at three
+  `#iface=` sites (`iface_selector_v4`, `iface_selector_v6`, `fill_unspecified`), each a reader
+  whose grammar rules were free to be inlined, while `core::net`'s parser stayed linked by the
+  step's own reader of a group endpoint (`group_locator::parse_group_locator`:
+  `SocketAddr::from_str` for the group and `bind=`, `IpAddr::from_str` for `join=`), which TE4's
+  reading missed. So the step carried the new readers beside the old parser. TE4c gives the parser
+  no caller left in the step; TE4b makes every reader a call of one body of each rule.
+- The client's +18: TE3 moved `locator_text`'s readers into another crate as public functions
+  (`read_port` a wrapper of `Text::port`), where the dialler's private ones were; the bytes are
+  the inlining that move changed, not a new body. TE4b is expected to take it back (one copy of
+  `ipv4_address` and of `ipv6_groups`), less a call of `ipv6_address` where it had one caller.
+
 
 ## 8. Not stepped, and why
 
@@ -188,9 +232,10 @@ snapshot gathering from the engine (`SessionEngine::group_texts(index)`, a new a
   are zenoh-pico's doors' own order (its doors area is +10,316).
 - `lang-rt.md`'s L2 (TE3 and TE4) and the first half of its L3 (TE1) are landed by this lane; L3's
   second half (`FixedText<N>` writing through one body over its bytes, length and count) is left
-  to that note.
-- What is left of the excess after TE1 to TE7, by the estimates of section 5: connectivity some
-  21,000 to 22,200 over zenoh-pico (from 25,912), most of it the cooperative engine's hand-out and
-  rows (TE5, TE6) and the open's group text (`PicoEndpoint::read` and `write_text`, 1,500, which
-  the open could write by the reader it already reads its endpoint with: not yet read); scouting
-  some 14,100 to 14,800 (from 16,821), most of it the window, the machine and the doors.
+  to that note, which can now write `FixedText<N>`'s `write_str` as `SliceText`'s over its array
+  (TE8).
+- What is left of the excess: connectivity 23,902 over zenoh-pico as measured after TE1 to TE7
+  (from 25,912), less TE5 and TE8 by section 5's estimates (some 21,500 to 22,500), most of it the
+  cooperative engine's hand-out and rows, the group's texts in every member's row (TE6, section
+  6) and the open's group text (TE9, section 6); scouting 15,259 as measured, most of it the
+  window, the machine and the doors.
