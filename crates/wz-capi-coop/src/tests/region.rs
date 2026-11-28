@@ -207,7 +207,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         crate::OpenKeyIds::none(),
         OpenStorage {
             memory: &BLOCK,
-            plan: PlanFrom::Region(region),
+            plan: PlanFrom::Regions(region),
         },
     )
     .expect("the session opens in its region");

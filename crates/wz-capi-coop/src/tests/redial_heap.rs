@@ -476,7 +476,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
             },
         )
         .err();

@@ -56,7 +56,7 @@ use crate::arena::EnginePlace;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
     EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
-    OpenStorage, PlanFrom, PlanShape, ShapeRegion, TransportTables,
+    OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
@@ -7342,7 +7342,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             key_ids,
             OpenStorage {
                 memory,
-                plan: PlanFrom::Config(&HeldPlaces::NONE),
+                plan: PlanFrom::config(&HeldPlaces::NONE),
             },
         )
     }
@@ -7502,14 +7502,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// ([`CoopDrive::handle_place`]) and places for its objects of the session's entities
     /// ([`PlaceLender::claim_place`]). They are reserved with the session, and an open whose arena cannot
     /// hold them opens nothing.
-    pub fn open_made_in(
+    pub fn open_made_in<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let engine = Self::assemble_from(links, clock, entropy, source, policy, key_ids, storage)?;
         Self::open_assembled(engine)
@@ -7518,14 +7518,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`Self::assemble`] of the input `source` makes, made in this frame, which has returned
     /// before the first link is opened.
     #[inline(never)]
-    fn assemble_from(
+    fn assemble_from<S: RegionSet + ?Sized>(
         links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         source: impl OpenSource,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         source.open_with(|input| {
             Self::assemble(links, clock, entropy, input, policy, key_ids, storage)
@@ -7554,14 +7554,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// the session and its texts read and written into the rows the arena lends for them by one
     /// body of no type parameter, so no line of the ABI's is in this body.
     #[inline(never)]
-    pub fn assemble(
+    pub fn assemble<S: RegionSet + ?Sized>(
         mut links: L,
         clock: C,
         entropy: impl EntropySource + Send + 'static,
         input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
-        storage: OpenStorage,
+        storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
         let OpenInput { config, endpoints } = input;
@@ -7587,14 +7587,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(wz_round))]
         let tables = RuntimeTables::of(&config);
         let from = match plan {
-            PlanFrom::Region(region) => {
-                region.admit(&config).map_err(OpenError::Arena)?;
-                Self::by_region(
-                    region.region(),
-                    #[cfg(not(wz_on_use))]
-                    &links,
-                )
-            }
             // The first region that admits the config, the regions asked once here.
             PlanFrom::Regions(regions) => Self::by_region(
                 regions.admitted(&config).map_err(OpenError::Arena)?,

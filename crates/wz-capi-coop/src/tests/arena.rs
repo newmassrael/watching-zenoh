@@ -68,7 +68,7 @@ fn open_dialling(
         SessionPolicy::defaults(),
         crate::arena::OpenStorage {
             memory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
 }
@@ -207,7 +207,7 @@ fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Config(Box::leak(Box::new(held))),
+                    plan: PlanFrom::config(Box::leak(Box::new(held))),
                 },
             )
             .expect("the session opens");
@@ -3360,7 +3360,7 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(&HeldPlaces::NONE),
                 },
             )
             .err();
@@ -3410,7 +3410,7 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
                 policy,
                 OpenStorage {
                     memory: recorded,
-                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                    plan: PlanFrom::config(&HeldPlaces::NONE),
                 },
             )
             .err();
@@ -3687,7 +3687,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: PlanFrom::Region(region),
+                    plan: PlanFrom::Regions(region),
                 },
             )
         };
@@ -3730,7 +3730,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
 /// skips a region's refusal for a later one's, or that admits a config of other limits.
 #[test]
 fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
-    use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
 
     let client = |batch| {
         Ok(PlanShape::dial_only(
@@ -3833,6 +3833,46 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
             assert_eq!(region.reserved_bytes(), alone.reserved_bytes());
         }
         other => panic!("one region laid out, not {other:?}"),
+    }
+}
+
+/// A set of regions admits a session by the same region whether its type states their number (an
+/// array, as a build's set is) or not (a slice), and a region alone admits as a set of its one
+/// shape: the open is made for the type of the regions it is handed, and every form asks the
+/// shape, then the limits. Turned red by a form that admits by another rule than the others.
+#[test]
+fn every_form_of_a_set_of_regions_admits_by_one_rule() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
+
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+        .expect("the engine's places lay out");
+    let sized = SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+    let unsized_set: &OpenRegions = &sized;
+    let shape_of =
+        |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| *region.shape());
+    assert_eq!(
+        shape_of(sized.admitted(&preset_client(1))),
+        Ok(shape),
+        "CONTROL: the set admits a session of its own shape"
+    );
+    let sessions = [
+        preset_client(1),
+        preset_client(caps::MAX_STATIC_CONNECT),
+        preset_client(caps::MAX_STATIC_CONNECT + 1),
+        CoopConfig {
+            batch_size: 512,
+            ..preset_client(1)
+        },
+        CoopConfig {
+            limits: other_than_preset(),
+            ..preset_client(1)
+        },
+    ];
+    for config in &sessions {
+        let by_set = shape_of(sized.admitted(config));
+        assert_eq!(shape_of(unsized_set.admitted(config)), by_set);
+        assert_eq!(shape_of(alone.admitted(config)), by_set);
     }
 }
 

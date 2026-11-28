@@ -3281,7 +3281,7 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(
+            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(
                 crate::arena::HeldPlaces::handle(layout),
             ))),
         },
@@ -3369,7 +3369,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(held))),
+                plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
             },
         )
         .expect("the session opens")
@@ -3459,7 +3459,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         OpenKeyIds::none(),
         OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(held))),
+            plan: crate::arena::PlanFrom::config(Box::leak(Box::new(held))),
         },
     )
     .expect("the session opens");
@@ -3753,7 +3753,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
             },
         )
     };
@@ -4356,7 +4356,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
     .err();
@@ -4400,7 +4400,7 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
         },
     )
     .expect("a listener opens once it is bound");

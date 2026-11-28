@@ -1857,10 +1857,10 @@ impl Sim {
     /// [`Self::open`] in the memory and by the plan `storage` names (`CoopEngine::open_made_in`):
     /// the open whose reservations a test counts.
     #[cfg(wz_on_use)]
-    pub(super) fn open_made_in(
+    pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
         &self,
         config: CoopConfig,
-        storage: crate::arena::OpenStorage,
+        storage: crate::arena::OpenStorage<S>,
     ) -> EngineHold<SimEngine> {
         self.try_open_made_in(
             self.entropy(),
@@ -1875,12 +1875,12 @@ impl Sim {
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
     /// to its refusal as well as to what it reserves.
-    pub(super) fn try_open_made_in(
+    pub(super) fn try_open_made_in<S: crate::arena::RegionSet + ?Sized>(
         &self,
         entropy: impl EntropySource + Send + 'static,
         source: impl crate::open_source::OpenSource,
         policy: wz_session_core::policy::SessionPolicy,
-        storage: crate::arena::OpenStorage,
+        storage: crate::arena::OpenStorage<S>,
     ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
         CoopEngine::open_made_in(
             self.links(),

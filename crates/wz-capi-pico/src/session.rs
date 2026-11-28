@@ -2746,7 +2746,9 @@ const fn preset_shapes(
 const PRESET_SHAPES: usize = preset_shapes(&opening_limits()).len();
 
 /// The regions of every shape of session the build opens, laid out when it is compiled under the
-/// limits a config that states none opens under (`opening_limits`), held once for them all.
+/// limits a config that states none opens under (`opening_limits`), held once for them all. An
+/// array of their number, which the open is made for (`wz_capi_coop::arena::RegionSet`): a client
+/// build's one shape is admitted by one comparison and no list is walked.
 #[cfg(not(feature = "engine-tokio"))]
 type PresetRegions = wz_capi_coop::arena::OpenRegions<
     [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
@@ -3071,12 +3073,12 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     // The regions whose links' cells are those of the stack the config chose.
     #[cfg(feature = "app-transport")]
-    let regions: &'static wz_capi_coop::arena::OpenRegions = match &links {
+    let regions: &'static PresetRegions = match &links {
         PicoLinks::Left(_) => &PRESET_REGIONS,
         PicoLinks::Right(_) => &PRESET_APP_REGIONS,
     };
     #[cfg(not(feature = "app-transport"))]
-    let regions: &'static wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+    let regions: &'static PresetRegions = &PRESET_REGIONS;
     // A build whose config states neither a policy nor a limit opens every session by the region
     // of its shape, and its image carries no walk of the rows.
     #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]

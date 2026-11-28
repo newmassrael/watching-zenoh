@@ -723,27 +723,34 @@ impl Default for HeldPlaces {
 }
 
 /// Where an open's arena comes from and where its rows come from
-/// ([`CoopEngine::open_made_in`](crate::CoopEngine::open_made_in)).
-pub struct OpenStorage {
+/// ([`CoopEngine::open_made_in`](crate::CoopEngine::open_made_in)), the regions it may open by
+/// of type `S` ([`PlanFrom`]).
+pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
     /// The memory the session's one block is reserved from: its arena, after the region where the
     /// build fixes the session's shape, or, where the tables take their memory on use, the state
     /// its own values lie in, the tables taking theirs of the allocator at their first row.
     pub memory: &'static dyn ArenaMemory,
     /// Where the rows of the session's tables, and those of the places held after them, come
     /// from.
-    pub plan: PlanFrom,
+    pub plan: PlanFrom<S>,
 }
 
 /// Where the rows of an open's arena come from ([`OpenStorage::plan`]): the rows of the session's
 /// tables and after them the links' cells, the faces' rooms, the ABI's places, the runtime's span
 /// and the engine's place ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding`]).
-#[derive(Clone, Copy, Debug)]
-pub enum PlanFrom {
-    /// The region the build laid out when it was compiled, its places with it ([`OpenRegion`]):
-    /// the open lays out no row. An open of a config that dials more endpoints than it holds rows
-    /// for, or whose other numbers or limits are not the region's, is refused under the limit that
-    /// differs.
-    Region(&'static OpenRegion),
+///
+/// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of a number of them
+/// the type states ([`OpenRegions`] of an array), so the open that asks them is made for that
+/// number and a build of one shape admits its config by one comparison, or one region alone
+/// ([`OpenRegion`]).
+#[derive(Debug)]
+pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
+    /// The regions the build laid out when it was compiled, one for each shape of session it
+    /// opens, their places with them: the open takes whole the first region whose shape admits
+    /// its config and lays out no row. An open of a config that dials more endpoints than the
+    /// regions hold rows for, or whose other numbers or limits are not a region's, is refused
+    /// under the limit that differs ([`RegionSet::region_of`]).
+    Regions(&'static S),
     /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
     /// after them the engine's places and the ABI's places named here: a build with
     /// `runtime-plan`, whose image carries the walk of the rows. The places are named where they
@@ -751,12 +758,6 @@ pub enum PlanFrom {
     /// is a word and a tag whichever way its rows come, and no image copies them on the way.
     #[cfg(any(feature = "runtime-plan", test))]
     Config(&'static HeldPlaces),
-    /// The regions the build laid out when it was compiled, one for each shape of session it
-    /// opens, under the one set of limits a config of it opens under ([`OpenRegions`]): the open
-    /// takes whole the first region whose shape admits its config and lays out no row. A config no
-    /// region admits is refused under what the first region refuses it for, and one of other
-    /// limits under [`ArenaLimit::LimitsDifferFromBuild`].
-    Regions(&'static OpenRegions),
     /// [`Self::Regions`] where a region admits the config, and otherwise the config's own rows
     /// laid out at the open and after them the ABI's places `held` names, as [`Self::Config`]
     /// lays them out: a build whose config may state a limit or a policy, whose sessions of the
@@ -765,10 +766,29 @@ pub enum PlanFrom {
     #[cfg(feature = "runtime-plan")]
     RegionsElseConfig {
         /// The regions of the shapes and the limits the build knows.
-        regions: &'static OpenRegions,
+        regions: &'static S,
         /// The ABI's places, laid out after the rows of a config no region admits.
         held: &'static HeldPlaces,
     },
+}
+
+// By hand: a derive would ask `S: Clone`, which a set of no stated number of regions is not, and
+// the plan holds only references.
+impl<S: ?Sized + 'static> Clone for PlanFrom<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: ?Sized + 'static> Copy for PlanFrom<S> {}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl PlanFrom {
+    /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the type of
+    /// the regions it names is the default one.
+    pub const fn config(held: &'static HeldPlaces) -> Self {
+        Self::Config(held)
+    }
 }
 
 /// The rows of a session's tables a build knows when it is compiled: the plan of a session of
@@ -949,8 +969,8 @@ impl ShapeRegion {
     }
 
     /// Lay out on `plan`, an open's plan as made, this region's rows, its places among them, for
-    /// an open whose config the region's holder admitted ([`OpenRegion::admit`],
-    /// [`OpenRegions::admitted`]): the admission is asked once, where the open chose the region.
+    /// an open whose config the region's holder admitted ([`RegionSet::admitted`]): the admission
+    /// is asked once, where the open chose the region.
     #[cfg(feature = "runtime-plan")]
     pub(crate) fn lay_admitted_on<const ROWS: usize>(&self, plan: &mut ArenaPlan<ROWS>) {
         lay_region_plan(plan, &self.plan);
@@ -1042,10 +1062,10 @@ impl OpenRegion {
     }
 
     /// Whether a session of `config` opens in this region: its shape, then its limits, as
-    /// [`ArenaRegion::admit`] asks them.
+    /// [`ArenaRegion::admit`] asks them and an open by the region asks them
+    /// ([`RegionSet::admitted`]).
     pub fn admit<E: EndpointList>(&self, config: &CoopConfig<E>) -> Result<(), ArenaRefused> {
-        admit_shape(&self.region.shape, PlanShape::of(config))?;
-        admit_limits(&self.limits, &config.limits)
+        self.admitted(config).map(|_| ())
     }
 
     /// The region of its shape, as an open that admitted its config takes it.
@@ -1067,7 +1087,7 @@ impl OpenRegion {
 /// limits or the engine's places refuse keeps that refusal in its place, which an open of a config
 /// of that shape is refused under. Made by the engine that opens by them
 /// ([`CoopEngine::open_regions`](crate::CoopEngine::open_regions)); an open by them takes the first
-/// region that admits its config ([`Self::admitted`]).
+/// region that admits its config ([`RegionSet::admitted`]).
 #[derive(Debug)]
 pub struct OpenRegions<R: ?Sized = [Result<ShapeRegion, ArenaRefused>]> {
     limits: SessionLimits,
@@ -1108,27 +1128,50 @@ impl OpenRegions {
     pub const fn regions(&self) -> &[Result<ShapeRegion, ArenaRefused>] {
         &self.regions
     }
+}
 
-    /// The first region whose shape admits a session of `config` (`admit_shape`), the config's
-    /// numbers read once, its limits then held to the regions' (`admit_limits`). A
-    /// config no region admits is refused under what the first region refused it for, its own
-    /// refusal where the build could not lay it out; a set of no region refuses every config as of
-    /// another shape.
-    pub fn admitted<E: EndpointList>(
+/// The regions an open by them takes its region from ([`PlanFrom::Regions`]): a set of them laid
+/// out under one set of limits ([`OpenRegions`]), or one region alone ([`OpenRegion`]). The open
+/// asks it once, the numbers of its config read once.
+pub trait RegionSet {
+    /// The region a session of `shape` under `limits` opens in: the first whose shape admits it
+    /// (`admit_shape`), `limits` then held to those the region was laid out under
+    /// (`admit_limits`). A session no region admits is refused under what the first region
+    /// refused it for, that region's own refusal where the build could not lay it out; a set of
+    /// no region refuses every session as of another shape.
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused>;
+
+    /// [`Self::region_of`] a session of `config`, its numbers read once ([`PlanShape::of`]).
+    fn admitted<E: EndpointList>(
         &self,
         config: &CoopConfig<E>,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        let shape = PlanShape::of(config);
+        self.region_of(PlanShape::of(config), &config.limits)
+    }
+}
+
+/// Asked over as many regions as `R` holds: where `R` is an array the open is made for its
+/// number, so a build of one shape admits a session by one comparison of shapes and one of limits,
+/// and walks no list.
+impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
+    #[inline]
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
         let mut first = None;
-        for held in &self.regions {
+        for held in self.regions.as_ref() {
             let tried = match held {
                 Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
                 Err(refused) => Err(*refused),
             };
             match tried {
-                Ok(region) => {
-                    return admit_limits(&self.limits, &config.limits).map(|()| region);
-                }
+                Ok(region) => return admit_limits(&self.limits, limits).map(|()| region),
                 Err(refused) => {
                     if first.is_none() {
                         first = Some(refused);
@@ -1140,6 +1183,18 @@ impl OpenRegions {
             limit: ArenaLimit::ShapeDiffersFromBuild,
             why: UnlentRows::NoCeiling,
         }))
+    }
+}
+
+impl RegionSet for OpenRegion {
+    fn region_of(
+        &self,
+        shape: PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<&ShapeRegion, ArenaRefused> {
+        admit_shape(&self.region.shape, shape)?;
+        admit_limits(&self.limits, limits)?;
+        Ok(&self.region)
     }
 }
 
