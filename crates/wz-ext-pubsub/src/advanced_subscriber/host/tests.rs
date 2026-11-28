@@ -1420,7 +1420,9 @@ fn shared_on_key(
 }
 
 /// Every row of a subscriber's table of gets is written free and empty, and each is claimed
-/// once: a claim past the table's last row is refused.
+/// once: a claim past the table's last row is refused. A row's get has one end, which gives the
+/// row back to be claimed again. Turned red by a row written taken or naming a get, or by an end
+/// that leaves its row taken.
 #[test]
 fn every_row_of_the_table_of_gets_is_written_free() {
     let script = Script::new(1);
@@ -1429,11 +1431,6 @@ fn every_row_of_the_table_of_gets_is_written_free() {
 
     for slot in shared.gets.iter() {
         assert!(!slot.taken.load(Ordering::SeqCst), "a row is free");
-        assert_eq!(
-            slot.holders.load(Ordering::SeqCst),
-            0,
-            "a row has no holder"
-        );
         // SAFETY: no row is taken, so nothing writes a row while it is read.
         let empty = unsafe {
             (*slot.owner.get()).is_null()
@@ -1451,6 +1448,25 @@ fn every_row_of_the_table_of_gets_is_written_free() {
         wz_session_core::caps::MAX_PENDING_QUERIES,
         "each row is claimed once"
     );
+
+    let given_back = &shared.gets[0];
+    // SAFETY: every row was claimed above for `shared`, and no callback of this one is made, so
+    // its issuer ends its get, once.
+    unsafe {
+        let _ = given_back.open(&shared, super::Finish::History);
+        given_back.end();
+    }
+    assert!(
+        !given_back.taken.load(Ordering::SeqCst),
+        "the get's end gave its row back"
+    );
+    assert!(
+        shared
+            .claim()
+            .is_some_and(|slot| core::ptr::eq(slot, given_back)),
+        "the row given back is claimed again"
+    );
+    assert!(shared.claim().is_none(), "no other row was given back");
 }
 
 /// A get's slot, its fan's registration, its one callback, a reply keyed outside the subscription
