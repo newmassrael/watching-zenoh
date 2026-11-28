@@ -816,6 +816,7 @@ DW_AT_HIGH_PC = 0x12
 DW_AT_COMP_DIR = 0x1B
 DW_AT_RANGES = 0x55
 DW_AT_CALL_FILE = 0x58
+DW_AT_CALL_LINE = 0x59
 DW_AT_DECL_FILE = 0x3A
 DW_AT_ABSTRACT_ORIGIN = 0x31
 DW_AT_SPECIFICATION = 0x47
@@ -824,14 +825,14 @@ DW_AT_STR_OFFSETS_BASE = 0x72
 DW_AT_ADDR_BASE = 0x73
 DW_AT_RNGLISTS_BASE = 0x74
 DW_AT_MIPS_LINKAGE_NAME = 0x2007
-# The attributes the frame reader keeps of an entry: where its code is, the file of its call, the
-# file its function is declared in, the function's names, the entries that state what it does not,
-# and the unit's string offsets, which a name of an indexed string form is read through.
+# The attributes the frame reader keeps of an entry: where its code is, the file and the line of its
+# call, the file its function is declared in, the function's names, the entries that state what it
+# does not, and the unit's string offsets, which a name of an indexed string form is read through.
 _FRAME_ATTRIBUTES = frozenset((DW_AT_STMT_LIST, DW_AT_LOW_PC, DW_AT_HIGH_PC, DW_AT_RANGES,
-                               DW_AT_CALL_FILE, DW_AT_ADDR_BASE, DW_AT_RNGLISTS_BASE,
-                               DW_AT_DECL_FILE, DW_AT_ABSTRACT_ORIGIN, DW_AT_SPECIFICATION,
-                               DW_AT_NAME, DW_AT_LINKAGE_NAME, DW_AT_MIPS_LINKAGE_NAME,
-                               DW_AT_STR_OFFSETS_BASE))
+                               DW_AT_CALL_FILE, DW_AT_CALL_LINE, DW_AT_ADDR_BASE,
+                               DW_AT_RNGLISTS_BASE, DW_AT_DECL_FILE, DW_AT_ABSTRACT_ORIGIN,
+                               DW_AT_SPECIFICATION, DW_AT_NAME, DW_AT_LINKAGE_NAME,
+                               DW_AT_MIPS_LINKAGE_NAME, DW_AT_STR_OFFSETS_BASE))
 # A function's names, the symbol's first: the linkage name (DWARF 4 and later, and the vendor
 # attribute toolchains wrote before it), then the name the source gives it.
 _LINKAGE_ATTRIBUTES = (DW_AT_LINKAGE_NAME, DW_AT_MIPS_LINKAGE_NAME)
@@ -1261,29 +1262,39 @@ class Span:
     framed: bool = False
 
 
-def live_spans(sequences: Iterable[tuple[list[LineRow], int]],
-               code: list[tuple[int, int]]) -> list[Span]:
+LiveRow = tuple[int, int, LineRow]
+
+
+def live_rows(sequences: Iterable[tuple[list[LineRow], int]],
+              code: list[tuple[int, int]]) -> list[LiveRow]:
     """The rows of the sequences that start in the library's code (`code`, its executable
-    sections' address ranges), each up to the next row; sorted, and where two overlap, the bytes
-    are the span's that starts first. A sequence that starts outside the code describes a function
-    the linker discarded (GNU ld gives it address 0, lld -1)."""
-    spans: list[Span] = []
+    sections' address ranges), each with the bytes [start, stop) it holds up to the next row;
+    sorted, and where two overlap, the bytes are the row's that starts first. A sequence that
+    starts outside the code describes a function the linker discarded (GNU ld gives it address 0,
+    lld -1)."""
+    pieces: list[LiveRow] = []
     for rows, end in sequences:
         if not rows or not any(lo <= rows[0].address < hi for lo, hi in code):
             continue
         for n, row in enumerate(rows):
             stop = rows[n + 1].address if n + 1 < len(rows) else end
             if stop > row.address:
-                spans.append(Span(row.address, stop, row.source))
-    spans.sort(key=lambda span: (span.start, span.end))
-    out: list[Span] = []
+                pieces.append((row.address, stop, row))
+    pieces.sort(key=lambda piece: (piece[0], piece[1]))
+    out: list[LiveRow] = []
     reach = -1
-    for span in spans:
-        start = max(span.start, reach)
-        if start < span.end:
-            out.append(Span(start, span.end, span.source))
-        reach = max(reach, span.end)
+    for start, stop, row in pieces:
+        begin = max(start, reach)
+        if begin < stop:
+            out.append((begin, stop, row))
+        reach = max(reach, stop)
     return out
+
+
+def live_spans(sequences: Iterable[tuple[list[LineRow], int]],
+               code: list[tuple[int, int]]) -> list[Span]:
+    """The bytes of each row of `live_rows` with the source it names."""
+    return [Span(start, stop, row.source) for start, stop, row in live_rows(sequences, code)]
 
 
 # ── the frames: functions and their inline trees ───────────────────────────────────────────────
@@ -1301,7 +1312,12 @@ class Frame:
     else its DW_AT_name, else None. `entry` is the offset in `.debug_info` of the frame's own
     entry, which the ranges of one function or of one inlined call share: an inlined call is one
     copy of its function however many ranges its code lies in. None for a frame read from no
-    `.debug_info` entry."""
+    `.debug_info` entry. `call_line` is the line of an inlined call in its caller
+    (DW_AT_call_line; None when the entry states none). `home` is the file the frame's function is
+    written in and `line` the first line of that file its copy holds (`placed_frames`): a build
+    with line tables only states no declaration and names a function by its DW_AT_name alone, and
+    there these are what tells one function from another of the same name. None when nothing reads
+    them."""
     start: int
     end: int
     depth: int
@@ -1309,6 +1325,9 @@ class Frame:
     origin: str | None = None
     function: str | None = None
     entry: int | None = None
+    call_line: int | None = None
+    home: str | None = None
+    line: int | None = None
 
 
 def _number(entry: tuple[int, object], unit: _Unit) -> int:
@@ -1477,9 +1496,9 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
     declared: dict[int, tuple[str | None, tuple[int, ...]]] = {}
     linkage: dict[int, tuple[str | None, tuple[int, ...]]] = {}
     called: dict[int, tuple[str | None, tuple[int, ...]]] = {}
-    # Each frame as read: its range, its depth, its call's file, the entry that declares it and
-    # its own entry.
-    read: list[tuple[int, int, int, str | None, int | None, int]] = []
+    # Each frame as read: its range, its depth, its call's file and line, the entry that declares
+    # it and its own entry.
+    read: list[tuple[int, int, int, str | None, int | None, int | None, int]] = []
     for unit in _units(info, little):
         if unit.kind not in (DW_UT_COMPILE, DW_UT_PARTIAL):
             continue
@@ -1525,15 +1544,19 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
                     ranges = [(start, end) for start, end in places.ranges(values) if end > start]
                     live = any(lo <= start < hi for start, _ in ranges for lo, hi in code)
                     if live:
-                        read += [(start, end, 0, None, at, at) for start, end in ranges]
+                        read += [(start, end, 0, None, None, at, at) for start, end in ranges]
             elif tag == DW_TAG_INLINED_SUBROUTINE:
                 depth += 1
                 if live and places is not None:
                     call = values.get(DW_AT_CALL_FILE)
                     where = (names(call[1]) if call is not None and isinstance(call[1], int)
                              else None)
+                    stated = values.get(DW_AT_CALL_LINE)
+                    call_line = (stated[1] if stated is not None and isinstance(stated[1], int)
+                                 else None)
                     origin = _references(values, unit)
-                    read += [(start, end, depth, where, origin[0] if origin else None, at)
+                    read += [(start, end, depth, where, call_line,
+                              origin[0] if origin else None, at)
                              for start, end in places.ranges(values) if end > start]
             if children:
                 open_.append((depth, live))
@@ -1546,8 +1569,8 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
         return found if found is not None else _through_origins(called, entry, known_called)
 
     return [Frame(start, end, depth, call, _through_origins(declared, origin, known),
-                  function(origin), entry)
-            for start, end, depth, call, origin, entry in read]
+                  function(origin), entry, call_line)
+            for start, end, depth, call, call_line, origin, entry in read]
 
 
 def _entry_text(sections: Mapping[str, bytes], little: bool, unit: _Unit, str_base: int | None,
@@ -1674,16 +1697,78 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
     return out
 
 
+def placed_frames(frames: list[Frame], rows: list[LiveRow]) -> list[Frame]:
+    """`frames` each with the place of its function in the source: `home`, the file it is written
+    in, and `line`, the first line of that file its copy holds, both read per copy (a frame's
+    `entry`, over all its ranges). The file is the declaration's (`origin`) when an entry states
+    one. A build with line tables only states none, and there the line table names it: the file
+    the rows of the bytes the copy holds itself name, the one with the most bytes, else the file its
+    own inlined calls are written in (their DW_AT_call_file), the one most of them name. `line` is
+    the least line of that file the copy's own rows and its inlined calls (DW_AT_call_line) name.
+    `rows` are `live_rows`, sorted and none overlapping."""
+    held: dict[int, dict[str, int]] = {}
+    called: dict[int, dict[str, int]] = {}
+    least: dict[int, dict[str, int]] = {}
+
+    def saw(entry: int, source: str, line: int | None) -> None:
+        if line is not None and line > 0:
+            lines = least.setdefault(entry, {})
+            lines[source] = min(lines.get(source, line), line)
+
+    chains = frame_chains(frames)
+    at_row = at_chain = 0
+    while at_row < len(rows) and at_chain < len(chains):
+        row_start, row_stop, row = rows[at_row]
+        start, stop, chain = chains[at_chain]
+        size = min(row_stop, stop) - max(row_start, start)
+        inner = chain[0].entry
+        if size > 0 and row.source is not None and inner is not None:
+            files = held.setdefault(inner, {})
+            files[row.source] = files.get(row.source, 0) + size
+            saw(inner, row.source, row.line)
+        if row_stop <= stop:
+            at_row += 1
+        else:
+            at_chain += 1
+    counted: set[tuple[int, int]] = set()
+    for _, _, chain in chains:
+        for callee, caller in zip(chain, chain[1:]):
+            if (callee.depth != caller.depth + 1 or callee.call is None or callee.entry is None
+                    or caller.entry is None or (caller.entry, callee.entry) in counted):
+                continue
+            counted.add((caller.entry, callee.entry))
+            files = called.setdefault(caller.entry, {})
+            files[callee.call] = files.get(callee.call, 0) + 1
+            saw(caller.entry, callee.call, callee.call_line)
+
+    def most(counts: Mapping[str, int] | None) -> str | None:
+        return min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0] if counts else None
+
+    out: list[Frame] = []
+    for frame in frames:
+        if frame.entry is None:
+            out.append(frame)
+            continue
+        home = frame.origin
+        if home is None:
+            home = most(held.get(frame.entry)) or most(called.get(frame.entry))
+        line = least.get(frame.entry, {}).get(home) if home is not None else None
+        out.append(replace(frame, home=home, line=line))
+    return out
+
+
 def dwarf_reading(dwarf: Mapping[str, bytes], little: bool,
                   code: list[tuple[int, int]]) -> tuple[list[Span], list[Frame]]:
     """The line spans of a library's code (`live_spans`) read with the frames of its functions
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
-    line to its frame's, on either side by the same rule; and the frames themselves, which the
-    inline copies gate reads (`frames_bytes`), so a library's `.debug_info` is read once."""
+    line to its frame's, on either side by the same rule; and the frames themselves, each placed
+    in its source (`placed_frames`), which the inline copies gate reads (`frames_bytes`), so a
+    library's `.debug_info` and line tables are read once."""
     tables = line_tables(dwarf, little)
-    spans = live_spans([sequence for found, _ in tables.values() for sequence in found], code)
+    rows = live_rows([sequence for found, _ in tables.values() for sequence in found], code)
+    spans = [Span(start, stop, row.source) for start, stop, row in rows]
     files = {at: names for at, (_, names) in tables.items()}
-    frames = code_frames(dwarf, little, code, files)
+    frames = placed_frames(code_frames(dwarf, little, code, files), rows)
     return to_frames(spans, frames), frames
 
 
@@ -1745,7 +1830,7 @@ def library_digest(lib: pathlib.Path) -> str:
 # A record of the frames this gate read of a case's wz library, written beside its other reports
 # so the inline copies gate (inline_copies_gate.py) reads the case's inline trees without parsing
 # its `.debug_info` a second time. Its schema, written in the record and refused when another.
-FRAMES_SCHEMA = 1
+FRAMES_SCHEMA = 2
 FRAMES_KEYS = frozenset(("schema", "case", "library_sha256", "strings", "frames"))
 
 
@@ -1754,9 +1839,9 @@ def frames_path(case_id: str) -> pathlib.Path:
 
 
 def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame]) -> bytes:
-    """A case's frames as a record: each frame's numbers, and its call's file, its origin and its
-    function as indices into one table of strings (-1 for None), gzip-compressed with no time in
-    its header, so one reading writes the same bytes."""
+    """A case's frames as a record: each frame's numbers (-1 for None), and its call's file, its
+    origin, its function and its home as indices into one table of strings (-1 for None),
+    gzip-compressed with no time in its header, so one reading writes the same bytes."""
     strings: dict[str, int] = {}
 
     def index(text: str | None) -> int:
@@ -1764,8 +1849,11 @@ def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame]) -> bytes:
             return -1
         return strings.setdefault(text, len(strings))
 
+    def number(value: int | None) -> int:
+        return -1 if value is None else value
+
     rows = [[f.start, f.end, f.depth, index(f.call), index(f.origin), index(f.function),
-             -1 if f.entry is None else f.entry] for f in frames]
+             number(f.entry), number(f.call_line), index(f.home), number(f.line)] for f in frames]
     record = {"schema": FRAMES_SCHEMA, "case": case_id, "library_sha256": digest,
               "strings": list(strings), "frames": rows}
     return gzip.compress(json.dumps(record, separators=(",", ":")).encode("utf-8"), mtime=0)
@@ -1793,13 +1881,16 @@ def frames_from_bytes(data: bytes) -> tuple[str, str, list[Frame]]:
             raise ValueError(f"the frames record names the string {at!r}, which it has not")
         return None if at == -1 else strings[at]
 
+    def number(value: int) -> int | None:
+        return None if value == -1 else value
+
     frames: list[Frame] = []
     for row in record["frames"]:
-        if (not isinstance(row, list) or len(row) != 7
-                or not all(type(v) is int for v in row[:3]) or type(row[6]) is not int):
+        if (not isinstance(row, list) or len(row) != 10
+                or not all(type(row[at]) is int for at in (0, 1, 2, 6, 7, 9))):
             raise ValueError(f"the frames record holds the row {row!r}, which is no frame")
         frames.append(Frame(row[0], row[1], row[2], text(row[3]), text(row[4]), text(row[5]),
-                            None if row[6] == -1 else row[6]))
+                            number(row[6]), number(row[7]), text(row[8]), number(row[9])))
     return record["case"], record["library_sha256"], frames
 
 
@@ -5831,8 +5922,33 @@ def cmd_selftest() -> int:
            and pf_lines[-1].endswith("15 against 13 (1.1538) at base, 38 against 18 (2.1111) "
                                      "after the last step"))
 
-    kept_frames = [Frame(0x10, 0x40, 0, None, "/wz/a.rs", "_Ra", 11),
-                   Frame(0x18, 0x20, 1, "/wz/a.rs", "/wz/b.rs", "_Rb", 12),
+    x_rs, y_rs, z_rs = "/wz/x.rs", "/wz/y.rs", "/wz/z.rs"
+    u_rs, v_rs, w_rs = "/wz/u.rs", "/wz/v.rs", "/wz/w.rs"
+    to_place = [Frame(0x6000, 0x6040, 0, None, None, "body", 300),
+                Frame(0x6008, 0x6020, 1, x_rs, None, "f<u8>", 301, 12),
+                Frame(0x6010, 0x6018, 2, y_rs, None, "g", 302, 29),
+                Frame(0x6020, 0x6028, 1, x_rs, z_rs, "h", 303, 14),
+                Frame(0x6030, 0x6038, 1, x_rs, None, "k", 304),
+                Frame(0x6038, 0x6040, 1, x_rs, None, "m", 305, 16),
+                Frame(0x6038, 0x6040, 2, v_rs, None, "n", 306, 3)]
+    placing_rows = [(0x6000, 0x6008, LineRow(0x6000, x_rs, 10)),
+                    (0x6008, 0x6010, LineRow(0x6008, y_rs, 30)),
+                    (0x6010, 0x6018, LineRow(0x6010, w_rs, 5)),
+                    (0x6018, 0x6020, LineRow(0x6018, None, 0)),
+                    (0x6020, 0x6028, LineRow(0x6020, z_rs, 7)),
+                    (0x6028, 0x6030, LineRow(0x6028, x_rs, 15)),
+                    (0x6038, 0x6040, LineRow(0x6038, u_rs, 50))]
+    expect("a frame's function is placed in the file it declares, else the file of the rows of "
+           "the bytes it holds itself, else the file its own inlined calls are written in; its "
+           "line is the least of that file its rows and its calls name; a copy of neither is "
+           "placed nowhere",
+           [(f.entry, f.home, f.line) for f in placed_frames(to_place, placing_rows)]
+           == [(300, x_rs, 10), (301, y_rs, 29), (302, w_rs, 5), (303, z_rs, 7),
+               (304, None, None), (305, v_rs, 3), (306, u_rs, 50)])
+
+    kept_frames = [Frame(0x10, 0x40, 0, None, "/wz/a.rs", "_Ra", 11, None, "/wz/a.rs", 3),
+                   Frame(0x18, 0x20, 1, "/wz/a.rs", "/wz/b.rs", "_Rb", 12, 7, "/wz/b.rs", 20),
+                   Frame(0x20, 0x28, 1, "/wz/a.rs", None, "c<u8>", 13, 9, "/wz/c.rs", None),
                    Frame(0x20, 0x28, 1, "/wz/a.rs", None, None, None)]
     kept = frames_bytes("c", "ab" * 32, kept_frames)
     expect("a case's frames record reads back as the frames it was written from, and one reading "
@@ -5848,13 +5964,19 @@ def cmd_selftest() -> int:
         return False
 
     record = json.loads(gzip.decompress(kept))
-    expect("a frames record that does not inflate, of another schema, or with a row that is no "
-           "frame or a string it has not is refused",
+    expect("a frames record that does not inflate, of another schema (the one before the frames "
+           "were placed included), or with a row that is no frame or a string it has not is "
+           "refused",
            unread(b"not a record")
-           and unread(gzip.compress(json.dumps({**record, "schema": 2}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps({**record, "schema": 1}).encode(), mtime=0))
            and unread(gzip.compress(json.dumps({**record, "frames": [[1, 2]]}).encode(), mtime=0))
            and unread(gzip.compress(json.dumps(
-               {**record, "frames": [[1, 2, 0, 9, -1, -1, -1]]}).encode(), mtime=0)))
+               {**record, "frames": [[1, 2, 0, -1, -1, -1, -1]]}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps(
+               {**record, "frames": [[1, 2, 0, 9, -1, -1, -1, -1, -1, -1]]}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps(
+               {**record, "frames": [[1, 2, 0, -1, -1, -1, -1, "7", -1, -1]]}).encode(),
+               mtime=0)))
 
     dll_selftest(expect)
 
