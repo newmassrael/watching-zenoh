@@ -315,7 +315,9 @@ meets those datagrams there. `tests::sim::a_socket_of_the_world_binds_sends_and_
 and `tests::sim::a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_sockets`
 hold the half; `tests::arena_links` runs over it. Not built: the stream half (the stream sockets, their dial and listener, the
 bounded buffers, the listen queue and the held end) and a second engine stepped by the turn;
-`tests::listen`, `tests::one_face`, `tests::app_listen` and the shared key ids' tests wait on it.
+`tests::listen`, `tests::one_face` and the shared key ids' tests wait on it. `tests::app_listen`, planned
+here, needed none of it: its session listens over the program's transport, which is its links,
+and it took only the world's clock and entropy.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -441,7 +443,7 @@ no lane builds still counts.
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
    `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
    `tests::direct_receive`, `tests::entity_tables`, `tests::faces`, `tests::arena`,
-   `tests::held_keys` and `tests::arena_links` (section 8),
+   `tests::held_keys`, `tests::arena_links` and `tests::app_listen` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. A helper that a module still on the host takes moves to the test
    root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
@@ -550,6 +552,7 @@ size and instruction lanes read the same as on its base.
 | `tests::held_keys` | A key the program holds takes one block with the session's own record of it and gives it back with its last holder; one past the arena or the key bound is refused and takes nothing; a closed session's keys are read, shared and let go of with no lock; a declaration lasts while a row names it, and a hold whose declaration went spares the one that took its id again | host stand-in thread, the session opened on the host's links; reads of the host's loop while the ids wrap | the world's stand-in, under each seed of `SEEDS`; a second session dials a stand-in made again at the address once the first is let go of; the reads while the ids wrap turn the world | as each test names |
 | `tests::arena_links` | A datagram link over the buffers the arena lent reads where the arena holds its buffer, and gives them back when it goes | a host UDP socket sends to the link's host socket; reads for up to 5 s of the wall clock | a socket of the world sends to the link's; the datagram waits when the link reads, so one read takes it | a link that reads into a buffer of its own |
 | `tests::arena_links` | Puts leave from the one slot the arena lent the link, none on the heap; a redial takes the buffers the lost link held | host stand-in thread over the host's links; loops of 5 s; the stand-in started again on its port | the engine's own links over the world's sockets (`Sim::open_ip`), under each seed of `SEEDS`; the world's stand-in, made again at its address; the dial again stepped on the session's clock, 10 ms a step | a frame built on the heap; a lost link that keeps its buffers, so the redial finds none |
+| `tests::app_listen` | A listener at the build's limits opens over the program's transport | the host's clock and entropy | the world's clock and the seed's entropy, under each seed of `SEEDS` | an open at the build's own limits refused |
 | `tests::arena` | A link's actions lie in its cell across a redial; a link nothing holds back takes no cell of the gates; a face past `max_faces` is not attached; a session rejoins the chains its config states; the pico preset holds two liveliness subscribers; the planes and the engine lie in the session's memory; a session its lost link ended reads closed | host stand-in thread; loops of 5 s; the stand-in started again on its port | the world's stand-in, under each seed of `SEEDS`; reads until the outcome (`Sim::reads_until`); a stand-in made again at its address and the dial again stepped on the session's clock, 10 ms a step | as each test names |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the

@@ -4,10 +4,12 @@
 //! A session that listens over the program's transport opens at the build's own limits: the
 //! faces it admits and the handshakes it holds at once are the build's values, and its open
 //! reserves what they size. An open that is refused says how, in the engine's own words.
+//!
+//! The session's clock and entropy are the simulated world's (`tests::sim`), under each seed of
+//! its list: the program's transport is its links, and the open waits on nothing of the host's.
 
 use std::sync::{Arc, Mutex};
 
-use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -16,6 +18,7 @@ use wz_session_core::app_transport::{
 };
 
 use super::client_config;
+use super::sim::{each_seed, Sim};
 use crate::tests::app_links;
 use crate::{CoopConfig, CoopEngine};
 
@@ -48,16 +51,19 @@ impl AppPort for Taking {
 /// test with the engine's refusal as it is.
 #[test]
 fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
-    let config = CoopConfig {
-        listen: vec!["tcp/127.0.0.1:7447".to_owned()],
-        ..client_config()
-    };
-    let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
-        Box::new(Taking),
-    ));
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    if let Err(refused) = CoopEngine::open(links, PosixClock, PosixEntropy, config) {
-        panic!("a listener at the build's limits is refused: {refused:?}");
-    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = CoopConfig {
+            listen: vec!["tcp/127.0.0.1:7447".to_owned()],
+            ..client_config()
+        };
+        let transport = Arc::new(AppTransport::new(
+            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            Box::new(Taking),
+        ));
+        let links = app_links(SessionTransport::new(transport, &config.limits));
+        if let Err(refused) = CoopEngine::open(links, sim.clock(), sim.entropy(), config) {
+            panic!("a listener at the build's limits is refused: {refused:?}");
+        }
+    });
 }
