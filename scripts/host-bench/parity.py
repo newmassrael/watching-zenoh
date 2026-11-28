@@ -82,6 +82,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, search, trial  # noqa: E402
+from readiness import await_listed, endpoint_fact  # noqa: E402
 
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 PROGRAMS = ("z_put", "z_sub", "z_get", "z_queryable", "z_pub_thr", "z_sub_thr", "z_ping", "z_pong")
@@ -90,8 +91,6 @@ FAMILIES = ("pico", "c", "rust")
 #: bench_api.h builds against a zenoh-pico or a zenoh-c API; the Rust family has no such pair.
 NODROP_PROGRAMS = ("paced_pub", "count_sub")
 NODROP_FAMILIES = ("pico", "c")
-#: The seconds a listener is given before the other side connects to it.
-SETTLE_S = 1.5
 #: A functional workload that did not deliver is run again this many times in all.
 FUNCTIONAL_RUNS = 3
 #: The fewest subscriber reports a throughput window must hold to give a median.
@@ -325,6 +324,14 @@ class Boot:
             raise Lost(f"{name} left no heap figures in {path.name} (was the shim preloaded?)")
         return struct.unpack("<qq", data[:16])[0]
 
+    @staticmethod
+    def await_server(proc: Process, name: str, where: str) -> None:
+        """Returns once the kernel lists the socket of the server side `proc` listening on `where` (readiness.py),
+        the fact the other side dials; raises Lost when it ended first or was not bound in readiness.BOUND_S."""
+        why = await_listed(lambda: not proc.reap(0), *endpoint_fact(where))
+        if why is not None:
+            raise Lost(f"{name} was not ready: {why}")
+
     # -- the timed workloads ------------------------------------------------------------------------
 
     def timed(self, body) -> dict[str, float]:
@@ -355,7 +362,7 @@ class Boot:
             where = endpoint()
             pong = self.start("z_pong", common(self.family, "listen", where), "server", "rtt")
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(pong, "z_pong", where)
                 ping = self.start("z_ping", ping_args(self.family, args.pings, args.warmup_s, where), "client", "rtt")
                 done = ping.reap(args.warmup_s + 120.0)
                 ping.stop()
@@ -379,7 +386,7 @@ class Boot:
             sub = self.start("z_sub_thr", sub_thr_args(self.family, where), "server", f"thr{size}")
             pub = None
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(sub, "z_sub_thr", where)
                 pub = self.start("z_pub_thr", pub_thr_args(self.family, size, where), "client", f"thr{size}")
                 time.sleep(args.warmup_s)
                 lines0 = len(sub.text().splitlines())
@@ -458,7 +465,7 @@ class Boot:
         srv = self.start(server, common(self.family, "listen", where), "server", tag, heap)
         cli = None
         try:
-            time.sleep(SETTLE_S)
+            self.await_server(srv, server, where)
             cli = self.start(client, common(self.family, "connect", where), "client", tag, heap)
             done = cli.reap(30.0)
             watched = srv if proof_of == "server" else cli
@@ -505,7 +512,7 @@ class Boot:
             sub = self.start("z_sub_thr", sub_thr_args(self.family, where), "server", tag, heap=True)
             pub = None
             try:
-                time.sleep(SETTLE_S)
+                self.await_server(sub, "z_sub_thr", where)
                 pub = self.start("z_pub_thr", pub_thr_args(self.family, size, where), "client", tag, heap=True)
                 time.sleep(args.warmup_s + args.window_s)
                 alive = pub.cpu_seconds() is not None and sub.cpu_seconds() is not None

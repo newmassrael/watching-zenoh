@@ -2683,6 +2683,9 @@ layer_c0_test_discipline() {
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs are a quiet host's.
     _runci_leg heap_sites.selftest -- python3 scripts/host-bench/heap_sites.py --selftest
+    # What the host benches start a client side on: the kernel's table of each kind of socket (a TCP listener, a
+    # bound UDP socket, a listening AF_UNIX stream) read over synthetic tables and this process's own listener.
+    _runci_leg readiness.selftest -- python3 scripts/host-bench/readiness.py --selftest
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.

@@ -43,13 +43,15 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from readiness import BOUND_S, await_listed, endpoint_fact  # noqa: E402
+
 ARMS = ("P", "W")
 #: The last lines of a process's errors that the report quotes when the process did not end well.
 ERR_TAIL = 3
 #: How wz_fanin's subscriber ends when no sample arrived within its wait (it still prints its line).
 NOTHING_ARRIVED = 3
-#: The seconds the subscriber is given to listen before the publishers start.
-LISTEN_SETTLE_S = 1.5
 #: The seconds each publisher waits after its session opens, so every publisher's first put meets the
 #: subscriber's declaration.
 PUB_SETTLE_S = 2.0
@@ -91,7 +93,16 @@ def run_round(sub_bin: pathlib.Path, pub_bin: pathlib.Path, out: pathlib.Path, a
     sub_out, sub_err = (out / "sub.out").open("wb"), (out / "sub.err").open("wb")
     files += [sub_out, sub_err]
     sub = subprocess.Popen(sub_argv, stdout=sub_out, stderr=sub_err)
-    time.sleep(LISTEN_SETTLE_S)
+    started = time.monotonic()
+    # The publishers dial once the kernel lists the subscriber's listener, not after a lead of time.
+    unready = await_listed(lambda: sub.poll() is None, *endpoint_fact(where))
+    if unready is not None:
+        sub.kill()
+        sub.wait()
+        for f in files:
+            f.close()
+        return {"ran": False, "problems": [f"sub was not ready: {unready}: {err_tail(out / 'sub.err')}"],
+                "defects": []}
     pubs = []
     for i in range(args.publishers):
         o, e = (out / f"pub{i}.out").open("wb"), (out / f"pub{i}.err").open("wb")
@@ -100,7 +111,7 @@ def run_round(sub_bin: pathlib.Path, pub_bin: pathlib.Path, out: pathlib.Path, a
                 "--seconds", f"{args.seconds:g}", "--settle", f"{PUB_SETTLE_S:g}", "--cc", args.cc,
                 *session_args("connect", where)]
         pubs.append(subprocess.Popen(argv, stdout=o, stderr=e))
-    bound = time.monotonic() + LISTEN_SETTLE_S + PUB_SETTLE_S + args.seconds + args.drain_s + GRACE_S
+    bound = started + BOUND_S + PUB_SETTLE_S + args.seconds + args.drain_s + GRACE_S
     stopped = []
     for name, proc in [*((f"pub{i}", p) for i, p in enumerate(pubs)), ("sub", sub)]:
         try:
