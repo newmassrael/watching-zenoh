@@ -8,7 +8,8 @@
 //! trigger issues, what ends a get, and what a teardown stops.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::{CancellableFan, Canceller, FanCanceller, FanKey, TokenRef};
@@ -34,7 +35,7 @@ use super::super::options::{
     RecoveryConfig, SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
-use super::{Callbacks, EngineSubscriber, HostError, LentCore, SubscriberCore};
+use super::{Callbacks, EngineSubscriber, HostError, LentCore, Shared, SubscriberCore};
 use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{Lodging, Strong};
 
@@ -89,6 +90,8 @@ struct Script {
     liveliness: Mutex<Vec<LivelinessRecord>>,
     gets: Mutex<Vec<GetRecord>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
+    /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
+    pause_now: Mutex<Option<Arc<Barrier>>>,
 }
 
 impl Script {
@@ -138,11 +141,13 @@ impl Script {
         goes_on
     }
 
-    /// Feed a reply to leg `leg` of get `get`, if it is still there.
+    /// Feed a reply to leg `leg` of get `get`, if it is still there. The call holds a share of the
+    /// callback and no lock of the script's, as an engine's call does: a cancel made during it
+    /// takes the leg, and the callback goes with the last share, as the call ends.
     fn reply(&self, get: usize, leg: usize, reply: &InboundReply) {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
-        let guard = slot.lock().unwrap();
-        if let Some(callback) = guard.as_ref() {
+        let callback = slot.lock().unwrap().clone();
+        if let Some(callback) = callback {
             callback.call(reply);
         }
     }
@@ -230,6 +235,11 @@ impl SessionEngine for Script {
         ZID.into()
     }
     fn now_ms(&self) -> u64 {
+        let pause = self.pause_now.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
         self.now.load(Ordering::SeqCst)
     }
     fn next_entity_id(&self) -> Option<u32> {
@@ -658,6 +668,225 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
             (true, "stop ticker"),
         ])
     );
+}
+
+/// How long a test waits for a call that must return; a call that waits for itself never does.
+const RETURNS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether `call`, run on a thread of its own, returns within [`RETURNS_WITHIN`]. One that does
+/// not is left to the process.
+fn returns(call: impl FnOnce() + Send + 'static) -> bool {
+    let (done, returned) = mpsc::channel();
+    std::thread::spawn(move || {
+        call();
+        let _ = done.send(());
+    });
+    match returned.recv_timeout(RETURNS_WITHIN) {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Timeout) => false,
+        Err(RecvTimeoutError::Disconnected) => panic!("the call panicked"),
+    }
+}
+
+/// What a test keeps of a subscriber it does not hold: its shared part, to read its gets.
+type Part = Strong<Shared<Arc<dyn SessionEngine>>>;
+
+/// A recovering subscriber whose own sample callback undeclares it, handing it to `teardown`
+/// inside the delivery of the sample whose payload is `at`; with what it delivered and its
+/// shared part.
+fn undeclaring(
+    script: &Arc<Script>,
+    at: u8,
+    teardown: impl FnOnce(EngineSubscriber) + Send + 'static,
+) -> (Arc<Mutex<Vec<u8>>>, Part) {
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let own: Arc<Mutex<Option<EngineSubscriber>>> = Arc::default();
+    let (d, inside) = (Arc::clone(&delivered), Arc::clone(&own));
+    let mut teardown = Some(teardown);
+    let subscriber = EngineSubscriber::declare(
+        &engine(script),
+        "demo/data",
+        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        move |s: Delivery<'_>| {
+            let v = s.view().payload()[0];
+            d.lock().unwrap().push(v);
+            if v != at {
+                return;
+            }
+            let taken = inside.lock().unwrap().take();
+            if let (Some(subscriber), Some(teardown)) = (taken, teardown.take()) {
+                teardown(subscriber);
+            }
+        },
+    )
+    .expect("the subscriber declares on the scripted engine");
+    let part = subscriber.shared.clone();
+    *own.lock().unwrap() = Some(subscriber);
+    (delivered, part)
+}
+
+/// Whether every get of `part` is over: its fan dropped and its slot free.
+fn no_get_stands(part: &Part) -> bool {
+    part.token.active() == 0
+        && part
+            .gets
+            .iter()
+            .all(|slot| !slot.taken.load(Ordering::SeqCst))
+}
+
+/// A program that undeclares the subscriber inside a sample one of its gets recovered has its
+/// call back: the teardown cancels the get and waits for none, and the get whose reply runs ends
+/// as the call does. Turned red by a teardown that waits for the gets from inside a delivery
+/// (`GetCancel`'s drop calling `cancel` there): it waits for the get whose reply it is inside of,
+/// and the call never returns.
+#[test]
+fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
+    let script = Script::new(1);
+    let (delivered, part) = undeclaring(&script, 11, drop);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(3, 13));
+    assert_eq!(script.get_count(), 1, "the gap asks the cache");
+
+    let on_reply = Arc::clone(&script);
+    assert!(
+        returns(move || on_reply.reply(0, 0, &reply(1, 11))),
+        "the delivery that undeclares returns"
+    );
+    assert_eq!(*delivered.lock().unwrap(), [10, 11], "sn 3 waits for sn 2");
+    assert!(part.is_closing());
+    assert!(
+        script.gets.lock().unwrap()[0].legs[0]
+            .lock()
+            .unwrap()
+            .is_none(),
+        "the teardown cancelled the get"
+    );
+    assert!(no_get_stands(&part), "the get ended as its call did");
+}
+
+/// A program that undeclares the subscriber inside a sample its get's end flushes has its call
+/// back: the get that ends is the one whose end the teardown is inside of. Turned red by a get's
+/// end that reaches the program with no mark of the machine held (`finish_get` locking it plainly):
+/// the teardown then waits for that get's fan, which goes only after its end.
+#[test]
+fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
+    let script = Script::new(1);
+    let (delivered, part) = undeclaring(&script, 12, drop);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(2, 12));
+    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 waits for the hole");
+
+    let ender = Arc::clone(&script);
+    assert!(
+        returns(move || ender.end_leg(0, 0)),
+        "the end that flushes into the undeclare returns"
+    );
+    assert_eq!(*delivered.lock().unwrap(), [10, 12]);
+    assert!(no_get_stands(&part));
+}
+
+/// A reply that passed its first look at the closing before a teardown made inside another
+/// delivery, and waits for the machine behind it, delivers nothing once it has it. Turned red by a
+/// delivery that reads the closing only before it takes the lock (`Shared::deliver`): the waiting
+/// reply would hand the program sn 2 and the held sn 3 after its undeclare.
+#[test]
+fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {
+    let script = Script::new(2);
+    let pause = Arc::new(Barrier::new(2));
+    let behind: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+    let (to_script, to_pause, to_behind) =
+        (Arc::clone(&script), Arc::clone(&pause), Arc::clone(&behind));
+    let (delivered, part) = undeclaring(&script, 11, move |subscriber| {
+        // The other leg's reply reads the clock past its first look at the closing and waits there
+        // until the subscriber is undeclared; then it waits for the machine this delivery holds.
+        *to_script.pause_now.lock().unwrap() = Some(Arc::clone(&to_pause));
+        let script = Arc::clone(&to_script);
+        let other = std::thread::spawn(move || script.reply(0, 1, &reply(2, 12)));
+        *to_behind.lock().unwrap() = Some(other);
+        to_pause.wait();
+        drop(subscriber);
+        to_pause.wait();
+    });
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(3, 13));
+
+    let on_reply = Arc::clone(&script);
+    assert!(
+        returns(move || on_reply.reply(0, 0, &reply(1, 11))),
+        "the delivery that undeclares returns"
+    );
+    let other = behind
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the other leg's reply was started");
+    assert!(
+        returns(move || other.join().expect("the other leg's reply")),
+        "the reply behind the teardown returns"
+    );
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 11],
+        "nothing reached the program after its undeclare"
+    );
+    assert!(no_get_stands(&part));
+}
+
+/// A teardown made outside every delivery waits until the call of a get that runs on another
+/// thread has ended, and returns then. Turned red by a teardown that never waits
+/// (`cancel_without_waiting` whatever the thread): it would return while the call still runs.
+#[test]
+fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
+    let script = Script::new(1);
+    let inside = Arc::new(Barrier::new(2));
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let (d, held) = (Arc::clone(&delivered), Arc::clone(&inside));
+    let subscriber = EngineSubscriber::declare(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        move |s: Delivery<'_>| {
+            let v = s.view().payload()[0];
+            d.lock().unwrap().push(v);
+            if v == 11 {
+                // Inside the recovered sample's call until the test has seen the teardown wait.
+                held.wait();
+                held.wait();
+            }
+        },
+    )
+    .expect("the subscriber declares on the scripted engine");
+    let part = subscriber.shared.clone();
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(3, 13));
+
+    let on_reply = Arc::clone(&script);
+    let replying = std::thread::spawn(move || on_reply.reply(0, 0, &reply(1, 11)));
+    inside.wait();
+    let (done, returned) = mpsc::channel();
+    let tearing_down = std::thread::spawn(move || {
+        drop(subscriber);
+        let _ = done.send(());
+    });
+    assert_eq!(
+        returned.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "the teardown waits while the get's call runs"
+    );
+    inside.wait();
+    assert_eq!(
+        returned.recv_timeout(RETURNS_WITHIN),
+        Ok(()),
+        "the teardown returns once the call has ended"
+    );
+    replying.join().expect("the reply's call");
+    tearing_down.join().expect("the teardown");
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    assert!(no_get_stands(&part));
 }
 
 /// A heartbeat beacon ahead of what was delivered asks for the bounded range.

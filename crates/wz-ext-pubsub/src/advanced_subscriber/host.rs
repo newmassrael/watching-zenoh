@@ -36,6 +36,13 @@
 //! any reason, so the host sets `closing` first: a get that ends because it was cancelled does not
 //! flush into a callback that is going away.
 //!
+//! The application's callbacks run with the machine locked, and the application may drop the
+//! handle inside one of them. That teardown waits for no get: its thread holds the machine, which
+//! every get's call takes, and may be inside a get's own call, below on its stack. Each get lets go
+//! of the subscriber as its call ends, and a call that takes the machine after the teardown reads
+//! `closing` under the lock and reaches nothing. Made anywhere else, the teardown waits until
+//! every get's callback is dropped.
+//!
 //! This is the widest form (history, which implies recovery), the one a C ABI's option struct
 //! asks for. A build that wants less links the machine and the plans alone.
 
@@ -45,9 +52,10 @@ use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
+use wz_capi_port::os;
 use wz_capi_port::{
     EngineHolder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine, SubId,
     SubscriberSink, Tick, Ticker, WireKey,
@@ -148,6 +156,9 @@ struct Shared<E: EngineHolder> {
     /// Set before the gets are cancelled, and never cleared: from then on nothing reaches the
     /// application's callback.
     closing: AtomicBool,
+    /// The word of the thread that holds the machine for a call that may reach the application's
+    /// callbacks ([`Shared::deliver`]), or [`NO_HOLDER`].
+    holder: AtomicUsize,
     /// The key expression this subscriber subscribes to, kept inline.
     base_keyexpr: FixedKey,
     /// The destination of every get.
@@ -200,6 +211,7 @@ impl<E: EngineHolder> Shared<E> {
             Mutex::init_at(NonNull::new_unchecked(addr_of_mut!((*at).state)), state);
             CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).token)));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            addr_of_mut!((*at).holder).write(AtomicUsize::new(NO_HOLDER));
             addr_of_mut!((*at).base_keyexpr).write(base_keyexpr);
             addr_of_mut!((*at).dest).write(dest);
             addr_of_mut!((*at).timeout_ms).write(timeout_ms);
@@ -227,6 +239,31 @@ impl<E: EngineHolder> Shared<E> {
         lock_or_panic(&self.state, super::state::STATE_POISONED)
     }
 
+    /// The machine, locked for a call that may reach the application's callbacks, with this
+    /// thread marked as its holder until it is let go of; none once the subscriber is closing.
+    /// The closing is read under the lock: a teardown made inside a delivery waits for no call
+    /// that waits for the lock behind it ([`GetCancel`]), and such a call reaches nothing once it
+    /// has the lock.
+    fn deliver(&self) -> Option<Delivering<'_>> {
+        let state = self.lock();
+        if self.is_closing() {
+            return None;
+        }
+        self.holder.store(os::current_word(), Ordering::Relaxed);
+        Some(Delivering {
+            state,
+            holder: &self.holder,
+        })
+    }
+
+    /// Whether this thread holds the machine for a call that may reach the application's
+    /// callbacks: a teardown made here is made from inside one of them.
+    fn delivers_here(&self) -> bool {
+        // Only the lock's holder writes the word, and only its own, so the word read here is this
+        // thread's only while this thread holds the lock.
+        self.holder.load(Ordering::Relaxed) == os::current_word()
+    }
+
     /// A free slot of the table of gets, taken; none when every one holds a get.
     fn claim(&self) -> Option<&GetSlot<E>> {
         self.gets.iter().find(|slot| {
@@ -234,6 +271,37 @@ impl<E: EngineHolder> Shared<E> {
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         })
+    }
+}
+
+/// No thread holds the machine for a delivery: no thread's word is 0 ([`os::current_word`]).
+const NO_HOLDER: usize = 0;
+
+/// The machine held for a call that may reach the application's callbacks, with this thread
+/// marked as its holder until it is let go of ([`Shared::deliver`]).
+struct Delivering<'a> {
+    state: CalledGuard<'a, State>,
+    holder: &'a AtomicUsize,
+}
+
+impl Drop for Delivering<'_> {
+    fn drop(&mut self) {
+        // This body runs before the fields are dropped, so the mark goes before the lock does.
+        self.holder.store(NO_HOLDER, Ordering::Relaxed);
+    }
+}
+
+impl core::ops::Deref for Delivering<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl core::ops::DerefMut for Delivering<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
     }
 }
 
@@ -340,8 +408,8 @@ impl<E: EngineHolder> GetSlot<E> {
         unsafe { ReplyCallback::raw(on_reply::<E>, context, Some(end_get::<E>)) }
     }
 
-    /// End the get: its finish runs unless the subscriber is closing, its fan is dropped where it
-    /// lies, and the slot is free for the next get.
+    /// End the get: its finish runs unless the subscriber is closing ([`finish_get`]), its fan is
+    /// dropped where it lies, and the slot is free for the next get.
     ///
     /// # Safety
     /// Called once for the slot's get: by its callback's drop, or by its issuer for a get whose
@@ -351,9 +419,7 @@ impl<E: EngineHolder> GetSlot<E> {
         unsafe {
             let shared = self.owner();
             if let Some(finish) = (*self.finish.get()).take() {
-                if !shared.is_closing() {
-                    finish.run(&mut shared.lock());
-                }
+                finish_get(shared, finish);
             }
             *self.fan.get() = None;
         }
@@ -380,7 +446,9 @@ unsafe fn on_reply<E: EngineHolder>(context: *mut c_void, reply: &dyn ReplyView)
     // must not fan another.
     if let Some(view) = RecoveredView::of(reply) {
         let now = shared.now_ms();
-        let _ = shared.lock().handle_recovered(&view, now);
+        if let Some(mut state) = shared.deliver() {
+            let _ = state.handle_recovered(&view, now);
+        }
     }
 }
 
@@ -445,7 +513,9 @@ unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
         return;
     }
     let now = shared.now_ms();
-    let request = shared.lock().handle_live(view, now);
+    let request = shared
+        .deliver()
+        .and_then(|mut state| state.handle_live(view, now));
     // Issued OUTSIDE the state lock: the get re-enters the engine, and a loopback answer re-enters
     // the state.
     if let Some(request) = request {
@@ -565,7 +635,16 @@ impl<E: EngineHolder> Drop for GetCancel<E> {
     fn drop(&mut self) {
         if self.armed {
             self.shared.closing.store(true, Ordering::Release);
-            self.shared.token.cancel();
+            // Made inside one of the subscriber's deliveries, the teardown holds the machine,
+            // which every get's call takes, and may be inside a get's own call: it waits for none
+            // of them, as an engine's undeclare does not from inside a delivery. Each get lets go
+            // of the subscriber as its call ends, and one that takes the machine after this finds
+            // it closing.
+            if self.shared.delivers_here() {
+                self.shared.token.cancel_without_waiting();
+            } else {
+                self.shared.token.cancel();
+            }
         }
     }
 }
@@ -1238,7 +1317,7 @@ fn issue_get<E: EngineHolder>(
         return;
     };
     let Some(slot) = shared.claim() else {
-        end_unasked(shared, finish);
+        finish_get(shared, finish);
         return;
     };
     // SAFETY: the slot was taken just above, in `shared`'s table, and no callback of it is made.
@@ -1261,11 +1340,16 @@ fn issue_get<E: EngineHolder>(
     let _ = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, Some(fan), callback);
 }
 
-/// A get that is not asked is over at once: its end runs as a get's end does, unless the
-/// subscriber is closing.
-fn end_unasked<E: EngineHolder>(shared: &Shared<E>, finish: Finish) {
-    if !shared.is_closing() {
-        finish.run(&mut shared.lock());
+/// A get's finish, run on the machine unless the subscriber is closing: at the end of a get the
+/// engine ended, and at once for one that was not asked. The closing is read before the lock as
+/// well as under it ([`Shared::deliver`]): a teardown made inside a delivery holds the lock on its
+/// own thread and ends there the gets whose callbacks no call holds, which must not take it again.
+fn finish_get<E: EngineHolder>(shared: &Shared<E>, finish: Finish) {
+    if shared.is_closing() {
+        return;
+    }
+    if let Some(mut state) = shared.deliver() {
+        finish.run(&mut state);
     }
 }
 
@@ -1303,7 +1387,7 @@ fn issue_get_on<E: EngineHolder>(
 ) {
     match key.finish() {
         Ok(keyexpr) => issue_get(shared, keyexpr, opts, finish),
-        Err(_) => end_unasked(shared, finish),
+        Err(_) => finish_get(shared, finish),
     }
 }
 
