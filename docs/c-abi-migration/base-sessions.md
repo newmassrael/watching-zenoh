@@ -314,25 +314,47 @@ has at most 164 bytes to take here. What the area holds more than once is **inli
 `engine/registry.rs` 403 over 16, `region.rs` 350 over 22, `one_thread_lock.rs` 339 over 13.
 Those are the families the structure is read for.
 
-### 6.2 The reading the next steps wait on
+### 6.2 The reading, per inlined function
 
-The explain document names a body's bytes by source file, not by the inlined function, so it
-cannot say which function is copied into which bodies. The main session runs, on the tree it
-verifies:
+The listings handed over first were of the shipped, stripped `libwz_capi_pico.so`, which carries no
+line table: `--inlines` names no frame in them (no `inlined by` line). The lane read instead the
+library of the same build that keeps its debug sections (the size gate's
+`capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`, whose code the
+shipped file carries unchanged), with `objdump -d -l --inlines --no-show-raw-insn -C`. Each run of
+instructions is put in the sessions area by its innermost wz source line, as the explain document
+does (52,412 bytes read this way against its 51,857 for `pico-client-coop-nostd`; 266,847 against
+268,078 for `pico-api-coop-nostd`), and counted to every wz function of its inline chain but the
+body's own; the lines of a closure handed to a function are its caller's, not that function's. A
+function inlined in another is counted in both rows.
 
-1. `python3 scripts/lib/size_ledger_gate.py --explain pico-client-coop-nostd pico-api-coop-nostd`
-   (builds both cases and writes `size-ledger/explain-<case>.json` under the target directory);
-2. for each case's `libwz_capi_pico.so` that run built:
-   `objdump -d -l --inlines --no-show-raw-insn -C <lib> > <dir>/<case>.inlines.txt`
+Copies / bytes / bytes beyond the largest copy, client case then api case; "hot" names the copies
+that lie in a body of the receive, the delivery or the put (`face_turn`, `read_direct`, `event`,
+the delivery's `deliver`, `hand_row_by_row`, `pin_subscribers`, the put's `put_on_links`,
+`decide_alone`, `decide_put`, `keep_plan`, `lent_key`).
 
-and hands over both listings and both explain documents. From each listing the lane reads, per
-inlined function (the innermost inlined frame `--inlines` names at each instruction), the
-bodies of the sessions area it lies in and its bytes in each: a family is a function inlined into
-three bodies or more whose bytes beyond its largest copy are 150 or more. A family whose copies
-do not depend on their caller's constants is one body (`#[inline(never)]` on the function, or on
-the part of it that does not depend on its caller), expected its bytes beyond the largest copy
-less about 5 bytes a call. The receive's and the put's bodies are read and not changed: no step
-adds a call to them.
+| family (function, file:line) | client | api | hot copies | step |
+|------------------------------|-------:|----:|------------|------|
+| `KeyRef::as_str`, key_arena.rs:854 (with `KeyBacking::as_str`, :958) | 23 / 1,248 / 1,083 | 57 / 3,396 / 3,223 | `put_on_links`, `decide_alone`, `keep_plan`, `event`, `pin_subscribers`, `lent_key` | kept in line: the put reads the key |
+| `live_on_link`, engine/direct.rs:4136 (api :3939) | 11 / 644 / 513 | 22 / 3,421 / 3,022 | `face_turn` | L-LIVE, next |
+| `SlotMap::get`, slot_map.rs:1286 | 21 / 1,382 / 1,198 | 40 / 3,235 / 2,900 | `deliver`, `put_on_links`, `decide_alone`, `keep_plan`, `lent_key` | kept: its work is `find_row` already, what is copied is the call's arguments and the row's `None` |
+| `KeyRef`'s drop, key_arena.rs:932 | 20 / 1,226 / 1,045 | 42 / 2,654 / 2,455 | only on the release of a row undeclared during its call (`hand_row_by_row`, `deliver`) and on control records (`take_control_of_event`, `dispatch_iteration_event_with_local`) | I-DROP |
+| `row_pool::lent_space`, row_pool.rs:2477 | none | 26 / 2,596 / 2,232 | five | not read further (api case only) |
+| `SlotMap::iter`, slot_map.rs:1521 | 6 / 528 / 325 | 23 / 2,028 / 1,637 | three (api) | not read further |
+| `Declaring::declare`, `admit`, `EntityPlace::put`, `undeclare_retracted`, session_tables.rs:2494, 2473, 2522, 2282 | one copy each | 3 / 2,507 / 1,582; 4 / 1,700 / 1,219; 4 / 1,488 / 1,046; 5 / 2,095 / 948 | none | G-KIND, next: one copy per kind, so one body over what the kind decides |
+| `SessionTables`' key `text`, session_tables.rs:2024 | 10 / 483 / 383 | 34 / 1,593 / 1,492 | three | kept: the put reads it |
+| `LentKeys::shared`, key_arena.rs:828 (with `KeySpace::kept`, :500) | 4 / 1,041 / 734 | 5 / 1,288 / 1,000 | none | I-KEY |
+| `SlotMap::next_in`, `next_from`, slot_map.rs:1463, 1451 | 5 / 610 / 388 | 13 / 1,568 / 1,237 | `deliver`, `pin_subscribers`, `hand_row_by_row` | kept: the fan's walk |
+| `SlotMap::vacant` (with `raw_for_insert`), slot_map.rs:1210, 1234 | 4 / 492 / 355 | 8 / 1,016 / 869 | none | I-SLOT, next: one copy per table type |
+| `split_once_byte` (with `find_byte`), locator_grammar.rs:34, 26 | 3 / 553 / 284 | 7 / 1,100 / 724 | none | I-LOC |
+| `Entry::remove`, slot_map.rs:1030 | 3 / 387 / 220 | 7 / 874 / 721 | none | I-SLOT, next |
+| `write_filter_row_open`, session_tables.rs:3509 | 3 / 532 / 231 | 5 / 982 / 703 | `put_on_links`, `decide_alone` | kept: the put |
+| `drop_pump`, `let_go`, engine/direct.rs:1267, 1350 | 4 / 434 / 288; 3 / 408 / 204 | none; 5 / 654 / 466 | `read_direct` | kept: the receive |
+| registry `faces_declare`, `peers_declare`, `declared_intersects`, `has_matching` | 3 / about 380 / about 230 each | one copy | `put_on_links` | kept: the put |
+| a declaration's holds, session_tables.rs:669 (I-HOLD) | 3 / 152 / 93 | 10 / 609 / 535 | none | below the rule in the client case; with G-KIND in the api case |
+
+The leaves of the key arena (`KeyStore::word`, `set_word`, `text`; 22 copies, 324, 228 and 430
+bytes beyond the largest in the client case) are counted inside the rows above and are not steps of
+their own.
 
 ### 6.3 Candidates read in the code, each waiting on 6.2
 
@@ -347,3 +369,43 @@ The receive and the delivery (+857, hot) are read in the same listing, for the c
 fan's start (`PinnedFanOut::new` and `hand_row_by_row` in each of `hand_lent_push`,
 `hand_copied_records` and `hand_plain_puts`), but no step is proposed on them before the reading
 separates the copies from the receive's own instructions.
+
+Read against 6.2: I-KEY and T-OWN stand; I-HOLD is below the family rule in the client case (152
+bytes in 3 copies) and goes with G-KIND in the api case; I-SLOT is two steps, the insert
+(`vacant`, `raw_for_insert`) and `Entry::remove`, each one copy per table type, so a gain needs
+their part apart from the type in one body (G-KIND's shape), not an attribute. T-OWN, read on the
+client listing: the door's `EntityKey::up_to` (320 bytes, its own body), `EntityKey`'s drop (96),
+`WireKey::with_own` (15) and the engine's `keyexpr_at` in `declare_subscriber_on_wire` (27) go;
+the engine gains the own key's declaration in its hold of the lock and its undoing under a refused
+entity, in every engine of the port. Expected -150 to -300, unchanged; not in this group.
+
+### 6.4 Landed from 6.2 (branch `sessions-shape-1128`), not built or measured by the lane
+
+Each is the attribute on the one function whose copies the table counts; none adds a call where a
+sample passes. Expected: the family's bytes less one body and about 10 to 15 bytes a call site.
+
+| step | commit | what it did | tests that hold it | client | api | receive |
+|------|--------|-------------|--------------------|-------:|----:|---------|
+| I-KEY | `dd683434da` | `LentKeys::shared` out of line: the walk of the blocks (`KeySpace::kept`) and the new block (`KeySpace::key`) one body every declaration calls | `key_arena::tests` of the locked and shared keys, unchanged | -650 to -700 | -900 to -950 | 0: no copy in a hot body |
+| I-DROP | `f05dbfbe20` | `KeyRef`'s drop out of line, `KeyStore::release` still its cold tail | `key_arena::tests::only_the_last_holder_of_a_block_gives_it_back`, unchanged | -600 to -900 | -1,500 to -2,100 | 0 per sample: its copies in hot bodies lie on the release of a row undeclared during its call and on control records |
+| I-LOC | `960b87f951` | `find_byte` out of line: one search every cut of a locator's or a config's text calls | `locator_grammar::tests`, unchanged | -150 to -250 | -450 to -600 | 0: read at open only |
+
+### 6.5 The line between size and speed: attributes at the control's entry points, not a crate
+
+The ship profile builds every crate at `opt-level = 3` with fat LTO (`crates/Cargo.toml`,
+`[profile.capi-nostd]`); only `wz-app-schema`, `wz-auth` and `wz-tls-pem` are built for size, by
+crate. A crate's level applies to its own code: a generic it defines is built at the level of the
+crate that instantiates it (the profile's own note). Every family of 6.2 but I-LOC's lies in a
+generic body instantiated in `wz-capi-pico` (the engine's `CoopEngine<L, C>` methods, the tables'
+`SessionTables<R, P>`, `SlotMap<K, T, N, P>`), so moving the control code to a crate built at
+`"s"` would build none of it for size: the instantiating crate decides. The crate boundary fits
+only non-generic code run once (the schema, the auth methods, the PEM reader), which it already
+holds.
+
+The textbook fit here is the one the code uses for `find_row`, `next_row`, `add_free_lent_slot`
+and `KeyStore::release`: the control's work is one non-generic body, out of line, taking what the
+type decides (the stride, the row's `None`) as arguments, and the control's entry points
+(`#[inline(never)]`, `#[cold]` for the refusals) keep it out of the bodies that call them; the
+receive, the delivery and the put keep their inlining. Next, by bytes: L-LIVE (`live_on_link`'s
+lock and link hold one non-generic body around the caller's closure, `face_turn` keeping its own),
+G-KIND (the declaration's admit, put and undeclaration per kind over one body), I-SLOT, T-OWN.
