@@ -391,8 +391,31 @@ itself as the node it is told (`Sim::stand_in_announcing`, a peer where the shar
 sends a router another form). Every test of `tests::listen` and of `tests::shared_key_ids`
 runs in the world. What stays on the host is `tests::listen_host`: the quiet read a listener's
 read task enters on a thread of its own, which no read on the test's thread enters (a program's
-read returns once its turn is done), and the keep-alives that read sends. The read task, the host
-wait that ends its run and the wall clock it is timed by are its subject.
+read returns once its turn is done), and the keep-alives that read sends. The read task and the
+host wait that ends its run are its subject, and its verdicts are read off what the read task
+counts of itself (section 11).
+
+Built: the world behind the pico ABI (`wz-capi-pico`'s `sim_world`). The engine's world is a
+module of `wz-capi-coop`'s tests, which another crate does not reach, and the pico ABI opens a
+cooperative session over one type of links, `PicoLinks`: the host's sockets, or with
+`app-transport` the program's transport (`EitherLinks`). So the plan to put the world's ends
+under `z_open` would have changed the shipped type; the twin uses the one seam the ABI has for
+a network that is not the host's, a transport the program supplies (`zext_transport_*`). The
+world is that program: an in-memory network of streams between the transports it makes, one a
+session, which pairs a dial with the listener's accepted link before the dial is answered,
+delivers each send to the other end (a full end answers would-block, and its drain tells the
+sender it may write), and tells the other end of a closed link. Each session opens with `z_open`
+over its transport and without its read task (`auto_start_read_task` false), and the world's
+turns step it with `zext_session_step` waiting for nothing; a pass that carried no byte, dial or
+close moved nothing. A dial's open is the one call that waits on a peer, so a send made while an
+open is under way turns the world to rest before it returns, as the peer's read task would answer
+meanwhile; every other send only delivers, and the test turns the world itself
+(`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
+panic). Guards are passes (1,024 a turn), never time, and a step of the world refused, or an
+open's turn that never came to rest, fails the next wait. The links over the transport are the
+engine's own (`wz_runtime_coop::app_link`), so nothing of the subject is replaced; its clock is
+still the host's, which none of the tests it serves reads (the program's time base,
+`time-base`, is the door for one that does). `connectivity::history_tests` runs over it.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -545,7 +568,7 @@ no lane builds still counts.
    | `tests::arena_links` | built: the datagram half of the stream seam (`SimUdpSocket`, `Sim::open_ip`); moved |
    | `tests::listen`, `tests::one_face`, `tests::shared_key_ids` | built: the stream seam, a second engine stepped by the turn, sessions handed whole and a read on the test's thread (section 3: `SimTcpDial`, `Sim::beside`, `Sim::hand`, `Sim::reads_until`, `Sim::open_ip_keyed`); all three moved; the read task's quiet read is `tests::listen_host`'s, on the host |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`, on streams; `Sim::tcp_stand_in`); moved |
-   | `wz-capi-pico` `connectivity::history_tests` (`an_arrival_held_untold_at_a_declare_is_told_once`, `a_departure_held_untold_at_a_declare_is_told_after_its_arrival`, `a_history_is_one_state_whatever_changes_while_it_is_read`, `a_history_callback_that_reads_the_transports_completes`) | a twin of the world behind the pico ABI: `z_open` of the listening session and of the client sessions that dial it over simulated ends in place of the loopback (`listening_on_loopback`), each stepped from the test's thread rather than by its read task, so a verdict waits on steps counted and not on the wall clock; the K3 test's declaring thread is its subject (a history callback that reads the session from the thread that declares) and stays a thread of the test. Until the twin is built the four stay system layer under section 4's rules: each wait is for a state the step before brought about, `STALL` a stall guard alone, and every verdict is read off an event that proves its change was handed out. Outside the gate's population (an inline module of a product file, in a crate the gate does not cover yet), so this row, not `system-layer.tsv`, records what is owed |
+   | `wz-capi-pico` `connectivity::history_tests` (`an_arrival_held_untold_at_a_declare_is_told_once`, `a_departure_held_untold_at_a_declare_is_told_after_its_arrival`, `a_history_is_one_state_whatever_changes_while_it_is_read`, `a_history_callback_that_reads_the_transports_completes`) | built: the world behind the pico ABI (section 3, `sim_world`), over the program's transport, since the engine's own world is another crate's test module and `z_open` opens no links but the host's and the program's; all four moved. Each session opens with `z_open` and is stepped by the world's turns from the test's thread, and every wait is a count of turns: the hand-out read once the listener of the other plane heard the change, the face gone inside a history's callback by turns the callback makes itself. The K3 test's declaring thread is its subject and stays a thread of the test, its answer awaited under `STALL`, a guard alone. The tests need the program's transport, so they run in a build with `app-transport` (the leg `app-transport` of `scripts/lib/nondefault-tests-gate.sh`, and Layer C1p32's cooperative set), not in the default one. Outside the gate's population (an inline module of a product file, in a crate the gate does not cover yet) |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
    (the table names what each takes): a simulated pair of those helpers moves the ones among them
@@ -781,6 +804,7 @@ of the wall clock, and a deadline only names a stall (`STALL`).
 |---|---|---|---|
 | `tests::tx_pool` (threads) | the slow stream judged full once its link had owed a frame for 300 ms (`STILL`); a droppable publish answered within 1 s; the blocking publish not finished after a 300 ms sleep, and the session taken at most 15 times in it | the publisher's read task stopped once the slow link owes, so nothing but a publish writes the rest of its frame and the slot stays held; the droppable publish begins no wait for a slot (`Takes::slot_waits_begun`); the blocking one is seen to begin one, on the slow link, bounded by what is left of its `wait_before_close` (`slot_wait_on`, `slot_wait_bound_ms`); the session answers while it still waits; each dropped sample is absent once the blocking one sent after it on the same stream arrived. A try the kernel ends by giving the slow stream room (`slot_wakes` moved, or the link no longer owing) is counted and the stream filled again, at most 32 tries | a droppable publish that waits for a slot; a blocking one that holds the session or waits on a clock; a dropped sample sent |
 | `tests::tx_pool` (one thread) | the same 300 ms window, and a droppable publish answered within 1 s | the look at the owing link and the droppable publish made in one call of the publisher's thread, where nothing else writes the link's frame; the droppable publish begins no wait | the same |
+| `tests::listen_host` | a put repeated with a 10 ms sleep until the listener heard it; a quiet read judged under way 50 ms after its face was found quiet; the connection taken within 3 s of its dial; the read task stopped within 2 s; no bookkeeping over 2.7 s of sleep after a 500 ms one; the link up after a 3 s sleep | the read task counts what it does (`Takes`, test-only): the waits its quiet read begins and the bound of each (`quiet_waits_begun`, `quiet_waits_ended`, `quiet_wait_bound_ms`), how each quiet read ends (`quiet_ends_ready`, at a port's or the clock wake's readiness; `quiet_ends_at_deadline`), and the KeepAlives its faces send (`keep_alives`, each `Emitted` verdict of a link's keep-alive timer). A put is made once the client's write filter on the key has opened, which the listener's subscriber opens; the connection is judged by the quiet read under way ending at the port's readiness and none at its deadline; the stop by the bound the waiting quiet read was asked (at most `idle_wait_ms`) and that wait having come back once the stop returns; the bookkeeping and the link over a count of KeepAlives sent (eight past the bring-up's two), with a lost face ending the wait. `STALL` names a wait that never comes | a quiet read that leaves the port out of its wait; a quiet deadline without the session's wait bound or without the pump's keep-alive; bookkeeping run at a face's keep-alive |
 | `tests::host_group` | a put repeated until the second heard it (twice, the second a put and a 10 ms sleep a round, in the quiet read), under a five-second deadline | the sender's write filter on the key opens once the receiver's subscriber is known to it; the put is then made once and its arrival waited for; the deadline is `STALL` | a put sent before, or never after, the subscriber is known |
 | `tests::step_host` | already a wait for its event under `STALL`; the guard's message said "timed out" | unchanged but for the message, which names a stall | a sample handed twice or lost |
 | `tests/tls_provider.rs` | a refused peer judged by no connection in 1.5 s (300 ms for a dial with no chain), reads and accepts each under a deadline that ended as a quiet `None` | the listener is asked until the refused dial has ended and yields nothing meanwhile; then a trusted client pings and its connection is the first the listener yields; each accept and read waits for its event under `STALL` | a listener that takes a refused peer; a stream yielded for it |
