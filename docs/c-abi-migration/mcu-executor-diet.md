@@ -58,7 +58,7 @@ Read in the code:
 
 ## 2. Steps of this lane
 
-### Step 1: one look at the timer entries, wherever they lie
+### Step 1 (ace275d1c3): one look at the timer entries, wherever they lie
 
 `TimerQueue::with_slots` borrows the entries through one out-of-line body,
 `TimerQueue::entries`, which knows the places (`Table`, `Owned`, `Lent`) and answers
@@ -76,7 +76,7 @@ Tests: the existing timer tests hold the order, the batch and the borrow inside 
 owned table; `a_table_over_lent_entries_places_wakes_and_is_borrowed_once` holds the same over
 lent entries (placed, refused past them, woken, handed over as none inside its own borrow).
 
-### Step 2: the growing table and the open's added cells, each its own `TakesMemory`
+### Step 2 (2c56a07467): the growing table and the open's added cells, each its own `TakesMemory`
 
 `Taking` becomes two types behind the same trait: `Growing` (chunks of bare cells, any free
 cell refitted, a chunk as large as the table added when none is free) and `Adding` (the open's
@@ -124,6 +124,11 @@ today), so it is the owner's to decide; this lane does not change the image.
 
 ## 5. Verification for the main session
 
+Landed on branch `mcu-executor-diet-1128` over 7bb87b5bf5: the plan (f58c5ab47c), step 1
+(ace275d1c3), step 2 (2c56a07467). None of them was built or measured in the lane.
+
 Per step, the image's ROM against the same base, with the Layer Q size lane
 (`scripts/run-ci.sh --layer Q`, its `Q.1.mps2-an385` build and `Q.3` footprint of
-`thumbv7m-none-eabi`). A step that does not shrink the image is reverted.
+`thumbv7m-none-eabi`). A step that does not shrink the image is reverted. The tests of both
+steps are the crate's heap profile:
+`cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc`.
