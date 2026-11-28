@@ -191,6 +191,18 @@ the same; that body is the same for every kind, so **AS-5** puts it out of line 
 6,743, `time_range` 5,772 (`decimal_digits` 1,789, `parse_edge` 1,601). The `_time` grammar is
 contract C72 (`feat-adv.md` A17). No step is added here.
 
+Read by inlined frame in the same listing as section 5.3: the composite's bodies are each one body
+of one declaration's or one sample's work, not copies. `declare_subscriber_state` (9,265) is the
+subscriber's `declare_in` 5,745 (`declare_over` 3,607 with its detection token 465 and its
+liveliness subscription 214, the lodging of its shared part 730), its options 701, its forms' lodging
+471 and its slot's fill 326; `ze_declare_advanced_publisher` (6,743) is the publisher's `declare_in`
+4,285 (its beacon 468, its cache's queryable 210), its options 421 and two clones 631. No function
+of `wz-ext-pubsub` or `advanced.rs` is compiled twice over another type (the subscriber's
+`Sources::vacant_slot` and `find`, 788 and 302 over two tables, are the two sources' kinds), and
+the cache ring's accessors are inlined by design (`ring.rs`, `#[inline(always)]`, so each fixed
+offset folds). The doors' share of `advanced` has no copy to take out; what is left is the form of
+each declaration, `feat-adv.md`'s steps, and its locks (AS-7).
+
 ### 4.5 `peer` (+48,057), `scout` (+41,125), `connectivity` (+40,938)
 
 `feat-peer.md` S1 and S2, `twin-areas.md` TD1 to TD5 and TL1 to TL4, and `feat-conn-scout.md`
