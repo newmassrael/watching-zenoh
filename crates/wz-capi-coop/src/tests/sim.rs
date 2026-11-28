@@ -2795,10 +2795,9 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let watched = EngineHold::clone(&engine);
-        let received = counting_subscriber(&engine);
-        let handed = sim.hand(engine);
+        let handed = sim.open_handed(SESSION_HOST, sim.config());
+        let watched = EngineHold::clone(&handed.engine);
+        let received = counting_subscriber(&*handed);
         sim.turns_until("the stand-in to see the subscriber", || {
             router.seen(|s| s.declares >= 1)
         });

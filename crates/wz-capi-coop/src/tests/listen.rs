@@ -21,6 +21,7 @@ use wz_capi_port::{
     SubscriberSink, WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -121,7 +122,10 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
 /// A session of the world that listens on a `tcp/` port the world's stack picks on the session's
 /// host and dials nothing, handed to the world, with the endpoint it is bound to. `tune` states
 /// what a test changes.
-fn world_listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> (HandedSession, String) {
+pub(super) fn world_listening(
+    sim: &Sim,
+    tune: impl FnOnce(&mut CoopConfig),
+) -> (HandedSession, String) {
     world_listening_on(sim, SESSION_HOST, tune)
 }
 
