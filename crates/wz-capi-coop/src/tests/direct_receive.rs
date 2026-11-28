@@ -36,7 +36,7 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    super::get::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
+    super::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
     // Whether each reply's callback found the session free, and the reply's payload.
     type Seen = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
     let seen: Seen = Arc::default();
@@ -92,9 +92,9 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    super::get::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
+    super::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
     let opts = super::get::remote_get().with_consolidation(ConsolidationMode::Latest);
-    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None, None);
+    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
     assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
     let before = engine.reply_dispatches();
     // The Response and its Final, each counted as the read hands it to the gets.
@@ -647,7 +647,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
     until(&engine, "the router to see the subscriber", || {
         router.seen(|s| s.declares) > declares_before
     });
-    super::get::settle(&router, &engine, Command::Silence);
+    super::settle(&router, &engine, Command::Silence);
     engine.takes.input_held.store(true, Ordering::SeqCst);
     let (clock_before, held_before) = (
         engine.clock_reads(),
@@ -669,7 +669,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
     let mut opts = super::get::remote_get();
     opts.timeout_ms = 300;
     let asked = Instant::now();
-    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None, None);
+    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
     assert_eq!(issued, Ok(1));
     let mut ended_at = None;
     let mut open_halfway = None;
