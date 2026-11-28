@@ -952,9 +952,10 @@ pub struct WireKey {
     #[cfg(feature = "key-anchors")]
     keeps: Keeps,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
-    /// one besides the one the wire names, `0` for none: the record of the entity holds it too
-    /// ([`Self::with_own`]).
-    own: wz_session_core::wire_id::ExprId,
+    /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
+    /// ([`Self::with_own`]). Named with the row its holder holds it at, so an engine reads it
+    /// there rather than search the declarations for the id.
+    own: wz_session_core::session_tables::KeyexprRef,
     /// The row of the session's tables the declaration `mapping_id` was found at, by the holder
     /// that made the key ([`Self::at_row`]): an engine reads the declaration there while the row
     /// still holds the id, and searches for the id otherwise.
@@ -1460,7 +1461,7 @@ impl WireKey {
             suffix: suffix.map_or(Suffix::None, Suffix::Owned),
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
         }
     }
@@ -1489,7 +1490,7 @@ impl WireKey {
             mapping_id,
             suffix,
             keeps: Keeps::Anchor { _held: kept },
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
         }
     }
@@ -1515,7 +1516,7 @@ impl WireKey {
             },
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
-            own: 0,
+            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             row: None,
         }
     }
@@ -1567,8 +1568,9 @@ impl WireKey {
     /// This key, naming besides what goes on the wire `mapping_id`, the declaration of the key of
     /// the entity it announces, which the entity's record holds for as long as it stands, as
     /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself.
-    pub fn with_own(mut self, mapping_id: wz_session_core::wire_id::ExprId) -> Self {
-        self.own = mapping_id;
+    /// `own` names it with the row its holder holds it at, or by its id alone where none knows one.
+    pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
+        self.own = own;
         self
     }
 
@@ -1587,9 +1589,15 @@ impl WireKey {
         }
     }
 
-    /// The declaration of the key of the entity this key announces ([`Self::with_own`]), `0`
-    /// for none.
+    /// The id of the declaration of the key of the entity this key announces
+    /// ([`Self::with_own`]), `0` for none.
     pub fn own_declaration(&self) -> wz_session_core::wire_id::ExprId {
+        self.own.id
+    }
+
+    /// The declaration of the key of the entity this key announces, with the row its holder
+    /// holds it at ([`Self::with_own`]): what an engine reads it by.
+    pub fn own_declared(&self) -> wz_session_core::session_tables::KeyexprRef {
         self.own
     }
 
@@ -2221,14 +2229,20 @@ mod tests {
     /// `keeping` that drops it.
     #[test]
     fn a_key_names_its_entitys_own_declaration_apart_from_the_wire() {
+        use wz_session_core::session_tables::KeyexprRef;
+        let row = wz_session_core::slot_map::Handle::from_bits(
+            core::num::NonZeroU32::new(0x0004_0001).expect("not zero"),
+        );
         assert_eq!(WireKey::literal().own_declaration(), 0);
-        let key = WireKey::literal().with_own(5);
+        assert_eq!(WireKey::literal().own_declared(), KeyexprRef::default());
+        let key = WireKey::literal().with_own(KeyexprRef { id: 5, row });
         assert!(key.is_literal(), "the wire still names no declaration");
         assert_eq!(key.own_declaration(), 5);
+        assert_eq!(key.own_declared(), KeyexprRef { id: 5, row });
         #[cfg(feature = "key-anchors")]
         {
             let kept = key.keeping(crate::lodge::Kept::shared(Arc::new(())));
-            assert_eq!(kept.own_declaration(), 5);
+            assert_eq!(kept.own_declared(), KeyexprRef { id: 5, row });
         }
     }
 
@@ -2243,7 +2257,9 @@ mod tests {
         );
         assert_eq!(WireKey::literal().declared(), KeyexprRef::default());
         assert_eq!(WireKey::aliased_whole(7).declared(), KeyexprRef::by_id(7));
-        let key = WireKey::aliased_tail(7, 0).at_row(row).with_own(5);
+        let key = WireKey::aliased_tail(7, 0)
+            .at_row(row)
+            .with_own(KeyexprRef::by_id(5));
         assert_eq!(key.declared(), KeyexprRef { id: 7, row });
         #[cfg(feature = "key-anchors")]
         {

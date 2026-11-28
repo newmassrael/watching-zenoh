@@ -12406,7 +12406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     wire.declared(),
                     retraction.map_or(Retraction::ById, Retraction::Named),
                 )
-                .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
+                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
             // The declaration states no choice about the timestamp, so it takes the session's
             // `entity-timestamp-opt-in`, as the policy the session was opened under resolves it.
             let exposed = exposed_by(&core.policy);
@@ -12956,7 +12956,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     wire.declared(),
                     retraction.map_or(Retraction::ById, Retraction::Named),
                 )
-                .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
+                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
             // The tables' row holds the declarations the key and the retraction name, once each,
             // in the session's one count; the row keeps what else the key kept.
             let row = QueryableRow::new(wire.into_anchor(), sink);
@@ -13130,7 +13130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             let form = core
                 .session
                 .key_form(wire.declared(), named)
-                .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
+                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
             let declared = tables_mut(&mut core.session.registry).declare_token(keyexpr, form)?;
             core.announce(DeclaredRow::of(declared.handle), tx);
             // A token takes no traffic of its own, so every group that is told tokens is told
@@ -13203,7 +13203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             let form = core
                 .session
                 .key_form(wire.declared(), Retraction::ById)
-                .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
+                .owning(tables(&core.session.registry).keyexpr_at(wire.own_declared()));
             let declared = tables_mut(&mut core.session.registry).declare_liveliness_subscriber(
                 keyexpr,
                 history,

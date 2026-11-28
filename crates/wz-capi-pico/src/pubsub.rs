@@ -3802,7 +3802,7 @@ unsafe fn subscriber_wire(
     shared: &Engine,
     key: &crate::keyexpr::EntityKey<'_>,
 ) -> WireKey {
-    wire_key_of(keyexpr, shared).with_own(key.declaration_id())
+    wire_key_of(keyexpr, shared).with_own(key.declaration())
 }
 
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
