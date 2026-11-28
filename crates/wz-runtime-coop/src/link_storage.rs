@@ -1738,6 +1738,35 @@ mod tests {
         ));
     }
 
+    /// The source of the lent tables alone opens a link of the tables a session lent and of
+    /// nothing else: refused before a session lends any and past the tables once it has, never of
+    /// a link's own buffers, its links holding the tables' storage typed so. Turned red by a lent
+    /// source that falls back on a link's own buffers.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn the_lent_source_opens_a_link_of_the_tables_alone() {
+        let unlent = LentBuffers::<Cell<bool>>::default();
+        assert!(unlent.tables().is_none());
+        assert!(
+            matches!(
+                unlent.buffers(48, 0, 0),
+                Err(crate::session_drive::LinkOpenError::Exhausted)
+            ),
+            "lent no tables, a link is refused"
+        );
+        let lent = LentBuffers::lent(tables(1, 16, 1, 2, 8));
+        assert!(lent.tables().is_some());
+        let (_rx, _tx): (LinkRx, LinkTxStore) =
+            lent.buffers(48, 0, 0).expect("the tables' buffers");
+        assert!(
+            matches!(
+                lent.buffers(48, 0, 0),
+                Err(crate::session_drive::LinkOpenError::Exhausted)
+            ),
+            "none past the tables, and none allocated"
+        );
+    }
+
     /// Links of the heap bounded by their session's count of outbound slots take one of the count
     /// for a grant, as links of a lent pool take a slot of it: with one slot for three links, the
     /// second link finds none while the first holds it, and may keep none past its call, and finds
@@ -1916,35 +1945,6 @@ mod copied_receive_tests {
             link.take_rx_dropped(),
             0,
             "the copied datagram is not counted"
-        );
-    }
-
-    /// The source of the lent tables alone opens a link of the tables a session lent and of
-    /// nothing else: refused before a session lends any and past the tables once it has, never of
-    /// a link's own buffers, its links holding the tables' storage typed so. Turned red by a lent
-    /// source that falls back on a link's own buffers.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn the_lent_source_opens_a_link_of_the_tables_alone() {
-        let unlent = LentBuffers::<Cell<bool>>::default();
-        assert!(unlent.tables().is_none());
-        assert!(
-            matches!(
-                unlent.buffers(48, 0, 0),
-                Err(crate::session_drive::LinkOpenError::Exhausted)
-            ),
-            "lent no tables, a link is refused"
-        );
-        let lent = LentBuffers::lent(tables(1, 16, 1, 2, 8));
-        assert!(lent.tables().is_some());
-        let (_rx, _tx): (LinkRx, LinkTxStore) =
-            lent.buffers(48, 0, 0).expect("the tables' buffers");
-        assert!(
-            matches!(
-                lent.buffers(48, 0, 0),
-                Err(crate::session_drive::LinkOpenError::Exhausted)
-            ),
-            "none past the tables, and none allocated"
         );
     }
 }
