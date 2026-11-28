@@ -409,13 +409,22 @@ over its transport and without its read task (`auto_start_read_task` false), and
 turns step it with `zext_session_step` waiting for nothing; a pass that carried no byte, dial or
 close moved nothing. A dial's open is the one call that waits on a peer, so a send made while an
 open is under way turns the world to rest before it returns, as the peer's read task would answer
-meanwhile; every other send only delivers. The world rests once eight passes in a row moved
-nothing (`QUIET_PASSES`, the count the engine's world waits for its stand-ins), not one: a
-step can move a session on without moving the world, as a listener takes the stream it accepted
-at the end of one step and reads it in the next (`read_faces`, `accept_links` after the walk).
-With one quiet pass the turn inside a dial's InitSyn ended on the accept, the InitSyn was never
-read, and the open was refused at its deadline (`-102`, all four history tests); an open that
-fails now names the world's streams, moves and steps refused. Outside an open the test turns the
+meanwhile; every other send only delivers. The world rests when rest is a fact of it, not a count
+of passes that carried nothing (`World::rests`): no transport but an opening session's owes
+anything, which its table answers (`AppLinkTable::rests`: no byte handed in and unread, no
+stream a listener accepted and its session has not taken, no byte held for the program), and no
+session the turns step holds input its next read takes with no wait (`CoopEngine::holds_input`,
+the fact that makes the engine's own wait none). A step can move a session on without moving a
+byte, as a listener takes the stream it accepted at the end of one step and reads it in the next
+(`read_faces`, `accept_links` after the walk): a rest read off one pass that carried nothing
+ended the turn inside a dial's InitSyn on the accept, the InitSyn was never read, and the open was
+refused at its deadline (`-102`, all four history tests). `sim_world::tests` holds the
+predicate (a stream accepted and not taken, then taken with bytes unread, is no rest) and the
+table's own test holds each fact; an open that fails names the streams, the transports still
+owing, the sessions holding input and the steps refused. The engine's world still reads rest by
+counts (a stand-in's eight quiet passes, `Sim::rest`'s four steps, `turns_to_rest`'s one quiet
+turn); moving it onto the same facts (the session's `holds_input`, the network's waiting ends,
+the stand-in's ready tasks) is the next step of this lane. Outside an open the test turns the
 world itself (`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
 panic). Guards are passes (1,024 a turn), never time, and a step of the world refused, or an
 open's turn that never came to rest, fails the next wait. The links over the transport are the
