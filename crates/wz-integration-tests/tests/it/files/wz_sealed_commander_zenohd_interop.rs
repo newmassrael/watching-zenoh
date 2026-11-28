@@ -32,7 +32,10 @@
 //! a node declaration that names the commander, dialled by the same router over mutual TLS: the
 //! first three legs again, the record read off the process's log. Both records say a decision in
 //! the words of decision D24 (`made=<n> subject=sealed:<zid> verb=status ... decision=permit`),
-//! which `has_decision` reads.
+//! which `has_decision` reads. Its replies to the commander's sealed commands are sealed with the
+//! key of its zid and bound to the request (decision D21): the commander opens each with
+//! `wz_command_seal::open_reply` before it reads it, and a reply bound to another of its counters
+//! does not open.
 //!
 //! Requires python3, cargo (the fixed node is built when its first leg runs), the reference zenohd
 //! (`scripts/build-zenohd.sh`) and, for the heap legs, `wz-ap-demo` built with
@@ -49,7 +52,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use wz_command_seal::{
-    seal, zid_of_point, Echo, Es256Signer, Object, RingSigner, Verb, Zid, ECHO_LEN, MAX_SEALED_LEN,
+    open_reply, seal, zid_of_point, Echo, Es256Signer, Object, Request, RingEs256, RingSigner,
+    SealError, Verb, Zid, ECHO_LEN, MAX_SEALED_LEN,
 };
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
@@ -145,6 +149,24 @@ impl Commander {
         let len = seal(&command, &self.signer, &mut out).expect("the command seals");
         out.get(..len).expect("the sealed length").to_vec()
     }
+
+    /// `reply` opened as the node `node`'s answer to this commander's command under `counter`:
+    /// the document the node sealed.
+    fn open(&self, node: &str, counter: u64, reply: &[u8]) -> Result<String, SealError> {
+        let request = Request {
+            node: zid_of(node),
+            commander: zid_of(&self.zid),
+            counter,
+        };
+        let mut scratch = vec![0u8; reply.len()];
+        let opened = open_reply(reply, &request, &RingEs256, &mut scratch)?;
+        Ok(String::from_utf8_lossy(opened.body()).into_owned())
+    }
+}
+
+/// A reply that is not sealed, as text.
+fn plain(reply: &[u8]) -> String {
+    String::from_utf8_lossy(reply).into_owned()
 }
 
 /// The echo a refusal hands out (`"echo":"<32 hex digits>"`), when it hands one out.
@@ -162,12 +184,14 @@ fn echo_in(reply: &str) -> Option<Echo> {
 /// sessions that claim one zid.
 static CLIENT_SESSIONS: AtomicU8 = AtomicU8::new(0);
 
-/// The way to a node through the router: the port the router takes clients on, and the node's
-/// zid and role as its lifecycle keys spell them.
+/// The way to a node through the router: the port the router takes clients on, the node's zid and
+/// role as its lifecycle keys spell them, and whether it seals its replies to sealed commands
+/// (decision D21; the heap profile does, the fixed profile does not yet).
 struct Way {
     port: u16,
     node: String,
     whatami: &'static str,
+    sealed_replies: bool,
 }
 
 impl Way {
@@ -177,17 +201,42 @@ impl Way {
     }
 
     /// Every reply to `verb`, asked by a wz client of the router carrying `attachment`.
-    async fn replies(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<String> {
+    async fn replies(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
         ask_through(self.port, &self.key(verb), attachment).await
     }
 
     /// The one reply to `verb` carrying `attachment`, or a panic that says what came instead.
-    async fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> String {
+    async fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<u8> {
         let replies = self.replies(verb, attachment).await;
         match replies.as_slice() {
             [one] => one.clone(),
             _ => panic!("{verb}: expected one reply, got {replies:?}"),
         }
+    }
+
+    /// `commander`'s sealed `object` of `verb`, sealed under `counter`, asked: the reply as the
+    /// commander reads it. A node that seals its replies answers a command whose signature
+    /// verified with a sealed reply, which the commander takes only as the answer to this counter.
+    async fn command(
+        &self,
+        commander: &Commander,
+        verb: &str,
+        object: &[u8],
+        counter: u64,
+    ) -> String {
+        let reply = self.ask(verb, Some(object)).await;
+        if !self.sealed_replies {
+            return plain(&reply);
+        }
+        commander
+            .open(&self.node, counter, &reply)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{verb} under counter {counter}: the reply is not the node's sealed answer \
+                     ({e:?}): {}",
+                    plain(&reply)
+                )
+            })
     }
 
     /// Ask the router's own `status` until the node's queryable is routed to: the reply, which is
@@ -196,7 +245,7 @@ impl Way {
         let deadline = Instant::now() + BUDGET;
         loop {
             if let [one] = self.replies("status", None).await.as_slice() {
-                return one.clone();
+                return plain(one);
             }
             assert!(
                 Instant::now() < deadline,
@@ -217,7 +266,12 @@ impl Way {
     ) -> (String, Vec<u8>, Echo) {
         let word = verb.word();
         let first = self
-            .ask(word, Some(&commander.seal(verb, &self.node, counter, None)))
+            .command(
+                commander,
+                word,
+                &commander.seal(verb, &self.node, counter, None),
+                counter,
+            )
             .await;
         assert!(
             first.contains(ECHO_REQUIRED),
@@ -226,14 +280,14 @@ impl Way {
         let echo =
             echo_in(&first).unwrap_or_else(|| panic!("the challenge carries no echo: {first}"));
         let repeat = commander.seal(verb, &self.node, counter + 1, Some(echo));
-        let reply = self.ask(word, Some(&repeat)).await;
+        let reply = self.command(commander, word, &repeat, counter + 1).await;
         (reply, repeat, echo)
     }
 }
 
 /// Ask `key` of the router listening on `port` from a wz client session opened for the one query,
-/// carrying `attachment`, and hand back the payload of every reply, as text.
-async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<String> {
+/// carrying `attachment`, and hand back the payload of every reply.
+async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
     let locator = parse_any_locator(&format!("tcp/127.0.0.1:{port}")).expect("a locator");
     let nth = CLIENT_SESSIONS.fetch_add(1, Ordering::SeqCst);
     let params = zenoh_interop_session_init_params(WhatAmI::Client, [0x5e, 0xa1, 0xed, nth | 0x80]);
@@ -276,7 +330,7 @@ async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Str
                 key,
                 options,
                 move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
-                    let _ = replied.send(String::from_utf8_lossy(reply.payload()).into_owned());
+                    let _ = replied.send(reply.payload().to_vec());
                 },
                 move |_| {
                     let _ = ended.send(());
@@ -414,6 +468,7 @@ impl FixedRun {
             port,
             node: node.zid.clone(),
             whatami: "client",
+            sealed_replies: false,
         };
         Self {
             router: router_child,
@@ -509,9 +564,11 @@ async fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permi
     // The node holds the commander's counter now, so its next command needs no echo.
     let close = run
         .way
-        .ask(
+        .command(
+            &built.commander,
             "close",
-            Some(&built.commander.seal(Verb::Close, &run.way.node, 3, None)),
+            &built.commander.seal(Verb::Close, &run.way.node, 3, None),
+            3,
         )
         .await;
     assert_eq!(
@@ -555,7 +612,10 @@ async fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() 
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
-    let again = run.way.ask("status", Some(&repeat)).await;
+    let again = run
+        .way
+        .command(&built.commander, "status", &repeat, 2)
+        .await;
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "the same sealed object sent again was not refused as a replay of counter 2: {again}\n{}",
@@ -583,7 +643,7 @@ async fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the
     );
     // A refused commander takes no counter: the same object is refused by the lists again, and
     // not as a replay.
-    let again = run.way.ask("status", Some(&repeat)).await;
+    let again = run.way.command(&built.stranger, "status", &repeat, 2).await;
     assert!(
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "a refused sealed command took a counter: {again}"
@@ -624,7 +684,10 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
 
     let mut run = FixedRun::start(&router);
     run.way.routed().await;
-    let first = run.way.ask("status", Some(&sealed_before)).await;
+    let first = run
+        .way
+        .command(&built.commander, "status", &sealed_before, 3)
+        .await;
     let after = echo_in(&first).unwrap_or_else(|| {
         panic!(
             "a command sealed before the restart was not refused for the echo: {first}\n{}",
@@ -637,13 +700,13 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
     );
     let stale = run
         .way
-        .ask(
+        .command(
+            &built.commander,
             "status",
-            Some(
-                &built
-                    .commander
-                    .seal(Verb::Status, &run.way.node, 4, Some(before)),
-            ),
+            &built
+                .commander
+                .seal(Verb::Status, &run.way.node, 4, Some(before)),
+            4,
         )
         .await;
     assert_eq!(
@@ -653,13 +716,13 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
     );
     let repeat = run
         .way
-        .ask(
+        .command(
+            &built.commander,
             "status",
-            Some(
-                &built
-                    .commander
-                    .seal(Verb::Status, &run.way.node, 5, Some(after)),
-            ),
+            &built
+                .commander
+                .seal(Verb::Status, &run.way.node, 5, Some(after)),
+            5,
         )
         .await;
     assert!(
@@ -771,6 +834,7 @@ impl HeapRun {
             port,
             node: zid,
             whatami: "peer",
+            sealed_replies: true,
         };
         Self {
             router: router_child,
@@ -830,9 +894,11 @@ async fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permit
     );
     let close = run
         .way
-        .ask(
+        .command(
+            &commander,
             "close",
-            Some(&commander.seal(Verb::Close, &run.way.node, 3, None)),
+            &commander.seal(Verb::Close, &run.way.node, 3, None),
+            3,
         )
         .await;
     assert!(
@@ -870,11 +936,20 @@ async fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
-    let again = run.way.ask("status", Some(&repeat)).await;
+    let again = run.way.command(&commander, "status", &repeat, 2).await;
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "the same sealed object sent again was not refused as a replay of counter 2: {again}\n{}",
         run.logs()
+    );
+    // The replay's `"last"` is sealed to the request that drew it: the same reply read as the
+    // answer to another counter of this commander does not open, so a carrier cannot hand it to a
+    // later command of the commander to move its counter (decision D21).
+    let reply = run.way.ask("status", Some(&repeat)).await;
+    assert_eq!(
+        commander.open(&run.way.node, 1, &reply).err(),
+        Some(SealError::BadSignature),
+        "a sealed reply opened as the answer to a counter it was not sealed to"
     );
 }
 
@@ -892,7 +967,7 @@ async fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_
         "a sealed status of a key no grant names was not refused: {refused}\n{}",
         run.logs()
     );
-    let again = run.way.ask("status", Some(&repeat)).await;
+    let again = run.way.command(&stranger, "status", &repeat, 2).await;
     assert!(
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "a refused sealed command took a counter: {again}"
