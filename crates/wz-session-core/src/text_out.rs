@@ -9,7 +9,7 @@
 //! `&mut String`, so a node that wanted its admin reply without an allocator
 //! could not have it: the body, each reply key, the config document and the
 //! surface manifest were all `String`s that grew on the heap. [`crate::text_out::TextOut`] is the
-//! one seam they now write through, and it has two sinks:
+//! one seam they now write through, and it has three sinks:
 //!
 //! - `String` (with `alloc`): grows, never refuses, is what the AP has always
 //!   used, and writes the same bytes it always wrote;
@@ -18,7 +18,10 @@
 //!   sink stops taking text (so what it holds is a prefix, never a prefix with a
 //!   hole), keeps COUNTING the bytes the writer asked for, and
 //!   [`crate::text_out::FixedText::finish`] answers `Err(Overflow { needed, capacity })`, which is
-//!   what the caller refuses and counts.
+//!   what the caller refuses and counts;
+//! - [`crate::text_out::SliceText`]: the same contract over bytes the caller lends, one body for
+//!   every length, so a text written once into a buffer of the stack and, past it, again into an
+//!   allocation of the length the first write counted goes through one sink.
 //!
 //! The writers stay infallible in signature ([`crate::text_out::TextOut::push_str`] returns
 //! nothing), because a document of three hundred `push_str` calls with a `?` on
@@ -490,6 +493,55 @@ impl<const N: usize> fmt::Write for FixedText<N> {
 
 impl<const N: usize> TextOut for FixedText<N> {}
 
+/// Text written into bytes the caller lends, under [`FixedText`]'s contract: what does not fit is
+/// refused and counted, what is held stays a prefix of the document, and [`Self::finish`] answers
+/// `Ok` only if nothing was refused. One body for every length of buffer, so a writer that writes
+/// a text into a buffer of its stack and, past it, again into one of the length the first write
+/// counted ([`Overflow::needed`]) writes both through the same sink.
+pub struct SliceText<'a> {
+    bytes: &'a mut [u8],
+    /// Bytes asked for, whether they fit or not; while none was refused, the bytes held.
+    demanded: usize,
+}
+
+impl<'a> SliceText<'a> {
+    /// An empty text over `bytes`.
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes, demanded: 0 }
+    }
+
+    /// The text taken out as a result: `Ok` only if nothing was refused.
+    pub fn finish(&self) -> Result<&str, Overflow> {
+        match self.bytes.get(..self.demanded) {
+            // Only whole texts are copied in, so what is held is UTF-8 and reads as it.
+            Some(held) => Ok(core::str::from_utf8(held).unwrap_or_default()),
+            None => Err(Overflow {
+                needed: self.demanded,
+                capacity: self.bytes.len(),
+            }),
+        }
+    }
+}
+
+impl fmt::Write for SliceText<'_> {
+    // Out of line, as `FixedText`'s is: every piece a writer pushes is a call of this.
+    #[inline(never)]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let at = self.demanded;
+        let wanted = at.saturating_add(s.len());
+        self.demanded = wanted;
+        // Past a refusal `at` is past the bytes, so nothing more is written and the text held
+        // stays a prefix.
+        let Some(into) = self.bytes.get_mut(at..wanted) else {
+            return Err(fmt::Error);
+        };
+        into.copy_from_slice(s.as_bytes());
+        Ok(())
+    }
+}
+
+impl TextOut for SliceText<'_> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +669,62 @@ mod tests {
             short.overflow().map(|o| o.needed),
             Some("192.168.1.50".len())
         );
+    }
+
+    /// A text over lent bytes holds what fits and, past them, holds a prefix and counts the whole
+    /// document, so a second write into bytes of the length counted holds all of it. Turned red
+    /// by a write that copies the part of a piece that fits (the text held is no longer a prefix
+    /// of whole pieces) or that stops counting at a refusal.
+    #[test]
+    fn a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not() {
+        let at = SocketAddr::from(([192, 168, 1, 50], 7447));
+        let whole = "udp/192.168.1.50:7447";
+        let mut short = [0u8; 8];
+        let mut text = SliceText::new(&mut short);
+        text.push_str("udp/");
+        text.push_socket_addr(at);
+        text.push_str("");
+        assert_eq!(
+            text.finish(),
+            Err(Overflow {
+                needed: whole.len(),
+                capacity: 8
+            })
+        );
+        assert_eq!(&short[..4], b"udp/", "the piece that fit");
+        assert_eq!(&short[4..], [0; 4], "nothing of the refused address");
+        let mut exact = [0u8; "udp/192.168.1.50:7447".len()];
+        let mut text = SliceText::new(&mut exact);
+        text.push_str("udp/");
+        text.push_socket_addr(at);
+        assert_eq!(text.finish(), Ok(whole));
+        let mut none: [u8; 0] = [];
+        assert_eq!(SliceText::new(&mut none).finish(), Ok(""), "an empty text");
+    }
+
+    /// A text over lent bytes writes every piece as a fixed sink does. Turned red by a write that
+    /// puts a piece anywhere but after the one before it.
+    #[test]
+    fn a_text_over_lent_bytes_writes_as_a_fixed_sink_does() {
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let scoped = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            7446,
+            0,
+            3,
+        ));
+        for at in [SocketAddr::from(([10, 0, 0, 1], 7447)), scoped] {
+            let mut fixed: FixedText<64> = FixedText::new();
+            let mut bytes = [0u8; 64];
+            let mut lent = SliceText::new(&mut bytes);
+            for out in [&mut fixed as &mut dyn TextOut, &mut lent] {
+                out.push_str("udp/");
+                out.push_socket_addr(at);
+                out.push('#');
+                out.push_u64(42);
+            }
+            assert_eq!(lent.finish(), fixed.finish(), "{at}");
+        }
     }
 
     #[test]
