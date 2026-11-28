@@ -273,7 +273,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// at its bound. Each row carries the number of its change, in the sequence a history starts
     /// in ([`Self::begin_face_history`]): an engine that writes its rows in place numbers them as
     /// it hands them out, with nothing allocated for an event, and one that tells snapshots
-    /// numbers them in the record of its faces ([`crate::face_record`]). The provided answer is
+    /// numbers them in the record of its faces (`face_record`, a host's). The provided answer is
     /// [`Refusal::NotBuilt`], as for [`Self::watch_faces`].
     fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Refusal> {
         let _ = sink;

@@ -84,7 +84,11 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-// The faces of an engine that tells snapshots, as its watchers were last told them.
+// The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
+// tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
+// under the host's lock, which may move, where an image's kernel lock is made where it stays
+// (`os::mutex_in`) and an image's engine numbers its changes in its own plane.
+#[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
 // A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
 // their rows.

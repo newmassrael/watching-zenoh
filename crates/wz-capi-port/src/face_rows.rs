@@ -5,7 +5,7 @@
 //! watcher of snapshots made of one ([`snapshots_of_rows`]): an engine that tells its faces a row
 //! at a time answers a watch of snapshots through it, so each fact of a face is read once, by the
 //! engine, in the form it tells. An engine that tells snapshots answers both forms from the record
-//! of its faces ([`crate::face_record`]).
+//! of its faces (`face_record`, a host's).
 
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
