@@ -580,6 +580,13 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
         None
     }
 
+    /// [`Self::as_lent`] to read through: the sequence as a lent table where it is one, so a body
+    /// compiled once for every row type reads it where it lies. `None` for a sequence of its own
+    /// type.
+    fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
+        None
+    }
+
     /// Remove and return the last element, if any.
     fn pop(&mut self) -> Option<T>;
 
@@ -1355,6 +1362,12 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         self.inner.as_lent()
     }
 
+    /// The policy's sequence as a lent table to read through, where it is one
+    /// ([`SeqBacking::as_lent_ref`]).
+    pub(crate) fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
+        self.inner.as_lent_ref()
+    }
+
     /// Append `value`. On [`Heap`] this always returns `Ok(())`. On [`Static`]
     /// it returns `Err(CapacityFull(value))` once `N` entries are present.
     pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
@@ -2052,6 +2065,22 @@ pub(crate) unsafe fn push_erased(
     true
 }
 
+/// The first row of the lent table at `seq`, whatever its row type: aligned and non-null even for
+/// a table lent none, whose length of zero keeps every read away from it. What a body compiled once
+/// for every row type finds a row by, with the rows' stride.
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some type.
+pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
+    // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its first row's place lies at the
+    // same offset whatever its row type, and it is read through the raw pointer, so no reference to
+    // a table of another row type is made.
+    match unsafe { (*seq.as_ptr()).base } {
+        Some(base) => base,
+        None => NonNull::dangling(),
+    }
+}
+
 impl<T> Drop for LentSeq<T> {
     fn drop(&mut self) {
         self.drop_from(0);
@@ -2221,6 +2250,10 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     }
 
     fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
+        Some(self)
+    }
+
+    fn as_lent_ref(&self) -> Option<&LentSeq<T>> {
         Some(self)
     }
 

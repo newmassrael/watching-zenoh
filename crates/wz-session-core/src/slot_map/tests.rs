@@ -1221,3 +1221,72 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     map.limit_to(CONTRACT_ROWS);
     keeps_the_table_contract(&mut map);
 }
+
+/// The lent and the region policies hand their two columns to the bodies every lent table shares,
+/// and the fixed policy keeps its own: what a lookup chooses its body by (`SlotMap::find`). A
+/// region table placed no rows finds no row through that body. Turned red by a lent column that
+/// answers no lent table, which sends every lookup of a lent table back to the typed path, by an
+/// inline column that answers one, or by `first_erased` reading a row of a table lent none.
+#[test]
+fn the_lent_policies_alone_hand_their_columns_to_the_lent_bodies() {
+    let mut arena = arena(SlotMap::<Test, u32, 4, Lent>::arena_bytes(2).unwrap());
+    let lent = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 2).unwrap();
+    assert!(lent.meta.as_lent_ref().is_some() && lent.rows.lent_seq().is_some());
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert!(region.meta.as_lent_ref().is_some() && region.rows.lent_seq().is_some());
+    let mut fixed = Map::<4>::new();
+    assert!(fixed.meta.as_lent_ref().is_none() && fixed.rows.lent_seq().is_none());
+    let elsewhere = fixed.insert(1).unwrap();
+    assert_eq!(
+        region.get(elsewhere),
+        None,
+        "a table placed no rows finds none"
+    );
+}
+
+/// A lookup of a lent table finds its row through the one body every lent table shares, by the
+/// row's stride: rows of a narrow and of a wide type read back and change where they lie, a stale
+/// handle and a retired row find nothing, and a pinned row is found by its pin while retired.
+/// Turned red by `find_lent_row` reading the rows at a stride other than the table's, by its
+/// finding a row whose generation moved, or by its finding a retired row for a lookup by handle.
+#[test]
+fn a_lent_tables_lookup_finds_its_rows_by_their_stride() {
+    let narrow_bytes = SlotMap::<Test, u8, 4, Lent>::arena_bytes(3).unwrap();
+    let wide_bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(narrow_bytes + wide_bytes);
+    let mut narrow = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
+    let mut wide = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let n2 = narrow.insert(3).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    assert_eq!(
+        (narrow.get(n0), narrow.get(n1), narrow.get(n2)),
+        (Some(&1), Some(&2), Some(&3))
+    );
+    assert_eq!((wide.get(w0), wide.get(w1)), (Some(&[1; 4]), Some(&[2; 4])));
+
+    *wide.get_mut(w1).unwrap() = [5, 6, 7, 8];
+    *narrow.get_mut(n2).unwrap() = 9;
+    assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
+    assert_eq!(wide.get(w0), Some(&[1; 4]), "its neighbour is unchanged");
+    assert_eq!((narrow.get(n1), narrow.get(n2)), (Some(&2), Some(&9)));
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    assert_eq!(narrow.get(n0), None);
+    assert!(narrow.get_mut(n0).is_none());
+    let again = narrow.insert(4).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert_eq!(narrow.get(n0), None, "a stale handle names nothing");
+    assert_eq!(narrow.get(again), Some(&4));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert_eq!(wide.get(w0), None);
+    assert!(wide.get_mut(w0).is_none());
+    assert_eq!(wide.pinned(&pin), Some(&[1; 4]));
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+    assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
+}

@@ -45,8 +45,8 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
-    push_erased, Arena, BoundedVec, CapacityFull, LaidOut, LendRefused, Lent, LentSeq, Profile,
-    SeqBacking, SeqPlace, Storage, TableLender, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
+    first_erased, push_erased, Arena, BoundedVec, CapacityFull, LaidOut, LendRefused, Lent,
+    LentSeq, Profile, SeqBacking, SeqPlace, Storage, TableLender, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -556,6 +556,46 @@ fn find_row(
     generation: u16,
     retired_too: bool,
 ) -> Option<NonNull<u8>> {
+    find_in(meta, rows, stride, place, generation, retired_too)
+}
+
+/// [`find_row`] of a table whose two columns are lent tables (the lent and the region policies):
+/// the columns are read here, where they lie, so a lookup hands the places of the two columns and
+/// the handle, and the read of each column is this one body's and no caller's.
+///
+/// # Safety
+/// `rows` points at the rows column of the table whose metadata column is `meta`, a
+/// [`LentSeq`] of rows `stride` bytes each.
+#[inline(never)]
+unsafe fn find_lent_row(
+    meta: &LentSeq<Meta>,
+    rows: NonNull<LentSeq<u8>>,
+    stride: usize,
+    handle: RawHandle,
+    retired_too: bool,
+) -> Option<NonNull<u8>> {
+    // SAFETY: the caller's contract.
+    let first = unsafe { first_erased(rows) };
+    find_in(
+        meta.as_slice(),
+        RowsAt::flat(first),
+        stride,
+        handle.place(),
+        handle.generation,
+        retired_too,
+    )
+}
+
+/// The work of [`find_row`] and [`find_lent_row`], in each of them.
+#[inline(always)]
+fn find_in(
+    meta: &[Meta],
+    rows: RowsAt,
+    stride: usize,
+    place: usize,
+    generation: u16,
+    retired_too: bool,
+) -> Option<NonNull<u8>> {
     let slot = meta.get(place)?;
     let named = slot.generation == generation
         && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
@@ -739,6 +779,13 @@ pub trait RowColumn<T> {
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         None
     }
+
+    /// [`Self::lent_rows`] to read through: the column as a lent table apart from its rows' type,
+    /// where it is one, so one body finds every table's rows by their stride. `None` for a column
+    /// of its own type.
+    fn lent_seq(&self) -> Option<NonNull<LentSeq<u8>>> {
+        None
+    }
 }
 
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
@@ -798,6 +845,10 @@ impl<T, const N: usize, P: Storage> RowColumn<T> for BoundedVec<T, N, P> {
 
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         self.as_lent().map(|seq| NonNull::from(seq).cast())
+    }
+
+    fn lent_seq(&self) -> Option<NonNull<LentSeq<u8>>> {
+        self.as_lent_ref().map(|seq| NonNull::from(seq).cast())
     }
 }
 
@@ -1282,30 +1333,54 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.core.adopt(&mut self.meta, at);
     }
 
-    /// The live row `handle` names.
-    pub fn get(&self, handle: Handle<K>) -> Option<&T> {
-        let row = find_row(
+    /// The place of the row `handle` names while its slot holds it live, or with `retired_too`
+    /// retired, to read through. Where both columns are lent tables (the lent and the region
+    /// policies) the one body of every such table reads them ([`find_lent_row`]), so a lookup
+    /// inlined in its caller is the call alone; elsewhere the columns are read here, by their own
+    /// type, for the body every table shares ([`find_row`]).
+    fn find(&self, handle: Handle<K>, retired_too: bool) -> Option<NonNull<u8>> {
+        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
+            // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
+            // stride is `STRIDE`, and `meta` is its metadata column.
+            return unsafe { find_lent_row(meta, rows, Self::STRIDE, handle.erase(), retired_too) };
+        }
+        find_row(
             &self.meta,
             self.rows.rows_at(),
             Self::STRIDE,
             handle.place(),
             handle.generation,
-            false,
-        )?;
-        // SAFETY: the place of a row of this table's column, read while the table is borrowed.
-        unsafe { row.cast::<Option<T>>().as_ref() }.as_ref()
+            retired_too,
+        )
     }
 
-    /// The live row `handle` names, to change.
-    pub fn get_mut(&mut self, handle: Handle<K>) -> Option<&mut T> {
-        let row = find_row(
+    /// [`Self::find`] of a live row, to change through: the rows' place taken from the column
+    /// borrowed mutably.
+    fn find_mut(&mut self, handle: Handle<K>) -> Option<NonNull<u8>> {
+        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_rows()) {
+            // SAFETY: as in `find`.
+            return unsafe { find_lent_row(meta, rows, Self::STRIDE, handle.erase(), false) };
+        }
+        find_row(
             &self.meta,
             self.rows.rows_at_mut(),
             Self::STRIDE,
             handle.place(),
             handle.generation,
             false,
-        )?;
+        )
+    }
+
+    /// The live row `handle` names.
+    pub fn get(&self, handle: Handle<K>) -> Option<&T> {
+        let row = self.find(handle, false)?;
+        // SAFETY: the place of a row of this table's column, read while the table is borrowed.
+        unsafe { row.cast::<Option<T>>().as_ref() }.as_ref()
+    }
+
+    /// The live row `handle` names, to change.
+    pub fn get_mut(&mut self, handle: Handle<K>) -> Option<&mut T> {
+        let row = self.find_mut(handle)?;
         // SAFETY: the place of a row of this table's column, changed while the table is borrowed
         // mutably.
         unsafe { row.cast::<Option<T>>().as_mut() }.as_mut()
@@ -1370,15 +1445,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
 
     /// The row `pinned` holds in its slot, live or retired.
     pub fn pinned(&self, pinned: &Pinned<K>) -> Option<&T> {
-        let handle = pinned.handle;
-        let row = find_row(
-            &self.meta,
-            self.rows.rows_at(),
-            Self::STRIDE,
-            handle.place(),
-            handle.generation,
-            true,
-        )?;
+        let row = self.find(pinned.handle, true)?;
         // SAFETY: the place of a row of this table's column, read while the table is borrowed.
         unsafe { row.cast::<Option<T>>().as_ref() }.as_ref()
     }
