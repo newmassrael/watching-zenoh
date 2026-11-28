@@ -430,3 +430,14 @@ The program clock's original also held, by its wall clock running 1.6 s, that no
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
 half is not a unit test's: it is held by the engine's build without `std` (`no_std` in
 `crates/wz-capi-coop/src/lib.rs`), where the engine has no host clock to name.
+
+## 9. What the system-layer modules keep
+
+Section 6 step 3: each module that keeps real I/O by nature, brought to section 4's rules. Its
+subject stays on the host; what changed is that every verdict is a state observed, never a while
+of the wall clock, and a deadline only names a stall (`STALL`).
+
+| Module | What it held before | Now | The line whose change turns it red |
+|---|---|---|---|
+| `tests::tx_pool` (threads) | the slow stream judged full once its link had owed a frame for 300 ms (`STILL`); a droppable publish answered within 1 s; the blocking publish not finished after a 300 ms sleep, and the session taken at most 15 times in it | the publisher's read task stopped once the slow link owes, so nothing but a publish writes the rest of its frame and the slot stays held; the droppable publish begins no wait for a slot (`Takes::slot_waits_begun`); the blocking one is seen to begin one, on the slow link, bounded by what is left of its `wait_before_close` (`slot_wait_on`, `slot_wait_bound_ms`); the session answers while it still waits; each dropped sample is absent once the blocking one sent after it on the same stream arrived. A try the kernel ends by giving the slow stream room (`slot_wakes` moved, or the link no longer owing) is counted and the stream filled again, at most 32 tries | a droppable publish that waits for a slot; a blocking one that holds the session or waits on a clock; a dropped sample sent |
+| `tests::tx_pool` (one thread) | the same 300 ms window, and a droppable publish answered within 1 s | the look at the owing link and the droppable publish made in one call of the publisher's thread, where nothing else writes the link's frame; the droppable publish begins no wait | the same |
