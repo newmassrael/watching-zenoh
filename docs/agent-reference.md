@@ -278,12 +278,17 @@ is the one place anything leaves it.
   with `--no-run --message-format=json-render-diagnostics` (messages kept,
   diagnostics rendered as before), then run as written, the whole under the
   profile's run lock `.wz-test-run-lock`, held shared.
-- `artifact_reap.py evict` takes only units that build compiled (`fresh`
-  false, `artifact_filenames.built_executables`), and a unit whole:
+- `artifact_reap.py evict` takes only test units that build compiled (`fresh`
+  false and `profile.test` true, `artifact_filenames.built_executables`), and
+  a unit whole:
   `deps/<name>-<h>`, `deps/<name>-<h>.<ext>` and `.fingerprint/<pkg>-<h>/`,
   the fingerprint first. It plans and removes under `remove_units`: the run
   lock and cargo's three locks of the directory, exclusive, in cargo's order.
-  `sweep-target.sh`'s exact reap removes through the same function.
+  `sweep-target.sh`'s exact reap removes through the same function. A bin
+  unit a `cargo test` builds for its integration tests is not a test unit:
+  cargo names its executable by the uplifted link `<profile>/<name>`, and it is
+  the package's program, left to every command that runs it (`wz-ap-demo`
+  was refused as no `deps/` executable before the test filter was read).
 - The units of one build (package, feature arguments, environment) go after
   the last leg of that build in the invocation; an eviction that finds a lock
   held is retried after the next leg, and the run's end waits for the locks.
@@ -313,9 +318,9 @@ the run lock and while a cargo holds the build lock, refuses an executable of
 another directory, and removes nothing in those three cases; after it, no unit
 has an executable without its fingerprint or the reverse, the compiled unit
 and the one whose executable was already gone are gone, and the unit found
-current, the unit no message names and a library unit are whole.
-`artifact_filenames.py --selftest` holds that a unit found current is not
-taken as built.
+current, the unit no message names, a library unit and a bin unit named by its
+uplifted link are whole. `artifact_filenames.py --selftest` holds that a unit
+found current, and a bin unit's program, are not taken as built tests.
 
 Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
 built is not covered by the run lock.
