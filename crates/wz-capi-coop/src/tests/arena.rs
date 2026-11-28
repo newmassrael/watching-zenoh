@@ -293,7 +293,7 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
             assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
             core::mem::size_of::<crate::engine::OwnState>()
         };
-        #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+        #[cfg(not(any(wz_lent, wz_on_use)))]
         let bytes = bytes
             + wz_session_core::bounded::Arena::span(
                 core::mem::size_of::<crate::region::StateRegion>(),

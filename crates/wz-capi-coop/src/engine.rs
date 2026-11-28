@@ -320,11 +320,11 @@ mod replies;
 mod queries;
 
 mod registry;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 use crate::region::RegionField;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 use crate::region::{RegionBlock, StateRegion};
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 // The values the state owns and its tasks reach by handles, as fields of the region.
 #[cfg(not(wz_lent))]
@@ -350,14 +350,14 @@ pub(crate) use state_places::OwnState;
 /// open lends neither from its arena: the region at the head of the arena's block where the build
 /// fixes the session's shape, which holds the registry too, or a state of the session's own the
 /// allocator gives where its tables take their memory on use.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type StateLayout = StateRegion;
 /// See the form of a build without `tables-on-use`.
 #[cfg(wz_on_use)]
 type StateLayout = OwnState;
 /// What holds that state and drops it in place after every owner written in it: the region's
 /// block, whose memory its arena gives back, or the state's own allocation, which it gives back.
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type StateHold = RegionBlock<StateRegion>;
 /// See the form of a build without `tables-on-use`.
 #[cfg(wz_on_use)]
@@ -366,9 +366,9 @@ type StateHold = OwnBlock<OwnState>;
 /// How the session's state holds its registry: by value where the open lent its tables from the
 /// arena or where they take their memory at their first row, and by the handle of the field of the
 /// session's region where the build laid it out (`crate::region`), which drops it in place.
-#[cfg(any(feature = "runtime-plan", feature = "tables-on-use"))]
+#[cfg(any(wz_lent, wz_on_use))]
 type RegistryHold = Registry;
-#[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+#[cfg(not(any(wz_lent, wz_on_use)))]
 type RegistryHold = RegionField<Registry>;
 
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
@@ -1036,13 +1036,13 @@ fn lend_session(
     // The registry and the key arena lie in the region the build lays out, the head of the one
     // block the open reserves, zeroed, the arena of what it sizes at run time after it: the
     // session's tables are the region's fields, placed over their rows by one walk.
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let (mut arena, state) = SessionArena::reserve_after::<StateRegion>(&plan, memory)?;
     // SAFETY: the head is a zeroed `StateRegion` this open alone reaches; the arena gives the
     // block back only after its last holder, and the region's block is dropped before the arena
     // wherever both are held (here, being made after it, then `SessionLent` and `Core`, whose
     // arena is their last field).
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let state = unsafe { RegionBlock::<StateRegion>::within(state) };
     // Where the tables take their memory on use, the places of the state's own values and the key
     // budget lie in a state of the session's own, a zeroed block of the open's memory, the one
@@ -1118,10 +1118,7 @@ fn lend_session(
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
-    #[cfg(all(
-        feature = "queryable",
-        not(any(feature = "runtime-plan", feature = "tables-on-use"))
-    ))]
+    #[cfg(all(feature = "queryable", not(any(wz_lent, wz_on_use))))]
     let tables = unsafe { StatePlaces::tables(region_places, plan.session()) };
     // Where the tables take their memory on use, each plain table is counted as the plan counts
     // its rows and takes them at its first row, none of them in the state.
@@ -1241,7 +1238,7 @@ fn lend_session(
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
     // its registry yet; the block is held after the handle (`SessionLent`, then `Core`).
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+    #[cfg(not(any(wz_lent, wz_on_use)))]
     let registry = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),

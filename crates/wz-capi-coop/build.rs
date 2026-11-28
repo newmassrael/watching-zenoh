@@ -93,15 +93,19 @@ fn main() {
 }
 
 /// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by two
-/// facts the features state apart: where the tables' counts come from, the region the build lays
-/// out or the config the open lays its plan out from (`runtime-plan`), and when the tables take
-/// their memory, at the open or at each table's first row (`tables-on-use`). `src/lib.rs` names
-/// the policy's type by the cfg of its name, and every item that differs by the policy reads that
-/// cfg, so where the counts come from and when the memory is taken are read apart.
+/// facts the features state apart: where the tables lie, fields of the region the build lays out
+/// or tables lent from the session's arena, which a plan laid out at the open needs
+/// (`runtime-plan`) and so does a session that takes faces beside its dial role's (`listen`,
+/// `group`), whose faces' sets come from pools the arena lends; and when the tables take their
+/// memory, at the open or at each table's first row (`tables-on-use`). `src/lib.rs` names the
+/// policy's type by the cfg of its name, and every item that differs by where the tables lie
+/// reads that cfg (`wz_lent`, `wz_on_use`) and not a feature: a plan the build lays out when it
+/// is compiled may be lent from the arena as well as one laid out at the open.
 enum TablePolicy {
     /// Placed in the region the build lays out, at the open (`Region`): neither feature.
     Region,
-    /// Lent from the arena the open lays out from its config, at the open (`Lent`, `wz_lent`).
+    /// Lent from the session's arena at the open, its plan the build's region's or the config's
+    /// (`Lent`, `wz_lent`).
     Lent,
     /// Taken from the allocator at each table's first row (`OnUse`, `wz_on_use`).
     OnUse,
@@ -110,12 +114,13 @@ enum TablePolicy {
 /// The policy this build's features choose. `tables-on-use` takes the tables on use whichever way
 /// their counts come, the build's region or the config, and whatever faces the session takes: the
 /// sets of the faces beside its dial role's (`listen`, `group`) are counted with the dial face's
-/// and built as each face first comes. Both turn `runtime-plan` on, so a build that names neither
-/// is the region's.
+/// and built as each face first comes. A build that names none of the four is the region's.
 fn table_policy() -> TablePolicy {
-    let planned = set("CARGO_FEATURE_RUNTIME_PLAN");
+    let lent = set("CARGO_FEATURE_RUNTIME_PLAN")
+        || set("CARGO_FEATURE_LISTEN")
+        || set("CARGO_FEATURE_GROUP");
     let on_use = set("CARGO_FEATURE_TABLES_ON_USE");
-    match (planned, on_use) {
+    match (lent, on_use) {
         (_, true) => TablePolicy::OnUse,
         (true, false) => TablePolicy::Lent,
         (false, false) => TablePolicy::Region,
