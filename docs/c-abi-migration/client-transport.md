@@ -1,10 +1,10 @@
 # Migration lane client-transport: the client case's transport area back under its ratchet
 
-Status: the reading and four steps built (CT1 to CT4); B3c stopped and B3d not built, both read on
-the case (section 6); the request to the SCE session written (section 7). Nothing here was built,
-run or measured by this lane: every byte figure of a step is an **estimate** read off the case's own
-inline frames (section 2), to be read on the size ledger's explain document of the case after the
-steps land.
+Status: the reading and four steps built (CT1 to CT4); B3c declined and B3d built (section 6); the
+request to the SCE session written (section 7); R-1, the write buffer's split by owner, built
+(section 8). Nothing here was built, run or measured by this lane: every byte figure of a step is
+an **estimate** read off the case's own inline frames (section 2), to be read on the size ledger's
+explain document of the case after the steps land.
 
 The case is `pico-client-coop-nostd` at int-1128m `cd4e64b41a` (explain document of 2026-11-28,
 pin `6a881c21dad1`): total 182,670 against zenoh-pico's 170,500 (1.071). Its transport area is
@@ -95,8 +95,9 @@ ratchet by 890 to 1,170. Section 5 names what closes the rest.
 
 ## 5. What is left, to the ratchet and toward zenoh-pico
 
-- **B3c and B3d** (`base-transport.md` 5.3): read on the case in section 6. B3c is stopped (its
-  slot pool does not exist and its record is 125 bytes here); B3d is -150 to -220 and not built.
+- **B3c and B3d** (`base-transport.md` 5.3): read on the case in section 6. B3c is declined (its
+  slot pool does not exist, its record is 125 bytes here, and the main session ruled the seam's and
+  the lease's SAFETY argument's change not worth -100 to -170); B3d is built (6.4), -180 to -250.
 - **B4b** (`base-transport.md` 5.3): built in its corrected form on main (`a39de26253`,
   `base-transport.md` 5.7); the line this list carried was the uncorrected one.
 - **S-SCE** (`base-transport.md` 3): the statechart runtime's share, 4,608 bytes of this area
@@ -108,7 +109,7 @@ ratchet by 890 to 1,170. Section 5 names what closes the rest.
   which the ledger places in language) and the VLE writer (as zenoh-pico's `_z_zint*_encode`,
   codec). By the D9 principle its buffer half is language and its VLE half codec; that is a ledger
   rule, the owner's or main's to rule, not a step of this lane. Ruled yes by the main session
-  (2026-11-28); section 8 reads the module split it takes. It is an attribution, not a size gain.
+  (2026-11-28) and built (8.1). It is an attribution, not a size gain.
 - **T10 and T11** (`base-transport.md` 1, `size-steps.md` TS-5): the declare, push and interest
   writers written inside the dispatch, an area move to codec.
 
@@ -120,7 +121,11 @@ its ratchet they are its next subject.
 Read on the inline frames of `cd4e64b41a` as section 2 reads them (each byte to the deepest frame
 that holds it).
 
-### 6.1 B3c, stopped: its premise does not hold
+### 6.1 B3c, declined: its premise does not hold
+
+Declined by the main session (2026-11-28): -100 to -170 bytes against a change of the driver seam
+(a send that hands the slot back) and of `TxLease::pick_up`'s SAFETY argument, which moves from the
+lent record to the stage. Not pursued; what follows is the reading it was declined on.
 
 5.3 placed B3c after "the cooperative link's slot pool (driver area)". No branch holds one:
 `driver-diet-1128`'s tip `4f1eae4c54` is an ancestor of `cd4e64b41a`, and its steps (a closed
@@ -149,7 +154,10 @@ through its link: a change of an unsafe contract, which this lane cannot check w
 Were the driver method and the one-link record both built: -100 to -170 here, not 5.3's -250 to
 -500, which read the threaded build before B3b took the lease's copies.
 
-### 6.2 B3d, corrected and not built
+### 6.2 B3d, built
+
+Built as `fix(session-core): Admit a fragment chain on its first fragment's write` (section 6.4
+has what it does and what its tests hold). The reading it was built from:
 
 What the case carries of the counting pass: `try_encoded_len` 93, `CountTxBuf`'s `append` 20 and
 `append_byte` 23, `emit_fragments_encoded` 152 (142 its own: the count's call, the SN given back,
@@ -197,6 +205,73 @@ B4b is on main in its corrected form (`a39de26253`, `base-transport.md` 5.7). `f
 `chain_admits` (100, 19) and `end_slot` (41, 39), and five of `session_drive.rs` line 431's
 `event` (21, 21, 17, 20, 17). After CT4 the largest pair left is `chain_admits`; it is read on the
 new build before a step is named.
+
+### 6.4 B3d as built
+
+- `frame_encode::write_fragment` answers `Result<usize, CodecError>`: the length of the message it
+  cut from (the bytes' length, or where the encoder's run reached); the stop fragment reads none of
+  it and answers its span's end. Its check now also refuses a fragment that says more follow over a
+  message that ends at or inside it (`BufferOverflow`), which is what makes a span cut before the
+  length is known safe.
+- `FragmentPlan::measured_by_first` (`new(usize::MAX, ..)`) and `measure(len)`;
+  `FragmentSpan::fragments_after(len)` for the probe's lane test.
+- `TxRoute::emit_fragment_chain(batch, body, emit)`, without `body_len`: the first span is taken
+  before the loop and sent with the frame's `FrameEmit` as its admission; `TxRoute::admit_chain`
+  asks the cap, the probe's lane (`tx-probe`) and the credit (`tx-fragment-credit`), in that order,
+  between the first fragment's write and its emit; every end before the first fragment leaves
+  gives the SN back once. `emit_fragments_encoded` is gone; both PastMtu arms of `write_n_msg` call
+  the chain with `FragmentBody::Encoded`.
+- `send_fragment` lends its slot itself (`lease_on`, `write_fragment`, `admit_chain`,
+  `emit_on_link`) and no longer through `send_lent` and a `LentWrite` closure: an admission between
+  write and emit is not the writer refusing its slot. `send_lent`, `send_lent_on`'s first arm,
+  `LentWrite`, `lent_write` and `Lend` narrow from `any(lowlatency, fragmentation)` to
+  `transport-lowlatency`. The admission is a direct call with `Option<&FrameEmit>`, not the
+  `&dyn Fn` of 6.2: a call through a register needs a stack contract rule in every image's bound,
+  and the admission's facts are all in the frame's emit record.
+- A write refused for another reason than room is the encoder's: `Codec(why)` in both profiles
+  (the heap profile answered the same through its heap retry, and no longer counts it as a short
+  slot). A later fragment that does not leave ends the chain in both profiles, where the heap
+  profile's `?` returned without the stop marker or the SN back (unreachable there: a heap fragment
+  refuses only for its encoder, which the first fragment already ran).
+- The group's lent chain (`multicast_tx_emit_lent`) is measured by its first fragment too: a
+  refusal for room is `DatagramTooSmall`, any other `Unencodable`.
+- `deploy/stack_call_contracts.json` `lent-write`: its why no longer names the fragment. A separate
+  commit before it moves the rule's anchor to `transport_tx.rs` (`write.write_lent(slot.frame_mut())`),
+  where `send_lent_on` has been since `3f987e06e9`; the rule named `session_actions.rs`, which no
+  longer holds the call, so the gate's anchor check refuses it on this tree.
+
+Tests, each with the change that turns it red:
+
+- `frame_encode::qos_wire_tests::a_plan_measured_by_its_first_fragment_is_the_plan_of_the_known_length`
+  (new; both forms, with and without `ext_qos`, lengths 1 to 150 at an `mtu` of 40): a measured first
+  span cut otherwise than one chunk with more, `write_fragment` answering the bytes it kept, the
+  `span.more` arm of its check dropped (a message of one chunk sent as an unended chain), or
+  `fragments_after` counting otherwise than the plan cuts.
+- `bundle_tests::chain_cut_without_a_stop_fragment::a_first_fragment_with_no_slot_gives_the_frames_number_back`
+  (new; `CuttingLink` counts its grants): the `unmint` of `emit_fragment_chain`'s first-fragment
+  end removed (the next frame on SN 1), the defect 6.2 named.
+- `bundle_tests::chain_cut_without_a_stop_fragment::a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back`
+  (new): the cap taken out of `admit_chain` (the chain leaves) or the `unmint` removed.
+- `bundle_tests::lent_window::a_put_past_its_key_bound_in_a_window_is_refused_as_its_writers` (new,
+  with `transport-fragmentation`): `send_fragment`'s arm for a refusal that is not for room removed
+  (answered `NoTxSlot` and counted) or the SN kept. This is the input the main session asked for.
+  Read off the push writer (`lent_push::write_push` and its `Head`): it refuses for room only with
+  the slot's `BufferOverflow`, and refuses a field past its bound (`LengthOutOfRange`) before it
+  writes a byte, whatever the room. No push is refused only past the budget with another error; the
+  push that reaches the chain with its writer's refusal is one with a field past its bound in a
+  window, where `write_n_msg`'s `Err(_) if in_window` takes the oversize path.
+- Held unchanged: `lent_slot_send` (tokio) on the chain byte for byte, a pool that runs dry, a short
+  slot and an abandoned chain; `layer3_reassembly_tx`'s SN given back for the cap and for an empty
+  credit; `multicast_tx`'s `the_lent_emit_is_the_heap_emit_byte_for_byte` and
+  `a_buffer_too_small_for_a_datagram_sends_nothing`.
+
+Expected on the client case: `emit_fragments_encoded` 152, `try_encoded_len` 93 and the count
+buffer's `append` 20 and `append_byte` 23 go (the chain was the count's only caller there: the
+case's frames hold no `encoded_len`); the fragment's `LentWrite` body (669, `write_fragment`
+inlined) moves into `send_fragment` with the lend's few calls (+20 to +40); the first fragment's call,
+the admission and `measure` add +40 to +70. Together -180 to -250 bytes: transport -90 to -130,
+codec -93 and language -43 (after R-1's split). Receive Ir 0 (the send path only); a chained send
+runs its encoder once less.
 
 ## 7. S-SCE: the request to the SCE session
 
@@ -253,5 +328,26 @@ writer (`WireWrite`, `wire_body`, `write_body`), the count and the VLE writer's 
 impl's `write_vle_u64` a forward to it), placed in codec as `src/protocol/codec.c`
 (`_z_zint64_encode`) and `src/protocol/codec/network.c` are. The `tx_buf` paths stay by
 re-export. The area rows move by attribution: transport down by about 1,100, language up by
-about 950, codec up by about 150, which the main session's reading of the rows takes. Not built in
-this round.
+about 950, codec up by about 150, which the main session's reading of the rows takes.
+
+### 8.1 R-1 as built
+
+- `tx_buf/encode.rs`, the private module `tx_buf::encode` whose items `tx_buf` re-exports, so every
+  caller's path stands: `WireWrite`, its blanket impl, `write_body`, `wire_body`, `encoded_len`,
+  `try_encoded_len` and their three tests. `deploy/size_ledger.json`: `wz_session_core::tx_buf`
+  language, `wz_session_core::tx_buf::encode` codec. `deploy/stack_call_contracts.json`
+  `tx-encoder`: file `tx_buf/encode.rs`, callee `tx_buf::encode::wire_body`.
+- Not moved: the VLE writer's body. The sink's `write_vle_u64` stays the one out-of-line body, in
+  `tx_buf`. Made a forward to a body in `encode`, the forward would be inlined at every encoder's
+  VLE write and the frames would place each call's bytes in the forward's file (language) and not
+  the encoder's (codec): more codec bytes moved to language than the 49 the body holds, and an
+  inline family at every site (`deploy/inline_copies.json`). The VLE's encoding is already the
+  codec's, in SCE's runtime (`codec::encode_vle` under `write_vle_inner`); what the sink holds is its
+  entry, as zenoh-pico's buffer holds the writes its codec calls.
+- Expected rows on the client case (explain document of `cd4e64b41a`): `tx_buf`'s 1,104 bytes leave
+  transport; about 950 go to language (the byte writes 503, `TxSink::new` 163, the appends and reads
+  64, the VLE entry 49 and the rest) and about 150 to codec (`write_body` and `write_wire` 114,
+  `try_encoded_len` 37 of its own lines, and the symbol-placed `write_wire` 10 and
+  `try_encoded_len` 4). B3d then takes `try_encoded_len` and the count out of that case. Language
+  stays a WIN where it is one; the API case's language ratchet (1.2217) has room: its reading of
+  2026-11-28 is 50,995 against the row's 72,672, and `tx_buf` is 2,235 there.
