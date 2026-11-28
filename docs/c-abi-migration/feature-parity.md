@@ -1,7 +1,7 @@
 # Feature parity: what wz does inside a feature the API twin shares with zenoh-pico (feature-parity)
 
-Status: the reading of section 1, the tables of sections 2 to 7, and the steps of section 8; no
-step of section 8 has landed yet (section 9). The owner's principle of 2026-11-27 is the frame:
+Status: the reading of section 1, the tables of sections 2 to 7, and the steps of section 8; step
+FP-M1a landed beside this note (section 9), FP-M1b and FP-T1 are next. The owner's principle of 2026-11-27 is the frame:
 every behaviour zenoh-pico does not do is a switch the zenoh-pico preset turns off. D-API-1
 (`api-size.md` section 4.1) turned off, in the like-for-like twin `pico-api-coop-nostd`
 (`configs/profiles/host-peer.conf`), the behaviours wz has beside zenoh-pico's features; this note
@@ -146,7 +146,7 @@ a test that the off build carries none of it, or the premise read false and said
 
 | step | change | bytes, expected (`pico-api-coop-nostd`) | receive Ir | held by |
 |---|---|---|---|---|
-| FP-M1a | M16: a link's peer's Interest is answered only where the capability `interest-answer` is on, not wherever the build joins a group: `group` stops implying `wz-capi-coop`'s `interest-answer`; the engine's answer on its links (`settle_faces`' links, a link's Interest handed to the core's answer) reads that crate's feature, where it now reads the core's statement (`wz_interest_answer`), and a link's Interest is dropped before the core's dispatch where the feature is off, as zenoh-pico drops it on unicast | -300 to -800: `settle_faces`' link loop and its two calls, less the drop's compare | a link's Interest: one compare, then dropped; a data record: none | a twin-form test that a link's Interest is not answered while a group's member's is; the off build's absence of the link loop (`nm`) |
+| **FP-M1a (landed)** | M16: a link's peer's Interest is answered only where the capability `interest-answer` is on, not wherever the build joins a group: `group` stops implying `wz-capi-coop`'s `interest-answer`; the engine's answer on its links (`settle_faces`' links, a link's Interest handed to the core's answer) reads that crate's feature, where it now reads the core's statement (`wz_interest_answer`), and a link's Interest is dropped before the core's dispatch where the feature is off, as zenoh-pico drops it on unicast | -300 to -800: `settle_faces`' link loop and its two calls, less the drop's compare | a link's Interest: one compare, then dropped; a data record: none | a twin-form test that a link's Interest is not answered while a group's member's is; the off build's absence of the link loop (`nm`) |
 | FP-M1b | M15: a member's Interest is answered for what is declared now and not kept, as zenoh-pico's multicast answers it; keeping it (the future half) a capability of its own, off in the preset, on in the release | with FP-M1a, the peer's Interest rows and their reconcile leave the twin: -3,000 to -4,000 (section 2's M15 bodies) | none: the answer is a control record's | the group's tests of an Interest of each kind, current and future, in both builds |
 | FP-T1 | T-1, once read: `threads` stops implying `wz_face_places` | to be read | to be read | the engine's congestion tests in the threads form |
 
@@ -159,4 +159,31 @@ engine then answers its groups and drops its links' Interests.
 
 ## 9. Steps landed
 
-None yet.
+### 9.1 FP-M1a: a link answers a peer's Interest only with `interest-answer`
+
+- `wz-capi-coop`'s `group` no longer lists `interest-answer`. The session core still answers
+  wherever the build joins a group (`session-multicast` turns the core's `interest-answer` on), so
+  the engine's `wz_interest_answer` (the core's statement, `build.rs`) is on in the twin as before.
+- Where the core answers and the engine's `interest-answer` is off, a link drops a peer's Interest
+  unread before the core's dispatch: `RecordActions::DROPS_INTERESTS` (true for a link's actions,
+  false for a group's replies) and `lent_interest` in `FaceRecords::dispatch` (both forms of the
+  read), and in `FaceDispatch::event` where links are tasks (`wz_round`). A group's member's
+  Interest is answered as before.
+- `Core::settle_faces` settles the groups; its links' part is `Core::settle_links`, out of line and
+  compiled only with the engine's `interest-answer`. `capability_cost_gate.py` forbids
+  `LINK_INTEREST_ANSWER` (`wz_capi_coop::engine::Core..::settle_links`) in `pico-api-coop-nostd`;
+  its control is pending (`CONTROL_PENDING`) until a case builds the pico library with
+  `interest-answer`.
+- Tests: `a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration` runs with
+  the engine's `interest-answer` (it was the core's statement), and
+  `a_listening_build_without_the_answer_answers_no_interest` without it (it was without the core's
+  answer), so it now holds a build that listens and joins groups, the twin's form, where the core
+  answers and the link drops the Interest: red if `DROPS_INTERESTS` is false for a link or the drop
+  leaves the link's dispatch. The router stand-in answers token Interests itself where the core
+  does not (`answer_token_interests`, gated on `not(wz_interest_answer)`, which was the engine's
+  feature and answered twice in a graph where only the core's was on).
+- Bytes, expected and not measured: `pico-api-coop-nostd` -300 to -800 (the links' settle loop
+  and its holder's closure, 353 in section 1's listing with its two call sites, less the drop's
+  compare in the link's dispatch); the client cases link no group and are unchanged to the byte.
+  Receive Ir: a link's data record none (the drop is one compare on a non-Push record, after the
+  Push test), and `pico-client-coop-nostd` compiles none of it.
