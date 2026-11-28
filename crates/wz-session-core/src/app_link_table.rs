@@ -1443,6 +1443,17 @@ impl AppLinkTable {
             .is_some_and(|link| !link.remainder.is_empty())
     }
 
+    /// Whether the table owes nothing to a reader or to the program: no link holds bytes or a
+    /// datagram its session has not read, no link a listener accepted waits for its session to
+    /// take it, and no link holds bytes for the program. With the sessions' own input held, what
+    /// a simulated world whose program is the table reads as its rest, rather than a count of
+    /// steps that carried nothing.
+    pub fn rests(&self) -> bool {
+        self.rows.iter().filter(|row| row.handle != 0).all(|row| {
+            row.link.rx.is_empty() && row.link.accepted_by == 0 && row.link.remainder.is_empty()
+        })
+    }
+
     /// Lend the front run of what `handle` holds for the program, in place, to the one writer that
     /// offers it ([`crate::app_transport::AppTransport::offer_remainder`]): its address and length.
     /// Until [`Self::give_back_remainder`], no byte of the run is written, its storage is not freed,
@@ -2870,6 +2881,32 @@ mod tests {
         // A link held to a wider bound than any free row holds takes a row of its own.
         let _ = table.reserve(AppLinkKind::StreamDial, Quota::at_most(1 << 10));
         assert_eq!(rows(&table), 4);
+    }
+
+    /// A table rests only once its session has taken every link its listener accepted and read
+    /// every byte handed in, and the program has taken every byte held for it. CONTROL: an open
+    /// listener alone rests. Turned red by a rest that leaves out a link accepted and not taken,
+    /// one taken with bytes unread, or bytes held for the program.
+    #[test]
+    fn a_table_rests_once_every_link_is_taken_and_read() {
+        let mut table = AppLinkTable::new();
+        let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
+        let _ = table.opened(listener, ProgramOpen::Up);
+        assert!(table.rests(), "CONTROL: an open listener alone");
+        let (accepted, _) = table.accepted(listener, "tcp/198.51.100.9:1").unwrap();
+        assert!(!table.rests(), "a link accepted and not taken");
+        let _ = table.next_accepted(listener, None, taken_link);
+        assert!(table.rests(), "taken, with nothing to read");
+        let _ = table.received(accepted, b"syn", None).unwrap();
+        assert!(!table.rests(), "taken, with bytes unread");
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            table.read_stream(accepted, &mut buf, None),
+            StreamRead::Bytes(3)
+        );
+        assert!(table.rests(), "read through");
+        table.hold_remainder(accepted, b"held").unwrap();
+        assert!(!table.rests(), "bytes held for the program");
     }
 
     #[test]

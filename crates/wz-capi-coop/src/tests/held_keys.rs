@@ -19,6 +19,7 @@ use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
+use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 
@@ -336,7 +337,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
         let named_as_own = engine
             .declare_subscriber_on_wire(
                 "demo/holds/o",
-                WireKey::literal().with_own(id),
+                WireKey::literal().with_own(KeyexprRef::by_id(id)),
                 Locality::Any,
                 None,
                 sink(&dropped),

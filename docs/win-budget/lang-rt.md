@@ -29,7 +29,7 @@ each is expected to read. `min-split.md` section 9.1 (F2) and the feature notes 
 |------|----------|---:|-----------:|------:|
 | `pico-client-coop-nostd` | `os-host`, `link-udp` | 10,047 | 45,028 | 0.22 |
 | `pico-peer-coop` | + `peer` (and the `scout` it brings) | 27,179 | 46,674 | 0.58 |
-| `pico-api-coop-nostd` | the `host-peer` profile: zenoh-pico's default build with the advanced plane, the unstable API and connectivity | 76,244 | 59,485 | 1.28 |
+| `pico-api-coop-nostd` | the `host-peer` profile: zenoh-pico's default build with the advanced plane, the unstable API and connectivity (with wz's own behaviours at this reading; without them since D-API-1, `c-abi-migration/api-size.md` section 4.1) | 76,244 | 59,485 | 1.28 |
 
 The ledger's row of the client (17,953, 2026-11-26) is a reading of that day; today's is 10,047.
 

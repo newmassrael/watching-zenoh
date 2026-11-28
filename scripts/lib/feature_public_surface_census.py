@@ -940,7 +940,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `SessionPeers` and the listening methods of `LinkSupervisor` and `TransportState`
         # (`listen`, `accept_at`, `next_accepted`); `resource-snapshot` gates
         # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
-        # the derivation reads. `group` gates the group methods of `TransportState`
+        # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
+        # `pub mod transport` the derivation probes, and the group methods of `TransportState`
         # (`open_group`, `add_group`, `groups_due_ms` and the rest), `query` and `queryable`
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
@@ -1171,6 +1172,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # the group drive's types, selected by the cooperative C engine's
                 # `transport-stats`, which no MCU image selects.
                 "transport-stats",
+                # The group's batch window (`GroupTxStage::batch_start`, `batch_flush`,
+                # `batch_stop`): methods of the group drive's transmission stage, selected by
+                # the cooperative C engine, whose every build compiles the window.
+                "transport-batching",
             }
         ),
     ),
@@ -1619,8 +1624,10 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
     # root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
     # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
-    # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group`,
-    # `query`, `queryable` and `shared-key-ids` join the same way: every site is a method of
+    # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
+    # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
+    # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
+    # and `shared-key-ids` join as `group`'s methods do: every site is a method of
     # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
     "wz-runtime-coop": frozenset(
         {
@@ -1704,6 +1711,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "test-support",
             "transport-multicast",
             "transport-stats",
+            # `transport-batching` joins with its OFF_AXIS row: its sites are methods of the group
+            # drive's transmission stage, which the second clause reads off the sites.
+            "transport-batching",
         }
     ),
     # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation

@@ -147,12 +147,12 @@ the ruling:
 | O5 | none | one host for both engines is the structure the plane is written over, not a behaviour a build can leave out; a plane of the pico ABI's own would be a second implementation |
 | O6 | none | a parity of accounting: the receive path's source info is already behind `pubsub-source-info` |
 
-Both switches are off in the zenoh-pico defconfig. `host-peer` and `host-peer-ext` turn both on
-(owner, 2026-11-27), as they turn on the send's behaviours, since neither is a door
-(`--size-features` holds the two profiles to the same features but the doors). So the
-like-for-like library (`pico-api-coop-nostd`, whose features are `host-peer`'s) and the release
-library carry them, and the like-for-like comparison without them is read on the zenoh-pico
-preset. The tokio engine's runtime keeps both whatever is named.
+Both switches are off in the zenoh-pico defconfig. `host-peer-ext` turns both on (owner,
+2026-11-27), as it turns on the send's behaviours, so the release library carries them.
+`host-peer` turned them on too until D-API-1 (`api-size.md` section 4.1, 2026-11-28): the
+like-for-like library (`pico-api-coop-nostd`, whose features are `host-peer`'s) is now the
+zenoh-pico preset with the release's four switches and carries neither, and each is a row of its
+own over it (`pico-api-windows-<width>-with-advanced-source-retention`, `-advanced-node-clock`). The tokio engine's runtime keeps both whatever is named.
 
 ## 7. Where the steps stand
 

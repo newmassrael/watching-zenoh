@@ -244,9 +244,9 @@ pub(crate) struct ReplyMarshal {
 
 impl ReplyMarshal {
     /// Build the marshal for one inbound reply, cached views still UNBOUND —
-    /// [`Self::bind`] must run at the final address (see [`SampleMarshal::bind_over`]). Its payload and
-    /// attachment are read where the view holds them, as a subscriber's sample's are; what is
-    /// kept past the call is copied when it is kept ([`Self::deep_copy`]).
+    /// [`Self::bind`] must run at the final address (see [`SampleMarshal::write_over`]). Its
+    /// payload and attachment are read where the view holds them, as a subscriber's sample's are;
+    /// what is kept past the call is copied when it is kept ([`Self::deep_copy`]).
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
@@ -311,7 +311,8 @@ impl ReplyMarshal {
     /// the marshal sits at its FINAL address, as the sample's views point into it;
     /// `loaned_err_payload` is a borrowed copy of the error payload's words.
     fn bind(&mut self) {
-        self.sample.bind_over(&mut self.parts);
+        // SAFETY: the marshal's own field, and the parts beside it are let go with it.
+        unsafe { SampleMarshal::write_over(&mut self.sample, &mut self.parts) };
         self.loaned_err_payload = z_loaned_bytes_t::borrowed(&self.err_payload);
     }
 

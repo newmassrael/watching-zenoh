@@ -102,6 +102,8 @@ default = [
     "handshake-regions",
     # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
     "ext-body-rules",
+    # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
+    "outbound-key-canon",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -377,6 +379,10 @@ handshake-regions = []
 # engine's runtime takes the session core with its defaults, which apply them, so the feature only
 # carries the capability's name.
 ext-body-rules = []
+# The outbound key gate (`wz-capi-pico/outbound-key-canon`): this engine's runtime takes the
+# session core with its defaults, which hold the gate, so the feature only carries the
+# capability's name.
+outbound-key-canon = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []

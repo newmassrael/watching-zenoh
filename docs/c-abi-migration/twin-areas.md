@@ -60,9 +60,9 @@ The behaviours, driver bytes each: `udp-listen` 7,268, `advanced-node-clock` 2,4
 `dial-address-reader` 452, `link-admission` 359, `advanced-source-retention` 274, `tx-probe`
 129, `multicast-locator-keys` 94, `handshake-regions` 82, `tx-expiry-run` 34,
 `tx-fragment-credit` 26, `query-replies-with-final` 9, `config-limits` -12. The twin's profile
-(`configs/profiles/host-peer.conf`) keeps each on as the release library does; the
-like-for-like comparison of the owner's ruling of 2026-11-27 is on the zenoh-pico preset, which
-turns them off.
+(`configs/profiles/host-peer.conf`) kept each on as the release library does until D-API-1
+(`api-size.md` section 4.1, 2026-11-28): the twin is now the zenoh-pico preset with the release's
+four switches, which turns them off, and each is a row of its own over it.
 
 ## 3. The driver area by job, body by body
 

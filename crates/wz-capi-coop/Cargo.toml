@@ -149,6 +149,7 @@ default = [
     "dial-address-reader",
     "handshake-regions",
     "ext-body-rules",
+    "outbound-key-canon",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
@@ -241,8 +242,9 @@ local-subscriber = []
 # (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
 # pico C ABI declares every listener on its entity's filter and leaves it out, so its tables keep
-# no such rows; without it the engine refuses the listener as not built.
-key-matching-listener = []
+# no such rows; without it the engine refuses the listener as not built, and the session core's
+# tables keep no column, bound or undeclaration for one.
+key-matching-listener = ["wz-session-core/key-matching-listener"]
 # The listening role: a session that takes inbound links off the ports it listens on, each as a
 # face of its own beside the dial role's (`CoopConfig::listen`). The link layer's listener is the
 # stack's (`SessionLinks::open_listener`); a stack that gives none answers the endpoint as
@@ -343,6 +345,10 @@ handshake-regions = ["wz-session-core/handshake-regions"]
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
 # leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
 ext-body-rules = ["wz-session-core/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
+# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
+# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
+outbound-key-canon = ["wz-session-core/outbound-key-canon"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.

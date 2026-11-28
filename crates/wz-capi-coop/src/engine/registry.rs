@@ -1508,7 +1508,10 @@ impl Registry {
 
     /// The `Final`s the queries of face `id` owe its peer, each with the QoS of its query, taken
     /// so the caller sends them once the last callback that may still answer has.
+    // Out of line: its callers are compiled once for each kind of face (a link's records and a
+    // group's), and the face's lookup and the stage's move are the same for every kind.
     #[cfg(feature = "queryable")]
+    #[inline(never)]
     pub(super) fn take_pending_final_rids(&mut self, face: HeldFace) -> FinalStage<Static> {
         self.writing();
         self.place(face)

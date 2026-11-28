@@ -911,6 +911,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let (listener, endpoint) =
                 listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Declared);
             let client = dialler_with(
+                &sim,
                 &listener,
                 &endpoint,
                 OpenKeyIds::none(),

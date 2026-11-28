@@ -1134,7 +1134,9 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
 
 /// A key expression declaration the link refuses is not made: nothing is sent for it, the session
 /// keeps no row or block of it, and the replay is left as it was, so the next declaration is the
-/// one the link is told. The CONTROL is a key the link takes, declared after.
+/// one the link is told. The CONTROL is a key the link takes, declared after. A build without the
+/// outbound key gate refuses nothing for the key: it is declared and told as it is held, as
+/// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
 #[test]
 fn a_key_expression_the_link_refuses_is_not_declared() {
     each_seed(|seed| {
@@ -1144,11 +1146,16 @@ fn a_key_expression_the_link_refuses_is_not_declared() {
         let used = engine.key_counts().used;
         let seen = router.seen(|s| s.declares);
         // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
-        // refuses to send its declaration.
-        assert_eq!(
-            engine.acquire_keyexpr("**/a/*"),
-            Err(Refusal::ExceedsCapacity)
-        );
+        // refuses to send its declaration where the build has the gate.
+        let aborting = engine.acquire_keyexpr("**/a/*");
+        if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+            let _held = aborting.expect("a build without the gate declares the key as it is held");
+            sim.reads_until(&engine, "the router to see the declaration", || {
+                router.seen(|s| s.declares) > seen
+            });
+            return;
+        }
+        assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
         assert_eq!(
             engine.key_counts().used,
             used,

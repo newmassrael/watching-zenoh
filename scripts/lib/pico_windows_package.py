@@ -92,17 +92,20 @@ The Platform workflow's package job runs the three steps for each width on the p
 the header of the PowerShell script gives the same run on a Windows host by hand.
 
 `--size-features` is the like-for-like verdict of the same reading. The release DLL carries wz's
-own doors (`RELEASE_DOORS`) beside the zenoh-pico features its reference is built with, and no
-door has a switch of zenoh-pico's, so the release row counts every door's bytes on wz's side
-alone. On the Windows host that made the reading in `READING-DIR`, it builds, as the release DLL
-is built (without `std`, the `capi-nostd` profile and configuration, the same link), the library
-of the release profile without its doors (`LIKE_PROFILE`) and each door over that library alone,
-and grades each against the reading's zenoh-pico by its row (`FEATURE_CASES`), printing each
-door's bytes over the library without it: the library without its doors is held to WIN, and each
-door to a size budget of its own the owner approves, the bytes it adds over that library, by a
-ratchet at its reading until it is within the budget and then by a lock at it (`CASE_TARGETS`). It refuses a reading whose zenoh-pico is not the same
-build of a library it builds (a door that turns a switch of zenoh-pico's on), and the release's
-features that are not `LIKE_PROFILE`'s and exactly `RELEASE_DOORS` are a finding.
+own doors (`RELEASE_DOORS`) and wz's own behaviours of every session (`RELEASE_BEHAVIOURS`)
+beside the zenoh-pico features its reference is built with, and none of them has a switch of
+zenoh-pico's, so the release row counts their bytes on wz's side alone. On the Windows host that
+made the reading in `READING-DIR`, it builds, as the release DLL is built (without `std`, the
+`capi-nostd` profile and configuration, the same link), the release's like-for-like twin
+(`LIKE_PROFILE`: the zenoh-pico preset with the switches of zenoh-pico's the release turns on) and
+each door and each behaviour over that library alone, and grades each against the reading's
+zenoh-pico by its row (`FEATURE_CASES`), printing each feature's bytes over the library without
+it: the twin is held to WIN, each door to a size budget of its own the owner approves, the bytes
+it adds over the twin, by a ratchet at its reading until it is within the budget and then by a
+lock at it, and each behaviour to a ratchet that only refuses growth (`CASE_TARGETS`). It refuses
+a reading whose zenoh-pico is not the same build of a library it builds (a feature that turns a
+switch of zenoh-pico's on), and the release's features that are not `LIKE_PROFILE`'s and exactly
+`HELD_APART` are a finding.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
@@ -238,37 +241,54 @@ SIZE_CASES = (
 # The DLL a release ships, of each width, held against zenoh-pico by its row of
 # `deploy/pico_host_ceiling.json`: the case -> its width.
 CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
-# The release DLL's zenoh-pico features alone: the release profile without wz's own doors, so the
-# reference derived from its features is the release DLL's and nothing of the library is a plane
-# zenoh-pico has no switch of. Its row is the like-for-like verdict (docs/upstream-parity.md D9).
+# The release DLL's like-for-like twin: zenoh-pico's preset with the four switches of zenoh-pico's
+# the release turns on (the peer role, the advanced plane, the unstable API and connectivity), and
+# nothing zenoh-pico has no switch of, so the reference derived from its features is the release
+# DLL's and the two texts carry the same work. Its row is the like-for-like verdict
+# (docs/upstream-parity.md D9; the owner's delegated ruling of 2026-11-28, form (a),
+# docs/c-abi-migration/api-size.md section 4.1).
 LIKE_PROFILE = "host-peer"
-# The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve: each is held
-# apart by a row of the library without the doors and that one door, as capability_cost_gate.py
-# pairs a capability with the build without it. `--size-features` holds the release's features to
-# this list, so a door the release gains without its rows is a finding where they are read.
+# The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
+# feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
+# a capability with the build without it: wz's own doors (`zext_*`), each to a size budget the
+# owner approves, and wz's own behaviours of every session, which zenoh-pico's switches leave out
+# and the release keeps, each to a ratchet only. `--size-features` holds the release's features to
+# the two lists, so a feature the release gains without its rows is a finding where they are read.
 RELEASE_DOORS = (
     "app-transport", "config-document", "config-policy", "conformance-digest", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "instance-key",
     "message-catalog", "message-payload", "remote-declaration-watch", "replay-cache", "shared-key-ids",
     "time-base",
 )
-# The like-for-like library of each width and each door over it, each held under the release
-# reading's zenoh-pico by its row of `deploy/pico_host_ceiling.json`: the case -> (its width, its
-# door, or None for the library without any).
+RELEASE_BEHAVIOURS = (
+    "accept-cookie", "advanced-node-clock", "advanced-source-retention", "config-limits",
+    "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
+    "handshake-regions", "interest-answer", "link-admission", "multicast-locator-keys",
+    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "tx-expiry-run",
+    "tx-fragment-credit", "tx-held-wait", "tx-probe", "tx-stream-owed", "udp-listen",
+)
+# Every feature held apart over the twin, the doors first.
+HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
+# The like-for-like library of each width and each feature held apart over it, each held under the
+# release reading's zenoh-pico by its row of `deploy/pico_host_ceiling.json`: the case -> (its
+# width, the feature over the twin, or None for the twin itself).
 FEATURE_CASES = {
     **{f"pico-api-windows-{arch}": (arch, None) for arch in ARCHES},
-    **{f"pico-api-windows-{arch}-with-{door}": (arch, door) for arch in ARCHES for door in RELEASE_DOORS},
+    **{f"pico-api-windows-{arch}-with-{feature}": (arch, feature)
+       for arch in ARCHES for feature in HELD_APART},
 }
 # What each case of this lane is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28):
 # the like-for-like library is zenoh-pico's preset bundle and is held to WIN; the release DLL whole
 # does work zenoh-pico does not, so it has no win target and its row only refuses growth; each door
 # over the like-for-like library is held to a size budget of its own, the bytes it may add over that
 # library, which the owner approves: a ratchet at its reading until it reaches the budget, then
-# locked at the budget. The budget is its row's (`budget`).
+# locked at the budget. The budget is its row's (`budget`). Each behaviour over the like-for-like
+# library does work zenoh-pico does not either, and its row only refuses growth (D-API-1).
 CASE_TARGETS = {
     **{case: ceiling.TARGET_RATCHET for case in CEILING_CASES},
-    **{case: ceiling.TARGET_WIN if door is None else ceiling.TARGET_BUDGET
-       for case, (_, door) in FEATURE_CASES.items()},
+    **{case: (ceiling.TARGET_WIN if feature is None
+              else ceiling.TARGET_BUDGET if feature in RELEASE_DOORS else ceiling.TARGET_RATCHET)
+       for case, (_, feature) in FEATURE_CASES.items()},
 }
 # The machine a DLL of each width states in its COFF header, and the platform CMake's Visual Studio
 # generator builds that width for (`-A`).
@@ -1052,23 +1072,27 @@ def reference_mismatch(plan: dict, facts: dict) -> list[str]:
 
 def feature_builds(arch: str, like: list[str]) -> list[tuple[str, str | None, list[str]]]:
     """The libraries `--size-features` builds for the width `arch`, in `FEATURE_CASES`' order:
-    (case, door, features), the like-for-like library of the features `like` first, with no door,
-    then each door of `RELEASE_DOORS` over it alone."""
-    return [(case, door, like if door is None else like + [door])
-            for case, (width, door) in FEATURE_CASES.items() if width == arch]
+    (case, feature, features), the like-for-like library of the features `like` first, with no
+    feature over it, then each feature of `HELD_APART` over it alone."""
+    return [(case, feature, like if feature is None else like + [feature])
+            for case, (width, feature) in FEATURE_CASES.items() if width == arch]
 
 
 def door_findings(release: list[str], like: list[str]) -> list[str]:
     """What keeps the release DLL's features `release` from being the like-for-like library's
-    `like` and exactly the doors of `RELEASE_DOORS`: a feature of the like-for-like library the
-    release has not, a door the release has with no rows, and a door with rows it has not."""
-    doors = [feature for feature in release if feature not in like]
-    findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no release "
-                f"DLL without its doors" for feature in like if feature not in release]
-    findings += [f"the release DLL has {door} over {LIKE_PROFILE}, a door with no rows: add it to "
-                 f"RELEASE_DOORS with a row of each width" for door in doors if door not in RELEASE_DOORS]
-    findings += [f"{door} has rows, and the release DLL does not have it over {LIKE_PROFILE}: take "
-                 f"it out of RELEASE_DOORS with its rows" for door in RELEASE_DOORS if door not in doors]
+    `like` and exactly the features of `HELD_APART`: a feature of the like-for-like library the
+    release has not, a feature the release has over it with no rows, and a feature with rows it
+    has not."""
+    over = [feature for feature in release if feature not in like]
+    findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no twin of "
+                f"the release DLL" for feature in like if feature not in release]
+    findings += [f"the release DLL has {feature} over {LIKE_PROFILE}, a feature with no rows: add "
+                 f"it to RELEASE_DOORS (a door, `zext_*`) or RELEASE_BEHAVIOURS (a behaviour of "
+                 f"every session) with a row of each width"
+                 for feature in over if feature not in HELD_APART]
+    findings += [f"{feature} has rows, and the release DLL does not have it over {LIKE_PROFILE}: "
+                 f"take it out of {'RELEASE_DOORS' if feature in RELEASE_DOORS else 'RELEASE_BEHAVIOURS'} "
+                 f"with its rows" for feature in HELD_APART if feature not in over]
     return findings
 
 
@@ -1668,13 +1692,13 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
 
 
 def size_features(reading_dir: pathlib.Path) -> int:
-    """Build the like-for-like library and each door over it (`feature_builds`) for the width of
-    the reading `size_ceiling.ps1` left in `reading_dir`, each as the release DLL is built, and
-    grade each against that reading's zenoh-pico by its row of the ceiling table (`--size-features`),
-    each door's bytes over the library without it printed: 0 when every row holds, 1 on a finding.
-    The reading is the release DLL's (`--size-plan` makes its plan from the package), so it is a
-    same build of each library only while no door turns a switch of zenoh-pico's on, which is held
-    here library by library."""
+    """Build the like-for-like library and each door and behaviour over it (`feature_builds`) for
+    the width of the reading `size_ceiling.ps1` left in `reading_dir`, each as the release DLL is
+    built, and grade each against that reading's zenoh-pico by its row of the ceiling table
+    (`--size-features`), each feature's bytes over the library without it printed: 0 when every
+    row holds, 1 on a finding. The reading is the release DLL's (`--size-plan` makes its plan from
+    the package), so it is a same build of each library only while no feature held apart turns a
+    switch of zenoh-pico's on, which is held here library by library."""
     if sys.platform != "win32":
         raise Refusal("the libraries are built on a Windows host: their DLLs are the MSVC toolchain's")
     stated = stated_in_environment(dict(os.environ))
@@ -1697,7 +1721,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     if findings:
         for finding in findings:
             say(f"{where}: FAIL: {finding}")
-        say(f"{where}: the like-for-like library and its doors: FAIL")
+        say(f"{where}: the like-for-like library and the features over it: FAIL")
         return 1
     pico_image = (reading_dir / REFERENCE_DLL).read_bytes()
     header = (reading_dir / REFERENCE_HEADER).read_text(encoding="utf-8")
@@ -1711,7 +1735,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV}
     like_text: int | None = None
     failed = False
-    for case, door, features in feature_builds(arch, like):
+    for case, feature, features in feature_builds(arch, like):
         said = f"{where}: {case}"
         facts = reference_facts(arch, features, table, decl)
         differ = reference_mismatch(plan, facts)
@@ -1738,14 +1762,16 @@ def size_features(reading_dir: pathlib.Path) -> int:
         wz_text = pe_sizes(image)["text"]
         say(f"{said}: {size_line(image)}")
         say(f"{said}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
-        if door is None:
+        if feature is None:
             like_text = wz_text
         elif like_text is not None:
-            say(f"{said}: {door} adds {wz_text - like_text:+d} bytes of text to {LIKE_PROFILE}, and "
-                f"nothing to zenoh-pico, which has no switch of it")
+            say(f"{said}: {feature} adds {wz_text - like_text:+d} bytes of text to {LIKE_PROFILE}, "
+                f"and nothing to zenoh-pico, which has no switch of it")
         if not found:
-            # A door's budget is the bytes it adds over the library without it, built in this run.
-            door_bytes = None if door is None or like_text is None else wz_text - like_text
+            # A door's budget is the bytes it adds over the library without it, built in this run;
+            # a behaviour's row is a ratchet of its ratio alone, so its reading states none.
+            door_bytes = (None if feature not in RELEASE_DOORS or like_text is None
+                          else wz_text - like_text)
             point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date, door_bytes)
             graded, more = ceiling_grade(case, point, said,
                                          f"`pico_windows_package.py --size-features` on a reading of {arch}")
@@ -1756,7 +1782,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in found:
             say(f"{said}: FAIL: {finding}")
         failed = failed or bool(found)
-    say(f"{where}: the like-for-like library and its doors: {'FAIL' if failed else 'PASS'}")
+    say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
     return 1 if failed else 0
 
 
@@ -2658,16 +2684,35 @@ def selftest() -> int:
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in FEATURE_CASES))
-    expect("every case of this lane has its target, the release DLL and each door no win target and "
-           "the like-for-like library the win target",
+    expect("every case of this lane has its target: the like-for-like library the win target, each "
+           "door a budget, and the release DLL and each behaviour a ratchet",
            set(CASE_TARGETS) == set(CEILING_CASES) | set(FEATURE_CASES)
            and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET for case in CEILING_CASES)
            and CASE_TARGETS["pico-api-windows-x64"] == CASE_TARGETS["pico-api-windows-x86"]
            == ceiling.TARGET_WIN
            and all(CASE_TARGETS[case] == ceiling.TARGET_BUDGET
-                   for case, (_, door) in FEATURE_CASES.items() if door is not None)
+                   for case, (_, feature) in FEATURE_CASES.items() if feature in RELEASE_DOORS)
+           and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET
+                   for case, (_, feature) in FEATURE_CASES.items() if feature in RELEASE_BEHAVIOURS)
+           and CASE_TARGETS["pico-api-windows-x86-with-udp-listen"] == ceiling.TARGET_RATCHET
            and sum(target == ceiling.TARGET_BUDGET for target in CASE_TARGETS.values())
-           == len(ARCHES) * len(RELEASE_DOORS))
+           == len(ARCHES) * len(RELEASE_DOORS)
+           and sum(target == ceiling.TARGET_RATCHET for target in CASE_TARGETS.values())
+           == len(CEILING_CASES) + len(ARCHES) * len(RELEASE_BEHAVIOURS))
+    expect("no feature is both a door and a behaviour, and none is listed twice",
+           not set(RELEASE_DOORS) & set(RELEASE_BEHAVIOURS)
+           and len(set(HELD_APART)) == len(HELD_APART) == len(RELEASE_DOORS) + len(RELEASE_BEHAVIOURS))
+    # A behaviour's row starts unfilled: well formed, and its first reading fails with the
+    # ratchet row to paste, which states no door's bytes and no budget.
+    behaviour_case = "pico-api-windows-x64-with-tx-probe"
+    unfilled_behaviour = {"target": ceiling.TARGET_RATCHET, "ratio_at_most": None}
+    behaviour_found, _ = ceiling.grade_ceiling(
+        behaviour_case, unfilled_behaviour,
+        ceiling.ceiling_reading(1_100_000, 408_138, "6a881c21dad1", "t", "2026-11-28"))
+    expect("a behaviour's unfilled row is well formed and its first reading prints a ratchet row",
+           ceiling.row_findings(behaviour_case, unfilled_behaviour, CASE_TARGETS[behaviour_case]) == []
+           and len(behaviour_found) == 1 and '"target": "ratchet"' in behaviour_found[0]
+           and ceiling.DOOR_BYTES not in behaviour_found[0] and '"budget"' not in behaviour_found[0])
     # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
     # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
     # x86; the other doors have none approved yet. A budget moves only by the owner's ruling.
@@ -2681,7 +2726,7 @@ def selftest() -> int:
            set(approved) <= set(RELEASE_DOORS)
            and all(committed_rows[case].get("budget")
                    == (approved[door][list(ARCHES).index(width)] if door in approved else None)
-                   for case, (width, door) in FEATURE_CASES.items() if door is not None))
+                   for case, (width, door) in FEATURE_CASES.items() if door in RELEASE_DOORS))
     # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
     # passes and prints its distance to the budget, grown past the tolerance it fails, and within
     # its budget it is to be locked at it.
@@ -2735,28 +2780,47 @@ def selftest() -> int:
                                 CASE_TARGETS[release_case]) != []
            and ceiling.row_findings("pico-api-windows-x64", committed_rows["pico-api-windows-x64"],
                                     ceiling.TARGET_RATCHET) != [])
-    expect("one like-for-like case of each width and one of each door and width, none a release case",
-           len(FEATURE_CASES) == len(ARCHES) * (1 + len(RELEASE_DOORS))
+    expect("one like-for-like case of each width and one of each feature held apart and width, none "
+           "a release case",
+           len(FEATURE_CASES) == len(ARCHES) * (1 + len(HELD_APART))
            and FEATURE_CASES["pico-api-windows-x86"] == ("x86", None)
            and FEATURE_CASES["pico-api-windows-x64-with-replay-cache"] == ("x64", "replay-cache")
-           and not set(FEATURE_CASES) & set(CEILING_CASES)
-           and len(set(RELEASE_DOORS)) == len(RELEASE_DOORS))
+           and FEATURE_CASES["pico-api-windows-x64-with-accept-cookie"] == ("x64", "accept-cookie")
+           and not set(FEATURE_CASES) & set(CEILING_CASES))
     like = ["os-host", "link-udp", "peer"]
     builds = feature_builds("x86", like)
-    expect("the like-for-like library is built first, then each door over it alone, all of the width asked",
+    expect("the like-for-like library is built first, then each door and each behaviour over it "
+           "alone, all of the width asked",
            builds[0] == ("pico-api-windows-x86", None, like)
-           and [door for _, door, _ in builds[1:]] == list(RELEASE_DOORS)
-           and all(features == like + [door] for _, door, features in builds[1:])
-           and all(FEATURE_CASES[case] == ("x86", door) for case, door, _ in builds))
-    release = like + list(RELEASE_DOORS)
-    expect("a release that is the like-for-like library and exactly the doors with rows is no finding",
-           door_findings(release, like) == [] and door_findings(list(reversed(release)), like) == [])
+           and [feature for _, feature, _ in builds[1:]] == list(HELD_APART)
+           and all(features == like + [feature] for _, feature, features in builds[1:])
+           and all(FEATURE_CASES[case] == ("x86", feature) for case, feature, _ in builds))
+    release = like + list(HELD_APART)
+    without_door = [f for f in release if f != RELEASE_DOORS[0]]
+    expect("a release that is the like-for-like library and exactly the features with rows is no "
+           "finding", door_findings(release, like) == [] and door_findings(list(reversed(release)), like) == [])
     for features, base, word in ((release + ["proto-text"], like, "proto-text"),
-                                 (release[:-1], like, RELEASE_DOORS[-1]),
+                                 (release[:-1], like, RELEASE_BEHAVIOURS[-1]),
+                                 (without_door, like, RELEASE_DOORS[0]),
                                  (release, like + ["admin-space"], "admin-space")):
         found = door_findings(features, base)
-        expect(f"a door with no rows, rows of no door and a like-for-like feature the release has not "
-               f"are each one finding naming it ({word}: {found})", len(found) == 1 and word in found[0])
+        expect(f"a feature with no rows, rows of no feature and a like-for-like feature the release "
+               f"has not are each one finding naming it ({word}: {found})",
+               len(found) == 1 and word in found[0])
+    expect("a door with rows the release lacks is told to leave RELEASE_DOORS, a behaviour "
+           "RELEASE_BEHAVIOURS",
+           "RELEASE_BEHAVIOURS" in door_findings(release[:-1], like)[0]
+           and "RELEASE_DOORS" in door_findings(without_door, like)[0])
+    if wz_config.kconfiglib_module() is not None:
+        twin_decl = wz_config.load_decl()
+        twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
+        release_features = library_features(
+            resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)["features"], twin_table)
+        expect("the twin's profile carries none of the features held apart, and the release "
+               "profile is the twin and exactly them",
+               not set(twin) & set(HELD_APART) and door_findings(release_features, twin) == []
+               and {"peer", "advanced", "unstable-api", "connectivity"} <= set(twin))
     two = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                           "notice": "COPYRIGHT-library.html"},

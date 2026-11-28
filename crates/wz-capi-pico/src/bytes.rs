@@ -123,24 +123,6 @@ pub(crate) unsafe fn try_box_in<T>(make: impl FnOnce(NonNull<T>)) -> Result<Box<
     Ok(unsafe { Box::from_raw(at.as_ptr()) })
 }
 
-/// A copy of `bytes` of its own, or [`NoRoom`] when the heap refuses it: laid out as
-/// `Box::<[u8]>::from(bytes)` lays it out, so it is dropped and freed as that is.
-pub(crate) fn try_boxed_bytes(bytes: &[u8]) -> Result<Box<[u8]>, NoRoom> {
-    let len = bytes.len();
-    let at = if len == 0 {
-        NonNull::<u8>::dangling()
-    } else {
-        let layout = core::alloc::Layout::array::<u8>(len).map_err(|_| NoRoom)?;
-        // SAFETY: the layout has bytes, `len` of them.
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }).ok_or(NoRoom)?;
-        // SAFETY: a new block of `len` bytes, this call's alone, apart from `bytes`.
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at.as_ptr(), len) };
-        at
-    };
-    // SAFETY: `len` bytes written whole, laid out as a boxed slice of them (none for no bytes).
-    Ok(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at.as_ptr(), len)) })
-}
-
 /// `value` put after the last of `items`, or [`NoRoom`] with `items` as they were and `value`
 /// let go of when the heap refuses the room: a push with no path that ends the program.
 pub(crate) fn try_push<T>(items: &mut Vec<T>, value: T) -> Result<(), NoRoom> {

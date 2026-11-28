@@ -197,7 +197,10 @@ named, and so is the area it costs it in. A feature zenoh-pico has no switch of 
 zenoh-pico, and says so. A step adds what the features before it make it cost, so the chain's
 order is the case's; a build that turns on the same features as a step of another chain is read
 once. It grades nothing, and the whole report goes to `size-ledger/per-feature-CASE.json` under the
-cost gate's target directory.
+cost gate's target directory. A step's library is kept under the cost gate's shipped tree in a
+directory named by its id (`step_id`: the base case, the count of the features it builds and a
+digest of their list, so the name stays within one file name's limit however long the chain), and
+the list itself is in that directory's `features.txt`.
 
 ## What holds an area's bytes
 
@@ -273,6 +276,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -326,6 +330,14 @@ UNCLASSIFIED_NAMED = 12
 MEASURE = "python3 scripts/lib/size_ledger_gate.py --measure"
 # --per-feature: the report it keeps under the target directory, beside --explain's.
 PER_FEATURE_SCHEMA = 1
+# --per-feature: a step's id, which names its directory under the cost gate's shipped tree, is its
+# base case, how many features it builds and a digest of their list (`step_id`), since a name
+# joined from every feature passes the file system's limit on one name (`NAME_MAX`, 255 bytes
+# on the file systems the gate runs on) past about eighteen of them. The list itself is kept in
+# that directory (`STEP_FEATURES`, one feature a line, in the order the step builds them).
+STEP_DIGEST_CHARS = 12
+STEP_FEATURES = "features.txt"
+NAME_MAX = 255
 # --explain: how many rows each of its tables prints (the JSON keeps every row), the width a name
 # is cut to there, the tool that demangles, and where the report goes under the target directory.
 EXPLAIN_OWNERS = 30
@@ -3920,6 +3932,15 @@ def feature_steps(start: list[str], target: list[str], enabled: Callable[[list[s
     return steps, sorted(f for f in enabled(start) if f not in goal)
 
 
+def step_id(base_id: str, features: list[str]) -> str:
+    """The id of the step of `base_id`'s chain that builds `features`, in their order: the base,
+    the count of the features and the first `STEP_DIGEST_CHARS` hexadecimal digits of the SHA-256
+    of the list, one feature a line. Two lists differ in it, and its length does not grow with
+    the chain."""
+    digest = hashlib.sha256("\n".join(features).encode("utf-8")).hexdigest()[:STEP_DIGEST_CHARS]
+    return f"{base_id}+{len(features)}-{digest}"
+
+
 def side_bytes(tallied: Tally, areas: list[str]) -> dict[str, int]:
     """One side's bytes by area, with its unclassified and its unattributed bytes apart: together
     every byte of its text (`Tally.total`), so what a step adds sums to what it adds in all."""
@@ -4084,10 +4105,15 @@ def cmd_per_feature(only: Iterable[str]) -> int:
                                               dict[str, int]] | None:
         on = frozenset(enabled(features))
         if on not in measured:
-            step = replace(base, id="+".join([base.id, *features[len(start):]]),
-                           features=",".join(features), features_from=None)
-            print(f"  size-ledger per-feature: reading {step.id}")
+            step = replace(base, id=step_id(base.id, features), features=",".join(features),
+                           features_from=None)
+            added = features[len(start):]
+            print(f"  size-ledger per-feature: reading {step.id} "
+                  f"({'+' + ', +'.join(added) if added else 'the base'})")
             try:
+                kept_list = cost.SHIPPED_TARGET / step.id / STEP_FEATURES
+                kept_list.parent.mkdir(parents=True, exist_ok=True)
+                kept_list.write_text("".join(f"{f}\n" for f in features), encoding="utf-8")
                 # The steps build one after another, all in the base case's directory: one of
                 # each step's own would build every dependency again for each step.
                 read, refused = read_case(step, env, prefixes, cost.case_target(base))
@@ -5590,6 +5616,15 @@ def cmd_selftest() -> int:
            == ([("b", ["a", "b"]), ("d", ["a", "b", "d"])], [])
            and feature_steps(["a", "x"], ["b"], turned_on) == ([("b", ["a", "x", "b"])], ["x"])
            and feature_steps(["a"], ["a"], turned_on) == ([], []))
+    forty = [f"capability-number-{n:02d}-of-a-long-chain" for n in range(40)]
+    long_step = step_id("pico-client-coop-nostd", ["os-host", "link-udp", *forty])
+    expect("a step of forty features is named under NAME_MAX, by its list and nothing else",
+           len(long_step.encode("utf-8")) <= NAME_MAX
+           and long_step.startswith("pico-client-coop-nostd+42-")
+           and long_step == step_id("pico-client-coop-nostd", ["os-host", "link-udp", *forty])
+           and long_step != step_id("pico-client-coop-nostd", ["link-udp", "os-host", *forty])
+           and step_id("b", ["a"]) != step_id("b", ["a", "c"])
+           and len("+".join(["pico-client-coop-nostd", *forty]).encode("utf-8")) > NAME_MAX)
     counted_side = Tally({"x": 5, "y": 0}, total=12, unclassified=[(4, ("o",))],
                          unattributed=[(3, ("n",))])
     expect("a side's bytes by area, with the unclassified and the unattributed apart, are its text",

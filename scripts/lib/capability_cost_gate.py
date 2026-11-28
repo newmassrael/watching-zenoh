@@ -142,7 +142,8 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
   debt and no lock. Each door over the like-for-like library has none either: it is held to a size
   budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
-  reading until it is within the budget and then by a lock at the budget
+  reading until it is within the budget and then by a lock at the budget; and each of wz's
+  behaviours over it is a ratchet that only refuses growth, as the release DLL whole is
   (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
@@ -420,11 +421,19 @@ HEAP_ABORT = r"handle_alloc_error"
 # allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
 # folds it into its one caller in one build and not in the next.
 ON_USE_ROWS = r"wz_session_core::on_use::take_column"
+# The count of the process pools' takes by size class, kept only where the doors that report the
+# pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
+# take and refusal ends in there. A library without those doors hands a take back as it was, so it
+# links no counting body.
+POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
 # control.
-CONTROL_PENDING: dict[str, str] = {}
+CONTROL_PENDING: dict[str, str] = {
+    POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
+                 "pools: the first such case requires the counting body",
+}
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
 # operation, which docs/c-abi-migration/peer-rows.md R6 took out of the source: an operation runs in
@@ -499,6 +508,12 @@ COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
 # wz's own doors that judge, emit and cost a configuration without opening it (`config-verdict`,
 # on by default): the emitter and the validators behind them are linked through these alone.
 CONFIG_VERDICT = r"^wz_capi_c_config_(validate|to_json5|device_requires|verdict_)"
+# The reader of the numbered key a config states its session's limits by (`config-limits`,
+# docs/c-abi-migration/base-doors.md W1): the one body the insert's judgement and the open's read
+# share, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the key is held
+# unread and the open composes nothing over `Stated::OPENING`, so no build without the capability
+# links it.
+CONFIG_LIMITS = r"wz_capi_pico::config_limits::state_over"
 
 
 @dataclass(frozen=True)
@@ -1007,7 +1022,7 @@ CASES: tuple[Case, ...] = (
          242_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1039,7 +1054,7 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,tables-on-use", 245_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
@@ -1259,7 +1274,7 @@ CASES: tuple[Case, ...] = (
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC,
+                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1275,17 +1290,22 @@ CASES: tuple[Case, ...] = (
               "session nothing between its handshake and the decision (+888), the budget "
               "moved to that reading and 5,500 again"),
     # The like-for-like library of the Windows release (`pico_windows_package.LIKE_PROFILE`, the
-    # release profile without wz's own doors, whose rows are `pico-api-windows-<width>`) built on
-    # Linux in the release client's form, so its bytes are read area by area by the size ledger,
-    # where a DLL's are not. Its features are that profile's, resolved when it is built:
-    # zenoh-pico's default build (the peer role, the multicast transport, the multi-threaded arm)
-    # with the advanced plane, the unstable API and connectivity, so its planes are held as
-    # pico-default's are.
+    # release's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the release
+    # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
+    # Its features are that profile's, resolved when it is built: zenoh-pico's default build (the
+    # peer role, the multicast transport, the multi-threaded arm) with the advanced plane, the
+    # unstable API and connectivity, and none of wz's own doors or behaviours (the owner's
+    # delegated ruling of 2026-11-28, docs/c-abi-migration/api-size.md section 4.1), so it is
+    # zenoh-pico's preset bundle and its planes are held as pico-default's are.
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
+         # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
+         # as zenoh-pico's peer holds it, so no cookie MAC is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME,
+                 STD_RUNTIME, COOKIE_MAC,
                  *COOP_REMOVED),
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
+         # The release profile states its sessions' limits through the key (`config-limits`):
+         # the control that holds the client cases' absence of its reader to a symbol that exists.
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
@@ -3665,6 +3685,8 @@ def cmd_selftest() -> int:
                (COOKIE_MAC, "sha2::sha256::compress256"),
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
+               (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+               (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
                (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),

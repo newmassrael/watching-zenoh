@@ -26,10 +26,6 @@ use crate::CoopConfig;
 /// The seed every test here runs on: the session's and the stand-in's entropy.
 const SEED: u64 = 0x5eed_5732;
 
-/// The steps a test makes that find nothing to read: past the first, which moves the links once,
-/// every one of them finds the links settled.
-const QUIET_STEPS: usize = 4;
-
 /// A subscriber on `demo/**` that counts what it is handed.
 fn counted(engine: &SimEngine) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
@@ -121,9 +117,7 @@ fn a_step_bounded_at_nothing_reads_what_came_after_a_step_found_nothing() {
     sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
         router.seen(|s| s.declares >= 1)
     });
-    for _ in 0..QUIET_STEPS {
-        SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
-    }
+    sim.rest(&engine);
 
     router.push("demo/a", b"late");
     sim.turn();
@@ -131,9 +125,7 @@ fn a_step_bounded_at_nothing_reads_what_came_after_a_step_found_nothing() {
         sim.waiting_for_the_session() > 0,
         "CONTROL: the push waits at the session's end"
     );
-    for _ in 0..QUIET_STEPS {
-        SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
-    }
+    sim.rest(&engine);
     assert_eq!(
         received.load(Ordering::SeqCst),
         1,
@@ -193,10 +185,7 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
-    for _ in 0..QUIET_STEPS {
-        SessionDrive::step_once(&*engine, 0).expect("the session steps");
-        sim.turn();
-    }
+    sim.rest(&engine);
     let _settling = sim.take_waits();
 
     SessionDrive::step_once(&*engine, 0).expect("the session steps");

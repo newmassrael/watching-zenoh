@@ -5,7 +5,9 @@ Status, 2026-11-28. The model is `docs/formal/conn-events/` (`ConnEventsService.
 hand by the formal track after the owner's second ruling on CN4
 (`docs/c-abi-migration/feat-conn-scout.md`, section 8). Since 25c40fbc26 it also states an
 inductive invariant, `IndInv`, proved by Apalache at three sizes for every length of execution,
-and section 4 is written against it. This file holds two things the model's
+and section 4 is written against it. Sections 1 and 2 read that copy, at 25c40fbc26. The formal
+track's run of R1 to R8 came back the same day (0fbcc9a1f3); section 4.1 reads it against the
+engine at this lane's base (9a858b26e4). This file holds two things the model's
 README asks of wz: its assumptions about the engine, each read against the code at this branch's
 base (8d1720b2cf), and a design for each of the four parts the ruling left open. Section 3 opens
 with DEC2, the decisions of 2026-11-28 on two of those parts, and section 4 is the one request to
@@ -548,10 +550,112 @@ Where the step holds without one of the eleven, or fails without a part this lis
 that is a finding, and it comes back to this file. `Delivered`, `DialReturns`, `Quiet` and
 `Refines` stay bounded, TLC's.
 
+### 4.1 The run of R1 to R8, read against the engine
+
+The formal track applied R1 to R8 and ran every run of its manifest by hand, outside the judge
+(`docs/formal/conn-events/` at 0fbcc9a1f3; its README has each run's answer). The code cited here is
+this lane's base, 9a858b26e4, where sections 3.1 to 3.4 are in the code.
+
+**What came back.**
+- TLC, 24 runs, each as declared. The four holding runs hold: `ConnEvents.cfg` (2,031,468 distinct
+  states), `ConnEvents_four_changes.cfg` (2,931,643), `ConnEvents_live.cfg` (616,049) and
+  `ConnEvents_live_open.cfg` (613,115), and in the two live runs `Quiet` stays possible from every
+  state (AG EF). Each of the twenty others breaks what it declares, so every invariant and property
+  a holding run checks has a run that breaks it, as section 4 asks.
+- What section 4 left to TLC's answer: without `RegisterInOneSpan` it finds `InOrder` (R6); without
+  `HoldUntilTaken`, `SlotBound` at four changes and `InFlightBound` in a run of its own at five, so
+  `InFlightBound` stays (R1); without `LookAfterRelease`, `Delivered`, `NoLostWakeUp` and `Quiet`
+  (R3); without `CountApart`, `RefusedOnlyWhenHeld` (R4); without `WaitForCall`, `NothingAfterGone`,
+  and without `RetireOwnCall`, `Delivered` (R5, D4); without `HistoryOfAnnounced`, `AtMostOnce` (D1)
+  and `InOrder` (D2) (R7); with the dial role's fairness alone, `DialReturns` (R4).
+- Apalache 0.63.0: `IndInv` holds for base, step and implies at the base size (a pool of two places
+  and the dial's, two listeners, two threads, three changes) and at the four-change size (a pool of
+  one place and the dial's, four changes, a session never closed, the pool R4 allows where the state
+  count asks for it). At the wider size (a pool of three places and the dial's, three listeners,
+  three threads, six changes) the base holds and the step and implies are in progress: until they
+  answer, the proof for every length of execution stands at the first two sizes. Each of the eleven
+  parts section 4 names breaks the step with the base holding, and `CallOutsideLock` and
+  `RetireOwnCall` keep progress only. No finding against section 4's list comes back.
+
+**Where the model departs from section 4, and the engine.** The model's README names five
+departures. Four are the engine's shape and are taken here:
+
+1. **`UndeclareFair` in `LiveSpec`.** R5 makes an undeclare two steps, out of the table and its
+   return, and asked fairness of the deliverers and the dial role alone. A call whose listener
+   undeclared itself returns only once that undeclare returned, and the return is no thread's step,
+   so `DialReturns` failed on a behaviour in which it never returns. The model adds weak fairness of
+   each undeclare's return. In the engine an undeclare is a call the program's thread runs to its
+   end: it takes the listener off the hub (`Connectivity::undeclare` and `take`,
+   `connectivity.rs:1190-1194`, `987-991`), then `Delivery::retire` (`connectivity.rs:740-747`)
+   returns at once on the thread whose call it is made from, and on any other waits on the
+   listener's `gate`, which a call holds only while it runs (`Delivery::call`, `704-728`). Off the
+   table, no later call reaches the listener (`next_listener`, `connectivity.rs:965-983`), so the
+   wait is for calls already under way, and an undeclare able to return stays able until it does:
+   weak fairness is that thread's own progress, as the deliverers' is.
+2. **`Closes`, a parameter of a run, between R3 and R8.** R3 asked that `Quiet` be lost without
+   `LookAfterRelease`, and R8 that a close empty the slots so that `Quiet` holds after it. In one
+   run a close reaches `Quiet` from every state with no call under way, so R3's run could not fail.
+   The runs with `Closes = FALSE` check that `Quiet` stays possible by the hand-out alone
+   (`ConnEvents_live_open.cfg` holds it, `ConnEvents_possible_without_look_after_release.cfg` loses
+   it); those with `Closes = TRUE` keep the close. In the engine a close is the program's call
+   (`z_close`, `wz-capi-pico/src/session.rs:3270-3286`, into `SessionDrive::close`,
+   `engine.rs:13442-13467`), never a step the engine takes itself: once the session is released the
+   take finds nothing (`engine.rs:9116-9122`), which clears `owed` (`face_plane.rs:326-329`), the
+   history reads nothing (`engine.rs:12273-12275`), and the listeners go with `close_listeners`
+   (`wz-capi-pico/src/session_ext.rs:219-222`, `connectivity.rs:1197-1201`), `z_close` waiting for
+   the callbacks under way. So D9's `Quiet` is a promise of a session the program does not close,
+   which `Closes = FALSE` checks, and R8's close is what `Closes = TRUE` checks.
+3. **An undeclare from its own callback, in two steps.** R5's `CallAndUndeclare` marked the listener
+   retired and returned in one step. The model's takes the listener out of the table, hands it the
+   change its call carries and marks the call its own; the undeclare then returns through
+   `UndeclareEnd`, the step an undeclare from another thread ends with too, and the call returns
+   after it, dropping the closure (`Return`). The engine has the same three: `undeclare` takes the
+   entry off the hub under the hub's lock (`connectivity.rs:1190-1194`, `987-991`), `retire` reads
+   its own thread's word in `calling` and marks the delivery retired (`connectivity.rs:740-742`),
+   and the call, once the callback returns, takes the closure out and drops it with the gate let go
+   (`connectivity.rs:722-728`). Without `RetireOwnCall` the return waits on the own call too and
+   `Delivered` fails, which is D4; `a_callback_that_undeclares_its_own_listener_returns`
+   (`connectivity.rs:2778`) is that trace on the code.
+4. **A run that breaks `AnnouncedByNumber`** (`ConnEvents_without_seq_order_announced.cfg`). The
+   copy at 25c40fbc26 checked it in its holding runs with no run that broke it, which the judge's
+   rule of section 4 refuses; without `SeqOrder` it now fails. The engine's `since` stands on that
+   fact: the take takes the change of the lowest stamp (`take_first_untold`,
+   `engine/told.rs:53-76`), the plane counts a take as every stamp below it taken (`Order::taken`,
+   `face_plane.rs:171-173`, `328`), a history begins at that count (`begin_history`,
+   `face_plane.rs:345-350`), and the hub keeps it as the listener's `since` (`admit`,
+   `connectivity.rs:1009-1031`) and tells a change only at or past it (`connectivity.rs:975`). Taken
+   out of order, that count would name as taken a change still held, which a listener registered
+   then would have neither in its history nor from the hand-out. The code's stamps start at 0 and
+   the model's numbers at 1, so the code's `since`, the count taken, is the model's `lastTaken`, and
+   its `since <= stamp` is the model's `since < n`.
+
+The fifth, the change the model keeps at the bound for the dial role's return (`Fits`), is not taken
+here yet: it is read against what section 4 asks the base size to reach, and comes back to this file
+with the formal track's answer.
+
+**The parts in the engine**, at 9a858b26e4:
+
+| Part | Where the engine has it |
+|---|---|
+| `TwoSlots` | `Untold`'s arrival and departure (`face_plane.rs:57-61`) |
+| `HoldUntilTaken` | an arrival only in a place that holds nothing untold (`face_plane.rs:111-119`); a taken face's place kept while its departure is untold (`keep_departed`, `engine/told.rs:180-199`; `let_go_if_spent`, `202-207`); the dial role in `Departing` until its departure is told (`read_departure`, `link_life.rs:585-593`) |
+| `SeqOrder` | the lowest stamp taken first (`take_first_untold`, `engine/told.rs:53-76`) |
+| `OneDeliverer` | `Telling`, claimed and let go under the order lock (`face_plane.rs:410-428`) |
+| `LookAfterRelease` | `hand_out`'s outer loop reads `owed` again after the hand-out is let go (`face_plane.rs:367-382`) |
+| `CallOutsideLock` | each watcher and each listener called with no engine lock held (`face_plane.rs:389-396`, `connectivity.rs:960-983`); each history row read under the lock and called after it (`engine.rs:12270-12277`, `connectivity.rs:1163-1177`) |
+| `PauseForHistory` | the take answers nothing while a history is read (`take_next`, `face_plane.rs:319-332`) |
+| `SinceFilter` | `row.since <= change` (`next_listener`, `connectivity.rs:965-983`) |
+| `RegisterInOneSpan` | the count read, the history counted and the listener put in the hub in one span of the core lock (`begin_face_history`, `engine.rs:12262-12265`; `declare`, `connectivity.rs:1158-1162`) |
+| `HistoryOfAnnounced` | `Untold::announced` (`face_plane.rs:128-138`), read by `announced_face_link_at` (`engine/told.rs:121-151`) |
+| `CountApart` | a refusal counted apart when the places held for untold departures fill the table (`faces_full`, `engine/faces_added.rs:86-98`; `full_for_untold`, `engine/told.rs:21-27`, `209-221`; `refused_for_untold`, `face_plane.rs:297-304`) |
+| `WaitForCall`, `RetireOwnCall` | `Delivery::retire` (`connectivity.rs:734-747`) |
+
 ## 5. What is not settled here
 
 - The measurements of 3.1's removal (the told notes and the replay rows), which this file does not
   claim.
+- `IndInv`'s step and implies at the wider size, still running when section 4.1 was written, and
+  the change the model keeps at the bound for the dial role's return (`Fits`, section 4.1).
 - `feat-conn-scout.md` still describes K3 as a capability (its section 5 row and section 8's "K3's
   off form, recorded for the owner's ruling"); DEC2 makes it the one structure, an explicit
   exception, and that file's lane restates it.

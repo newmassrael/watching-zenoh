@@ -119,6 +119,7 @@ default = [
     "dial-address-reader",
     "handshake-regions",
     "ext-body-rules",
+    "outbound-key-canon",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
@@ -724,6 +725,19 @@ handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake
 # The session core's feature of the same name, through the cooperative engine's; the tokio
 # engine's runtime takes the session core with its defaults, so it applies them whatever is named.
 ext-body-rules = ["wz-capi-core?/ext-body-rules", "wz-capi-coop?/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
+# or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
+# when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
+# as the session refuses it per face. On in a build that names nothing and off in the zenoh-pico
+# preset, which declares and sends the text a key holds. The session core's feature of the same
+# name, which the doors read (`keyexpr_canon::OUTBOUND_KEY_GATE`), so the doors' refusal and the
+# session's are one switch; the tokio engine's runtime takes the session core with its defaults,
+# so a build of that engine keeps the gate whatever is named.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-capi-core?/outbound-key-canon",
+    "wz-capi-coop?/outbound-key-canon",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract

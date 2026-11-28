@@ -152,6 +152,9 @@ record() {
 # before it deletes and refuses a reap over the share limit, because an
 # artefact log from one lane condemns everything the others built; its selftest
 # drives that path on a fabricated target, from cargo's messages to the delete.
+# It removes each profile's units through `remove_units`, under cargo's locks
+# of the directory and the run lock a test runner holds, as every removal from
+# a target by this tree does; cargo-sweep in the mtime path below is outside it.
 exact_reap() {
     local before="$1" apply="$2" rc=0
     local -a flag=()
