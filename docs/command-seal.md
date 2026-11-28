@@ -190,7 +190,8 @@ Verification and signing are ports, so a node uses the primitives it already lin
 - `Es256::verify(point, message, signature) -> bool`: ECDSA over P-256 with SHA-256 of
   `message`; `point` is the 65-byte uncompressed point, `signature` is r then s. A point that is
   not on the curve must verify nothing.
-- `Es256Signer`: the signer's point and `sign(message)`.
+- `Es256Signer`: the signer's point and `sign(message)`: a commander's key, which seals its
+  commands, or a node's, the key of its zid, which seals its replies (D21).
 - SHA-256 for the zid is the `sha2` crate, which every profile already links for the zid of a
   link's key.
 
@@ -267,14 +268,65 @@ clones the whole request and rewrites its source, its key and its id alone
 (`crates/wz-runtime-tokio/src/router_forward.rs` @ `let mut carrier = request.clone();`).
 
 **The reply.** A query whose sealed command is refused before the monitor is answered as every
-lifecycle refusal is, one JSON document with the packed id of `application/json`, under the key
-that was asked: `{"verdict":"refused","reason":"<words>"}`, the words naming the refusal
-(`SealRefused::words`). Two carry what the commander needs: a replay adds the commander's last
-counter, `"last":N`, and the challenge of a node that has just started adds its echo,
-`{"verdict":"refused","reason":"the sealed command must carry this node's echo","echo":"<32
-lowercase hex digits>"}`, the echo's sixteen bytes in order, which the commander puts back as the
-payload's fifth item. A request the monitor refuses is answered in the verb's own refusal
-(`"this node does not permit closing the session with that peer"`), whoever its subject was.
+lifecycle refusal is, one JSON document under the key that was asked:
+`{"verdict":"refused","reason":"<words>"}`, the words naming the refusal (`SealRefused::words`).
+Two carry what the commander needs: a replay adds the commander's last counter, `"last":N`, and
+the challenge of a node that has just started adds its echo, `{"verdict":"refused","reason":"the
+sealed command must carry this node's echo","echo":"<32 lowercase hex digits>"}`, the echo's
+sixteen bytes in order, which the commander puts back as the payload's fifth item. A request the
+monitor refuses is answered in the verb's own refusal (`"this node does not permit closing the
+session with that peer"`), whoever its subject was.
+
+How the document travels depends on when the command was refused (ruling D21). A command whose
+signature verified is answered, whatever the answer (a verdict, the monitor's refusal, another
+request, a replay, the echo), with a **sealed reply** whose payload is the document, encoded
+`application/cbor` (below). A command refused before its signature verified (not the format, an
+algorithm or a key the format does not take, another node, a bad signature, a node that verifies
+none) is answered with the plain document, packed id of `application/json`, and such a refusal
+names no echo and no counter, as OSCORE answers its own errors unprotected (RFC 8613, section 8.2).
+
+## The sealed reply
+
+A plain reply lets the router that carries it write what the commander acts on: a forged
+`"last"` moves the commander's counter to the top of its range, after which the node refuses
+every command that key seals. OSCORE protects a response and binds it to its request by the
+request's `kid` and Partial IV in its additional data (RFC 8613, sections 5.4 and 7.1). A sealed
+reply (`crates/wz-command-seal/src/reply.rs`) does the same with the node's signature:
+
+```cddl
+Sealed-Reply = #6.18([              ; COSE_Sign1, tagged
+    protected:   bstr .cbor Protected, ; the node's key, as a command carries its commander's
+    unprotected: {},
+    payload:     bstr,              ; the reply's document, as the node wrote it
+    signature:   bstr .size 64,
+])
+
+Sig_structure = ["Signature1", protected: bstr, external_aad: bstr .cbor Request, payload: bstr]
+
+Request = [
+    commander: bstr .size 16,       ; the zid of the command's key (OSCORE's request_kid)
+    counter:   uint,                ; the command's counter (OSCORE's request Partial IV)
+]
+```
+
+`seal_reply(signer, request, body, out)` writes it; the node's signer is the key of its own zid,
+and a signer of another zid is refused (`WrongNode`). The reply takes at most `REPLY_OVERHEAD`
+(163) bytes more than the body, and its Sig_structure is written where the reply goes, so the node
+needs no second buffer. `open_reply(bytes, request, es256, scratch)` is the commander's: it takes
+the reply only when the key in its protected header derives the zid of the node it sealed for
+(`WrongNode` otherwise) and the signature verifies over its own request (`BadSignature`
+otherwise, which is what a reply to another request of this commander, or of another, gives). A
+commander keeps its counter in a `Sequence`, which moves past a node's `"last"` only with a reply
+it opened as the answer to one of its own counters (`Sequence::past`), so a `"last"` a carrier
+wrote moves nothing.
+
+A node that verifies sealed commands holds the key of its zid. On the heap profile the sealed
+commands are made with it (`SealedCommands::new`, which refuses a key of another zid as
+`WrongNode`; `lifecycle_seal_from_os_entropy` in `crates/wz-runtime-tokio/src/lifecycle_seal.rs`
+takes the key of the node's TLS identity), and `LifecycleQueries::with_seal` takes a `SealHost`,
+the verifier with its key, so a heap node with no such key verifies no sealed command and refuses
+every query that carries one as `NotVerified`. The fixed profile answers plain until it holds a
+signer over its identity key (`docs/session-lifecycle-intent.md`, 5c).
 
 A commander seals with `seal` (or `crates/wz-command-seal/examples/seal_command.rs`, which reads
 a PKCS#8 PEM, takes the echo a refusal handed out as `echo=<hex>`, and prints the object in hex
@@ -293,8 +345,9 @@ The questions this section left open are ruled in `docs/session-lifecycle-intent
 - **A sealed command that fails**: refused by name, never judged as the channel's commander
   (unchanged).
 - **The reply**: every reply to a command whose signature verified is a COSE_Sign1 under the
-  node's key, bound to the commander's zid and the request's counter (D21). A plain reply let a
-  router forge `"last"` and push a commander's counter to the top of its range.
+  node's key, bound to the commander's zid and the request's counter (D21; built on the heap
+  profile 2026-11-28, the fixed profile next). A plain reply let a router forge `"last"` and push
+  a commander's counter to the top of its range.
 - **`configure`**: a sealed verb whose object is the written key and the SHA-256 of the value,
   carried as a lifecycle query with the value as its payload (D22); a secure image grants it by
   name only (D23).

@@ -1873,6 +1873,16 @@ per process) both write `DecisionLine`, and a `Commander` displays as its subjec
 has no `open_passive`: the monitor decides an open the same in either mode, so its record carries no
 mode, and the key and the value's digest of a write wait on D22.
 
+D21 is built on the heap profile (2026-11-28): `seal_reply` and `open_reply` of `wz-command-seal`
+seal a reply's document with the node's key over the request `[commander, counter]` and open it
+only under the key of the node the command was sealed for, a commander's `Sequence` moves past a
+`"last"` only with a reply it opened, `LifecycleQueries` answers every command whose signature
+verified with a sealed reply (`application/cbor`) and every one refused before it with the plain
+document, and the heap node's sealed commands are made only with the key of its zid (its TLS
+identity's), so one without it verifies none. What remains is the fixed profile: a signer over the
+identity key by the PSA Crypto API, a `SealHost` for `FixedSeal`, and `claim_bound` in place of
+`claim` at its entry points, so its replies are sealed as the heap node's are.
+
 Order of work: D19 and D20 (one change of `wz-command-seal` and its two hosts), D24 (independent of
 the others), D25, D21 (a signer on each profile: `ring` on the heap profile, the PSA Crypto API's
 message signature with the identity key on the fixed one), then D22 and D23 together, since the
