@@ -420,11 +420,19 @@ HEAP_ABORT = r"handle_alloc_error"
 # allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
 # folds it into its one caller in one build and not in the next.
 ON_USE_ROWS = r"wz_session_core::on_use::take_column"
+# The count of the process pools' takes by size class, kept only where the doors that report the
+# pools read it (`object-pool`, docs/c-abi-migration/base-doors.md F1): the out-of-line body every
+# take and refusal ends in there. A library without those doors hands a take back as it was, so it
+# links no counting body.
+POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
 # control.
-CONTROL_PENDING: dict[str, str] = {}
+CONTROL_PENDING: dict[str, str] = {
+    POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
+                 "pools: the first such case requires the counting body",
+}
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
 # operation, which docs/c-abi-migration/peer-rows.md R6 took out of the source: an operation runs in
@@ -1013,7 +1021,7 @@ CASES: tuple[Case, ...] = (
          242_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1045,7 +1053,7 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,tables-on-use", 245_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
@@ -3674,6 +3682,7 @@ def cmd_selftest() -> int:
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
                (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+               (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
                (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),
