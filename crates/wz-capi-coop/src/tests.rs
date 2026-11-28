@@ -850,8 +850,9 @@ fn run_router(
                     seen.answers.push("final");
                 }
                 #[cfg(feature = "query")]
-                if record.request().is_some() {
+                if let Some(request) = record.request() {
                     seen.queries += 1;
+                    seen.request_ids.push(request.rid);
                 }
                 drop(seen);
                 #[cfg(feature = "query")]
