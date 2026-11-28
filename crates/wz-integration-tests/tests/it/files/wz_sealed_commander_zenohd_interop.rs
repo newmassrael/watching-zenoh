@@ -22,8 +22,9 @@
 //!   just started asks of a commander it holds no counter for, and the record names the subject
 //!   `sealed:<zid>`, beside the router's own query, refused as `link:<router>`;
 //! - the same object sent again is refused as a replay, with the commander's last counter;
-//! - an object sealed by a key no list names verifies and is refused by the lists, and takes no
-//!   counter: sent again it is refused by the lists again, not as a replay;
+//! - an object sealed by a key no list names verifies, is asked no echo (the node keeps no counter
+//!   for a key no grant names, decision D19) and is refused by the lists, and takes no counter: sent
+//!   again it is refused by the lists again, not as a replay;
 //! - after the node restarts, a command sealed before is refused with a new echo, a command
 //!   carrying the echo of the last start is refused the same way, and the repeat carrying the new
 //!   echo is permitted.
@@ -32,10 +33,10 @@
 //! a node declaration that names the commander, dialled by the same router over mutual TLS: the
 //! first three legs again, the record read off the process's log. Both records say a decision in
 //! the words of decision D24 (`made=<n> subject=sealed:<zid> verb=status ... decision=permit`),
-//! which `has_decision` reads. Its replies to the commander's sealed commands are sealed with the
-//! key of its zid and bound to the request (decision D21): the commander opens each with
-//! `wz_command_seal::open_reply` before it reads it, and a reply bound to another of its counters
-//! does not open.
+//! which `has_decision` reads. On both profiles the replies to the commander's sealed commands
+//! whose signature verified are sealed with the key of the node's zid and bound to the request
+//! (decision D21): the commander opens each with `wz_command_seal::open_reply` before it reads it,
+//! and a reply bound to another of its counters does not open.
 //!
 //! Requires python3, cargo (the fixed node is built when its first leg runs), the reference zenohd
 //! (`scripts/build-zenohd.sh`) and, for the heap legs, `wz-ap-demo` built with
@@ -161,7 +162,7 @@ impl Commander {
 
     /// `reply` opened as the node `node`'s answer to this commander's command under `counter`:
     /// the document the node sealed.
-    fn open(&self, node: &str, counter: u64, reply: &[u8]) -> Result<String, SealError> {
+    pub(super) fn open(&self, node: &str, counter: u64, reply: &[u8]) -> Result<String, SealError> {
         let request = Request {
             node: zid_of(node),
             commander: zid_of(&self.zid),
@@ -195,7 +196,7 @@ static CLIENT_SESSIONS: AtomicU8 = AtomicU8::new(0);
 
 /// The way to a node through the router: the port the router takes clients on, the node's zid and
 /// role as its lifecycle keys spell them, and whether it seals its replies to sealed commands
-/// (decision D21; the heap profile does, the fixed profile does not yet).
+/// (decision D21; both profiles do).
 pub(super) struct Way {
     pub(super) port: u16,
     pub(super) node: String,
@@ -226,7 +227,7 @@ impl Way {
     /// `commander`'s sealed `object` of `verb`, sealed under `counter`, asked: the reply as the
     /// commander reads it. A node that seals its replies answers a command whose signature
     /// verified with a sealed reply, which the commander takes only as the answer to this counter.
-    async fn command(
+    pub(super) async fn command(
         &self,
         commander: &Commander,
         verb: &str,
@@ -291,6 +292,28 @@ impl Way {
         let repeat = commander.seal(verb, &self.node, counter + 1, Some(echo));
         let reply = self.command(commander, word, &repeat, counter + 1).await;
         (reply, repeat, echo)
+    }
+
+    /// `commander`'s `verb` under `counter` with no echo, when no grant names `commander`: the node
+    /// keeps no counter for such a key (decision D19), so it asks no echo and its monitor refuses
+    /// the command, and the same object sent again is refused the same way, since a refusal takes
+    /// no counter. The two replies, the first and the second.
+    pub(super) async fn refused_twice(
+        &self,
+        commander: &Commander,
+        verb: Verb,
+        counter: u64,
+    ) -> (String, String) {
+        let word = verb.word();
+        let object = commander.seal(verb, &self.node, counter, None);
+        let first = self.command(commander, word, &object, counter).await;
+        assert!(
+            !first.contains(ECHO_REQUIRED) && echo_in(&first).is_none(),
+            "a key no grant names was asked for the echo, as if the node kept a counter for it: \
+             {first}"
+        );
+        let again = self.command(commander, word, &object, counter).await;
+        (first, again)
     }
 }
 
@@ -477,7 +500,7 @@ impl FixedRun {
             port,
             node: node.zid.clone(),
             whatami: "client",
-            sealed_replies: false,
+            sealed_replies: true,
         };
         Self {
             router: router_child,
@@ -630,6 +653,13 @@ async fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() 
         "the same sealed object sent again was not refused as a replay of counter 2: {again}\n{}",
         run.logs()
     );
+    // The replay's `"last"` is sealed to the request that drew it (decision D21).
+    let reply = run.way.ask("status", Some(&repeat)).await;
+    assert_eq!(
+        built.commander.open(&run.way.node, 1, &reply).err(),
+        Some(SealError::BadSignature),
+        "a sealed reply opened as the answer to a counter it was not sealed to"
+    );
 }
 
 // wz-proves: none -- the same node and decision as the legs above: a sealed command whose key no list names
@@ -640,19 +670,18 @@ async fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the
     let mut run = FixedRun::start(&Party::new());
     run.way.routed().await;
 
-    // The object verifies, and is fresh once it carries the echo: the lists refuse it.
-    let (refused, repeat, _) = run
+    // The object verifies, and the node keeps no counter for its key, so it asks no echo: the
+    // lists refuse it, and the refusal takes no counter, so the same object again is refused by
+    // the lists again and not as a replay.
+    let (refused, again) = run
         .way
-        .after_the_echo(&built.stranger, Verb::Status, 1)
+        .refused_twice(&built.stranger, Verb::Status, 1)
         .await;
     assert!(
         refused.contains(STATUS_REFUSED),
         "a sealed status of a key no list names was not refused by the lists: {refused}\n{}",
         run.logs()
     );
-    // A refused commander takes no counter: the same object is refused by the lists again, and
-    // not as a replay.
-    let again = run.way.command(&built.stranger, "status", &repeat, 2).await;
     assert!(
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "a refused sealed command took a counter: {again}"
@@ -970,13 +999,12 @@ async fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_
     let mut run = HeapRun::start(&commander, &Party::new());
     run.way.routed().await;
 
-    let (refused, repeat, _) = run.way.after_the_echo(&stranger, Verb::Status, 1).await;
+    let (refused, again) = run.way.refused_twice(&stranger, Verb::Status, 1).await;
     assert!(
         refused.contains(STATUS_REFUSED),
         "a sealed status of a key no grant names was not refused: {refused}\n{}",
         run.logs()
     );
-    let again = run.way.command(&stranger, "status", &repeat, 2).await;
     assert!(
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "a refused sealed command took a counter: {again}"

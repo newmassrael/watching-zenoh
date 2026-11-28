@@ -14,11 +14,12 @@
 //! | the Zephyr image under QEMU | `deploy/zephyr-admin-node`, `overlays/qemu_admin_fixed_tls.conf` | in band, through a router whose key the image lists | its console's `accepted` lines | Layer Qza (this file) |
 //! | the Zephyr image on the kit | the same node, `overlays/t2g_admin_fixed_tls.conf` | in band, the same way | the same lines on the kit's serial console | `scripts/kit-lane.sh passive` (this file) |
 //!
-//! The sealed scenario is [`sealed_commands`] (decisions D17 and D25): a command sealed by a key the
-//! node lists is taken after the echo of the node's start and refused when sent again, one whose
-//! signature was changed is refused by name, and one sealed by a key no list names is refused by the
-//! lists and takes no counter. Its commands travel as the attachment of a lifecycle query a wz client
-//! of the router asks, since stock zenoh's `z_get` sends none.
+//! The sealed scenario is [`sealed_commands`] (decisions D17, D21 and D25): a command sealed by a key
+//! the node lists is taken after the echo of the node's start and refused when sent again, each
+//! answered with a reply the node sealed to it, one whose signature was changed is refused by name
+//! in a plain reply, and one sealed by a key no list names is asked no echo, is refused by the lists
+//! and takes no counter. Its commands travel as the attachment of a lifecycle query a wz client of
+//! the router asks, since stock zenoh's `z_get` sends none.
 //!
 //! | target | the node | the router's key | the sealing key | run by |
 //! | --- | --- | --- | --- | --- |
@@ -63,6 +64,7 @@ use super::wz_declared_commander_zenohd_interop::{
     STATUS_REFUSED,
 };
 use super::wz_sealed_commander_zenohd_interop::{plain, Commander, Way, REPLAY};
+use wz_command_seal::SealError;
 use wz_command_seal::Verb as SealVerb;
 
 /// The answer to a passive `open` of a node there is room for.
@@ -493,6 +495,12 @@ impl ImageTarget {
             "{name}: the READY line claims a zid the key of the certificate it printed does not name"
         );
 
+        // The sessions of the commander the image said it held before this target's router dials
+        // it. A run on the same boot after another (`scripts/kit-lane.sh passive` runs the sealed
+        // scenario after the passive one) finds the earlier router's session on the console too, so
+        // only a session that comes up after this router starts is the one this target waits for.
+        let before = accepted_sessions(&console_since(&mut console, mark), &commander.zid);
+
         // The commander: a router with the key the image lists, dialling the image's listener and
         // pinning the certificate it printed.
         let (router, router_out, port) = dialling_router(files.path(), &listener, &commander, &pem);
@@ -514,7 +522,9 @@ impl ImageTarget {
             qemu,
             _files: files,
         };
-        if !says_within(&mut target, &commander.zid, |seen| seen.verified >= 1) {
+        if !says_within(&mut target, &commander.zid, |seen| {
+            seen.verified > before.verified
+        }) {
             panic!(
                 "{name}: the router with the commander's key never held a verified session with the \
                  image\n--- console ---\n{}\n--- zenohd ---\n{}",
@@ -648,20 +658,21 @@ fn listed_commander() -> Commander {
     Commander::from_pkcs8_pem(&String::from_utf8(converted.stdout).expect("a PEM is text"))
 }
 
-/// THE SEALED SCENARIO (decisions D17 and D25 on the image that ships them). A command sealed by
-/// the key the image lists is challenged for the echo of the image's start and permitted when it
-/// carries it; the same object again is a replay; an object a byte of whose signature was changed
-/// is refused by name; and an object sealed by a key no list names verifies, is fresh once it
-/// carries the echo, is refused by the lists and takes no counter. The commands travel as the
-/// attachment of a lifecycle query a wz client of the router asks, since stock zenoh's `z_get`
-/// sends none.
+/// THE SEALED SCENARIO (decisions D17, D21 and D25 on the image that ships them). A command sealed
+/// by the key the image lists is challenged for the echo of the image's start and permitted when it
+/// carries it; the same object again is a replay; each answer is sealed by the image's key to the
+/// command it answers, and the replay's does not open as the answer to another counter. An object a
+/// byte of whose signature was changed is refused by name, plain; and an object sealed by a key no
+/// list names verifies, is asked no echo, is refused by the lists and takes no counter. The
+/// commands travel as the attachment of a lifecycle query a wz client of the router asks, since
+/// stock zenoh's `z_get` sends none.
 async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
     let what = target.name;
     let way = Way {
         port: target.router_port,
         node: target.zid.clone(),
         whatami: IMAGE_WHATAMI,
-        sealed_replies: false,
+        sealed_replies: true,
     };
 
     let (status, repeat, _) = way.after_the_echo(commander, SealVerb::Status, 1).await;
@@ -670,10 +681,16 @@ async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
         "{what}: the listed commander's sealed status was not answered: {status}\n--- console ---\n{}",
         target.console()
     );
-    let again = plain(&way.ask("status", Some(&repeat)).await);
+    let again = way.command(commander, "status", &repeat, 2).await;
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "{what}: the same sealed object sent again was not refused as a replay of counter 2: {again}"
+    );
+    let reply = way.ask("status", Some(&repeat)).await;
+    assert_eq!(
+        commander.open(&way.node, 1, &reply).err(),
+        Some(SealError::BadSignature),
+        "{what}: the replay's answer opened as the answer to a counter it was not sealed to"
     );
 
     let mut tampered = commander.seal(SealVerb::Status, &way.node, 3, None);
@@ -687,12 +704,11 @@ async fn sealed_commands(target: &mut ImageTarget, commander: &Commander) {
     );
 
     let stranger = Commander::new();
-    let (refused, repeat, _) = way.after_the_echo(&stranger, SealVerb::Status, 1).await;
+    let (refused, again) = way.refused_twice(&stranger, SealVerb::Status, 1).await;
     assert!(
         refused.contains(STATUS_REFUSED),
         "{what}: a sealed status of a key no list names was not refused by the lists: {refused}"
     );
-    let again = plain(&way.ask("status", Some(&repeat)).await);
     assert!(
         again.contains(STATUS_REFUSED) && !again.contains(REPLAY),
         "{what}: a refused sealed command took a counter: {again}"
