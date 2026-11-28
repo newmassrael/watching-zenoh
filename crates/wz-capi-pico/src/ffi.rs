@@ -346,20 +346,6 @@ impl OpenClosures {
         }
     }
 
-    /// One more held open here: a closure counted in the owner, or a leg of a get, which lets it
-    /// go with [`Self::close_one`].
-    #[cfg(feature = "query")]
-    pub(crate) fn open_one(&self) {
-        self.count_one(false);
-    }
-
-    /// One closure let go of: `true` when it was the last one held and the owner has let go of
-    /// its place, which this closure then gives back.
-    #[cfg(feature = "query")]
-    pub(crate) fn close_one(&self) -> bool {
-        self.uncount_one(false)
-    }
-
     /// One more held open here, or one more keep of the owner's place (`kept`), which no wait
     /// waits for. The place must stand: its owner holds it, or, once the owner let go of it, a hold
     /// or a keep counted before does (a background listener's place, which the session's table of
