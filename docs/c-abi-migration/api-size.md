@@ -1,6 +1,6 @@
 # The API twin's size by feature: where `pico-api-coop-nostd` exceeds zenoh-pico, and the steps (api-size)
 
-Status: a reading, a design and two landed steps, 2026-11-28, lane api-size-1128 (from
+Status: a reading, a design and the steps of section 6, 2026-11-28, lane api-size-1128 (from
 `origin/main` with `int-1128m` merged). Nothing here was built, run or measured by this lane:
 every current figure is read from a report named in section 1, every expected figure is an
 estimate that says its basis. It extends `size-steps.md` section 7.1 (the row of
@@ -165,6 +165,12 @@ reading fills them: the job prints each row to paste. The `pico-api-coop-nostd` 
 | `MemberRecords::record` | 4,987 | D3 keeps the member scope; the heapless vector inlined into it (1,738) is `lang-rt.md`'s | lang-rt |
 | the reply drains a group's records owe | the second copy of each drain | **AS-3, landed** (section 6) | this lane |
 
+Read by inlined frame in the unstripped listing (section 5.3): `Core::join_group` is one open that
+does its work once and moves little (F5's rest has no premise in code size), the group's walk
+carries the departure of a member twice (about 1,150 bytes, a candidate AS-8), and the codec a
+group carries that zenoh-pico does not is the member scope's rewrite of a lent declaration, which
+D3 keeps.
+
 ### 4.3 `query` and `queryable` (+101,935)
 
 `feat-query.md` Q1 to Q5 landed. Left in the API twin: `hand_lent_reply` 4,780,
@@ -205,9 +211,14 @@ hold or a keep of a closure's place: 23 inline copies in 16 functions, 2,685 byt
 `declare_subscriber_state` holds 640. **AS-6** puts it out of line, as its release
 (`CountIn::let_go`) already is (section 6). The lock helpers themselves read, as takes of the
 inline exchange alone: `connectivity::lock` 268, `lock_or_panic` 414, `CancellationToken::lock`
-130 bytes, before the releases; a called guard for them is not written until a reading of the
-release side attributes it per helper. `size-steps.md` AD-4 (one lock a session at the facade) is
-the larger form after it.
+130 bytes, before the releases. Read per helper with its releases (section 5.3), the doors' typed
+locks taken off the receive's path carry, in line, their takes and releases: the advanced
+composite's ring and subscriber state (`lock_or_panic`, `lock_past_poison`: takes 627 bytes at
+12 sites, releases 641 at 17) and the connectivity hub's (`connectivity::lock`: 382 at 7, 401 at
+8). **AS-7** gives them a guard whose take and release are calls of the host lock's one body
+(section 6). The cancellation token's lock and the miss listeners' rooms keep the inline guard:
+their guards are waited on with a condition variable, which takes the typed guard. `size-steps.md`
+AD-4 (one lock a session at the facade) is the larger form after it.
 
 ### 4.7 `liveliness` (+12,341) and `liveliness-get` (+8,531)
 
@@ -227,7 +238,7 @@ its line tables, before the strip (`objdump -d -l --inlines` of the unstripped
 
 The unstripped library is the cost gate's own build: `capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`
 under the target directory carries its line tables (the build of `sessions-shape-1128`, read
-2026-11-28). F5's line reading is still to be made from it.
+2026-11-28). F5's line reading is made from it in section 5.3.
 
 ### 5.2 Reading a step from the listing before writing it
 
@@ -245,6 +256,67 @@ of its own (`lock cmpxchg` of a take). Two steps came out of it, each a body the
 into every caller and the same for every caller, put out of line once with no object and no
 indirect call (section 6).
 
+### 5.3 `multicast-transport` and the doors' locks, by inlined frame
+
+Read from the unstripped `pico-api-coop-nostd` library of the cost gate's build of
+`sessions-shape-1128` (16:54, 2026-11-28), which predates D-API-1, AS-5 and AS-6: it still carries
+the behaviours (the cookie MAC among them). Bytes are each instruction's, given to the chain of
+frames it was inlined through (section 5.2).
+
+**`Core::join_group`, 18,991 bytes, one body, run once a join.** By the frame its own lines call:
+
+| part | bytes | what it is |
+|---|---:|---|
+| `group_joining`, the transport's `open_group` | 13,116 | the stack's join 8,888 (`HostGroups::join` 6,607, of which the socket's bind and the group's join in `runtime_posix::multicast` 5,838: `resolve` 3,127 with the interface selectors of each family, `joined_on` 1,105, `sent_from` 907; the groups' table's search 637, its box 601 and push 409), the locator's read 3,067 (`parse_group_locator`: `read` 1,671, the parts' split 442, the kept metadata 427), the rest of the open 1,161 |
+| `group_joining`'s own | 948 | the parameters, the pace, the gates |
+| `GroupFace::join` | 4,113 | `made` 2,764: the stage (`GroupTxStage::new` into its `Rc`, 1,092, every field written into the heap in its place; `TxRoute::made` 323), the face's own fields 689 |
+| `join_group`'s own | about 810 | the room's hold, the error arms |
+
+The open moves its values through its frame ten times (`memcpy`, four of them the 560 bytes of the
+group's parameters), about 250 bytes of code in all; the rest is work the open does once, the
+stack's join and the locator's read above all. F5's rest (`feat-mcast.md` section 3, "each part
+placed in its slot, not moved through the open's frame", -5,000 to -12,000) has no premise in code
+size: placing each part where it stays takes out the moves, about 250 bytes, and leaves the work.
+The frame (4,920 bytes of stack) is the stack bound's question, not this note's. No step is taken.
+
+**The group's walk** (`GroupRun::step` closure 2, 12,250 bytes): `walk_kept` 12,095, of which the
+reassembling tail 4,902 (a fragment's ingest 2,983, the reassembly's judge 2,092 inside it) and
+`dispatch_multicast_message` 4,771 (a Join's ingest 1,228, `decode_join_named` 493,
+`decode_join_patch` 289), a frame read in place 887 and a message's extent 826. A member's
+departure is in it twice: the Close tail (`close_by_src_with` 617, `retract_departed` 544) and a
+Join that changed the group's terms under zenoh-pico's rule (`drop_by_src_evicting` 874,
+`retract_departed` 569). One body for both would take out about 1,150 bytes; the two arms reach
+different sinks (the walk's `dyn EventSink`, and the closure `dispatch_multicast_message` is given),
+so the common body takes the sink as an object, the form AS-3 measured larger on a path a sample
+takes, here on a path no sample takes. Candidate **AS-8**, not written.
+
+**The codec a group carries.** The codec bodies only the group reaches: `MemberRecords::record`
+3,553 of its 4,987 (`sce_forge_runtime` 1,914, `wz_codecs::declare` 385, `ext_entry` 384,
+`wireexpr` 168), the walk's 1,866 (a message's extent 633, the Join's decode 349, the reader 605),
+the Join's writer (`GroupTxAnswers::write_join` 764, its extensions 496) and `JoinIn::read_into`
+544. The Join's codec is zenoh-pico's too
+(`_z_join_encode`, `_z_join_decode`). What zenoh-pico does not carry is the first: each lent
+declaration of a member read, scoped by the member (`MemberDeclarations::scope_lent`) and lent
+again as a declaration of the frame; zenoh-pico keeps a member's declared keys in its session
+table by peer and writes nothing. That is D3's member scope (`feat-mcast.md` section 4.1: kept in
+every build); its form, a rewrite of the bytes where a key of the member's would do, is the step
+to design there, not here.
+
+**The doors' locks, take and release per helper.** The typed lock's guard (`in_place::MutexGuard`)
+takes and releases in line: the word's exchange, its branch and the out-of-line wait's or wake's
+call with the registers it spills. Read where each guard of a helper is taken and dropped:
+
+| helper | takes, sites | releases, sites | on a sample's receive |
+|---|---:|---:|---|
+| `wz_ext_pubsub::sync::lock_or_panic`, `lock_past_poison` (the cache ring, the advanced subscriber's state, its GETs, the publisher's key) | 627, 12 | 641, 17 | no: a publication's and an advanced subscriber's |
+| `wz_capi_pico::connectivity::lock` (the hub's listeners and each delivery's gate) | 382, 7 | 401, 8 | no: a face's event, a declaration |
+| `CancellationToken::lock` | 191, 4 | 281, 7 | no; its guard is waited on (`idle`) |
+| `MissRooms` (`advanced.rs`) | 231, 7 | 342, 9 | no; its guard is waited on (`vacated`) |
+| the engine's own (`engine.rs` `lock`, `CoopLocks::with`, `LockForm::lock`) | 3,526, 56 | 4,796, 77 | yes, some: `deliver`, `drive_link`, a group's event |
+
+The first two take AS-7. The waited ones keep the typed guard, which a condition variable takes; the
+engine's are on a sample's path in part and are AD-4's.
+
 ## 6. Steps landed in this lane
 
 | step | commit | what changed | bytes expected | receive Ir | tests that hold it |
@@ -255,6 +327,10 @@ indirect call (section 6).
 | per-feature step names | `2bb747ff01` | `size_ledger_gate.py --per-feature` named a step's directory by joining every feature, which passed `NAME_MAX` past about eighteen features (`[Errno 36]` on the twin's chain); a step's id is now `step_id`: the base case, the count of its features and the first twelve hexadecimal digits of the SHA-256 of their list, and the list is kept in the directory's `features.txt` | none: a reading's name only | none | `size_ledger_gate.py --selftest`, the arm "a step of forty features is named under NAME_MAX": red if `step_id` joins the features again (the length check) or drops their order or count |
 | **AS-5** a face's owed Finals taken in one body | `6d65c940f3` | `Registry::take_pending_final_rids` `#[inline(never)]`: the face's lookup and the move of its stage of Finals, the same for a link's records and a group's, which `FaceRecords::dispatch` and `owe_staged_finals` of each kind inlined | from the listing: 4 inline copies of about 414 bytes (`owe_staged_finals` 504 of which about 90 are its loop and the call of `owe_final`), for one body of about 420 and four calls: API twin about -1,100; client and peer 0 (no `queryable`, so the function is not compiled) | 0: a Request's dispatch and a Final, never a Push | no branch is new: `registry::tests::the_finals_a_face_owes_are_taken_and_its_row_kept` (the body), `tests::direct_receive` and `tests::group::asked` (both kinds' Finals after their replies) |
 | **AS-6** a hold or a keep of a place counted in one body | `7c0457753a` | `OpenClosures::count_one` `#[inline(never)]`, as `CountIn::let_go`, its release, already is | from the listing: 23 inline copies in 16 functions, 2,685 bytes (about 117 each, the lock's take and release and the count), for one body of about 140 and 23 calls of about 15: API twin about -2,200; client 3 copies, 295 bytes, about -100 | 0: a hold is taken at a declaration and a get's leg, never at a sample | no branch is new: `ffi::tests::a_count_made_in_its_place_starts_empty_and_counts`, `a_counted_closure_is_open_until_its_drop_ran`, `the_last_closure_gives_back_the_place_its_owner_let_go_of`, `a_wait_for_all_but_its_own_hold_returns_when_the_others_go` (`crates/wz-capi-pico/src/ffi.rs`), and every declare test, which takes a hold |
+| **AS-7** the doors' off-path locks taken by a called guard | `93337e385f` | `wz_host_sync`'s `Mutex::lock_called` hands a `CalledGuard`, whose take and release are `RawLock::lock_called` and `unlock_called`, the out-of-line bodies `with_called` already used (now `lock_called`'s guard lent to a closure); `std`'s lock and the kernel's (`wz-capi-port`'s `os`) answer it with their own guard, a call already. `lock_or_panic`, `lock_past_poison` (`wz-ext-pubsub`) and `connectivity::lock` (`wz-capi-pico`) take it | from the listing (5.3): takes and releases in line 2,051 bytes at 44 sites, for about 10 a site: API twin about -1,500 (driver, the area of `wz-host-sync`'s inlined code); client 0 (neither the advanced composite nor the hub) | 0: no plain subscriber's sample takes these locks; an advanced subscriber's sample and a publication's put pay a call and a return at each take and release | `wz-host-sync` `in_place::tests::a_called_guard_holds_the_lock_until_it_drops_and_wakes_a_waiter` (red if the called release leaves the word held, the last `try_lock`, or wakes no waiter, the test does not end), the `with_called` tests (the closure's hold, its poisoning with `std`); `wz-ext-pubsub` `sync::tests` (a poisoned lock refused, one past poison handed out) and the advanced subscriber's and cache's tests, every one of which takes the state or the ring; `wz-capi-pico`'s connectivity tests |
 
-Next: read the release side of the doors' lock helpers by helper (4.6) and F5's lines (5.1) from the
-listing, then the rest of section 4 by the same reading.
+Next: main measures AS-7; AS-8 (one body for a member's departure in the group's walk, 5.3) is
+written only if the owner of `feat-mcast.md` takes it there. The large rest of
+`multicast-transport` is designed in its own lanes (F7, the group's send through the links' writer;
+R5, a group a row of the face table); the member scope's rewrite (5.3) is D3's to design. Then
+`advanced`'s doors by the same reading.
