@@ -1,6 +1,6 @@
 # Lane capi-c-engine-1128: the zenoh-c family's receive onto the cooperative path
 
-Status: design and the first two steps, 2026-11-28, on branch `capi-c-engine-1128` (from
+Status: design and steps E1 to E3, 2026-11-28, on branch `capi-c-engine-1128` (from
 `int-1128m` at `cd4e64b41a`). Nothing was built or run by this lane: the figures are the
 main session's `scripts/pico-compare.sh subprofile-c` reading at that tip and the per-stage
 reading of `capi-c-receive.md` section 2 (tree `4738110d4b`), less what its steps A to D took
@@ -87,13 +87,26 @@ the pico explain (`explain-pico-client-coop-nostd.json`) before they land.
 | E1 | `5c9503e3f8` | `SharedSession::dispatch` (`wz-capi-core/src/faces.rs`) runs the get sweep, the liveliness-get sweep and the drain after them only for the `IterationEvent::Lease` a due wake reports; a frame's dispatch ends with the drain `dispatch_iteration_event_with` already makes, which is what runs a fire a C thread staged on the face | `faces::dispatch_wake_tests::a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (`query`): a get of one millisecond on an established face, twenty milliseconds past it a `Poll` event dispatched leaves its final uncalled and a `Lease` event calls it once. Red on `deadline_wake` true for every event (the sweeps back after each frame), and on the drain after the sweeps taken out (the staged final is not run at the wake) | about -450 |
 | E2 | `e734b5b582` | `SessionDrive::head` (`wz-runtime-tokio/src/session_glue.rs`) reads `now` once, hands it to the reassembly sweep and decides the deadline at it; a sweep that reported an eviction ran the observer, so the deadline then takes a reading of its own | `session_glue::tests::a_loop_head_reads_the_clock_once` (`reassembly`): a head lent a counting `now` over an idle session reads it once. Red on the deadline's own `now()` read back after the sweep | about -110 |
 
-Expected after E1 and E2: about 10,460 Ir a message, W/P about 1.37. Neither step is linked in
-the cooperative pico library, so the zenoh-pico preset cases and the pico receive do not move;
-`wz-capi-c`'s text loses the sweep calls a frame made (a few tens of bytes).
+| E1, its wake under traffic | `7a9a3f7a7b` | no code moves: E1 moved the get sweeps off frames, so under steady traffic a get's deadline is kept only if every get leg rings the face's revision `Notify`. The test drives the face with `drive_session_until_terminal_with_extra_deadline` and the hooks a C face is driven with (`SharedSession::dispatch`, `ingress`, `next_reply_deadline_ms`, `deadline_revised`), over a link the test feeds a peer's Put each millisecond, on paused time, the drive and the test one task. `wz-runtime-tokio-test-support` gains `establish_pair_with_responder_engine` (the responder's engine, standing in `Established`) | `faces::dispatch_wake_tests::a_get_under_steady_traffic_ends_at_its_deadline_wake` (`query`) and `a_liveliness_get_under_steady_traffic_ends_at_its_deadline_wake` (`liveliness-get`): the face leg ends in the `Lease` event of the wake at its deadline, 8 ms, after eight frames. Red on `revised.notify_one()` taken out of `fan_query`'s face leg (or out of `liveliness_get_on_links`): the wake stays at the keepalive's deadline and the leg ends there | 0 |
+| E3 | `0162d77856` | every receive stamps the link's last receipt at the time of its turn, which its caller holds: `dispatch_link_event_at` and `dispatch_pending_at` (`wz-session-core/src/drive.rs`) beside the forms that read the session's clock, and the in-place reader's control messages (`dispatch_copied` to `dispatch_control_in_place` or `dispatch_unit_borrowed`) at the datagram's `received_ms`; `observe_control` takes the time, and the out-of-line `stamp_rx_activity` that read the clock is gone. The tokio loop's turn (`poll_and_dispatch_timed`, `session_glue.rs`) reads the clock once, when the link returns or a parked rest is taken, and hands the reading to the stamp and to `SessionDrive::take`; an outcome held by a wake keeps its reading. The cooperative `UnicastRx` hands its turn's `now_ms` to the copying forms too | `session_glue::tests::a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock` (`codec-keep-alive`): one reading, the receipt at it; red on a decode that stamps a reading of its own or a turn that reads twice. `bundle_tests::unicast_transport::the_copying_receive_stamps_each_message_at_the_time_it_is_handed` (`alloc`, `codec-keep-alive`; a unit's rest, parked, at its own turn's time) and `a_control_message_read_in_place_stamps_its_receipt_at_the_time_of_its_turn` (`rx-in-place`, `codec-keep-alive`): red on `observe_control` reading the clock | about -110 (W). Pico: a data frame unchanged (it was stamped at the turn already), a control message read in place one clock read less, the out-of-line stamp out of the text |
 
-Next: E3 (the turn's time handed to L2), then E4 (the frame's storage). E5 and E6 are read
-against the pico explain of `int-1128m` before they are written, because they change the
-delivery generics `wz-session-core` shares with the cooperative engine.
+Expected after E1 to E3: about 10,350 Ir a message, W/P about 1.36. The zenoh-pico preset cases
+are touched by E3 only on the control-message path (KeepAlive, handshake): its text loses the
+stamp function and its clock read; the receive of a data frame does not move.
+
+Next: E4 (the frame's storage). The premise holds in the code: `poll_framed`
+(`wz-runtime-tokio/src/lib.rs`, the `ReadState::Payload` completion) wraps each completed
+`RecycledBuf` in a fresh `Arc<dyn RxStorage>`, and the `RecycledBuf`'s drop takes its free
+list's mutex to push the box home. The shape to land is the one `uring_reactor.rs`'s
+`LinkRxFrame` already has: the arena owns a ring of `Arc<Slot>` (a slot: its box and the
+frame's width); `alloc` takes the next slot out of the ring when it is unique
+(`Arc::get_mut`), and writes through that uniqueness while the frame fills; `complete` puts a
+clone back in the ring and hands the other up as the storage (`Arc<Slot>` to
+`Arc<dyn RxStorage>` is an unsizing, no allocation). A frame is then one count taken and one
+given back, no lock and no allocation; a slot still shared when the ring comes round to it is
+passed over, and a ring with none free makes a one-shot slot, as the dry free list does now.
+E5 and E6 are read against the pico explain of `int-1128m` before they are written, because
+they change the delivery generics `wz-session-core` shares with the cooperative engine.
 
 ## 5. Verification for the main session
 
@@ -101,10 +114,20 @@ Each a single command from the tree's root:
 
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (one test)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --lib a_loop_head_reads_the_clock_once` (one test; without `reassembly` it passes on the base too)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib under_steady_traffic` (two tests, the second under `liveliness-get`, a default feature)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock` (one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-keep-alive --lib the_copying_receive_stamps_each_message_at_the_time_it_is_handed` (one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --lib stamps_its_receipt_at_the_time_of_its_turn` (two tests: the control message and the existing `Frame` one)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support`
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib`
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (the get and liveliness-get timeouts end to end, through the wake)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib session_glue`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features rx-in-place,codec-keep-alive --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio-test-support --all-targets -- -D warnings`
+- the cooperative and pico crates over the changed receive (`wz-runtime-coop`, `wz-capi-coop`, `wz-capi-pico`), each by the nondefault-features gate's own feature sets: E3 changes the no-allocator path (`dispatch_unit_borrowed`, `dispatch_copied`) as well
 - `scripts/pico-compare.sh subprofile-c` against `cd4e64b41a`, and `scripts/pico-compare.sh subprofile` (the pico receive must not rise)
