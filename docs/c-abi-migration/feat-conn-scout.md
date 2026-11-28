@@ -62,7 +62,7 @@ wz's is `crates/wz-capi-pico/src/connectivity.rs` over the engine's face rows
 | the info walks | `z_info_transports`, `z_info_links` walk the peers under the session's lock | `rows`: `face_link_at` row by row, no lock held between two rows | same work |
 | listeners: declare, undeclare, the table | `z_declare_transport_events_listener` and its link twin: a callback in the session's list, removed under its lock | `Table<S, N>`, `Entry<S>`, `next_in`, `take_in`, `admit`, `end_replay`, `retire_entry`, `Delivery<E>`, each written once and instantiated for the transport listener and again for the link listener | **form**: two copies of one table (CN3) |
 | dispatching an arrival and a departure | `_z_connectivity_peer_connected` and `_disconnected` dispatch to every listener from the task that saw the peer: `_z_connectivity_dispatch_transport_event` clones the listener map under the session's lock, lets it go and calls each closure outside it | one hub per session handed rows by the engine's face watch through a queue of `MAX_FACE_WATCH_ROWS`, delivered outside every lock | same work, outside every lock in both (section 5 corrects the first reading); the queue is form (CN4) |
-| history | `_z_connectivity_replay_transport_history` replays under the transport's peer lock, before the listener is inserted, so no arrival interleaves | the replay runs outside the lock; what arrives meanwhile waits in `Pending<E>` (`MAX_CONNECTIVITY_REPLAY_EVENTS`), folded by row | **contract** (row K3): the queue exists because the replay holds no lock |
+| history | `_z_connectivity_replay_transport_history` replays under the transport's peer lock, before the listener is inserted, so no arrival interleaves | the history runs on the registering thread outside the engine's lock while the hand-out pauses, and each later change reaches the listener through the hand-out past its registration point (design (a), section 8; until its hub step lands, what arrives meanwhile waits in `Pending<E>`) | **one form, an explicit exception** (row K3, section 8 DEC2): no switch |
 | a row the queue lost | none: nothing is queued, nothing is lost | `Told`, `converge_transports`, `converge_links`: the rows told kept (`MAX_CONNECTIVITY_TOLD_ROWS`) and the listener brought to the faces as they stand after a loss | **form**: the loss exists because the hand-out is queued; delivering as the face changes (CN4) removes the queue, the loss and the reconciliation |
 | what a link of a kind zenoh-pico lacks reports | none | the registry's answers (QUIC, unixpipe, vsock, unix sockets) | wz's link kinds; no code of the plane's own |
 
@@ -103,7 +103,7 @@ read in the pinned zenoh-pico tree (`vendor/zenoh-pico`), and K3's was corrected
 |-----|-----------|------------------------|---------------|-----------------:|-----------------|----------|
 | K1 `scout-group-socket` | a window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on | `src/session/scout.c` @ `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`: a scout opens per-interface unicast links alone and fails with none; no link of it is joined to the group | a Hello sent to the group rather than to the asker is not heard, and a host that lists no interface finds nobody (its window has no member and ends at once, as zenoh-pico's fails) | 800 to 1,500 (`bind_scout_group`, `joined_on`'s join and the group's bind, the group member's arm of `ScoutMembers::from_parts`) | `CONFIG_WZ_CAP_SCOUT_GROUP_SOCKET`, cargo feature `scout-group-socket` of `wz-runtime-posix` and `wz-capi-coop` | on (Kconfig `default y`); `n` in `configs/zenoh-pico_defconfig`; implies nothing |
 | K2 `scout-rx-verdicts` | a datagram a window does not take is classified (self echo, another node's Scout, a locator-less Hello, an unknown MID, undecodable), counted by verdict (`IgnoredCounts`) and logged at the verdict's severity | `src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;` in `_z_scout_recv`, and `_z_scout_read`'s `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`: one error code, one line, no count | the counts and the per-verdict lines; a datagram not taken is still dropped and still does not advance the window (`hello_advances_window` is the window's rule, not the verdict's) | 600 to 1,200 (`classify_ignored_scout_rx`, `ScoutingActions::record_ignored`'s arms, `IgnoredCounts`) | `CONFIG_WZ_CAP_SCOUT_RX_VERDICTS`, cargo feature `scout-rx-verdicts` of `wz-session-core`, `wz-capi-coop`, `wz-capi-pico` and `wz-capi-core` | on; `n` in the zenoh-pico defconfig; implies nothing |
-| K3 `connectivity-unlocked-replay` | a listener's history replay holds no lock of the session's faces, so a callback in it may read the faces (`z_info_transports`, `z_info_links`); what arrives meanwhile is told after it, folded by row (`Pending`) | `src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`: the replay calls the closure under `_z_transport_peer_mutex_lock(transport_common);`, and the listener is inserted only after it (`id = session->_connectivity_next_listener_id++;` under `_z_session_mutex_lock_if_open`) | the queue: the replay runs under the face table's read, as zenoh-pico's runs under its peer lock, so an arrival waits for it rather than queueing; a callback of the replay that reads the faces waits on itself, as in zenoh-pico | 1,500 to 2,500 (`Pending`, `end_replay`, `finish_replay`'s fold) | `CONFIG_WZ_CAP_CONNECTIVITY_UNLOCKED_REPLAY`, cargo feature `connectivity-unlocked-replay` of `wz-capi-pico` | on; `n` in a preset based on zenoh-pico that turns `connectivity` on (the zenoh-pico defconfig has `CONFIG_WZ_CAP_CONNECTIVITY=n`, so it names nothing of it); implies `connectivity` |
+| K3 (no switch) | a listener's history is read outside the engine's lock, so a callback in it may read the connection list (`z_info_transports`, `z_info_links`) | `src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`: the replay calls the closure under `_z_transport_peer_mutex_lock(transport_common);`, and the listener is inserted only after it | nothing: the owner's ruling (section 8, DEC2) keeps one form, an explicit exception to the rule that behaviour zenoh-pico lacks is a switch off in its preset, because the off form deadlocks or inverts a lock order (section 8) | none | none | one form in every build |
 
 K3 corrected: the lane's first reading said zenoh-pico dispatches an arrival and a departure under
 its session lock. It does not: `_z_connectivity_dispatch_transport_event` and its link twin clone
@@ -117,15 +117,15 @@ zenoh-pico lacks (no code of the plane's own).
 
 What each switch needs to land, none of which this lane can run: a `[[capability]]` of
 `deploy/wz-config.toml` with the id, `kconfig`, `upstream_off = ["zenoh-pico"]`, `abis`
-`["core", "pico"]` (every capability is in `core`, `wz_config.py`'s `validate_caps`, so K3's is
-too, its core feature carrying the name alone) and `implies = []`, and
+`["core", "pico"]` (every capability is in `core`, `wz_config.py`'s `validate_caps`, its core
+feature carrying the name alone where the core has no code of it) and `implies = []`, and
 `scripts/lib/wz_config.py` run to emit `deploy/Kconfig.capabilities`, the defconfigs and the
 generated limits it writes (its `--check` fails on a hand-edited one); then the cargo feature at
 every use, with the build without it compiling: K1 gates `bind_scout_group` and the group member
 of `ScoutMembers::open` (a window then has ask members alone, and `from_parts`'s fallback to the
 group goes with it); K2 gates `classify_ignored_scout_rx` and the per-verdict arms, leaving one
-count of datagrams not taken (the conservation the window's tests read: taken or counted); K3 gates
-`Pending` and the replay's fold, the off form holding the face table's read across the replay.
+count of datagrams not taken (the conservation the window's tests read: taken or counted). K3 is
+no switch (section 8, DEC2).
 The census (`upstream_feature_census.py`), the prose-name and the no-allocator gates read a new
 capability name, so the main session runs them with the generator.
 
@@ -172,6 +172,9 @@ its plane.
 | CN4 (I2, the dial role) | `feat(session-core): Dial a lost link again once its departure is told` | the owner's ruling on the first exception: the `unicast_link` machine (`sources/session/unicast_link.scxml`) takes a lost link from `Up` to a new state `Departing` on `link.lost` (with `lose_link`), and from there to `Dialing` only on a new event `departure.told`; `link.close` closes it with nothing to let go of. The host (`link_life`) raises `departure.told` for a new input `LinkInput::DepartureTold`, marks the loss `Effects::departs`, and wakes the life `dial_look_ms` after each look while it departs. `carry` asks the owner after the loss (`LinkIo::departure`, no I/O, at the loss's time) and feeds the answer back, so an owner that holds no departure dials at once as before. A look at a face that holds no link reads it (`UnicastLink::read_departure` over `FaceRecord::owes_departure`, the cooperative face's `Face::untold`): `LinkSupervisor::read_face` in the round form, `DirectSlot::next_input` in the direct read. The generated machine (`out/wz-session-core/unicast_link_sm.rs`) is `scripts/regen-codegen.sh`'s | `link_life::tests`: `a_lost_link_dials_again_only_once_its_departure_is_told` (red if `link.lost` goes to `Dialing`, or a look reads a departure told while its place holds it), `the_carrier_asks_after_a_lost_links_departure_and_waits_while_it_is_held` (red if the carrier asks before the loss or dials while it is held), the loss tests updated to tell the departure; `faces::tests::a_face_whose_link_was_lost_reads_its_departure_told`; `tests::faces::a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again` now reads the dial role's phase from inside the departure's callback (`Departing`; red where the loss dials at once) |
 | CN4 (I2, the group rows) | `feat(capi-coop): Count a group's rows held for untold departures` | the second exception: a gone member's row that holds a change untold (`MemberRow::holds_untold`) is given to no member (`MemberRows::row_for` gives up only a tomb whose changes are all told, and carries nothing), and the group's admission counts those rows: the dispatcher takes a gauge of them (`multicast_dispatch::RowsHeld`, `MulticastDispatcher::set_rows_held`, in the round form through `MulticastSessionSeed::with_rows_held`, in the direct read through `GroupSessionSeed`) and admits a member only while the members that stand and the rows held are below its cap (`admits_another`, both in `ingest_join_qos` and in zenoh's order, `turn_away_at_capacity`). The member table publishes the gauge after each change that moves it (a loss, a hand-out, a rejoin's tombs, `MemberEvents::publish`) | `multicast_dispatch::tests::the_rows_a_host_keeps_for_departures_count_against_the_cap` (red if admission counts the members that stand alone); `told_tests::a_row_whose_departure_is_untold_is_given_to_no_member` (red if `row_for` gives up a row holding a change untold, or `rows_held` counts one that holds none); `a_member_admitted_to_full_rows_takes_the_oldest_tomb` unchanged |
 | CN4 (no third change) | `refactor(session-core): Hold no third untold change in a face's place` | with I2 everywhere: `Untold::came` holds an arrival only in an empty place and `Untold::went` one departure, each a debug assertion of the owner's invariant; `first` and `take_first` read the arrival first, as it always is; the coalescing match arms, `Order::coalesced` and `FacePlane::coalesced` are gone | `face_plane::tests::an_arrival_beside_a_departure_untold_is_a_fault` and `a_second_departure_untold_is_a_fault` (`should_panic` under `debug_assertions`; red if a place takes the change); `a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were` now holds the next arrival only once the place is empty |
+| D4 | `fix(capi-pico): Let a listener's callback undeclare its own listener` | design (d): `Delivery` keeps the word of the thread calling its closure (`calling`, written under `gate`) and a `retired` mark; `retire` from that thread marks the listener retired and returns, and the call lets the closure go as it returns, outside the gate; from any other thread it waits on the gate as before, so an undeclare returns after the last call and its `drop(context)` | `a_callback_that_undeclares_its_own_listener_returns` (engine-tokio): the telling thread returns within 10 s, the context is released once, nothing is heard after (red where `retire` takes the gate its own call holds: the thread never returns) |
+| (c) | `feat(session-core): Count refusals the places held for departures made` | DEC2's (c): the face table counts a refusal in the plane when, without the places kept for departures untold, it had room (`Core::full_for_untold`, `FacePlane::refused_for_untold`, `FaceReports::refused_for_untold`, `SessionState::note_refused_for_untold`); a group's dispatcher judges a new member `Admits`, `Held` or `Full` (`admission`) and counts a `Held` refusal apart (`join_refusals_held`) in both orders of judgement | `face_plane::tests::a_face_refused_for_untold_departures_is_counted` (red if the plane counts none); `told::tests::a_table_is_full_for_its_untold_departures_only_when_they_fill_it` (red if every refusal of a table holding one is counted, or none); `multicast_dispatch::tests::the_rows_a_host_keeps_for_departures_count_against_the_cap` now reads the counts (red if a cap the standing members fill is counted as held) |
+| (a) the pause | `feat(session-core): Pause a face hand-out while a history is read` | design (a)'s first step: the plane's order counts the changes taken (`taken`, a prefix of the stamps) and the histories being read (`histories`); `FacePlane::take_next` takes, under the owner's lock, nothing while a history is read (the plane stays owing) and settles the plane when the owner finds none; `begin_history` (under the owner's lock, answering the point the history starts after) and `end_history`; `hand_out` stops while paused. `Untold::announced` reads a place as the changes taken announced it (`Absent`, `As` the departure's face, `AsItStands`). The cooperative engine's take answers each change with its stamp (`Core::take_face_change`) through `take_next`; `settled` is gone | `face_plane::tests::a_place_reads_as_the_changes_taken_out_of_it_announced_it` (red if an untold arrival reads as standing or an untold departure as gone), `a_history_holds_the_hand_out_and_starts_after_what_was_taken` (red if a take does not wait for the history, or `taken` does not move); `nothing_owed_is_answered_with_no_lock_taken` settles through `take_next` |
 
 ## 8. What waits, and why
 
@@ -234,7 +237,8 @@ its plane.
     its departure is taken out (`keep_departed`, `place_is_spent`), and `give_up_a_departure`
     gives up only a place whose departure was told.
   - **I2 now holds everywhere** (the owner's ruling on the two places where its premise was
-    false, section 7 rows CN4 (I2, the dial role), (I2, the group rows) and (no third change)):
+    false, section 7 rows CN4 (I2, the dial role) c0fa694eb3, (I2, the group rows) 8d1720b2cf
+    and (no third change)):
     1. *The dial role's place* (place 0, the only place of a session that only dials, which is the
        zenoh-pico client case) was reused by its own redial. The link life now waits for the
        place's departure to be handed out before it dials again, as it waits for `NodeFree` when
@@ -277,34 +281,51 @@ its plane.
     told rows and the ring (two rows a face, at most 16), and grows by two stamps and a departed
     row in each face and two stamps and a member in each group member row. Receive instructions
     unchanged: no step is on a message's path.
-- **K1 and K2** landed (section 7). **K3 waits on CN4: its off form's premise is false while the
-  hub is handed queued rows.** Section 5 says the off form holds the face table's read across the
-  replay, so that an arrival waits for it rather than queueing. It does not wait: the rows reach the
-  hub from the face watch's queue (`MAX_FACE_WATCH_ROWS`) through `Connectivity::on_face_row`,
-  outside every lock of the engine, so a read of the face table held by the replaying thread stops
-  no row already queued, and a row the replay's walk found standing may also wait in the queue, to
-  be told again when it is handed out. A lock of the hub's own around the replay and the hand-out
-  would serialize them, and then a callback that declares a listener with history from inside a
-  delivery would wait on itself, which zenoh-pico's delivery, outside every lock, does not. What
-  the off form needs is the hand-out CN4 makes: the hub told as the face changes, in the order the
-  face table changes, so that one lock orders the change, its telling and a replay's walk. K3's
-  capability, its features and its off form land with or after CN4; no capability is declared
-  before the code it switches.
-- **K3's off form, recorded for the owner's ruling, by CN4's carrier.** With the queue as it
-  stands there is no off form that matches zenoh-pico: a replay under the face table's read stops
-  no row already queued (above), and a replay run in the hand-out pass, where the rows are
-  ordered, runs after `z_declare_*_listener` returns, where zenoh-pico's runs before. With the
-  state of record the off form is exact and smaller than the on form: the declare walks the rows
-  the watchers were last told (what the hub has been told, not the rows that stand, which may
-  hold a change not handed out yet), under the engine's lock, calls the closure there and puts the
-  listener in the table before it lets go, as zenoh-pico replays under its peer lock and inserts
-  the listener after (`_z_connectivity_replay_transport_history`). No arrival interleaves, since
-  every later change reaches the listener through the hand-out as a difference from those rows,
-  so the off form needs neither `Pending` nor the engine's told notes (`SessionEngine::tell_came`,
-  `tell_went`, `first_told_gone`, `forget_told`, the face and member tombs, the port's
-  `ToldLedger`); a replay's callback that reads the faces waits on itself, as zenoh-pico's does.
-  The on form keeps what it has. So the ruling on CN4's carrier decides K3's off form, and K3
-  is not implemented before it.
+- **K1 and K2** landed (section 7). K3 is no switch (DEC2 below).
+- **DEC2 (owner-delegated to main, 2026-11-28)**, on the formal model's findings
+  (`docs/c-abi-migration/conn-events-model.md`, defects D1 to D4, designs (a) to (d)):
+  - *(c), every place held*: an accepted link or a group member that finds every place held by a
+    departure untold is refused; only the dial role waits, for its own place (`Departing`). No
+    place is reserved beside `max_faces` or the group's cap: that would be memory the bound does
+    not show. The refusals the held places make are counted apart: the face table's in the plane
+    (`FacePlane::refused_for_untold`, read by `refusals_held`; `Core::faces_full` asks
+    `full_for_untold`), a group's in its dispatcher (`join_refusals_held`, the part of
+    `join_refusals` the rows held made). Landed (section 7, (c)).
+  - *K3, one structure: the on form, no switch.* After design (a) the two forms differ only in
+    where the history callback runs. The owner accepts one form as an explicit exception to the
+    2026-11-27 principle (behaviour zenoh-pico lacks is a switch off in the zenoh-pico preset),
+    for two reasons. (i) The off form wz would build deadlocks a history callback that reads the
+    connection list on itself, since wz's read of the face table is not re-entrant. (ii)
+    zenoh-pico's own off form does not deadlock on one thread (its peer and transport locks are
+    recursive: `include/zenoh-pico/transport/transport.h:180`,
+    `include/zenoh-pico/session/utils.h:61`), but it inverts a lock order: the replay holds the
+    peer lock alone (`src/api/connectivity.c:313`, `:522`) while `z_info_transports` takes the
+    transport lock and then the peer lock (`src/api/api.c:1076`, `:1079`), so a replay callback
+    that reads the list and another thread that reads it can wait on each other. wz does not copy
+    either hazard. The sequence a listener is told equals zenoh-pico's, so the contract holds;
+    there is no `connectivity-unlocked-replay` capability and the off form is gone.
+  - *The observable difference from zenoh-pico, in one line*: a history callback runs on the
+    registering thread, before `z_declare_*_listener` returns, outside every lock of the engine,
+    so it may read the connection list and completes; zenoh-pico's runs under its peer lock. The
+    test that pins it (a history callback that reads the connection list completes) lands with
+    design (a)'s hub step.
+  - *I2's two exceptions* are resolved: the dial role's place by c0fa694eb3 and the group rows by
+    8d1720b2cf (above).
+  - *The defects*: D4 is fixed (section 7, D4). D1, D2 and D3 are fixed by design (a), which
+    lands in steps; the first, the pause of the hand-out, landed (section 7, (a) the pause). Next,
+    each with its test: (2) each change told to a watcher carries its number of the session's
+    sequence (`FaceWatcher::tell`), so the hub can tell a listener only the changes past its
+    registration point; (3) the engine's contract for a history
+    (`SessionEngine::begin_face_history`, the announced row at a cursor, `end_face_history`):
+    the cooperative engine answers from its places (`Untold::announced` and the facts, nothing
+    kept), and the tokio engines, whose watchers are told outside the engine's lock, through a
+    state of record in the port in place of `ToldLedger` (the faces as the watchers were last
+    told, on the heap those engines already use); (4) the hub: registration in one span with
+    `since`, the history read from the announced state, `fan` past `since`, with D1, D2 and D3
+    reproduced first and the K3 test; (5) what goes: the `Replay` rows and
+    `MAX_CONNECTIVITY_REPLAY_EVENTS`, `finish_replay`, `converge`, `end_replay`, the told notes
+    (`FaceTold`, tombs, `tell_came`, `tell_went`, `first_told_gone`, `forget_told`, the port's
+    `ToldLedger`).
 
 ## 9. A model of the face hand-out, for the formal-verification track
 
@@ -344,3 +365,16 @@ set, and the direct read, where a read steps each face where it lies).
   is not released while `p.went /= None`. With I2, `Untold::came` and `Untold::went` always find
   their slot empty, so the model can check that a place never holds a third change as an
   invariant (the code asserts it, `Untold::came` and `went`).
+- **Several changes a step.** "One change per engine step" does not hold: a group that ends or
+  leaves records every member's departure in one step (`GroupFace::take_outcome`), a round of
+  tasks reports what each ready task changed, and a face brought up whose first turn ends its link
+  records its arrival and its departure in one step. The sequence already covers it: each change
+  is numbered on its own, consecutively within the step and under the same core lock, and the
+  hand-out tells them one at a time in number order, so nothing depends on one change a step
+  (the formal track's request R2: `Step` takes a nonempty set of changes).
+- **A history** (design (a)). `taken`: how many changes were taken out, a prefix of the numbers.
+  `histories`: the histories being read; while it is above zero no change is taken
+  (`FacePlane::take_next`), the plane stays owing, and the history's end hands out. A listener
+  registered in one span of the core lock (`begin_history`) starts after `taken`, and its history
+  is each place's announced state (`Untold::announced`), which stays fixed while no change is
+  taken out.
