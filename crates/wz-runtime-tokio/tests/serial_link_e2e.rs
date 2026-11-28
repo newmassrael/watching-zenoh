@@ -115,6 +115,9 @@ const ITER_CAP: usize = 4096;
 /// phase it stood in was not observed. This bound makes the next stall in the open
 /// fail by name instead of waiting for the leg's deadline.
 const OPEN_BOUND: Duration = Duration::from_secs(20);
+/// How long a wait for an outcome may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/serial";
 
 /// Say, on stderr, which phase of a session test has just been reached.
@@ -456,24 +459,24 @@ async fn wz_to_wz_handshakes_and_delivers_push_over(
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        // Let both drives reach steady state, then publish once.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         phase(label, "publishing");
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("serial publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
         phase(label, "published, waiting for the subscriber");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire{}",
+                render_traces(&acc_trace, &init_trace)
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!(
-            "subscriber did not fire within the ~3s budget{}",
-            render_traces(&acc_trace, &init_trace)
-        );
     };
 
     tokio::select! {
@@ -614,21 +617,22 @@ async fn wz_to_wz_fragments_and_reassembles_an_oversize_put_over(
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("oversize serial publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire{}",
+                render_traces(&acc_trace, &init_trace)
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!(
-            "subscriber did not fire within the ~3s budget{}",
-            render_traces(&acc_trace, &init_trace)
-        );
     };
 
     tokio::select! {
@@ -684,12 +688,14 @@ async fn wz_to_wz_over_serial_pty_fragments_and_reassembles_oversize_put() {
 /// fails `EIO` the moment the pty's last slave fd closes, and the seam opens its
 /// own slave fd only later; never read because two fds on one pts share an input
 /// queue, so a keepalive that read would steal the seam's bytes. Same shape as
-/// `wz-integration-tests`' pico serial witness, which learned it first.
+/// `wz-integration-tests`' pico serial witness, which learned it first. That
+/// shared queue is also what the tests ask how much the device holds
+/// ([`queued`]): asking leaves the bytes where they are.
 #[cfg(all(unix, not(target_os = "macos")))]
 struct PtyEnd {
     master: SerialStream,
     path: String,
-    _slave_keepalive: SerialStream,
+    slave: SerialStream,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -699,8 +705,54 @@ fn pty_end() -> PtyEnd {
     PtyEnd {
         master,
         path,
-        _slave_keepalive: slave,
+        slave,
     }
+}
+
+/// How many bytes the device's input queue holds now, the queue every fd on the
+/// pts reads from.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn queued(end: &PtyEnd) -> usize {
+    tokio_serial::SerialPort::bytes_to_read(&end.slave)
+        .expect("the pts says how much its input queue holds") as usize
+}
+
+/// Wait until the device's input queue holds `len` bytes more than `before`: what
+/// the peer wrote has passed the pty's line discipline, where an accept's flush
+/// reads it. A pty moves what its master writes to the slave on a kernel worker,
+/// so a write that has returned is not yet that event.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn reaches_the_device(end: &PtyEnd, before: usize, len: usize) {
+    let stall = tokio::time::Instant::now() + STALL;
+    while queued(end) < before + len {
+        assert!(
+            tokio::time::Instant::now() < stall,
+            "stalled waiting for {len} written byte(s) to reach the device"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// The peer writes `MARKER` and the accepted stream's next bytes must be exactly
+/// it: a stale byte anywhere between the wire and the stream would be read first.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn next_read_is_the_marker(master: &mut SerialStream, stream: &mut SerialPort) {
+    const MARKER: &[u8] = b"after-the-accept";
+    master
+        .write_all(MARKER)
+        .await
+        .expect("the peer writes the marker");
+    master.flush().await.expect("the marker reaches the wire");
+    let mut got = [0u8; MARKER.len()];
+    tokio::time::timeout(STALL, stream.stream_mut().read_exact(&mut got))
+        .await
+        .expect("stalled waiting for the marker")
+        .expect("the accepted device reads the marker");
+    assert_eq!(
+        &got[..],
+        MARKER,
+        "the accepted stream must read the peer's next bytes first, not stale ones"
+    );
 }
 
 /// A `serial/...` LISTEN binds without touching the device, and addresses by tty.
@@ -857,13 +909,14 @@ async fn serial_accept_returns_before_the_peer_speaks_and_defers_the_link_handsh
 /// A bound tty yields one link AT A TIME: while that link is LIVE the accept
 /// parks.
 ///
-/// THE DISCRIMINATOR is the second accept's TIMEOUT. Three implementations are
+/// THE DISCRIMINATOR is the second accept's first poll. Three implementations are
 /// distinguishable here and only one is right: re-opening the device returns
 /// `Ok` (and would put a second reader on a live tty, splitting the byte
 /// stream); returning `Err` re-arms the accept loop's `Step::Accepted(Err)`
-/// throttle, which is the R311y382 F2 spin; parking does neither. So the
-/// assertion is that the second accept neither succeeds nor fails — it does not
-/// complete at all.
+/// throttle, which is the R311y382 F2 spin; parking does neither. The park is
+/// the accept's first act, taken before anything it awaits, and the open and the
+/// refusal are both made without an await, so one poll tells the three apart:
+/// the second accept neither succeeds nor fails, it is pending.
 ///
 /// This is the half of the old `..._yields_one_link_then_parks` that stays true.
 /// The half that did NOT is its sibling below: parking while the link is live is
@@ -889,9 +942,13 @@ async fn serial_listener_parks_while_its_link_is_live() {
         .expect("the first accept completes")
         .expect("the first accept opens the device");
 
-    let second = tokio::time::timeout(Duration::from_millis(400), listener.accept_raw()).await;
+    let mut second = std::pin::pin!(listener.accept_raw());
+    let parked = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(second.as_mut(), cx).is_pending())
+    })
+    .await;
     assert!(
-        second.is_err(),
+        parked,
         "the second accept must PARK while the first link is live: an Ok would mean \
          a second fd on the same tty, an Err would re-arm the accept loop's throttle"
     );
@@ -1105,15 +1162,13 @@ async fn a_serial_re_accept_clears_what_the_previous_peer_left_on_the_wire() {
     // The previous peer's tail: bytes on the wire after its link died, which the
     // next handshake would otherwise read as its own first bytes.
     const STALE: &[u8] = b"\x11\x22\x33-left-behind";
+    let before = queued(&end);
     end.master
         .write_all(STALE)
         .await
         .expect("the departed peer writes its tail");
     end.master.flush().await.expect("the tail reaches the wire");
-    // A settling margin, not a race this test depends on winning: a pty pair is
-    // immediate, and the assertion below would fail OPEN (timeout = cleared) if
-    // the bytes had not arrived at all, so the margin is generous.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    reaches_the_device(&end, before, STALE.len()).await;
 
     let (accepted, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept_raw())
         .await
@@ -1123,26 +1178,24 @@ async fn a_serial_re_accept_clears_what_the_previous_peer_left_on_the_wire() {
         AcceptedLink::Serial { stream, .. } => stream,
         _ => panic!("a serial accept yields AcceptedLink::Serial"),
     };
-    let mut buf = [0u8; 64];
-    match tokio::time::timeout(Duration::from_millis(300), port.stream_mut().read(&mut buf)).await {
-        Err(_elapsed) => {} // nothing readable: the accept cleared the queue
-        Ok(Ok(n)) => panic!(
-            "the accept must clear the wire, but it delivered {n} stale byte(s): {:?}",
-            &buf[..n]
-        ),
-        Ok(Err(e)) => panic!("reading the re-accepted device failed: {e}"),
-    }
+    assert_eq!(
+        queued(&end),
+        0,
+        "the accept must clear the wire, but the device still holds stale bytes"
+    );
+    next_read_is_the_marker(&mut end.master, &mut port).await;
 }
 
-/// Write one frame on the peer's end of the wire and let it reach the device.
+/// Write one frame on the peer's end of the wire; its length in bytes.
 #[cfg(all(unix, not(target_os = "macos")))]
-async fn peer_writes_frame(master: &mut SerialStream, header: u8) {
+async fn peer_writes_frame(master: &mut SerialStream, header: u8) -> usize {
     let frame = encode_frame(header, b"").expect("an empty-payload frame encodes");
     master
         .write_all(&frame)
         .await
         .expect("the peer writes a frame");
     master.flush().await.expect("the frame reaches the wire");
+    frame.len()
 }
 
 /// Complete the responder handshake on an accepted link and check what the peer
@@ -1182,8 +1235,9 @@ async fn responder_answers_init_ack(
 /// That was measured on a hosted run, where the accept costs a millisecond against a
 /// 20 s ceiling and the link still stood.
 ///
-/// THE DISCRIMINATOR is the order: the INIT is on the wire first and the accept
-/// second, with nothing between them that waits, so the test is the same on every run.
+/// THE DISCRIMINATOR is the order: the INIT is on the device first (the test waits
+/// until the device's queue holds it) and the accept second, so the test is the same
+/// on every run.
 /// Both device paths are covered because they reach the flush differently -- a fresh
 /// open, and a device the listener kept past its previous link.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1206,7 +1260,9 @@ async fn a_serial_accept_keeps_an_init_that_was_on_the_wire_before_it() {
             );
         }
 
-        peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+        let before = queued(&end);
+        let init = peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+        reaches_the_device(&end, before, init).await;
         let (accepted, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept_raw())
             .await
             .expect("the accept completes")
@@ -1245,11 +1301,15 @@ async fn a_serial_accept_keeps_an_init_glued_to_an_unterminated_stale_fragment()
             );
         }
 
+        const FRAGMENT: &[u8] = b"\x09\x22\x33\x44";
+        let before = queued(&end);
         end.master
-            .write_all(b"\x09\x22\x33\x44")
+            .write_all(FRAGMENT)
             .await
             .expect("the line delivers a fragment no EOP closed");
-        peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+        let init = peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+        // The fragment and the INIT are one span on the device when the accept reads.
+        reaches_the_device(&end, before, FRAGMENT.len() + init).await;
         let (accepted, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept_raw())
             .await
             .expect("the accept completes")
@@ -1274,8 +1334,12 @@ async fn a_serial_accept_keeps_an_init_glued_to_an_unterminated_stale_fragment()
 async fn a_serial_accept_flushes_a_fresh_device_without_the_reactor_having_turned() {
     let mut end = pty_end();
     let mut listener = bind_serial_listen(&format!("serial/{}#baudrate=115200", end.path)).await;
-    peer_writes_frame(&mut end.master, 0x00).await;
-    peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+    let before = queued(&end);
+    let stale = peer_writes_frame(&mut end.master, 0x00).await;
+    let init = peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+    // The listener has opened nothing yet, so this wait records no readiness for
+    // the fd the accept opens.
+    reaches_the_device(&end, before, stale + init).await;
     let (accepted, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept_raw())
         .await
         .expect("the accept completes")
@@ -1304,13 +1368,16 @@ async fn a_serial_accept_discards_stale_frames_around_the_init_it_keeps() {
     wire_and_tear_down(port, &endpoint).await;
     assert!(retains_device(&listener), "stale bytes need a kept device");
 
-    peer_writes_frame(&mut end.master, 0x00).await;
+    const MANGLED: &[u8] = b"\x11\x22\x33-mangled\x00";
+    let before = queued(&end);
+    let stale = peer_writes_frame(&mut end.master, 0x00).await;
     end.master
-        .write_all(b"\x11\x22\x33-mangled\x00")
+        .write_all(MANGLED)
         .await
         .expect("the line delivers a corrupt frame");
-    peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
-    peer_writes_frame(&mut end.master, 0x00).await;
+    let init = peer_writes_frame(&mut end.master, SERIAL_FLAG_INIT).await;
+    let after = peer_writes_frame(&mut end.master, 0x00).await;
+    reaches_the_device(&end, before, stale + MANGLED.len() + init + after).await;
 
     let (accepted, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept_raw())
         .await
@@ -1321,20 +1388,12 @@ async fn a_serial_accept_discards_stale_frames_around_the_init_it_keeps() {
     else {
         panic!("a serial accept completes into DialedLink::Serial");
     };
-    let mut buf = [0u8; 64];
-    match tokio::time::timeout(
-        Duration::from_millis(300),
-        stream.stream_mut().read(&mut buf),
-    )
-    .await
-    {
-        Err(_elapsed) => {} // nothing readable: every stale byte was discarded
-        Ok(Ok(n)) => panic!(
-            "the flush must discard the stale frames, but {n} byte(s) are left: {:?}",
-            &buf[..n]
-        ),
-        Ok(Err(e)) => panic!("reading the accepted device failed: {e}"),
-    }
+    assert_eq!(
+        queued(&end),
+        0,
+        "the flush must discard the stale frames, but the device still holds bytes"
+    );
+    next_read_is_the_marker(&mut end.master, &mut stream).await;
 }
 
 /// ⛔ THE LISTENER SURVIVES ITS PEER. Once the accepted link is DROPPED, the same
@@ -1512,21 +1571,22 @@ async fn wz_acceptor_binds_a_serial_listen_string_and_delivers_a_push() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire{}",
+                render_traces(&acc_trace, &init_trace)
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!(
-            "subscriber did not fire within the ~3s budget{}",
-            render_traces(&acc_trace, &init_trace)
-        );
     };
 
     tokio::select! {
