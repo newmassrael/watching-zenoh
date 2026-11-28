@@ -426,7 +426,8 @@ no lane builds still counts.
    commands (`Command`) move to the simulated stand-in as each module needs them.
 
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
-   `tests::dial_in_flight`, `tests::queryable`, `tests::congestion` and `tests::get` (section 8),
+   `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get` and
+   `tests::direct_receive` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. The next modules each need the world to grow first, in
    `tests::sim`:
@@ -434,7 +435,7 @@ no lane builds still counts.
    | Module | What the world needs first |
    |---|---|
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
-   | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); `tests::queryable` and `tests::get` moved. The helpers that ask a get (`get::ask`) are of any engine, and the host's `settle` is the test root's, so the modules still on the host ask through them |
+   | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); all three moved. The helpers that ask a get (`get::ask`) are of any engine, and the host's `settle` is the test root's, so the modules still on the host ask through them |
    | `tests::listen`, `tests::one_face` | the world's sockets under the real `IpLinks` (section 3, the stream seam): not built |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`); moved |
 
@@ -503,6 +504,12 @@ size and instruction lanes read the same as on its base.
 | `tests::get` | A get asked between long reads bounds the wait, ends at its deadline, and the later get's deadline is what is left | the end taken from 200 ms to under 1.5 s of the wall clock | the wait the read asks bounded at the earlier deadline (`Sim::take_waits`), open at 199 ms of the clock, ended at 200 ms; the wait left the later get's | a leg that does not lower the read's wait; a read whose wait ignores it |
 | `tests::get` | Replies by kind, latest and in order, cancels, a link's loss, the table's bound, a closed session, no allocation | host stand-in thread; absence after 100 ms of reads | the world's stand-in (`Command::Answer`, `AnswerOnKeys`, `Silence`, `Close`); absence once the session rests (`Sim::rest`); the world's sends left out of the count | as each test names |
 | `tests::queryable` | Keeping, answering and letting go of a query allocate nothing | the test thread's allocations counted (`redial_heap::counted`) | the same count, the world's sends and waits left out of it (`redial_heap::uncounted`): the network and the stand-in are not the session | a keep that copies the query's key or parameters onto the heap |
+| `tests::direct_receive` | A record's callback runs with the session free, sees what the callback before it did, puts while the frame is lent and reads nothing from inside; a close from it ends the read and lets the link go once; a reply and a query are handed by the read itself | host stand-in thread; loops of 5 s; ten reads, then the absence asserted | the world's stand-in, under each seed of `SEEDS`; reads until the outcome (`Sim::reads_until`); the absence asserted once the session rests (`Sim::rest`) | as each test names |
+| `tests::direct_receive` | A get its Final ends is handed out by the read that read the Final; CONTROL: nothing handed before it | a 5 s loop of reads | the same reads, counted, the CONTROL asserted before each | a Final whose dispatch leaves the end to a later read's sweep |
+| `tests::direct_receive` | A stream of batches holds off neither the keep-alive nor the router's lease | batches for 2 s of the wall clock | a batch and four reads every 10 ms of the session's clock, for four leases | a read that looks at its timers only once its link is quiet |
+| `tests::direct_receive` | Reads that find input held still end a get at its deadline and keep the lease; CONTROL: open halfway | 2 s of wall-clock reads; the end at 300 ms or later | a read every 10 ms of the session's clock, the world turned by the test, since a read on held input waits for nothing and so turns nothing; open at 150 ms, ended at 300 ms or later | a read on held input that leaves the look at the life to the next read that waits |
+| `tests::direct_receive` | A keep-alive runs no bookkeeping; CONTROL: the session open after four leases | 2.4 s of wall-clock reads | a read every 10 ms of the session's clock, for four leases | a timer's verdict dispatched to the face's tables |
+| `tests::direct_receive` | What a read costs: a frame in one take, one delivery a read, no bookkeeping per batch, each face turned once, the read slot tried as the build's table asks, nothing of the session for a wait on held input | counted right after the host's reads, whatever the stand-in thread had sent meanwhile; a 10 s loop | counted once the session rests, so the counted reads read only what the test had the stand-in send | as each test names |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that

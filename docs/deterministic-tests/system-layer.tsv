@@ -14,7 +14,6 @@ crates/wz-capi-coop/src/tests/app_listen.rs	pending	clock,random	names the host 
 crates/wz-capi-coop/src/tests/arena.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; opens its session on the host links; binds or dials host sockets itself; waits on or reads the wall clock; draws the host entropy; takes host_links, config, open of the test root and open_under of tests::entity_tables
 crates/wz-capi-coop/src/tests/closure_drops.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open_under of tests::entity_tables and open, Router, Engine of the test root
 crates/wz-capi-coop/src/tests/decl_watch.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, Router, until of the test root
-crates/wz-capi-coop/src/tests/direct_receive.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes config, open, open_with, settle of the test root
 crates/wz-capi-coop/src/tests/direct_runtime.rs	pending	clock	names the host clock
 crates/wz-capi-coop/src/tests/entity_tables.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes config, open_with, until of the test root
 crates/wz-capi-coop/src/tests/face_order.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, Router of the test root
