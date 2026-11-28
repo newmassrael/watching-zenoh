@@ -325,7 +325,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
     use wz_session_core::face::{
         FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, NumberedRow, RowEnds,
     };
-    use wz_session_core::face_plane::Untold;
+    use wz_session_core::face_plane::{Untold, UntoldChange};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -368,23 +368,23 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
             mtu: 0,
             group_endpoint: None,
         };
+        let went = row.clone();
         let mut place = Untold::new();
         let allocations = counted(|| {
             plane.came(&mut place);
-            plane.went(&mut place);
-            // Each change told by its stamp, as the plane's hand-out numbers it, and by the row
-            // the face's place keeps for both.
+            plane.went(&mut place, went);
+            // Each change told by its stamp, as the plane's hand-out numbers it.
             while let Some(at) = place.first() {
-                let Some(kind) = place.take_first() else {
+                let Some(change) = place.take_first() else {
                     break;
                 };
-                plane.tell(
-                    kind,
-                    &NumberedRow {
-                        at,
-                        row: row.clone(),
-                    },
-                );
+                let (kind, row) = match change {
+                    UntoldChange::Came(of) => {
+                        (FaceEventKind::Up, of.unwrap_or_else(|| row.clone()))
+                    }
+                    UntoldChange::Went(of) => (FaceEventKind::Down, of),
+                };
+                plane.tell(kind, &NumberedRow { at, row });
             }
         });
         assert_eq!(

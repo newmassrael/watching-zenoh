@@ -264,17 +264,17 @@ pub(super) type LinkRecords<C, D> = FaceRecords<LinkHandle<C, D>>;
 impl<C: ClockSource + 'static, D: ?Sized + DynSink>
     FaceRecords<CellRc<LinkActions<C, D>, LinkCount>>
 {
-    /// What the link whose records these are says as its face comes up once its handshake
-    /// completed (`CameUp`), read off the records' own handle on the link's actions.
-    fn came_up(&self) -> CameUp {
-        let came = CameUp::of_actions(&*self.actions);
+    /// What the link whose records these are says of its peer once its handshake completed
+    /// (`UpFacts`), read off the records' own handle on the link's actions.
+    fn up_facts(&self) -> UpFacts {
+        let facts = UpFacts::of_actions(&*self.actions);
         #[cfg(feature = "queryable")]
         {
-            came.under(self.generation)
+            facts.under(self.generation)
         }
         #[cfg(not(feature = "queryable"))]
         {
-            came
+            facts
         }
     }
 }
@@ -2270,8 +2270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, now_us: u64) {
-        if let Some(came) = self.slot.records.as_ref().map(FaceRecords::came_up) {
-            self.core.bring_up_with(self.slot.at(), now_us, came);
+        if let Some(facts) = self.slot.records.as_ref().map(FaceRecords::up_facts) {
+            self.core.bring_up_with(self.slot.at(), now_us, facts);
         }
         self.slot.brought_up = true;
     }

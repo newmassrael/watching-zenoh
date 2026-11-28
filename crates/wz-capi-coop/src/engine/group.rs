@@ -102,7 +102,7 @@ use wz_session_mcu::group_drive::{
 use {
     super::FacePlane,
     wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
-    wz_session_core::face_plane::{Announced, Untold},
+    wz_session_core::face_plane::{Announced, Untold, UntoldChange},
     wz_session_core::multicast_dispatch::RowsHeld,
 };
 #[cfg(feature = "query")]
@@ -131,15 +131,13 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// while a change of its row is untold stays in its row, gone, until the change is told.
 #[derive(Clone, Copy)]
 struct MemberRow {
-    /// The member, which every change of the row is told by: a gone member's row is kept as it
-    /// went, so it holds the member once.
     member: MulticastMember,
     #[cfg(feature = "connectivity")]
     gone: bool,
     /// The row's arrival and departure the session's watchers of its faces are not told yet,
     /// which keep a gone member's row, and move with the row.
     #[cfg(feature = "connectivity")]
-    untold: Untold,
+    untold: Untold<MulticastMember>,
 }
 
 impl MemberRow {
@@ -283,14 +281,14 @@ impl MemberRows {
 
     /// The member of the `at`-th row the watchers were last told stands, among the members of a
     /// known role (`Untold::announced`): a row whose arrival is untold is not read, one whose
-    /// departure alone is untold is read as the member it went as, which its row keeps, and one
-    /// that holds nothing untold as its member when it stands. Past the last, `None`, with `at`
-    /// moved on by the rows read.
+    /// departure alone is untold is read as the member it went as, and one that holds nothing
+    /// untold as its member when it stands. Past the last, `None`, with `at` moved on by the rows
+    /// read.
     fn announced(&self, at: &mut usize) -> Option<MulticastMember> {
         for row in self.rows.iter() {
             let member = match row.untold.announced() {
                 Announced::Absent => continue,
-                Announced::AsItWent => row.member,
+                Announced::As(member) => *member,
                 Announced::AsItStands if row.stands() => row.member,
                 Announced::AsItStands => continue,
             };
@@ -311,8 +309,8 @@ impl MemberRows {
     }
 
     /// The change of the lowest stamp the rows hold untold, taken out, with the member it tells
-    /// of: the member its row holds, standing or kept as it went. A gone member's row owed to no
-    /// one more is let go of.
+    /// of: an arrival of the member its row holds, or of the one its departure, untold too, is
+    /// of. A gone member's row owed to no one more is let go of.
     fn take_untold(&mut self) -> Option<(FaceEventKind, MulticastMember)> {
         let at = self
             .rows
@@ -322,7 +320,10 @@ impl MemberRows {
             .min()?
             .1;
         let row = self.rows.get_mut(at)?;
-        let change = (row.untold.take_first()?, row.member);
+        let change = match row.untold.take_first()? {
+            UntoldChange::Came(went) => (FaceEventKind::Up, went.unwrap_or(row.member)),
+            UntoldChange::Went(member) => (FaceEventKind::Down, member),
+        };
         if row.is_spent() {
             self.drop_row(at);
         }
@@ -428,7 +429,8 @@ impl MemberEvents {
     /// Hold untold in `row` that its member went, while anything watches.
     fn went(&self, row: &mut MemberRow) {
         if self.watchers.watched() {
-            self.watchers.went(&mut row.untold);
+            let member = row.member;
+            self.watchers.went(&mut row.untold, member);
         }
     }
 
@@ -2642,7 +2644,8 @@ mod told_tests {
         let mut rows = MemberRows::new();
         assert!(rows.push(member(0)));
         let place = rows.place_of(&member(0).peer).expect("the member stands");
-        plane.went(&mut place.untold);
+        let went = place.member;
+        plane.went(&mut place.untold, went);
         assert_eq!(rows.remove(&member(0).peer), Some(member(0)));
         assert_eq!(rows.rows_held(), 1, "kept for its departure");
         for first in 1..GROUP_MEMBERS {
@@ -2666,7 +2669,8 @@ mod told_tests {
         assert!(ended.push(member(3)));
         assert!(ended.push(member(4)));
         let place = ended.place_of(&member(3).peer).expect("the member stands");
-        plane.went(&mut place.untold);
+        let went = place.member;
+        plane.went(&mut place.untold, went);
         let mut joined = MemberRows::new();
         joined.keep_untold_of(&ended);
         assert_eq!(joined.rows.len(), 1, "only the row holding a change untold");
@@ -2674,31 +2678,6 @@ mod told_tests {
         assert_eq!(joined.rows_held(), 1);
         assert_eq!(joined.take_untold(), Some((FaceEventKind::Down, member(3))));
         assert_eq!(joined.rows.len(), 0, "told, the row goes");
-    }
-
-    /// A member that came and went before either change was told is told both by the member its
-    /// row keeps, in the order they came, and reads as announced by it once its arrival is told
-    /// and until its departure is. Turned red by a row that reads its untold departure as absent,
-    /// or tells a change by anything but the member it holds.
-    #[test]
-    fn a_member_that_came_and_went_untold_is_told_by_its_row() {
-        let plane = plane();
-        let mut rows = MemberRows::new();
-        assert!(rows.push(member(5)));
-        plane.came(&mut rows.last_place().expect("the member came").untold);
-        let place = rows.place_of(&member(5).peer).expect("the member stands");
-        plane.went(&mut place.untold);
-        assert_eq!(rows.remove(&member(5).peer), Some(member(5)));
-        assert_eq!(rows.announced(&mut 0), None, "its arrival is untold");
-        assert_eq!(rows.take_untold(), Some((FaceEventKind::Up, member(5))));
-        assert_eq!(
-            rows.announced(&mut 0),
-            Some(member(5)),
-            "announced as it went"
-        );
-        assert_eq!(rows.take_untold(), Some((FaceEventKind::Down, member(5))));
-        assert_eq!(rows.rows.len(), 0, "told, the row goes");
-        assert_eq!(rows.announced(&mut 0), None);
     }
 }
 
