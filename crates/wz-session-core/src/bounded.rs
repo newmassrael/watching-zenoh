@@ -2019,6 +2019,18 @@ unsafe fn write_seq(base: NonNull<u8>, seq: usize, rows: NonNull<u8>, room: u32)
     }
 }
 
+/// The first row of the lent table at `seq`, whatever its rows' type, as the table's own face finds
+/// it: a dangling place for a table lent no rows, which holds no row to reach there.
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some `T`, written by nothing during the call.
+pub(crate) unsafe fn erased_rows(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
+    // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its fields lie at the same offsets
+    // whatever its row type, and the field is read through the raw pointer, as in `push_erased`.
+    let base = unsafe { core::ptr::addr_of!((*seq.as_ptr()).base).read() };
+    base.unwrap_or(NonNull::dangling())
+}
+
 /// Put one row after the last of the lent table at `seq`, whose rows lie `stride` bytes apart:
 /// `write` writes it at its place, and the length counts it after. `false`, and `write` not
 /// called, when the table holds every row it was lent. One body for every row type, for a table
