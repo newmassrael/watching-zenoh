@@ -2177,10 +2177,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
     /// The number of the next take of a publish that reads which faces are up
     /// (`DirectFace::up_since`): drawn under the session's lock, so the takes are numbered in the
     /// order they hold it, and never zero, which a face given a link holds until a take finds it
-    /// up. A word of 64 bits is not spent by any count of puts.
+    /// up. A word of 64 bits is not spent by any count of puts; were it, the number would stay at
+    /// its last, still above the zero of a link placed after a take, where a wrap would read zero.
     #[cfg(wz_face_places)]
     fn next_put(&self) -> u64 {
-        self.puts.fetch_add(1, Ordering::Relaxed) + 1
+        self.puts.fetch_add(1, Ordering::Relaxed).saturating_add(1)
     }
 
     /// Whether any face may hold a link that is up: one not at rest (`DirectFace::rests`). A
