@@ -453,3 +453,80 @@ from the twin) and `bind_link`'s, against -1,500 at least in the driver area.
 For TD5: `cargo test -p wz-host-sync` (the pool's tests run real threads), clippy of
 `wz-host-sync` on unix and on the Windows target the lanes build it for; the explain report's
 `start_reader` body (2,206 B in the driver area), against -1,500 at least.
+
+## 9. The faces' sessions, links and cells at the twin's scale (J6, J8, J9)
+
+Section 4 left about 40,000 bytes of J6, J8 and J9 after the counted steps with no body-level
+design: the per-face sessions, the no-heap cells and the link layer's form, which lane T-LINK owns
+(`docs/win-budget/size.md` section 9) and designed at the client's scale. This section reads them
+at the twin's.
+
+### 9.1 Reading
+
+The explain report of `pico-api-coop-nostd` made at 12:12 on 2026-11-28 in the checkout of
+integration l (`4ce2cad823`, the vb-16 cost gate's target), a tree with T-LINK's closed set
+(`ip_link`, steps 1 to 3 of `size.md` 9.2) and `feat-mcast.md`'s F4: driver 135,190 against
+26,087. The three jobs by owner line: J6 24,555, J8 13,385, J9 29,947, together 67,887 against
+zenoh-pico's 11,496 (its link files; its read and lease tasks, `unicast/read.c` 1,010 and
+`unicast/lease.c` 626, lie in its transport area).
+
+zenoh-pico's per-face cost is one value each: the transport holds its link by one pointer and one
+pair of buffers for all its peers (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
+@ `_z_link_t *_link;`, @ `_z_wbuf_t _wbuf;`), a peer's row holds its socket by value (same file
+@ `_z_sys_net_socket_t _socket;`), and a link is opened from its locator read once
+(`vendor/zenoh-pico/src/link/link.c` @
+`z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`)
+into that value through its record of functions (`vendor/zenoh-pico/include/zenoh-pico/link/link.h`
+@ `_z_f_link_open _open_f;`). Nothing counts a link: it lives as long as the value holding it.
+
+### 9.2 What the twin holds a face's link as, body by body
+
+Bodies are their driver bytes, grouped by the owner holding most of their lines.
+
+| what | bodies, driver B | form or work |
+|---|---|---|
+| the link in a counted cell, and the handles on it | `CoopEngine::place_link_session` 2,334 (the cell's claim, the variant written, the handles of the pump, the session's sink, the face's wait and the gates cloned out of it); `link_cells` owner 2,963 in 62 bodies (`head_in` 148, `heap_head` 56, `hold` and `let_go` for two count kinds, `OneFace` and `Atomic`, 212); the drops of `IpDial` and the cells' heads | **form**: `OneFace`'s own statement (`crates/wz-runtime-coop/src/link_cells.rs` @ `pub enum OneFace {}`) is that every handle on such a cell lies in the one value a face keeps its link's parts in (`FaceHeld`), reached by one thread at a time: a count whose every holder lies in one owner is that owner's field |
+| two sources for every cell and buffer | `CountKind::Cells`, `Buffers`, `Ports` are `Option`s (a table the session lent, or the heap while it lent none), `RxBuffer` and `TxBuffer` are `Owned` or `Lent` (`crates/wz-runtime-coop/src/link_storage.rs` @ `pub enum RxBuffer<F: CellFlag = Cell<bool>> {`), matched at each access: `own_link_buffers` 321, `TxLender::acquire` 389, the stream's `tx_slot_send` 1,320 and the datagram's 423, `tx_slot_abort` 214 and 115, `copied_send` 188, `IpLink::waits_for_buffer` 438, `byte_cells` owner 3,402 | **form**: the storage moment is a preset axis (`heap-native.md` section 9, the owner's ruling of 2026-11-27), so each build has one source and carries the other's arm |
+| the open of a link | `CoopEngine::open_links` 2,915, `IpLinks::begin_initiator` 2,407, `Dial::answer_on` 1,222, `dial::begin` 910, `dial_step` 1,150, `IpListener::accept` 847, `LinkPlace::tcp` 634, the locator text (`socket_addr_v6` 512, `ipv6_groups` 470, `socket_addr_v4` 313, the numbers and ports 211) | **form** in most part against zenoh-pico's `endpoint.c` 3,154, `link.c` 1,468 and the configs and addresses 2,048; **work** of `dial-in-flight` and `dial-address-reader` (switches) inside it |
+| each face's session behind locks of its own | the session's actions over critical sections (`cs` owner 3,337: `read_control_in_place` 455, `SessionActionsBinding`'s 439, the actions' smaller bodies 400), `kept` owner 3,654 (`Shared::last_placed` of the engine 629, of the runtime 204; `RuntimeTables::runtime` 1,212 is TD1's) | **form**: the kernel and the link state of a face's session each lie behind a shared handle locked on its own (`peer-rows.md` section 2.1), inside a face the read holds whole |
+| the faces' turn | `drive_link` 2,382, `link_wait` 2,244, `accept_links` 1,654, `face_turn` 884, `step_pump` 859, `end_links` 679, `wait_for_slots` 472, `send_leg_alone` 462 | designed: `arch-l0-driver.md` 6b, `peer-rows.md` R2, R4, R8; not this section's |
+| the links' own I/O | the stream's `recv_with` 1,262, `write_owed` 685, `wait_for_room` 494; the datagram's receive 1,265; the `udp/` port: `IpUdpListener::accept` 2,043, the port's reads 1,002 and book 538, `PortPeer`'s drop 315 | **work**, and in the port's case the `udp-listen` switch (section 10) |
+
+### 9.3 The structure
+
+Four steps, each a change of what a face holds and none of what a face does. Estimates are the
+twin's driver area; each is read on the explain report after it lands.
+
+| step | change | bodies it takes | estimate, B | receive |
+|---|---|---|---:|---|
+| **TL1** one link value a face, held by its row | where the build closes its link set (`ClosedSet`, the direct read), the face's row in the read slots' table holds its `IpLink` by value, written in place by the variant's maker as `ip_link` writes it into a cell now; the pump, the session's sends, the face's wait and the supervisor reach it as a borrow of the row for the turn they run in (the session's actions take the link as a parameter of the call, `TxRoute` and `SessionLinkActions` keyed on the link's type as `size.md` 9.6 keyed them on the sink, not holding a handle). `ClosedLink`, the closed set's `heap_link` claim and its two refusals, the `OneFace` count kind and its `hold` and `let_go` go; the open set (`OpenSet`, the round form and the stacks a program extends) keeps its counted cells | `place_link_session`'s claim and clones, `link_cells`' `OneFace` half, the cell's offset sum at each call on the link (`link_cells::value_at`), the handles' drops | -2,500 to -4,500 | lower: each call on the link loses the cell's load and offset |
+| **TL2** a cell's source is the preset's type | `CountKind::Cells`, `Buffers` and `Ports` name the preset's source, not an `Option` of a table and the heap; `RxBuffer` and `TxBuffer` are the source's buffer, not a sum of both; the axis (`table-memory`, proposed in `contract-switches.md` section 1; `heap-native.md` section 9) decides it once a build. Which arm each preset keeps is the axis owner's: a release build (`at-open`) its lent tables, the zenoh-pico preset (`on-use`) what `heap-native.md` lays for it | `own_link_buffers`, `heap_link_buffers`, the `Owned` arms of every buffer access, `TxLender::acquire`'s refusal of a table not lent, `heap_head` or `head_in` (one of the two a preset) | -1,500 to -3,000 | lower: one arm a buffer access |
+| **TL3** a link opened from its plan, once | the endpoint read once into T-OPEN's `LinkPlan` (`size.md` section 8, lane T-LINK's dependency): the kind, the address or the host text, the keys, a `Copy` value; `IpLink::open_in(row, plan)` makes the variant in the row (TL1) as zenoh-pico's `_z_open_link` fills its `_z_link_t`; `open_links`, `begin_initiator` and `Dial::answer_on` read the plan, not the locator text, and the listener's accept writes the accepted variant in its row the same way | the locator text read in each of the three, `LinkPlace::tcp`'s second placing, the dial's endpoint copies (`arch-l0-driver.md` 6b-3 is the life's half) | -1,500 to -3,000 | none: an open only |
+| **TL4** a face's session as fields of its row | the session kernel and the link state of a face, each behind a shared handle locked on its own (`R::Shared`, a critical section's lock where `threads` is on), are fields of the face's row where the read holds the row whole (`FaceHeld`), as TL1 makes the link one; `peer-rows.md` section 5.5's row data is the end of the same road, and this step its locks' half | the critical sections inside the session's actions (`cs` owner's share in them), the handles' counts and drops (`kept`), the clones at the session's placing | -800 to -1,500 here, more in sessions | lower: no lock a call inside a face the read holds |
+
+TL1 first (TL2 and TL4 are its pattern applied to the buffers and the session; TL3 writes into the
+place TL1 makes). Together -6,300 to -12,000 (mid about -9,150). With the steps of section 4 and
+the switches of section 10 off in the zenoh-pico preset (the driver bytes of `udp-listen`,
+`tx-stream-owed`, `dial-in-flight`, `dial-address-reader`, `link-admission` and
+`accept-cookie`, 11,459 together), J6, J8 and J9 of the preset read about 37,000 to 44,000
+(the section 4 shares in these jobs, about 6,000 to 7,500, part of them in the reading's tree
+already, so the upper end) against zenoh-pico's 11,496 and its 1,636 of read and lease: still
+about 2.8 to 3.4 times. What remains
+past these steps is the faces' turn (designed, `arch-l0-driver.md`, `peer-rows.md`) and the
+session a face is (contract of the architecture, `peer-proportion.md` section 6); this section
+names no further step there.
+
+### 9.4 What each step must hold
+
+- TL1: the closed set's tests of `ip_stack` (`closed_links_are_read_as_the_stacks_one_type`,
+  `a_closed_link_in_a_lent_cell_gives_it_back_whole`) rewritten over a row: a variant written in
+  its row is read and sent through as itself, and a row given back drops its variant once; the open
+  set's tests unchanged. Red if a face reads a link another row holds, or a dropped row's link is
+  read again.
+- TL2: a build of each storage moment links no body of the other's source (a cost-gate row: the
+  `Owned` arm's bodies absent from the release twin, the lent arm's from a preset that lays none);
+  the buffer tests of `link_storage` per moment.
+- TL3: an endpoint whose text is refused is refused by the plan before any socket (as TD3 holds a
+  group's keys); the dial and accept tests of `faces` and `ip_stack` over plans.
+- TL4: the direct engine's tests with `threads` (the read and the doors on two threads), since the
+  row's hold replaces the session's own locks there.
