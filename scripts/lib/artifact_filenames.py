@@ -9,10 +9,13 @@ output of the build, and it does so for CACHED units too -- a `compiler-artifact
 message carries `filenames` whether `fresh` is true or false, which is the
 property the reaper needs and the one an mtime comparison can only approximate.
 
-THE EXECUTABLES ONE BUILD LINKED (`built_executables`). The same messages say
-whether the command made a unit or found it current (`fresh`), and name a test
-or bin unit's binary (`executable`). A runner that evicts what it built reads
-exactly those, so it never takes a unit another command made.
+THE TEST EXECUTABLES ONE BUILD LINKED (`built_executables`). The same messages
+say whether the command made a unit or found it current (`fresh`), whether the
+unit is built for a test (`profile.test`, cargo's `unit_mode.is_any_test()`)
+and name its binary (`executable`). A runner that evicts what it built reads
+exactly those, so it never takes a unit another command made, nor a bin unit a
+`cargo test` builds for its integration tests: that one is the package's
+program, uplifted to `<profile>/<name>` for every command that runs it.
 
 WHY THIS EXISTS RATHER THAN A `find` OVER `target/`. The reaper's question is
 "which of these files does the current gate still use", and only cargo can
@@ -55,13 +58,15 @@ def messages_of(lines: Iterable[str]) -> Iterator[dict]:
 
 
 def built_executables(lines: Iterable[str]) -> set[str]:
-    """The executables of the units the command compiled itself (`fresh`
-    false); a unit it found current was made by another command."""
+    """The test executables of the units the command compiled itself (`fresh`
+    false, `profile.test` true); a unit it found current was made by another
+    command, and a bin unit is no test's."""
     return {
         msg["executable"]
         for msg in messages_of(lines)
         if msg.get("reason") == "compiler-artifact"
         and msg.get("fresh") is False
+        and (msg.get("profile") or {}).get("test") is True
         and msg.get("executable")
     }
 
@@ -108,6 +113,7 @@ def selftest() -> int:
                 "reason": "compiler-artifact",
                 "filenames": [],
                 "executable": "/t/debug/deps/it-fedcba9876543210",
+                "profile": {"test": True},
                 "fresh": False,
             }
         ),
@@ -146,12 +152,25 @@ def selftest() -> int:
             "reason": "compiler-artifact",
             "filenames": [],
             "executable": "/t/debug/deps/it-0123456789abcdef",
+            "profile": {"test": True},
             "fresh": True,
         }
     )
     if built_executables([reused]):
         failures += 1
         print("artifact-filenames selftest FAIL: a unit found current was taken as built")
+    program = json.dumps(
+        {
+            "reason": "compiler-artifact",
+            "filenames": ["/t/debug/demo"],
+            "executable": "/t/debug/demo",
+            "profile": {"test": False},
+            "fresh": False,
+        }
+    )
+    if built_executables([program]):
+        failures += 1
+        print("artifact-filenames selftest FAIL: a bin unit's program was taken as a test's")
     if failures:
         return 1
     print("artifact-filenames selftest: ok")

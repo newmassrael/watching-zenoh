@@ -57,10 +57,12 @@ file: `deps/<name>-<h>`, every `deps/<name>-<h>.<ext>` beside it and
 `.fingerprint/<pkg>-<h>/`, the hash being the unit id cargo writes in both
 names (`Metadata::unit_id`, which `pkg_dir` and `c_extra_filename` both
 return in cargo's `build_runner/compilation_files.rs`). And it evicts only
-the units its own build compiled: `run-tests` appends that build's messages
-to a file and `evict` reads the executables of the units it did not find
-current (`artifact_filenames.built_executables`). A unit another command
-made is that command's.
+the test units its own build compiled: `run-tests` appends that build's
+messages to a file and `evict` reads the executables of the test units it did
+not find current (`artifact_filenames.built_executables`). A unit another
+command made is that command's, and a bin unit the build compiled for its
+integration tests is the package's program, named by its uplifted link
+`<profile>/<name>` and left to every command that runs it.
 
 ## Every removal holds the directory's locks
 
@@ -604,8 +606,10 @@ def selftest() -> int:
 
     # The eviction of one runner's test units, on a profile holding: a unit the
     # run compiled (`p`), one it found current (`q`), one no message names (`r`),
-    # one compiled whose executable is already gone (`s`) and a library (`u`).
-    p, q, r, s, u = (ch * 16 for ch in "23456")
+    # one compiled whose executable is already gone (`s`), a library (`u`) and a
+    # bin unit the build compiled for its integration tests (`v`), whose
+    # executable cargo names by its uplifted link `<profile>/<name>`.
+    p, q, r, s, u, v = (ch * 16 for ch in "234567")
     with tempfile.TemporaryDirectory() as tmp:
         prof = Path(tmp) / "t" / "debug"
 
@@ -622,13 +626,19 @@ def selftest() -> int:
             put(prof / ".fingerprint" / f"pkg-{h}" / f"test-integration-test-{name}")
         put(prof / "deps" / f"libpkg-{u}.rlib")
         put(prof / ".fingerprint" / f"pkg-{u}" / "lib-pkg")
+        put(prof / "deps" / f"demo-{v}")
+        os.link(prof / "deps" / f"demo-{v}", prof / "demo")
+        put(prof / ".fingerprint" / f"pkg-{v}" / "bin-demo")
 
-        def message(executable: Path | None, fresh: bool, filenames=()) -> str:
+        def message(
+            executable: Path | None, fresh: bool, filenames=(), test: bool = True
+        ) -> str:
             return json.dumps(
                 {
                     "reason": "compiler-artifact",
                     "filenames": [str(f) for f in filenames],
                     "executable": None if executable is None else str(executable),
+                    "profile": {"test": test},
                     "fresh": fresh,
                 }
             )
@@ -640,7 +650,8 @@ def selftest() -> int:
                     message(prof / "deps" / f"it_p-{p}", False),
                     message(prof / "deps" / f"it_q-{q}", True),
                     message(prof / "deps" / f"it_s-{s}", False),
-                    message(None, False, [prof / "deps" / f"libpkg-{u}.rlib"]),
+                    message(None, False, [prof / "deps" / f"libpkg-{u}.rlib"], test=False),
+                    message(prof / "demo", False, [prof / "demo"], test=False),
                 ]
             )
             + "\n"
@@ -704,6 +715,12 @@ def selftest() -> int:
             (prof / "deps" / f"libpkg-{u}.rlib").exists()
             and (prof / ".fingerprint" / f"pkg-{u}").exists(),
             "a library unit was evicted",
+        )
+        expect(
+            (prof / "demo").exists()
+            and (prof / "deps" / f"demo-{v}").exists()
+            and (prof / ".fingerprint" / f"pkg-{v}").exists(),
+            "a bin unit the build compiled for its tests was evicted",
         )
 
     if failures:
