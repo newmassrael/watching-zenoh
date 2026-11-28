@@ -78,8 +78,8 @@ column. That remainder is the work of this note's added structures (marked **new
 | J6 the receive and the delivery (hot) | `DirectSink::event` 2,012, `deliver` closure 917, `hand_row_by_row` closure 776, `pin_subscribers` 441 | about 6,840 | 5,986 | 5,986 | **SS-7 (new)**: one delivery form. A pinned fan-out of one row is the fan-out of N rows with N = 1, so `hand_row_by_row` is removed and `deliver` calls the row's callback from the same pinned walk; `arch-l4-facade.md` F7 removes the second indirect call | -300 to -700 | 0 to +550 |
 | J7 the put (hot) | `put_on_links` 2,249, `decide_alone` 501, `send_on_links` 361, `plain_put_params`, `live_to_publish`, `write_push` | about 4,890 | 535 | 535 | **SS-4 (new, with `arch-put.md`)**: S9 applied to the put. A build of one face (`faces::OneFace`, a client) has no set of faces to choose among, and no other face to hand a dropped publish to (policy C31). Its put is the face's batch write, chosen by a `const` of the build, and `put_on_links` with its hand-off is compiled only where the face set is a table | -2,500 to -3,500; instructions per put lower | +850 to +1,850 |
 | J8 a face's link life and dial, in the engine | `link_turn` 2,695, `drive_link` 1,028, `place_link_session` 658, `close` 827, the dial row's bodies | about 6,200 | 180 | 180 | SS-6: `arch-l0-driver.md` 6b-2 to 6b-6 (the life read by L2, one carrier), then S10: the face plane over `&mut SessionPlane`, returning a `PlaneVerdict` its one generic caller carries out | -1,500 to -2,750 | +3,300 to +4,500, see 3.2 |
-| J9 transport jobs written in session-core modules | `link_life` 2,055, `chain_staging` 876, `unicast_transport` 270, `datagram_peer` 278, `session_init_params` 254, `peer_init_caps` 232, `session_timeouts` 197 | about 4,160 | 0 (pico's transport) | 0 | SS-9: these modules are L2 by `c-abi-architecture.md` 3 and 5.6 (a face's link lifecycle). Name them transport by the rules of `deploy/size_ledger.json` (the owner's), as `drive` and `unicast_rx` are already. The case's total does not move | -4,160 (transport +4,160) | 0 here; section 5 takes them |
-| J10 extension admission | `ext_admit::judge_entry` 989, `read_chain` 404, `read_declare` 426, `read_push`, `read_interest`, `read_oam` | 2,499 | 0 (pico's codec, 911) | 0 | SS-8a: C33, each `BodyRule` zenoh-pico's reader lacks behind a capability off in the preset (ruled 2026-11-27); SS-8b: `ext_admit` named codec by a ledger rule, beside `ext_chain` and `ext_view` | -600 to -989, then -1,500 to the codec | 0 |
+| J9 transport jobs written in session-core modules | `link_life` 2,055, `chain_staging` 876, `unicast_transport` 270, `datagram_peer` 278, `session_init_params` 254, `peer_init_caps` 232, `session_timeouts` 197 | about 4,160 | 0 (pico's transport) | 0 | SS-9: these modules are L2 by `c-abi-architecture.md` 3 and 5.6 (a face's link lifecycle). Named transport by the rules of `deploy/size_ledger.json`, as `drive` and `unicast_rx` are already (D9 ruling, 2026-11-28, built; section 8). The case's total does not move | -4,160 (transport +4,160) | 0 here; section 5 takes them |
+| J10 extension admission | `ext_admit::judge_entry` 989, `read_chain` 404, `read_declare` 426, `read_push`, `read_interest`, `read_oam` | 2,499 | 0 (pico's codec, 911) | 0 | SS-8a: C33, each `BodyRule` zenoh-pico's reader lacks behind a capability off in the preset (ruled 2026-11-27); SS-8b: `ext_admit` named codec by a ledger rule, beside `ext_chain` and `ext_view` (D9 ruling, built) | -600 to -989, then -1,500 to the codec | 0 |
 | J11 the slot map's inlined lines | `slot_map`'s lines in 54 bodies (5,975), largest in `declare_write_filter` 459, `undeclare_write_filter_quietly` 456, `Declaring::declare` 390, `deliver` 371 | 5,975 | 14 | 14 | **SS-10 (new, T-ROWS, S2)**: a row written in its slot and read where it lies. `insert_with_row` writes the row in place (it exists); `insert` returning `CapacityFull<T>` and `remove` returning `Removal<T>` move whole rows by value through every caller, and each caller inlines the move and the free list's bookkeeping. The typed face keeps `get`, `pin` and in-place writes, and the cold `take_free` / `retire` stay one body in `Core` (already out of line) | -1,500 to -2,500 | +3,500 to +4,500, in J2 to J4's bound once their rows are written in place |
 | J12 the rest | `wireexpr_resolve` 1,059, `pinned` 904, `in_place` 818, `declare::subscriber` 791, `id_map` 716, `locator_grammar` 622, `sample` 489, `runtime_cell` 434, `registry` 403, `publish_options` 394, `encoding_hint` 391, `region` 350, `one_thread_lock` 339 | about 7,700 | about 5,400 (`session.c`, `utils.c`, `resource.c` rest) | 5,400 | S7 (T-DECL's remote plane) for `declare::subscriber`, `id_map`, `wireexpr_resolve`; D10 for `locator_grammar` (section 4); `arch-l3-rows.md` D7 for `registry` | -1,000 to -2,000 | +300 to +1,300 |
 
@@ -123,7 +123,7 @@ its job bound or is red at its landing.
 | D-E encodings | `encoding` 1,380 | 1,380 | 1,386 | 1,386 | none | 0 | 0 |
 | D-F configuration, endpoints | `config` 1,182, `endpoint` 889 (and `locator_grammar` 622 in sessions) | 2,071 | about 800 (`zp_config_insert`) | 800 | DS-1 C9 (`config-limits` off in the preset); DS-6 D10: one locator reader; the door's config keys read by the driver's reader | -1,600 to -2,300 | 0 |
 | D-G objects and their pools | `process_pool` 1,386, `object_slot` 1,128, `abi` 762, `ffi::boundary` 846, `ffi` 765 | 4,887 | about 1,200 (`_Z_OWNED_FUNCTIONS_*`) and pico's `_z_rc_*` in its language area | 1,200 plus about 1,800 no-heap contract | D2's `TypeFacts` pool (move, drop, check, null, take, give back as one body per operation) | -1,000 to -1,700 | 0 to +700 |
-| D-H handlers, clocks, platform | `handlers` 1,108, `os::unix` 545, `platform` 470, `zid` 445 | 2,568 | 0 here: pico's `_z_fifo_mt_*` in language, `system.c` in driver | 0 | DS-8: by a ledger rule (owner's) `handlers` goes to language, `os::*` and `platform` to driver, as pico's same files lie | -2,568 (language +1,108, driver +1,460) | 0 |
+| D-H handlers, clocks, platform | `handlers` 1,108, `os::unix` 545, `platform` 470, `zid` 445 | 2,568 | 0 here: pico's `_z_fifo_mt_*` in language, `system.c` in driver | 0 | DS-8: by a ledger rule `handlers` goes to language, `os::*` and `platform` to driver, as pico's same files lie (D9 ruling, built) | -2,568 (language +1,108, driver +1,460) | 0 |
 | D-I the port's vocabulary | `wz_capi_port` 1,036, `held_key` 276, `peers` 100 | 1,412 | 0 | 0 | F9, F10, F11 (`arch-l4-facade.md`) | -800 to -1,400 | 0 |
 | D-J matching, write filter, refusals | `matching` 943, `write_filter` 687, `refusal` 98 | 1,728 | in `api.c` | in D-B's bound | F2, F6; D11 (the refusal as a load from `static [i8; N]`) | -400 to -700 | in D-B |
 
@@ -145,8 +145,9 @@ With SS-9 and SS-11 the area is 20,125 + 4,160 + 2,000 - (5,900 to 9,200) = 17,1
 acceptance (`text.md` 10.4) is "at most the step function's less 4 KB". This note asks its ADR
 for a bound of the client's three machines at 1,400 B text plus rodata, which is pico's handshake
 (873) plus its fragment and lease bodies (about 500). Without SS-9 the area is 15,000 to 16,300
-(1.07 to 1.17). The recommendation is SS-9 only after TS-1 and SS-11 have landed; until then J9
-stays in sessions.
+(1.07 to 1.17). The recommendation was SS-9 only after TS-1 and SS-11; the D9 ruling of 2026-11-28 takes it now,
+so the transport row carries J9 from that ruling's re-reading on, and TS-1 and SS-11 are what
+bring it back under 1.
 
 ## 6. Driver (D12 23,849, on use 23,103, against 16,049)
 
@@ -188,7 +189,7 @@ by estimate.
 |---|---|---|
 | `pico-api-windows-x64`, `pico-api-windows-x86` | win target | **WN-1 (new)**: an area reading of the DLL. The gate reads DWARF line tables; the same sources built for `x86_64-pc-windows-gnu` and `i686-pc-windows-gnu` give them, and the section 1 areas of the DLL are read against the MSVC build's total. **WN-2**: what is Windows-only in those areas (the `.pdata`/`.xdata` unwind entries are not `.text`; the CRT shims; `windows-sys` imports) becomes steps. The Linux twin's steps carry over at the DLL's scale |
 | `pico-api-coop-nostd` | win target | 7.1 |
-| `pico-default` | the crate's default build carries every `zext_*` door (814 exports), so it is not the preset bundle; this note reads it as a ratchet like the release rows, **for the owner to confirm** | ratchet |
+| `pico-default` | the crate's default build carries every `zext_*` door (814 exports), so it is not the preset bundle; ratchet only, like the release rows (owner-delegated ruling, 2026-11-28): it may not grow | ratchet |
 | `pico-release-windows-x64`, `-x86` | ratchet, never grow | none needed |
 | the 32 single-door rows (16 doors, x64 and x86) | a budget per door, proposed with reasons, approved by the owner, then a gate row each | `arch-win-ext.md` 7 (7.3 below) |
 
@@ -196,7 +197,10 @@ by estimate.
 
 The budget of each extension door is the ext-doors lane's: `arch-win-ext.md` section 7 (its
 readings in 7.1, the budgets proposed for the owner's approval in 7.2, the steps in 7.3) holds them,
-one gate row each once approved. This note proposes none.
+one gate row each. The eight doors of 7.2 were approved as their targets on 2026-11-28 (bytes
+over `pico-api-windows-WIDTH`); the eight with steps get budgets the same way. Until a door
+reaches its budget its row is a ratchet at its reading, refusing growth; once it reaches it, the
+row locks at the budget. This note proposes none.
 
 ### 7.4 The std row (text, parity preset, std)
 
@@ -220,7 +224,15 @@ at all). Proposed row for `contract-switches.md` section 3:
 3. SS-10 (T-ROWS), then SS-3 with t-decl's F6, then SS-4 with `arch-put.md`.
 4. SS-11 and DR-2 after 6b-6; SS-7 with F7.
 5. TS-1 after the SCE ADR and the pin move; TS-5; SS-9 last, after TS-1 and SS-11.
-6. The ledger rules SS-8b, SS-9 and DS-8 are the owner's and are asked together.
+6. The ledger rules SS-8b, SS-9 and DS-8: **D9 ruling** (owner-delegated to main, 2026-11-28, on
+   the principle "the same work in the area zenoh-pico counts it in"), built in one commit of
+   `deploy/size_ledger.json`. The case totals do not move; the affected area rows (sessions,
+   transport, codec, doors, language, driver) of all four cases are re-read once in that
+   integration, and that re-reading is this ruling's, not a ratchet loosened. Rules:
+   `wz_session_core::ext_admit` codec; `link_life`, `chain_staging`, `unicast_transport`,
+   `datagram_peer`, `session_init_params`, `peer_init_caps`, `session_timeouts` (all
+   `wz_session_core::`) transport; `wz_capi_pico::handlers` language; `wz_capi_pico::os` and
+   `wz_capi_pico::platform` driver.
 
 Measurement cells this note adds: M-OPEN (the line reading of `assemble` and `lend_session`), and
 the per-job ledger rows (one per job of sections 3 to 6, the bound as its ratchet) once the gate can
