@@ -14,24 +14,25 @@
     "why": "the main thread's stack holds, beneath wz_app_main, the kernel's frames that run it (z_thread_entry, bg_thread_main and the app's main: 56 bytes in the images) and, at the top of the stack, the thread-local storage and the alignment (16 bytes with the 8 of .tbss). Read off the real stack of the plain client on the kit by walking its frame-pointer chain at the deepest write (2026-11-03): wz_app_main's entry was 72 bytes deep, and the bound that started at wz_app_main was 16 bytes under the kit's reading"
   },
   "site_pins": {
-    "engine-turn": {"zephyr-client-fixed": 40, "zephyr-client-heap": 40, "zephyr-client-fixed-batching": 40, "zephyr-client-fixed-get": 40, "zephyr-admin-fixed-tls": 18, "zephyr-client-fixed-tls": 40},
-    "engine-inbox": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 4},
-    "engine-host": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 4},
+    "slot-host-release": {"zephyr-admin-fixed-tls": 1},
+    "engine-turn": {"zephyr-client-fixed": 18, "zephyr-client-heap": 18, "zephyr-client-fixed-batching": 18, "zephyr-client-fixed-get": 18, "zephyr-admin-fixed-tls": 18, "zephyr-client-fixed-tls": 18},
+    "engine-inbox": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "engine-host": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
     "tx-encoder": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
-    "walk-entry-tables": {"zephyr-client-fixed": 4, "zephyr-client-heap": 4, "zephyr-client-fixed-batching": 4, "zephyr-client-fixed-get": 4, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 4},
-    "engine-behaviour": {"zephyr-client-fixed": 15, "zephyr-client-heap": 15, "zephyr-client-fixed-batching": 15, "zephyr-client-fixed-get": 15, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 15},
+    "walk-entry-tables": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "engine-behaviour": {"zephyr-client-fixed": 7, "zephyr-client-heap": 7, "zephyr-client-fixed-batching": 7, "zephyr-client-fixed-get": 7, "zephyr-admin-fixed-tls": 7, "zephyr-client-fixed-tls": 7},
     "exec-drop": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 3},
-    "waker": {"zephyr-client-fixed": 9, "zephyr-client-heap": 9, "zephyr-client-fixed-batching": 9, "zephyr-client-fixed-get": 9, "zephyr-admin-fixed-tls": 5, "zephyr-client-fixed-tls": 9},
-    "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
+    "waker": {"zephyr-client-fixed": 5, "zephyr-client-heap": 5, "zephyr-client-fixed-batching": 5, "zephyr-client-fixed-get": 5, "zephyr-admin-fixed-tls": 5, "zephyr-client-fixed-tls": 5},
+    "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 2},
     "planner-emit": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
-    "record": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 1},
-    "sink": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 1},
+    "record": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "sink": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
     "own-mapping": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "wireexpr-suffix-tail-append": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 0},
     "answer-reply": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-client-fixed-tls": 0},
     "byte-cells": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 2, "zephyr-client-fixed-tls": 2},
     "fmt-builders": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 6},
-    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 7},
+    "app-main": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 8},
     "zsock-sendto": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-recvfrom": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "zsock-bind": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
@@ -435,14 +436,16 @@
     {
       "id": "timer-walk-pass",
       "where": {"file": "wz-runtime-coop/src/timer.rs", "anchor": "(walk.pass)(self, now_us)"},
-      "callees": "^<wz_runtime_coop::timer::TimerQueue>::wake_due$",
-      "why": "a pass over the timer entries (`TimerQueue::pop_expired`) through the walk a queue points at once it holds a deadline (`TableWalk`, a `static` of two function pointers): `TABLE_WALK.pass` is `wake_due`, the one walk there is. A function pointer and no trait method, so the rule comes before `app-main`, whose callees are the trait methods, for the runtime's pass inlined into the entry function"
+      "callees": "NONE",
+      "absent": "timer::TimerQueue>::(wake_due|earliest_deadline)$",
+      "why": "a pass over the timer entries (`TimerQueue::pop_expired`) through the walk a queue points at once it holds a deadline (`TableWalk`, a `static` of two function pointers, `wake_due` and `earliest_deadline`). Only `register` names `TABLE_WALK`, and no kit image registers a timer: none holds the walk's functions, the pointer stays null and the call is never made. A build that registers one holds them, and `absent` then makes this rule be read again. A function pointer and no trait method, so the rule comes before `app-main`, whose callees are the trait methods, for the runtime's pass inlined into the entry function"
     },
     {
       "id": "timer-walk-next",
       "where": {"file": "wz-runtime-coop/src/timer.rs", "anchor": "(walk.next)(self)"},
-      "callees": "^<wz_runtime_coop::timer::TimerQueue>::earliest_deadline$",
-      "why": "the look ahead at the earliest deadline (`TimerQueue::next_deadline_us`) through the same walk: `TABLE_WALK.next` is `earliest_deadline`"
+      "callees": "NONE",
+      "absent": "timer::TimerQueue>::(wake_due|earliest_deadline)$",
+      "why": "the look ahead at the earliest deadline (`TimerQueue::next_deadline_us`) through the same walk, null in every kit image for the reason rule timer-walk-pass gives"
     },
     {
       "id": "copied-send-slot",
@@ -964,6 +967,24 @@
       "where": {"file": "admin_status.rs", "anchor": "source.write_last_write_json(out)"},
       "callees": "ConnectStatusSource>::write_last_write_json$",
       "why": "the last write of the status document, from the one source the image holds the address of (ConnectControl)"
+    },
+    {
+      "id": "wireexpr-source-body",
+      "where": {"file": "wireexpr.rs", "anchor": "match src.body() {"},
+      "callees": "tx_buf::TxBuf>::[a-z_]+$",
+      "why": "the generated key-expression writer (WireexprWire::write_source) inlined into a lent declaration's write_wire, where its sink writes through the frame buffer's `&mut dyn TxBuf`: the line table gives the buffer call the line of the match; the callees are the buffer methods the image holds the address of (FrameCursor's), as rules txbuf-append and txbuf-reserve-rest claim them elsewhere"
+    },
+    {
+      "id": "drain-conduits-takes",
+      "where": {"file": "transport_tx.rs", "anchor": "filter(|&idx| takes(idx))"},
+      "callees": "(dispatch_network_message_in|flush_open_batch|flush_express|try_flush_open_batch|send_within|batch_flush)::\\{closure#\\d+\\}$",
+      "why": "the predicate a drain of the batching conduits asks which bands to take (`TxRoute::drain_conduits`, a `&dyn Fn(usize) -> bool`): the closures of its callers in session_actions.rs and transport_tx.rs, each a comparison of the index"
+    },
+    {
+      "id": "slot-host-release",
+      "where": {"file": "slot_host.rs"},
+      "callees": "session_slot::release_cell$",
+      "why": "the release a slot's claim set (SlotHead::drop_one, the call of rule slot-release), inlined where the last handle of a session slot drops at the end of open_claimed, so the line table gives it the closing brace of that function; a file rule because the line holds no call to anchor on, and its pin is read again when the file gains another call by register"
     }
   ]
 }
