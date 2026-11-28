@@ -1054,14 +1054,20 @@ subprofile() {
 # every operation but get is count_sub of the same library, listening and not counted. [ops] is a comma list (all
 # of them), [size] the payload of a put and of a reply (8). The counts: PICO_CMP_OPPROF_BASE and
 # PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and 1200),
-# PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120). Each run's span begins at one instant both processes are
-# given (-a, scripts/host-bench/bench_window.h), PICO_CMP_OPPROF_LEAD_S (8) and PICO_CMP_OPPROF_SETTLE_S (3) after
-# the peer starts: the counted process connects after the lead and has the settle for the peer's declarations.
-# The peer listens on a port of bench_port, outside the host's ephemeral range, and a peer gone by the end of the
-# lead is started again on another (opprofile_trial).
+# PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120). Each run's span begins at one instant every counted
+# process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
+# time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
+# the run and cannot make it miss its instant (opprofile_trial). A get's querier is ready once its session knows
+# the queryable's declaration; count_sub, the peer of the others, is given PICO_CMP_OPPROF_LEAD_S (8) to listen,
+# and the operation PICO_CMP_OPPROF_SETTLE_S (3) from its readiness to the instant for the peer's declarations.
+# PICO_CMP_OPPROF_READY_S (60) bounds each wait for a readiness, PICO_CMP_OPPROF_START_MS (2000) is how far past
+# the get's readiness its instant lies besides the guard. The peer listens on a port of bench_port, outside the
+# host's ephemeral range, the get's relay on one the system gives it; an attempt whose process ended or was not
+# ready is started again on another port, each attempt a line of the report with what each process said.
 #
-# THE QUERYABLE'S COUNT IS A WINDOW. It listens the same time in every run, and that is not enough: before the
-# querier connects and after it leaves it has no peer, and zenoh-pico's executor then polls its timers in a loop
+# THE QUERYABLE'S COUNT IS A WINDOW. Its session lasts as long as the run's readiness took, which no two runs
+# share, and the same time would not be enough either: before the querier connects and after it leaves it has no
+# peer, and zenoh-pico's executor then polls its timers in a loop
 # whose instructions follow how fast the host turned it, tens of millions a run and a different number in each,
 # which the subtraction would charge to the queries (bench_window.h says where). So the queryable counts only from
 # PICO_CMP_OPPROF_GUARD_MS (1000) before the instant to as long past the end of the span, inside the time the
@@ -1106,99 +1112,219 @@ opprofile_counts() {
 }
 
 # opprofile_trial <op> <variant> <count> <size> <seconds> <lead> <settle> <guard> <stem>: one run of op_probe doing
-# <op> <count> times under callgrind, its span beginning <lead> + <settle> seconds from its peer's start, and of its
-# peer: the queryable of the same library, under callgrind too and counting the window around the span, for get;
-# count_sub, not counted, for the others. The operation's session stays open 2 x <guard> ms past the span, past the
-# window. A peer that is gone when the lead ends did not open its session, and op_probe, which connects to it,
-# would not open its own: the trial starts again on another port, up to PICO_CMP_OPPROF_TRIES (3) times, each
-# attempt a line of the report, and after the last leaves <stem>.op saying so and returns 3. Leaves <stem>.op,
-# <stem>.callgrind, <stem>.peer and, for get, the queryable's <stem>.peer.callgrind.<part> (the window) and
-# <stem>.peer.callgrind (what followed it).
+# <op> <count> times under callgrind, and of its peer: the queryable of the same library, under callgrind too and
+# counting the window around the span, for get; count_sub, not counted, for the others. The run starts by EVENTS,
+# not by a time set in advance that a slow host can outrun:
+#   * for get, the queryable listens on a port of bench_port and says it is ready once its queryable is declared;
+#     then the relay listens on a port the system gives it (opprofile_relay), and op_probe, connected to the relay,
+#     says it is ready once its session knows the queryable's declaration (op_probe.c);
+#   * for the others, count_sub is given <lead> seconds to listen (it says nothing when it does), and op_probe says
+#     it is ready once its session is open and a put's publisher declared;
+#   * then the start instant is taken and written to each counted process's standard input (opprofile_gate): for
+#     get, <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then, so that the queryable's window, which opens
+#     <guard> ms before the instant, opens after every process was ready; for the others <settle> seconds from
+#     then, the time a put's subscriber has for its declaration to reach the publisher.
+# The queryable keeps its session until a second line on its standard input, written once op_probe has ended, and
+# the operation's session stays open 2 x <guard> ms past the span, past the window. A process that ends, or does
+# not say it is ready in PICO_CMP_OPPROF_READY_S (60) seconds (op_probe 30 more, for its open and its wait for the
+# queryable), ends the attempt with what each process said, each attempt a line of the report, and the trial
+# starts again on another port, up to PICO_CMP_OPPROF_TRIES (3) times; after the last it adds to <stem>.op why it
+# did not run, and returns 3. Leaves <stem>.op, <stem>.callgrind, <stem>.peer and, for get, <stem>.relay and the
+# queryable's <stem>.peer.callgrind.<part> (the window) and <stem>.peer.callgrind (what followed it).
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" lead="$6" settle="$7" guard="$8" stem="$9"
-    local port listen peer start try tries="${PICO_CMP_OPPROF_TRIES:-3}" relay relay_port send_end=()
-    listen=$((lead + settle + seconds + 15))
+    local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
+    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said rc peer_gate probe_gate
+    local send_end=()
+    # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
+    life=$((2 * ready + lead + settle + seconds + (start_ms + 3 * guard) / 1000 + 120))
     for try in $(seq 1 "$tries"); do
         port="$(bench_port)"
         bench_ends "$port"
-        start=$(($(monotonic_ns) + (lead + settle) * 1000000000))
-        rm -f "$stem".peer.callgrind*
+        rm -f "$stem".peer.callgrind* "$stem.relay" "$stem.op"
+        why=""
+        peer=""
+        probe=""
+        peer_gate=""
+        probe_gate=""
+        OPPROF_RELAY_PID=""
         if [ "$op" = get ]; then
-            compose "$variant" "$sub_cpus" timeout $((listen + 120)) valgrind --tool=callgrind \
-                "--callgrind-out-file=$stem.peer.callgrind" "--zero-before=bench_window_open*" \
-                "--dump-before=bench_window_close*" "$out/bin/op_probe_$variant" -o queryable -m peer \
-                "${LISTEN_END[@]}" -s "$size" -d "$listen" -a "$start" -t "$seconds" -g "$guard"
+            if opprofile_gate "$stem.peer.gate"; then
+                peer_gate="$OPPROF_GATE_FD"
+                compose "$variant" "$sub_cpus" timeout "$life" valgrind --tool=callgrind \
+                    "--callgrind-out-file=$stem.peer.callgrind" "--zero-before=bench_window_open*" \
+                    "--dump-before=bench_window_close*" "$out/bin/op_probe_$variant" -o queryable -m peer \
+                    "${LISTEN_END[@]}" -s "$size" -a - -t "$seconds" -g "$guard"
+                "${CMD[@]}" <"$stem.peer.gate" >"$stem.peer" 2>&1 &
+                peer=$!
+                opprofile_ready "$peer" "$stem.peer" "$ready"
+                rc=$?
+                case "$rc" in
+                    0) ;;
+                    1) why="the queryable on ${LISTEN_END[1]} ended before it was ready" ;;
+                    *) why="the queryable on ${LISTEN_END[1]} was not ready in $ready s" ;;
+                esac
+            else
+                why="no FIFO could be made at $stem.peer.gate"
+            fi
+            if [ -z "$why" ]; then
+                if opprofile_relay "$port" "$life" "$stem"; then
+                    send_end=(-e "tcp/127.0.0.1:$OPPROF_RELAY_PORT")
+                else
+                    why="the get's relay did not listen"
+                fi
+            fi
         else
-            compose "$variant" "$sub_cpus" timeout $((listen + 60)) "$out/bin/count_sub_$variant" -m peer \
-                "${LISTEN_END[@]}" -d "$listen"
+            compose "$variant" "$sub_cpus" timeout $((life + 60)) "$out/bin/count_sub_$variant" -m peer \
+                "${LISTEN_END[@]}" -d "$life"
+            "${CMD[@]}" >"$stem.peer" 2>&1 &
+            peer=$!
+            sleep "$lead"
+            peer_alive "$peer" || why="the peer on ${LISTEN_END[1]} was gone before the count"
+            send_end=("${SEND_END[@]}")
         fi
-        "${CMD[@]}" >"$stem.peer" 2>&1 &
-        peer=$!
-        sleep "$lead"
-        peer_alive "$peer" && break
-        wait "$peer" 2>/dev/null
-        echo "  op=$op arm=$variant n=$count: the peer on ${LISTEN_END[1]} was gone before the count (try $try of $tries); it said: $(grep -v '^==' "$stem.peer" 2>/dev/null | tail -n 1)" \
-            | tee -a "${stem%/*}/report.txt"
-        if [ "$try" -eq "$tries" ]; then
-            echo "pico-compare: op_probe not run, its peer did not stay up in $tries tries (see ${stem##*/}.peer)" >"$stem.op"
-            return 3
+        if [ -z "$why" ]; then
+            if opprofile_gate "$stem.op.gate"; then
+                probe_gate="$OPPROF_GATE_FD"
+                compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind \
+                    "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
+                    "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
+                "${CMD[@]}" <"$stem.op.gate" >"$stem.op" 2>&1 &
+                probe=$!
+                opprofile_ready "$probe" "$stem.op" $((ready + 30))
+                rc=$?
+                case "$rc" in
+                    0) ;;
+                    1) why="op_probe ended before it was ready" ;;
+                    *) why="op_probe was not ready in $((ready + 30)) s" ;;
+                esac
+            else
+                why="no FIFO could be made at $stem.op.gate"
+            fi
         fi
+        if [ -z "$why" ]; then
+            if [ "$op" = get ]; then
+                start=$(($(monotonic_ns) + (guard + start_ms) * 1000000))
+                printf '%s\n' "$start" >&"$peer_gate"
+            else
+                start=$(($(monotonic_ns) + settle * 1000000000))
+            fi
+            printf '%s\n' "$start" >&"$probe_gate"
+            wait "$probe" 2>/dev/null
+            if [ "$op" = get ]; then
+                # The querier has closed its link: the relay ends with it, and says so (ended=querier-closed).
+                opprofile_settled "$OPPROF_RELAY_PID" 50
+                # The queryable's window has closed; its second line lets it leave.
+                printf 'end\n' >&"$peer_gate"
+                wait "$peer" 2>/dev/null
+            fi
+            # count_sub is not counted, so it need not listen out its time; a relay still up is stopped.
+            opprofile_trial_end "$OPPROF_RELAY_PID" "$peer" "$peer_gate" "$probe_gate" "$stem"
+            return 0
+        fi
+        opprofile_trial_end "$probe" "$OPPROF_RELAY_PID" "$peer" "$peer_gate" "$probe_gate" "$stem"
+        said="op_probe said: $(opprofile_said "$stem.op"); its peer said: $(opprofile_said "$stem.peer")"
+        [ -z "$OPPROF_RELAY_PID" ] || said="$said; the relay said: $(opprofile_said "$stem.relay")"
+        echo "  op=$op arm=$variant n=$count: $why (try $try of $tries); $said" | tee -a "${stem%/*}/report.txt"
     done
-    send_end=("${SEND_END[@]}")
-    if [ "$op" = get ]; then
-        opprofile_relay "$port" "$listen" "$stem" || {
-            kill "$peer" 2>/dev/null
-            wait "$peer" 2>/dev/null
-            echo "pico-compare: op_probe not run, the get's relay did not listen (see ${stem##*/}.relay)" >"$stem.op"
-            return 3
-        }
-        relay="$OPPROF_RELAY_PID"
-        relay_port="$OPPROF_RELAY_PORT"
-        send_end=(-e "tcp/127.0.0.1:$relay_port")
-    fi
-    compose "$variant" "$pub_cpus" timeout $((settle + seconds + 300)) valgrind --tool=callgrind \
-        "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
-        "${send_end[@]}" -n "$count" -t "$seconds" -a "$start" -g $((2 * guard)) -s "$size"
-    "${CMD[@]}" >"$stem.op" 2>&1
-    # The relay ends when the querier closes; one the querier never reached is stopped here, and says what it saw.
-    if [ "$op" = get ]; then
-        kill -TERM "$relay" 2>/dev/null
-        wait "$relay" 2>/dev/null
-    fi
-    # count_sub is not counted, so it need not listen out its time; the queryable is, and does.
-    [ "$op" = get ] || kill "$peer" 2>/dev/null
-    wait "$peer" 2>/dev/null
+    echo "pico-compare: op_probe not run, $why in $tries tries (see ${stem##*/}.peer and the report)" >>"$stem.op"
+    return 3
 }
 
-# opprofile_relay <queryable port> <listen seconds> <stem>: get_relay between the querier and the queryable on
-# <queryable port>, listening on a port of its own, its output in <stem>.relay; its pid and port in
-# OPPROF_RELAY_PID and OPPROF_RELAY_PORT. The relay holds what the queryable sends while a get is outstanding and
-# writes it to the querier in one send once the get's ResponseFinal is among it (scripts/host-bench/get_relay.c),
-# so each get reaches the querier as one readable event on both arms, however the two processes were scheduled.
-# Fails when the relay did not say it listens within PICO_CMP_OPPROF_RELAY_TRIES (50) looks a tenth of a second
-# apart: a wait for the relay to start, which no count includes.
-OPPROF_RELAY_PID=""
-OPPROF_RELAY_PORT=""
-opprofile_relay() {
-    local port="$1" listen="$2" stem="$3" relay_port
-    relay_port="$(bench_port)"
-    while [ "$relay_port" = "$port" ]; do
-        relay_port="$(bench_port)"
+# opprofile_trial_end <pid...> <peer gate> <probe gate> <stem>: the end of an attempt of opprofile_trial: each
+# process named that still runs is stopped by SIGTERM (op_probe and the relay then say where they stood) and waited
+# for, the two gates closed and their FIFOs removed. An empty pid or gate is skipped.
+opprofile_trial_end() {
+    local args=("$@") n="$#" pid
+    for pid in "${args[@]:0:n-3}"; do
+        [ -n "$pid" ] || continue
+        peer_alive "$pid" && kill -TERM "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
     done
-    taskset -c "$sub_cpus" timeout $((listen + 120)) "$out/bin/get_relay" -l "$relay_port" -c "$port" \
-        >"$stem.relay" 2>&1 &
-    OPPROF_RELAY_PID=$!
-    OPPROF_RELAY_PORT="$relay_port"
-    for _ in $(seq 1 "${PICO_CMP_OPPROF_RELAY_TRIES:-50}"); do
-        grep -q '^get_relay listening' "$stem.relay" 2>/dev/null && return 0
-        peer_alive "$OPPROF_RELAY_PID" || break
+    opprofile_gate_close "${args[n - 3]}"
+    opprofile_gate_close "${args[n - 2]}"
+    rm -f "${args[n - 1]}.peer.gate" "${args[n - 1]}.op.gate"
+}
+
+# opprofile_settled <pid> <looks>: waits, up to <looks> looks a tenth of a second apart, for a process that is to end
+# on its own; returns whether it did.
+opprofile_settled() {
+    local pid="$1" looks="$2"
+    [ -n "$pid" ] || return 0
+    for _ in $(seq 1 "$looks"); do
+        peer_alive "$pid" || return 0
         sleep 0.1
     done
-    kill "$OPPROF_RELAY_PID" 2>/dev/null
-    wait "$OPPROF_RELAY_PID" 2>/dev/null
     return 1
 }
 
+# opprofile_gate <fifo>: a FIFO at <fifo> for the standard input of a process that reads its start instant there
+# (op_probe -a -), held open for reading and writing on a descriptor of this shell whose number is left in
+# OPPROF_GATE_FD. Held both ways, the open waits for no reader and a line written waits for none, and a line
+# written after its reader ended stays in the pipe instead of a SIGPIPE ending the script.
+OPPROF_GATE_FD=""
+opprofile_gate() {
+    rm -f "$1"
+    mkfifo "$1" 2>/dev/null || return 1
+    exec {OPPROF_GATE_FD}<>"$1"
+}
+
+# opprofile_gate_close <fd>: closes a descriptor opprofile_gate opened; an empty one is skipped.
+opprofile_gate_close() {
+    local fd="$1"
+    [ -n "$fd" ] || return 0
+    exec {fd}>&-
+}
+
+# opprofile_ready <pid> <file> <seconds>: waits for the process <pid> to say on <file> that it is ready (op_probe's
+# "op_probe: ready" line), looking a tenth of a second apart: 0 once it said so, 1 when it ended first, 2 when it
+# did not say so in <seconds>. The looks are the script's and no count includes them; the bound only ends an
+# attempt that would otherwise wait for ever, and starts nothing.
+opprofile_ready() {
+    local pid="$1" file="$2" looks=$(($3 * 10))
+    for _ in $(seq 1 "$looks"); do
+        grep -q '^op_probe: ready' "$file" 2>/dev/null && return 0
+        if ! peer_alive "$pid"; then
+            grep -q '^op_probe: ready' "$file" 2>/dev/null && return 0
+            return 1
+        fi
+        sleep 0.1
+    done
+    return 2
+}
+
+# opprofile_said <file>: the last line a program of a run wrote itself, not valgrind's (whose lines begin "==").
+opprofile_said() {
+    grep -v '^==' "$1" 2>/dev/null | tail -n 1
+}
+
+# opprofile_relay <queryable port> <life seconds> <stem>: get_relay between the querier and the queryable on
+# <queryable port>, listening on a port the system gives it, its output in <stem>.relay; its pid and port in
+# OPPROF_RELAY_PID and OPPROF_RELAY_PORT, the port read off its "get_relay listening port=" line once that line is
+# whole, so that no port is chosen before it is held and none can be another run's. The relay holds what the
+# queryable sends while a get is outstanding and writes it to the querier in one send once the get's
+# ResponseFinal is among it (scripts/host-bench/get_relay.c), so each get reaches the querier as one readable
+# event on both arms, however the two processes were scheduled. Fails when the relay ended, or did not say it
+# listens within PICO_CMP_OPPROF_RELAY_TRIES (50) looks a tenth of a second apart: a wait for the relay to start,
+# which no count includes.
+OPPROF_RELAY_PID=""
+OPPROF_RELAY_PORT=""
+opprofile_relay() {
+    local port="$1" life="$2" stem="$3"
+    taskset -c "$sub_cpus" timeout "$life" "$out/bin/get_relay" -l 0 -c "$port" >"$stem.relay" 2>&1 &
+    OPPROF_RELAY_PID=$!
+    OPPROF_RELAY_PORT=""
+    for _ in $(seq 1 "${PICO_CMP_OPPROF_RELAY_TRIES:-50}"); do
+        # A line is whole once the file ends in its newline, which $(...) strips.
+        if [ -s "$stem.relay" ] && [ -z "$(tail -c 1 "$stem.relay")" ]; then
+            OPPROF_RELAY_PORT="$(sed -n 's/^get_relay listening port=\([0-9][0-9]*\)$/\1/p' "$stem.relay" | head -n 1)"
+            [ -n "$OPPROF_RELAY_PORT" ] && return 0
+        fi
+        peer_alive "$OPPROF_RELAY_PID" || break
+        sleep 0.1
+    done
+    return 1
+}
 # opprofile_tables <ops> <lo stem> <hi stem> <lo file> <hi file>: callgrind_annotate of two counted files, left
 # beside their stems, and the top 20 functions by Ir per operation, self, of the upper past the lower.
 opprofile_tables() {
@@ -1348,11 +1474,11 @@ opprofile_arm() {
     local done_lo done_hi late_lo late_hi status=0
     done_lo="$(subprofile_number "$lo.op" "done")"
     done_hi="$(subprofile_number "$hi.op" "done")"
-    echo "  op=$op arm=$variant: n=$base: $(tail -n 1 "$lo.op" 2>/dev/null); n=$count: $(tail -n 1 "$hi.op" 2>/dev/null)"
+    echo "  op=$op arm=$variant: n=$base: $(opprofile_said "$lo.op"); n=$count: $(opprofile_said "$hi.op")"
     if [ -z "$done_lo" ] || [ -z "$done_hi" ] || [ "$done_hi" -le "$done_lo" ]; then
         echo "  op=$op arm=$variant: NOT-MEASURED, the larger run did not do more operations than the smaller one"
-        echo "    op_probe said: $(tail -n 2 "$hi.op" 2>/dev/null | tr '\n' '|')"
-        echo "    its peer said: $(tail -n 2 "$hi.peer" 2>/dev/null | tr '\n' '|')"
+        echo "    op_probe said: $(opprofile_said "$hi.op")"
+        echo "    its peer said: $(opprofile_said "$hi.peer")"
         return 2
     fi
     late_lo="$(subprofile_number "$lo.op" late)"
@@ -1438,14 +1564,12 @@ opprofile() {
     local lead="${PICO_CMP_OPPROF_LEAD_S:-8}" settle="${PICO_CMP_OPPROF_SETTLE_S:-3}"
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}"
     local run op variant n base count status=0 list=() counts=()
-    for n in "$size" "$seconds" "$lead" "$settle" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}"; do
+    for n in "$size" "$seconds" "$lead" "$settle" "$guard" "${PICO_CMP_OPPROF_TRIES:-3}" \
+        "${PICO_CMP_OPPROF_READY_S:-60}" "${PICO_CMP_OPPROF_START_MS:-2000}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
     [ "${PICO_CMP_OPPROF_TRIES:-3}" -ge 1 ] \
         || { echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_TRIES is 0, and a run needs one try"; exit 2; }
-    # The querier opens its session in the settle; a guard as long would open the queryable's window first.
-    [ "$guard" -lt $((settle * 1000)) ] \
-        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_GUARD_MS $guard is not under PICO_CMP_OPPROF_SETTLE_S $settle"; exit 2; }
     if ! subprofile_has callgrind; then
         echo "pico-compare: NOT-MEASURED, valgrind or callgrind_annotate is not on PATH"
         exit 2
@@ -1483,8 +1607,9 @@ opprofile() {
         echo "cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
         echo "valgrind=$(valgrind --version 2>/dev/null)"
         echo "ops=$ops size=$size seconds=$seconds lead_s=$lead settle_s=$settle guard_ms=$guard"
+        echo "ready_s=${PICO_CMP_OPPROF_READY_S:-60} start_ms=${PICO_CMP_OPPROF_START_MS:-2000} start=on readiness (op_probe -a -)"
         echo "transport=$bench_transport"
-        echo "get_link=get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier)"
+        echo "get_link=get_relay (scripts/host-bench/get_relay.c: each get's answer one write to the querier; its port the system's)"
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
         done
@@ -2147,6 +2272,49 @@ selftest() {
         '0 40' 'cfn=(4) _z_executor_spin_once' 'calls=100 0' '0 1' 'fn=(2)' '0 5' >"$dir/calls.callgrind"
     selftest_check "callgrind_calls sums the calls of one name, given once and then by its number" \
         "$(callgrind_calls "$dir/calls.callgrind" _z_executor_spin)" 7
+    printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
+    selftest_check "opprofile_said reads a program's own last line past valgrind's" \
+        "$(opprofile_said "$dir/said")" "op_probe op=get done=3"
+    sh -c 'echo "op_probe: ready, the session open 1 ms"; exec sleep 30' >"$dir/ready" &
+    p=$!
+    opprofile_ready "$p" "$dir/ready" 10
+    held=$?
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+    selftest_check "opprofile_ready: a process that says it is ready is ready" "$held" 0
+    sh -c 'echo "op_probe: unable to open the session (-3)"' >"$dir/gone" &
+    p=$!
+    opprofile_ready "$p" "$dir/gone" 10
+    held=$?
+    wait "$p" 2>/dev/null
+    selftest_check "opprofile_ready: a process that ends unready is gone" "$held" 1
+    sleep 30 >"$dir/slow" &
+    p=$!
+    opprofile_ready "$p" "$dir/slow" 1
+    held=$?
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+    selftest_check "opprofile_ready: a process unready past its bound is not ready" "$held" 2
+    held=no
+    if opprofile_gate "$dir/gate"; then
+        p="$OPPROF_GATE_FD"
+        sh -c 'read -r start; read -r end; echo "$start $end"' <"$dir/gate" >"$dir/gated" &
+        printf '%s\n' 42 >&"$p"
+        printf 'end\n' >&"$p"
+        wait "$!" 2>/dev/null
+        held="$(cat "$dir/gated")"
+        opprofile_gate_close "$p"
+    fi
+    selftest_check "opprofile_gate hands a reader its start line and its end line" "$held" "42 end"
+    held=no
+    if opprofile_gate "$dir/gate"; then
+        p="$OPPROF_GATE_FD"
+        sh -c 'exit 0' <"$dir/gate" &
+        wait "$!" 2>/dev/null
+        printf '%s\n' 42 >&"$p" && held=yes
+        opprofile_gate_close "$p"
+    fi
+    selftest_check "opprofile_gate takes a line after its reader ended" "$held" yes
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

@@ -30,14 +30,19 @@
 //
 //   get_relay -l LISTEN_PORT -c CONNECT_PORT
 //
-// listens on 127.0.0.1:LISTEN_PORT, says "get_relay listening port=<n>" once it does, takes one connection,
+// listens on 127.0.0.1:LISTEN_PORT, or with 0 on a port the system chooses, says "get_relay listening
+// port=<n>" with the port it holds once it listens (the one who started it reads the port there, so no
+// port chosen in advance can be another run's), takes one connection,
 // connects to 127.0.0.1:CONNECT_PORT, and relays until either side closes or SIGTERM; the last line is
 //
 //   get_relay requests=<n> finals=<n> releases=<n> held=<batches held> passed=<n> overflows=<n> untracked=<n>
+//             ended=<why>
 //
 // requests are the Requests seen, finals the outstanding ids answered, releases the held runs written (one per
 // get when each get was answered before the next was asked, as op_probe's are), overflows the held runs written
-// early because they outgrew the relay's room, untracked the Requests seen while OUTSTANDING_MAX were open.
+// early because they outgrew the relay's room, untracked the Requests seen while OUTSTANDING_MAX were open;
+// ended is querier-closed (the run's end), queryable-closed, stopped (SIGTERM), accept-failed, poll-failed,
+// or the side whose read or write failed (querier-read-failed, queryable-write-failed, ...).
 // Exit 0 after relaying, 1 when it could not listen, accept or connect, 2 on a wrong argument.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -298,11 +303,12 @@ static void no_delay(int fd) {
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 }
 
-static int parse_port(const char *text, uint16_t *port) {
+// A port number; 0 only where the system may choose (allow_any).
+static int parse_port(const char *text, int allow_any, uint16_t *port) {
     char *end = NULL;
     errno = 0;
     const unsigned long value = strtoul(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0' || value == 0 || value > 65535) return -1;
+    if (errno != 0 || end == text || *end != '\0' || (value == 0 && !allow_any) || value > 65535) return -1;
     *port = (uint16_t)value;
     return 0;
 }
@@ -316,29 +322,38 @@ static struct sockaddr_in loopback(uint16_t port) {
     return addr;
 }
 
-static void summary(void) {
-    printf("get_relay requests=%lu finals=%lu releases=%lu held=%lu passed=%lu overflows=%lu untracked=%lu\n",
-           requests, finals, releases, held_batches, passed, overflows, untracked);
+// The last line, with why the relay ended.
+static void summary(const char *ended) {
+    printf("get_relay requests=%lu finals=%lu releases=%lu held=%lu passed=%lu overflows=%lu untracked=%lu "
+           "ended=%s\n",
+           requests, finals, releases, held_batches, passed, overflows, untracked, ended);
     fflush(stdout);
+}
+
+// Why one side's read or write ended the relay: SIGTERM first, as a read it interrupts reads as a close.
+static const char *end_of(int got, const char *closed, const char *failed) {
+    if (stopping) return "stopped";
+    return got == 0 ? closed : failed;
 }
 
 int main(int argc, char **argv) {
     uint16_t listen_port = 0, connect_port = 0;
-    int opt;
+    int listen_given = 0, opt;
     while ((opt = getopt(argc, argv, "l:c:")) != -1) {
         switch (opt) {
             case 'l':
-                if (parse_port(optarg, &listen_port) < 0) return 2;
+                if (parse_port(optarg, 1, &listen_port) < 0) return 2;
+                listen_given = 1;
                 break;
             case 'c':
-                if (parse_port(optarg, &connect_port) < 0) return 2;
+                if (parse_port(optarg, 0, &connect_port) < 0) return 2;
                 break;
             default:
                 fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT\n");
                 return 2;
         }
     }
-    if (listen_port == 0 || connect_port == 0) {
+    if (!listen_given || connect_port == 0) {
         fprintf(stderr, "usage: get_relay -l LISTEN_PORT -c CONNECT_PORT\n");
         return 2;
     }
@@ -351,12 +366,15 @@ int main(int argc, char **argv) {
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
     const int reuse = 1;
     const struct sockaddr_in here = loopback(listen_port);
+    struct sockaddr_in held;
+    socklen_t held_len = sizeof held;
     if (listener < 0 || setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse) < 0 ||
-        bind(listener, (const struct sockaddr *)&here, sizeof here) < 0 || listen(listener, 1) < 0) {
+        bind(listener, (const struct sockaddr *)&here, sizeof here) < 0 || listen(listener, 1) < 0 ||
+        getsockname(listener, (struct sockaddr *)&held, &held_len) < 0) {
         printf("get_relay: unable to listen on port %u: %s\n", (unsigned)listen_port, strerror(errno));
         return 1;
     }
-    printf("get_relay listening port=%u\n", (unsigned)listen_port);
+    printf("get_relay listening port=%u\n", (unsigned)ntohs(held.sin_port));
     fflush(stdout);
     int asker;
     do {
@@ -365,7 +383,7 @@ int main(int argc, char **argv) {
     close(listener);
     if (asker < 0) {
         printf("get_relay: no querier connected\n");
-        summary();
+        summary(stopping ? "stopped" : "accept-failed");
         return 1;
     }
     const int answerer = socket(AF_INET, SOCK_STREAM, 0);
@@ -379,18 +397,34 @@ int main(int argc, char **argv) {
     no_delay(answerer);
 
     struct pollfd fds[2] = {{asker, POLLIN, 0}, {answerer, POLLIN, 0}};
+    const char *ended = "stopped";
     while (!stopping) {
         if (poll(fds, 2, -1) < 0) {
             if (errno == EINTR) continue;
+            ended = "poll-failed";
             break;
         }
         if (fds[0].revents != 0) {
             const int got = read_into(asker, &from_asker);
-            if (got <= 0 || relay_asker(answerer) < 0) break;
+            if (got <= 0) {
+                ended = end_of(got, "querier-closed", "querier-read-failed");
+                break;
+            }
+            if (relay_asker(answerer) < 0) {
+                ended = "queryable-write-failed";
+                break;
+            }
         }
         if (fds[1].revents != 0) {
             const int got = read_into(answerer, &from_answerer);
-            if (got <= 0 || relay_answerer(asker) < 0) break;
+            if (got <= 0) {
+                ended = end_of(got, "queryable-closed", "queryable-read-failed");
+                break;
+            }
+            if (relay_answerer(asker) < 0) {
+                ended = "querier-write-failed";
+                break;
+            }
         }
     }
     (void)release_held(asker);
@@ -398,6 +432,6 @@ int main(int argc, char **argv) {
     shutdown(answerer, SHUT_RDWR);
     close(asker);
     close(answerer);
-    summary();
+    summary(ended);
     return 0;
 }
