@@ -803,6 +803,7 @@ DW_TAG_SUBPROGRAM = 0x2E
 DW_TAG_PARTIAL_UNIT = 0x3C
 DW_UT_COMPILE = 1
 DW_UT_PARTIAL = 3
+DW_AT_NAME = 0x03
 DW_AT_STMT_LIST = 0x10
 DW_AT_LOW_PC = 0x11
 DW_AT_HIGH_PC = 0x12
@@ -812,14 +813,22 @@ DW_AT_CALL_FILE = 0x58
 DW_AT_DECL_FILE = 0x3A
 DW_AT_ABSTRACT_ORIGIN = 0x31
 DW_AT_SPECIFICATION = 0x47
+DW_AT_LINKAGE_NAME = 0x6E
 DW_AT_STR_OFFSETS_BASE = 0x72
 DW_AT_ADDR_BASE = 0x73
 DW_AT_RNGLISTS_BASE = 0x74
+DW_AT_MIPS_LINKAGE_NAME = 0x2007
 # The attributes the frame reader keeps of an entry: where its code is, the file of its call, the
-# file its function is declared in and the entries that state what it does not.
+# file its function is declared in, the function's names, the entries that state what it does not,
+# and the unit's string offsets, which a name of an indexed string form is read through.
 _FRAME_ATTRIBUTES = frozenset((DW_AT_STMT_LIST, DW_AT_LOW_PC, DW_AT_HIGH_PC, DW_AT_RANGES,
                                DW_AT_CALL_FILE, DW_AT_ADDR_BASE, DW_AT_RNGLISTS_BASE,
-                               DW_AT_DECL_FILE, DW_AT_ABSTRACT_ORIGIN, DW_AT_SPECIFICATION))
+                               DW_AT_DECL_FILE, DW_AT_ABSTRACT_ORIGIN, DW_AT_SPECIFICATION,
+                               DW_AT_NAME, DW_AT_LINKAGE_NAME, DW_AT_MIPS_LINKAGE_NAME,
+                               DW_AT_STR_OFFSETS_BASE))
+# A function's names, the symbol's first: the linkage name (DWARF 4 and later, and the vendor
+# attribute toolchains wrote before it), then the name the source gives it.
+_LINKAGE_ATTRIBUTES = (DW_AT_LINKAGE_NAME, DW_AT_MIPS_LINKAGE_NAME)
 DW_FORM_ADDR = 0x01
 DW_FORM_REF_ADDR = 0x10
 # ref1, ref2, ref4, ref8 and ref_udata: an offset from the start of the entry's own unit.
@@ -1281,12 +1290,19 @@ class Frame:
     itself). `call` is the file of an inlined call in its caller (DW_AT_call_file; None when the
     unit's line table has no such file, and for depth 0); `origin` the file the frame's function
     is declared in (DW_AT_decl_file, through DW_AT_abstract_origin and DW_AT_specification when the
-    entry states none; None when no entry of the chain does)."""
+    entry states none; None when no entry of the chain does). `function` is the name of the
+    frame's function, read the same way: its linkage name when an entry of the chain states one,
+    else its DW_AT_name, else None. `entry` is the offset in `.debug_info` of the frame's own
+    entry, which the ranges of one function or of one inlined call share: an inlined call is one
+    copy of its function however many ranges its code lies in. None for a frame read from no
+    `.debug_info` entry."""
     start: int
     end: int
     depth: int
     call: str | None
     origin: str | None = None
+    function: str | None = None
+    entry: int | None = None
 
 
 def _number(entry: tuple[int, object], unit: _Unit) -> int:
@@ -1415,11 +1431,12 @@ def _references(values: Mapping[int, tuple[int, object]], unit: _Unit) -> tuple[
     return tuple(out)
 
 
-def _declared_file(declared: Mapping[int, tuple[str | None, tuple[int, ...]]], entry: int | None,
-                   known: dict[int, str | None]) -> str | None:
-    """The file the function of the subprogram entry at `entry` is declared in: its own
-    DW_AT_decl_file, else that of the entries it refers to, nearest first; None when none states
-    one. `known` keeps what was found per entry."""
+def _through_origins(stated: Mapping[int, tuple[str | None, tuple[int, ...]]], entry: int | None,
+                     known: dict[int, str | None]) -> str | None:
+    """What the subprogram entry at `entry` states of its function (in `stated`, each entry's own
+    value and the entries it refers to): its own, else that of the entries it refers to by
+    DW_AT_abstract_origin and DW_AT_specification, nearest first; None when none states one.
+    `known` keeps what was found per entry."""
     if entry is None:
         return None
     if entry not in known:
@@ -1428,10 +1445,10 @@ def _declared_file(declared: Mapping[int, tuple[str | None, tuple[int, ...]]], e
         found: str | None = None
         while todo and found is None:
             at = todo.pop(0)
-            if at in seen or at not in declared:
+            if at in seen or at not in stated:
                 continue
             seen.add(at)
-            found, refers = declared[at]
+            found, refers = stated[at]
             todo += refers
         known[entry] = found
     return known[entry]
@@ -1443,21 +1460,27 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
     (`code`, its executable sections' ranges; a function the linker discarded has its address
     outside them, as `live_spans` reads): each function's own and each call inlined into it, with
     the file of each call and each declaration read from the line table of the unit that states it
-    (`files`, by DW_AT_stmt_list). A function's declaration can be in another unit (an abstract
-    instance under LTO), so the files are resolved once every unit is read."""
+    (`files`, by DW_AT_stmt_list), and the name of each frame's function. A function's
+    declaration can be in another unit (an abstract instance under LTO), so the files and the names
+    are resolved once every unit is read."""
     info = sections.get(".debug_info", b"")
     abbrev = sections.get(".debug_abbrev", b"")
     tables: dict[int, dict[int, Abbreviation]] = {}
-    # Each subprogram entry by its offset: its own declared file and the entries it refers to.
+    # Each subprogram entry by its offset: its own declared file, linkage name and name, each with
+    # the entries it refers to.
     declared: dict[int, tuple[str | None, tuple[int, ...]]] = {}
-    # Each frame as read: its range, its depth, its call's file and the entry that declares it.
-    read: list[tuple[int, int, int, str | None, int | None]] = []
+    linkage: dict[int, tuple[str | None, tuple[int, ...]]] = {}
+    called: dict[int, tuple[str | None, tuple[int, ...]]] = {}
+    # Each frame as read: its range, its depth, its call's file, the entry that declares it and
+    # its own entry.
+    read: list[tuple[int, int, int, str | None, int | None, int]] = []
     for unit in _units(info, little):
         if unit.kind not in (DW_UT_COMPILE, DW_UT_PARTIAL):
             continue
         cur = _unit_cursor(info, little, unit)
         places: _Places | None = None
         names: FileNames = _no_file
+        str_base: int | None = None
         # Per open entry with children: its depth in an inline tree, and whether its code is live.
         open_: list[tuple[int, bool]] = []
         while cur.pos < unit.end:
@@ -1479,17 +1502,24 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
                 stmt = values.get(DW_AT_STMT_LIST)
                 names = (files[stmt[1]] if stmt is not None and isinstance(stmt[1], int)
                          and stmt[1] in files else _no_file)
+                base = values.get(DW_AT_STR_OFFSETS_BASE)
+                str_base = base[1] if base is not None and isinstance(base[1], int) else None
                 depth, live = 0, False
             elif tag == DW_TAG_SUBPROGRAM:
                 decl = values.get(DW_AT_DECL_FILE)
+                refers = _references(values, unit)
                 declared[at] = (names(decl[1]) if decl is not None and isinstance(decl[1], int)
-                                else None, _references(values, unit))
+                                else None, refers)
+                linkage[at] = (_entry_text(sections, little, unit, str_base, values,
+                                           _LINKAGE_ATTRIBUTES), refers)
+                called[at] = (_entry_text(sections, little, unit, str_base, values,
+                                          (DW_AT_NAME,)), refers)
                 if places is not None:
                     depth = 0
                     ranges = [(start, end) for start, end in places.ranges(values) if end > start]
                     live = any(lo <= start < hi for start, _ in ranges for lo, hi in code)
                     if live:
-                        read += [(start, end, 0, None, at) for start, end in ranges]
+                        read += [(start, end, 0, None, at, at) for start, end in ranges]
             elif tag == DW_TAG_INLINED_SUBROUTINE:
                 depth += 1
                 if live and places is not None:
@@ -1497,13 +1527,39 @@ def code_frames(sections: Mapping[str, bytes], little: bool, code: list[tuple[in
                     where = (names(call[1]) if call is not None and isinstance(call[1], int)
                              else None)
                     origin = _references(values, unit)
-                    read += [(start, end, depth, where, origin[0] if origin else None)
+                    read += [(start, end, depth, where, origin[0] if origin else None, at)
                              for start, end in places.ranges(values) if end > start]
             if children:
                 open_.append((depth, live))
     known: dict[int, str | None] = {}
-    return [Frame(start, end, depth, call, _declared_file(declared, entry, known))
-            for start, end, depth, call, entry in read]
+    known_linkage: dict[int, str | None] = {}
+    known_called: dict[int, str | None] = {}
+
+    def function(entry: int | None) -> str | None:
+        found = _through_origins(linkage, entry, known_linkage)
+        return found if found is not None else _through_origins(called, entry, known_called)
+
+    return [Frame(start, end, depth, call, _through_origins(declared, origin, known),
+                  function(origin), entry)
+            for start, end, depth, call, origin, entry in read]
+
+
+def _entry_text(sections: Mapping[str, bytes], little: bool, unit: _Unit, str_base: int | None,
+                values: Mapping[int, tuple[int, object]], attributes: Iterable[int]) -> str | None:
+    """The first of `attributes` an entry states as a string: written in place or in
+    `.debug_str` (read already), or an index into the unit's string offsets, read through their
+    base (DW_AT_str_offsets_base of the unit); None when it states none of them, or an index with
+    no base to read it by."""
+    for name in attributes:
+        entry = values.get(name)
+        if entry is None:
+            continue
+        value = entry[1]
+        if isinstance(value, str):
+            return value
+        if isinstance(value, tuple) and str_base is not None:
+            return _strx(sections, str_base, value[1], unit.offsets, little)
+    return None
 
 
 Chain = tuple[Frame, ...]
@@ -1646,15 +1702,33 @@ def code_ranges(sections: Iterable[elf_facts.Section]) -> list[tuple[int, int]]:
     return [(s.addr, s.addr + s.size) for s in sections if s.flags & SHF_EXECINSTR and s.size]
 
 
-def read_spans(lib: pathlib.Path) -> list[Span]:
-    """The line spans of a library's code (`dwarf_spans`), or a DwarfError saying why none."""
+def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple[int, int]]]:
+    """A library's debug sections (inflated), whether it is little-endian, and its executable
+    sections' ranges; a DwarfError when it carries no line table."""
     data = lib.read_bytes()
     sections = elf_facts.sections(data)
     dwarf = {s.name: _section_data(data, s) for s in sections if s.name in DWARF_SECTIONS}
     if not dwarf.get(".debug_line"):
         raise DwarfError(f"{lib} has no .debug_line: its line tables were not written or were "
                          f"stripped, so no byte of it names its source")
-    return dwarf_spans(dwarf, data[5] == 1, code_ranges(sections))
+    return dwarf, data[5] == 1, code_ranges(sections)
+
+
+def read_spans(lib: pathlib.Path) -> list[Span]:
+    """The line spans of a library's code (`dwarf_spans`), or a DwarfError saying why none."""
+    return dwarf_spans(*library_dwarf(lib))
+
+
+def read_frames(lib: pathlib.Path) -> list[Frame]:
+    """The frames of a library's functions (`code_frames`), each file read from the line table
+    of its unit, or a DwarfError saying why none: a library with no `.debug_info` has no frame,
+    which is not a library whose functions inline nothing."""
+    dwarf, little, code = library_dwarf(lib)
+    if not dwarf.get(".debug_info"):
+        raise DwarfError(f"{lib} has no .debug_info: its functions and their inline trees were not "
+                         f"written or were stripped")
+    tables = line_tables(dwarf, little)
+    return code_frames(dwarf, little, code, {at: names for at, (_, names) in tables.items()})
 
 
 # ── who wrote a source file ────────────────────────────────────────────────────────────────────

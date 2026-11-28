@@ -4054,6 +4054,11 @@ layer_c0_test_discipline() {
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
     _runci_leg size_ledger_gate.selftest -- python3 scripts/lib/size_ledger_gate.py --selftest
+    # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
+    # same cases by inlined function: its family names, its copy reader on a synthetic
+    # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
+    # table held to its own rules.
+    _runci_leg inline_copies_gate.selftest -- python3 scripts/lib/inline_copies_gate.py --selftest
     # Z8 -- the harness that runs upstream's tests against the family (Layer Z8) and the gate that
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
@@ -13282,6 +13287,14 @@ layer_c1cf_reduced_features() {
 # directory and reference directory), reads each case only on the shard the first leg deals that
 # case to, and checks the ledger itself on every shard. The two legs are independent: a red case of
 # the first does not hide the ledger's verdict.
+#
+# The third leg holds the outlining (docs/c-abi-migration/base-sessions.md section 6):
+# `inline_copies_gate.py` reads each case of `deploy/inline_copies.json` from the same build
+# with its debug sections, per inlined function, and counts each function's copies and their
+# bytes outside its own body. A family at or over the table's threshold with no row fails ("outline
+# it: one body, or name it hot with the reason"), and one over its row fails, so a control-path
+# function inlined into its callers again is refused by name in the commit that does it. It reads
+# the shards as the ledger does and is independent of both legs before it.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then
@@ -13300,6 +13313,7 @@ layer_c1cs_capability_cost() {
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
     _runci_leg capability_cost_gate --after kconfig -- python3 scripts/lib/capability_cost_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_legs_close
 }
 
