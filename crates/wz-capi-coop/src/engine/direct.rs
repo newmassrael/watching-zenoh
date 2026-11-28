@@ -2729,18 +2729,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         for (own, wait) in owns.iter_mut().zip(waits.iter().take(count)) {
             *own = Some(wait.on);
         }
+        #[cfg(test)]
+        self.takes.end_quiet(super::QuietEnd::Running);
         loop {
             if self.reader_run.load(Ordering::Acquire) != run {
+                #[cfg(test)]
+                self.takes.end_quiet(super::QuietEnd::RunMoved);
                 return;
             }
             let mut holds_input = false;
             for &(_, face) in faces {
                 let facts = face.site.facts();
                 if facts.owes_write() || face.end.over() {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::FaceOwes);
                     return;
                 }
                 let read = facts.read();
                 if read.waits_for_buffer || !read.established {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::FaceInput);
                     return;
                 }
                 holds_input |= read.holds_input;
@@ -2760,6 +2768,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(test)]
                 self.takes.quiet_waits_ended.fetch_add(1, Ordering::Release);
                 let Some(found) = waits.get(..ready) else {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::PortOrWake);
                     return;
                 };
                 if found
@@ -2768,6 +2778,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 {
                     #[cfg(test)]
                     self.takes.quiet_ends_ready.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::PortOrWake);
                     return;
                 }
                 Some(found)
@@ -2775,6 +2787,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let groups_ready = found.is_some_and(|found| found.iter().any(of_group));
             let now_ms = {
                 let Some(held) = self.live() else {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Closed);
                     return;
                 };
                 // Marked as a read working out its wait, which holds no send: a droppable publish
@@ -2793,14 +2807,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     || core.jobs_due_at(now_us).is_some()
                     || core.transport.links.ports_to_ask()
                 {
+                    #[cfg(test)]
+                    self.takes.end_quiet(if now_us >= until_us {
+                        super::QuietEnd::Deadline
+                    } else if core.ledger.owes(now_us, core.seen()) {
+                        super::QuietEnd::Owed
+                    } else if core.jobs_due_at(now_us).is_some() {
+                        super::QuietEnd::Jobs
+                    } else {
+                        super::QuietEnd::Ports
+                    });
                     return;
                 }
                 #[cfg(feature = "liveliness")]
                 if core.session.registry.retracting() {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Retracting);
                     return;
                 }
                 #[cfg(feature = "group")]
                 if !Self::groups_stay_in_run(core, now_us, &mut until_us) {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Group);
                     return;
                 }
                 // A get asked since the run began lowered the bookkeeping's due to its deadline
@@ -2819,15 +2847,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     continue;
                 }
                 let Some(mut held) = <CoopForm as LockForm>::try_lock(&face.slot) else {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::SlotHeld);
                     return;
                 };
                 let slot = &mut held.0;
                 // The pump's own time is served by a whole turn, with its look.
                 if now_us >= slot.pump_due_us {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::PumpDue);
                     return;
                 }
                 let mark = face.site.facts().write_mark();
                 let Some((ended, due_us)) = self.step_pump(slot, now_us, now_ms) else {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Closed);
                     return;
                 };
                 slot.tell_facts(&face.site, mark);
@@ -2842,11 +2876,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 drop(held);
                 self.deliver();
                 if ended || chains || self.closed.load(Ordering::Acquire) {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Stepped);
                     return;
                 }
             }
             #[cfg(feature = "group")]
             if groups_ready && !self.step_groups_in_run(now_us, &mut until_us) {
+                #[cfg(test)]
+                self.takes.end_quiet(super::QuietEnd::Group);
                 return;
             }
         }

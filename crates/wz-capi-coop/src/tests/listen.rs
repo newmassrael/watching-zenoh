@@ -29,9 +29,13 @@ use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
-use super::get::{ask, remote_get, Leg};
+use super::get::remote_get;
+#[cfg(not(wz_round))]
+use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
+#[cfg(not(wz_round))]
+use crate::engine::QuietEnd;
 use crate::CoopConfig;
 use crate::EngineHold;
 
@@ -1093,6 +1097,11 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
     });
 }
 
+/// The get a hook asked inside a wait of the world: the world's clock when it was asked, and its
+/// leg.
+#[cfg(not(wz_round))]
+type AskedGet = Arc<Mutex<Option<(u64, Arc<Mutex<Leg>>)>>>;
+
 /// A get asked while the listener's read task waits in a quiet read ends that run at the get's
 /// deadline, though the session's wait bound is long: the pass after the wait the get was asked in
 /// reads the bookkeeping's due the leg lowered, so the run's next waits end by that deadline, and
@@ -1150,7 +1159,7 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
             listener.read_as_task().expect("the session is open");
             reads += 1;
         }
-        let asked: Arc<Mutex<Option<(u64, Arc<Mutex<Leg>>)>>> = Arc::default();
+        let asked = AskedGet::default();
         let (waiting, asking, putting, clock, out) = (
             listener.clone(),
             listener.clone(),
@@ -1173,7 +1182,6 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
                 put(&putting, "demo/quiet/x", b"q");
             },
         );
-        let at_deadline = listener.takes.quiet_ends_at_deadline.load(Ordering::SeqCst);
         let mut reads = 0;
         while asked.lock().unwrap().is_none() {
             assert!(reads < READS, "the get asked inside a wait of a quiet read");
@@ -1182,9 +1190,12 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
         }
         let (asked_us, leg) = asked.lock().unwrap().take().expect("the get asked");
         let ran_us = sim.clock().now_us() - asked_us;
-        assert!(
-            listener.takes.quiet_ends_at_deadline.load(Ordering::SeqCst) > at_deadline,
-            "CONTROL: the run ended at a deadline"
+        // The hook ran in the quiet read of the last read, its only one: the end it noted is
+        // that run's.
+        assert_eq!(
+            listener.takes.quiet_ended(),
+            Some(QuietEnd::Deadline),
+            "CONTROL: the run the get was asked in ended at its deadline, not at an event"
         );
         assert!(heard.load(Ordering::SeqCst) > 0, "CONTROL: the put heard");
         assert!(

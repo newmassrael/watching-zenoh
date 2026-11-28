@@ -1719,6 +1719,13 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
+    /// Why the last quiet read's run ended ([`QuietEnd`] as its number; none ran while 0).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_end: core::sync::atomic::AtomicU8,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -1728,6 +1735,52 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(all(feature = "std", not(wz_round)))]
     pub(crate) after_bring_up: AfterBringUp,
+}
+
+/// Why a quiet read's run ended (`CoopEngine::read_quiet`), as the last run left it in
+/// [`Takes::quiet_ended`]: what a test of the run reads to tell an end at its deadline from one at
+/// an event of the session or of a face.
+#[cfg(all(
+    test,
+    not(wz_round),
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum QuietEnd {
+    /// The run began and has not ended.
+    Running = 1,
+    /// The read task's run moved on.
+    RunMoved,
+    /// A face owes its stack a write, or its link is over.
+    FaceOwes,
+    /// A face waits for a buffer for its input, or its session is not established.
+    FaceInput,
+    /// A wait found a port or the clock's wake ready.
+    PortOrWake,
+    /// The session closed.
+    Closed,
+    /// The run's deadline passed.
+    Deadline,
+    /// The session's bookkeeping is owed.
+    Owed,
+    /// A periodic job is due.
+    Jobs,
+    /// A port is to be asked.
+    Ports,
+    /// The tokens of a face whose link was lost are owed their retraction.
+    #[cfg(feature = "liveliness")]
+    Retracting,
+    /// A group owes a whole read.
+    #[cfg(feature = "group")]
+    Group,
+    /// Another read holds a face's slot.
+    SlotHeld,
+    /// A face's pump is due.
+    PumpDue,
+    /// A step ended a face's link or staged a chain in its Router.
+    Stepped,
 }
 
 /// A publish waiting for an outbound slot, counted from its first try that found none until it
@@ -1792,6 +1845,50 @@ impl Takes {
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the note, so a reader that acquires the count reads it.
         self.quiet_waits_begun.fetch_add(1, Ordering::Release);
+    }
+
+    /// Note why the quiet read's run under way ended, or that one began.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn end_quiet(&self, end: QuietEnd) {
+        self.quiet_end.store(end as u8, Ordering::Relaxed);
+    }
+
+    /// Why the last quiet read's run ended; `None` while none ran.
+    #[cfg(all(
+        not(wz_round),
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn quiet_ended(&self) -> Option<QuietEnd> {
+        let noted = self.quiet_end.load(Ordering::Relaxed);
+        [
+            QuietEnd::Running,
+            QuietEnd::RunMoved,
+            QuietEnd::FaceOwes,
+            QuietEnd::FaceInput,
+            QuietEnd::PortOrWake,
+            QuietEnd::Closed,
+            QuietEnd::Deadline,
+            QuietEnd::Owed,
+            QuietEnd::Jobs,
+            QuietEnd::Ports,
+            #[cfg(feature = "liveliness")]
+            QuietEnd::Retracting,
+            #[cfg(feature = "group")]
+            QuietEnd::Group,
+            QuietEnd::SlotHeld,
+            QuietEnd::PumpDue,
+            QuietEnd::Stepped,
+        ]
+        .into_iter()
+        .find(|end| *end as u8 == noted)
     }
 
     /// Count the wait a read is about to make.
