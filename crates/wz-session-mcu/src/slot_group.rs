@@ -95,6 +95,7 @@ pub struct GroupState {
     refused: Cell<u32>,
     turned_away: Cell<u32>,
     chains_dropped: Cell<u32>,
+    untaken: Cell<u32>,
 }
 
 // SAFETY: the profile's rule: one thread drives the node, and the pump task (which writes) and the
@@ -111,6 +112,7 @@ impl GroupState {
             refused: Cell::new(0),
             turned_away: Cell::new(0),
             chains_dropped: Cell::new(0),
+            untaken: Cell::new(0),
         }
     }
 
@@ -158,6 +160,23 @@ impl GroupState {
             }
             _ => {}
         }
+    }
+
+    /// How many puts of the group's members no subscription of the node took since the node
+    /// started: on a key it does not subscribe to, refused by its key gate, or dropped before any
+    /// match (a key that does not resolve). The receive path delivers such a put to no one and
+    /// says it nowhere else.
+    pub fn pushes_untaken(&self) -> u32 {
+        self.untaken.get()
+    }
+
+    /// Count the pushes of one event no subscription took, as the observer's dispatch says them.
+    fn pushes_left(&self, pushes: usize) {
+        self.untaken.set(
+            self.untaken
+                .get()
+                .saturating_add(u32::try_from(pushes).unwrap_or(u32::MAX)),
+        );
     }
 
     fn chains_given_up(&self, chains: u32) {
@@ -353,7 +372,8 @@ where
         // dispatch; the one task never makes either, and the event then has no observer.
         if let Some(mut observer) = observer.try_borrow_mut() {
             let mut peers = state.peers.borrow_mut();
-            observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            let untaken = observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            state.pushes_left(untaken);
         }
     };
     let mut publisher = GroupPublisher::<P>::new();
@@ -818,5 +838,20 @@ mod tests {
         state.heard(&IterationEvent::ReassemblyTimeout(0));
         assert_eq!(state.chains_dropped(), 3, "a sweep that evicted nothing");
         assert_eq!(state.members(), 0, "a dropped chain is no member");
+    }
+
+    /// Each push the observer's dispatch says no subscription took is counted, as many as it
+    /// says; an event that says none moves nothing, and the count moves neither the chains
+    /// given up nor the members.
+    #[test]
+    fn the_state_counts_every_push_no_subscription_took() {
+        let state = GroupState::new();
+        assert_eq!(state.pushes_untaken(), 0);
+        state.pushes_left(1);
+        state.pushes_left(2);
+        assert_eq!(state.pushes_untaken(), 3, "a frame of two after one");
+        state.pushes_left(0);
+        assert_eq!(state.pushes_untaken(), 3, "an event no push was left by");
+        assert_eq!((state.chains_dropped(), state.members()), (0, 0));
     }
 }

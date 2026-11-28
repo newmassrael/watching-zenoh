@@ -205,23 +205,35 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ///
     /// This is the sending peer's side, whose aliases the keyexpr resolves through and whose
     /// zid names a self-echo; `subs` are the subscriptions the Push is delivered to.
+    ///
+    /// One when the record is a Push no subscription took, as
+    /// `SubscriberPeer::dispatch_iteration_event` counts it, else none.
     pub(super) fn dispatch_in_place<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
         cx: &mut X,
         record: &InPlaceRecord<'_, '_>,
-    ) {
+    ) -> usize {
         // A lent Request or Response is the queryables' or the pending gets'.
         let Some(push) = record.push_read() else {
-            return;
+            return 0;
         };
         let reliability = Reliability::from_reliable_bool(record.reliable());
         let sender = record.sender();
-        // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
-        if let Err(why) = self.deliver_lent(subs, cx, push, reliability, sender) {
-            why.count_in(&mut self.in_place_fallbacks);
-            #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
-            self.dispatch_owned_projection(subs, cx, push, reliability, sender);
+        match self.deliver_lent(subs, cx, push, reliability, sender) {
+            Ok(taken) => usize::from(!taken),
+            // Each is counted; a build that lends only (`rx-lent-only`) delivers none of them.
+            Err(why) => {
+                why.count_in(&mut self.in_place_fallbacks);
+                #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
+                {
+                    self.dispatch_owned_projection(subs, cx, push, reliability, sender)
+                }
+                #[cfg(not(all(feature = "alloc", not(feature = "rx-lent-only"))))]
+                {
+                    1
+                }
+            }
         }
     }
 
@@ -297,7 +309,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     }
 
     /// The lent delivery itself: nothing on the heap for a Put whose keyexpr
-    /// fits, short of a timestamp or encoding hint a subscriber asks for.
+    /// fits, short of a timestamp or encoding hint a subscriber asks for. Whether a subscription
+    /// took the Push; false for one dropped before any match.
     fn deliver_lent<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
@@ -305,7 +318,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         push: &PushRead<'_>,
         reliability: Reliability,
         sender: u64,
-    ) -> Result<(), Fallback> {
+    ) -> Result<bool, Fallback> {
         let SubscriberPeer {
             naming,
             compose,
@@ -330,7 +343,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             &mut room,
         )?
         else {
-            return Ok(());
+            return Ok(false);
         };
         // Through the key gate and, for a key of a closed set, the selection: the one delivery of
         // a message from a peer, as the copying receive takes it. The rows it reaches are handed
@@ -342,29 +355,25 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Some(wire) => matches.entry(wire, naming.names),
             None => None,
         };
-        match mark {
-            Some(mark) => {
-                subs.deliver_from_peer_marked(sample.keyexpr, *class, mark, |id, row| {
+        let reached = match mark {
+            Some(mark) => subs.deliver_from_peer_marked(sample.keyexpr, *class, mark, |id, row| {
+                cx.deliver_ref(id, row, &sample, turn);
+                turn = FanOut::later();
+            }),
+            None => subs.deliver_from_peer(
+                sample.keyexpr,
+                *class,
+                PeerDelivery {
+                    no_allocation: true,
+                    ..PeerDelivery::default()
+                },
+                |id, row| {
                     cx.deliver_ref(id, row, &sample, turn);
                     turn = FanOut::later();
-                });
-            }
-            None => {
-                subs.deliver_from_peer(
-                    sample.keyexpr,
-                    *class,
-                    PeerDelivery {
-                        no_allocation: true,
-                        ..PeerDelivery::default()
-                    },
-                    |id, row| {
-                        cx.deliver_ref(id, row, &sample, turn);
-                        turn = FanOut::later();
-                    },
-                );
-            }
-        }
-        Ok(())
+                },
+            ),
+        };
+        Ok(reached != 0)
     }
 
     /// The sample of `push`, over the frame, the peer's table (`naming`) and `room`; `None`
@@ -461,7 +470,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 
     /// The fallback: the owned projection of `push`, delivered by the path the
     /// copying receive takes ([`Self::dispatch_push`]), so a Put the lent form
-    /// cannot represent is delivered exactly as it always was.
+    /// cannot represent is delivered exactly as it always was. One when no subscription took
+    /// it, as there.
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     fn dispatch_owned_projection<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
@@ -470,11 +480,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         push: &PushRead<'_>,
         reliability: Reliability,
         sender: u64,
-    ) {
+    ) -> usize {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a Push its view read.
-        if let Ok(owned) = crate::wire::push_of_view(&push.view) {
-            self.dispatch_push(subs, cx, &owned, reliability, true, sender);
+        match crate::wire::push_of_view(&push.view) {
+            Ok(owned) => self.dispatch_push(subs, cx, &owned, reliability, true, sender),
+            Err(_) => 1,
         }
     }
 }
@@ -490,6 +501,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ///
     /// A key the peer never declared (or the empty key) is dropped, as the owned path
     /// drops it, and one record's key never affects another's.
+    ///
+    /// How many of the frame's Puts no subscription took, a dropped one among them.
     pub(super) fn dispatch_plain_puts<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &self,
         subs: &mut L,
@@ -497,16 +510,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
         reliable: bool,
         frame: &crate::link::RxBytes,
         puts: &[crate::plain_push::PlainPut],
-    ) {
+    ) -> usize {
         let reliability = Reliability::from_reliable_bool(reliable);
         let mut keys = PlainPutKeys::new(frame);
+        let mut untaken = 0;
         for put in puts {
             let Some(repeats) = self.plain_put_key(&*subs, &mut keys, put) else {
+                untaken += 1;
                 continue;
             };
             let sample = keys.sample(put, reliability, repeats);
             let mut turn = FanOut::begin();
-            subs.deliver_from_peer(
+            let reached = subs.deliver_from_peer(
                 keys.key(),
                 self.class,
                 PeerDelivery {
@@ -518,9 +533,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     turn = FanOut::later();
                 },
             );
+            untaken += usize::from(reached == 0);
         }
         // The frame is done with this table: a sink that gathered its samples hands over.
         subs.end_plain_frame(cx);
+        untaken
     }
 
     /// Read the key of `put`, the next plain `Put` of the frame `keys` reads, against this peer's
