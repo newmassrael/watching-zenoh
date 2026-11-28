@@ -4305,7 +4305,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump is one chain too, staged whole or not at all
         // (`Self::stage_concrete_chain` says why): one reply under the
         // interest's own keyexpr where any subscription matches, then its `Final`.
-        let replies = if !any_matches(&*subs, pattern) {
+        let replies: usize = if !any_matches(&*subs, pattern) {
             0
         } else if !row_held {
             // The aggregate reply resolves its keyexpr and decl id THROUGH
