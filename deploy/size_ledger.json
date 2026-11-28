@@ -111,6 +111,7 @@
         "wz_session_core::peer_init_caps": "transport",
         "wz_session_core::session_timeouts": "transport",
         "wz_session_core::ext_admit": "codec",
+        "wz_session_core::ext_body_rules": "sessions",
         "wz_session_core::link": "driver",
         "wz_session_core::driver_loop": "driver",
         "wz_session_core::byte_cells": "driver",
