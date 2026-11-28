@@ -1114,3 +1114,49 @@ ten bytes). The receive's Ir does not move (no receive step changed). The open's
 second admission's call and the loop's control on the client. A peer or the API twin builds one
 admission for its number of shapes (three to six), where the loop may be unrolled; the walk it
 replaced is far larger.
+
+**Main's measure of the package at `372dd6faf2`, and its two reds.** Against `9817c64957`: open Ir
+58,448 to 53,548 (W/P 1.17 to 1.07), the API twin 678,698 to 671,457 (-7,241), receive 3,195
+unchanged, the client case 184,183 to 184,297 (+114). Two reds:
+
+1. `object_slot::tests::the_arena_a_listening_session_opens_by_row_measured` read a listener's
+   rows by `ArenaPlan::rows`, which a plan lists only where the build lays its plans out at the
+   open (`runtime-plan`) or in wz-capi-coop's own tests. A `peer` build no longer names
+   `runtime-plan`, so the test did not compile under `-default,os-host,peer,...`. It now reads
+   the build's regions, the arena a region-only build opens by: it moved to
+   `session::preset_region_tests` (`PRESET_REGIONS` is private to `session`) under the same name, so the
+   commands that run it by name (`base-rss.md` M4, `win-budget/rss.md` R5) still find it. For
+   each shape it prints the shape, its tables' layers under the opening limits, the bytes those
+   tables take and the bytes the region reserves; row by row only where a list is kept (a build
+   with `config-policy` or `config-limits`, which names `runtime-plan`); then a listener's open
+   against its region's bytes. A region-only build has no list of rows to print: R5's page map by
+   row reads a build with `config-limits` added, whose rows are laid out by the same walk (under
+   `PICO_PRESET`, that build's opening limits, and not the preset's bound).
+2. The client case grew by O2's text. O2 (`e38eaa9c10`) answered a verdict from the door's check
+   (`Kept`: a comparison of the kept text with the written one at each check, folded over every
+   endpoint, the stated and the scouted), carried the reading it chose in `OpenRequest`, and linked
+   `open_source::as_written` beside `engine_text`: +189 on a client, which the region steps' -75
+   did not cover. The verdict is taken out; what stays of O2 is `kept_text`'s answer of a text
+   with no config and no metadata where it lies, so neither the check nor the engine's reading
+   copies a plain text into a row of the stack. The engine reads each endpoint again by
+   `engine_text`, as before O2, whose first steps (the scheme's keys and the scan of the text) are
+   the part of the reading a plain text still costs. Reading the endpoint once is O3's: the
+   config reader converts it once into the form the dial takes, and the engine's reading, the
+   verdict and the reading's slot in `OpenEndpoints` all go with it, where a verdict here only
+   chose between two readings at a cost in text.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `b38706edc1` | red 1 | the arena measurement moved to `session::preset_region_tests`, read off `PRESET_REGIONS`: shape, tables' layers, tables' and region's bytes, rows where kept, a listener's open against `RegionSet::region_of` its shape | none (an ignored measurement); written to compile in every `peer` build of the cooperative engine, the row list under `config-policy` or `config-limits` alone |
+| `4ab38cf0a6` | red 2 | `endpoint::Kept`, its fold in `read_open` and `open_request`, `OpenRequest::reading` and `unicast_endpoints`' reading parameter taken out; `checked_endpoint` answers `()`; the engine is handed `engine_text` | `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` now holds the check and the engine's reading too (red if either copies a plain text into a row or answers another text); `the_verdict_hands_the_engine_the_text_the_door_read` gone with the verdict; the check's tests answer `()` again; `unicast_endpoint_tests` as before O2 |
+
+Expected, not measured: the client case at about the base's 184,183 less 40 (the package's +114,
+less O2's +189, plus the fast path's 30 to 40 bytes that stay), so no preset case grows; the API
+twin loses O2's verdict too (about -150 more). Open Ir rises from 53,548 by the engine's second
+reading of the one endpoint without its copy, about +250 (W/P about 1.075); the receive does not
+move. One candidate is left on the client: a region-only build's set of regions holds a `Result`
+for each shape, which the build's own assertion proves is `Ok`, so the open tests a refusal no
+such build can hold (about ten bytes). Proving it by type needs a set of laid-out regions of its
+own type: a second `RegionSet` impl over `[ShapeRegion; N]` beside the one over any
+`AsRef<[Result<ShapeRegion, ArenaRefused>]>` is refused by coherence (an upstream impl of
+`AsRef` for arrays could make them overlap).
