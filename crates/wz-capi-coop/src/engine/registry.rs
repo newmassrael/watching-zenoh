@@ -1107,14 +1107,18 @@ impl Registry {
     }
 
     /// The pending gets of the face `id` names, or the session's own for [`LOCAL_FACE`], while it
-    /// holds them.
+    /// holds them. Not a write of the face's peer tables ([`Self::faces_written`]): a leg is the
+    /// session's own ask, which no answer read off the peers' declarations depends on, so holding
+    /// or forgetting one owes neither the session's bookkeeping, nor a read of the matching
+    /// listeners, nor a new send epoch; its deadline owes the bookkeeping by time instead
+    /// (`Ledger::owe_leg_due`).
     #[cfg(feature = "query")]
     pub(super) fn gets_mut(&mut self, id: FaceId) -> Option<&mut Gets> {
         #[cfg(feature = "local-queryable")]
         if id == LOCAL_FACE {
             return Some(&mut self.local);
         }
-        self.face_mut(id).map(|face| &mut face.gets)
+        self.held_mut(id).map(|face| &mut face.gets)
     }
 
     /// How many places the open holds for the faces' sets, each set built when a face first takes
@@ -1215,13 +1219,6 @@ impl Registry {
         }
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
         self.owed.clear();
-    }
-
-    /// The tables of face `id`, while the session holds it.
-    #[cfg(feature = "query")]
-    pub(super) fn face_mut(&mut self, id: FaceId) -> Option<&mut FaceTables> {
-        self.writing();
-        self.held_mut(id)
     }
 
     /// State the answer face `id`'s session gives a query of its peer whose key the face's tables

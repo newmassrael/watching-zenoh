@@ -1040,6 +1040,147 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     );
 }
 
+/// A listener's read task reads the answers of a run of gets over its one quiet client face within
+/// its quiet read: a get's leg held in the face's table of gets is no write of what the face's peer
+/// declared, so neither the leg nor its answer owes the session's bookkeeping, which would end the
+/// quiet read and turn the face once a get. The CONTROL is the gets, each answered. Turned red by a
+/// leg held as a write of the face's tables (`Registry::gets_mut`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
+    use super::get::ask;
+    const GETS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint.clone()],
+        zid: config_zid(0xc1),
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    peer.declare_queryable_on_wire(
+        "demo/qg/**",
+        WireKey::literal(),
+        false,
+        Locality::Any,
+        None,
+        QueryableSink::shared(
+            |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                out.reply_keyed(query.keyexpr(), b"a")
+                    .expect("a reply on the query's key");
+            },
+        ),
+    )
+    .expect("the engine has queryables in this build");
+    eventually("the client's face", || listener.faces_up() == 1);
+    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None, None, None);
+    assert_eq!(issued, Ok(1), "CONTROL: one leg, the client's");
+    eventually("the first get to end", || first.lock().unwrap().ended);
+    eventually("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst);
+    for n in 0..GETS {
+        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None, None, None);
+        assert_eq!(issued, Ok(1), "get {n}: one leg");
+        eventually("the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            1,
+            "CONTROL: get {n} answered"
+        );
+    }
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
+    assert!(
+        turns * 4 < GETS,
+        "the face was turned {turns} times for {GETS} gets"
+    );
+    drop(peer);
+}
+
+/// A get asked while the listener reads its one face quietly ends at its deadline though the
+/// session's wait bound is long: the run's pass that the next batch makes reads the deadline the
+/// get's leg lowered the bookkeeping's due to, and the run's next wait ends by it. The client
+/// keeps the query and never answers, so only the deadline ends the get, and one put after the
+/// get is the run's one pass before that deadline. CONTROL: the face was found quiet, and the get
+/// does not end before its deadline. Turned red by a run whose deadline stays the one its entry
+/// read (`CoopEngine::read_quiet`), which waits for the session's wait bound.
+#[cfg(not(wz_round))]
+#[test]
+fn a_get_asked_during_a_quiet_read_ends_at_its_deadline() {
+    use super::get::ask;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 10_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
+            SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .expect("the listener declares the subscriber");
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint.clone()],
+        zid: config_zid(0xc1),
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    peer.declare_queryable_on_wire(
+        "demo/held/**",
+        WireKey::literal(),
+        false,
+        Locality::Any,
+        None,
+        QueryableSink::shared(
+            |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                let _kept = holder.keep_query(query).expect("room to keep the query");
+            },
+        ),
+    )
+    .expect("the engine has queryables in this build");
+    let put = || {
+        peer.publish_on_wire_all(
+            "demo/quiet/x",
+            &WireKey::literal(),
+            b"q",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+    };
+    eventually("a put heard once the client knows the subscriber", || {
+        put();
+        std::thread::sleep(Duration::from_millis(10));
+        heard.load(Ordering::SeqCst) > 0
+    });
+    eventually("CONTROL: the face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    // The quiet read is under way once its pass has waited at least once.
+    std::thread::sleep(Duration::from_millis(50));
+    let mut opts = remote_get();
+    opts.timeout_ms = 300;
+    let asked = Instant::now();
+    let (issued, leg) = ask(&listener, "demo/held/x", &opts, None, None, None);
+    assert_eq!(issued, Ok(1), "one leg, the client's");
+    put();
+    eventually("the get's deadline", || leg.lock().unwrap().ended);
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(300), "ended early: {took:?}");
+    assert!(
+        took < Duration::from_secs(3),
+        "the get waited for the quiet read's bound: {took:?}"
+    );
+    let replies = leg.lock().unwrap().replies.clone();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0].2, b"Timeout");
+    drop(peer);
+}
+
 /// A connection that arrives while the listener reads its one face quietly ends that read at
 /// once: the port is in what the quiet read waits on, so the connection is taken long before the
 /// read's own deadline. The first client's lease is long, so the listener's keep-alive to it is

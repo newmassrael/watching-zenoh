@@ -2781,6 +2781,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if !Self::groups_stay_in_run(core, now_us, &mut until_us) {
                     return;
                 }
+                // A get asked since the run began lowered the bookkeeping's due to its deadline
+                // (`Ledger::owe_leg_due`) and owes nothing before it: the run goes on, and its
+                // next wait ends by that deadline.
+                until_us = until_us.min(core.ledger.next_due_us());
                 core.session_time.ms_at(now_us)
             };
             for (&(_, face), own) in faces.iter().zip(owns) {
