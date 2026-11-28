@@ -284,8 +284,8 @@ inside that sender's wait for room withheld (`Sim::beside_withheld_room`), on th
 the interleaving a second thread reached by its schedule is the script's.
 `tests::sim::an_end_whose_room_is_withheld_takes_nothing_until_it_is_given_back` holds the seam.
 
-**The stream seam, not built.** `tests::listen` and `tests::one_face` need what the handoff
-named a stream listener, a second engine and a raw end. Their subjects, read in the code, are the
+**The stream seam, not built.** `tests::listen` and `tests::one_face` were planned on a stream
+listener, a second engine and a raw end beside the simulated datagram ends. Their subjects, read in the code, are the
 stream link's and the listener's own behaviour: the puts of one stream batch handed where they lie
 and input held across reads (`StreamDriver`), a connection past `max_faces` or past the
 accept-pending bound closed unread and one that never speaks let go (`IpLinks::open_listener`
