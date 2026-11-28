@@ -175,7 +175,7 @@ fn splitmix(state: &mut u64) -> u64 {
 }
 
 /// Entropy drawn from a seed (splitmix64): the cookies and nonces of a run are the seed's.
-struct SeededEntropy(u64);
+pub(super) struct SeededEntropy(u64);
 
 impl EntropySource for SeededEntropy {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
@@ -202,15 +202,16 @@ enum Claim {
 }
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
-/// on by, what each end sent, the peer of each end that dialled one, and the peers whose ends
-/// take no more (`Sim::withhold_room`). It holds the world's clock, which a wait for room that
-/// finds none spends.
+/// on by, what each end sent, what was sent to each address, bound or not, the peer of each end
+/// that dialled one, and the peers whose ends take no more (`Sim::withhold_room`). It holds the
+/// world's clock, which a wait for room that finds none spends.
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
     sent: BTreeMap<SocketAddr, usize>,
+    addressed: BTreeMap<SocketAddr, usize>,
     peers: BTreeMap<usize, SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     next_id: usize,
@@ -325,6 +326,7 @@ impl Net {
     fn deliver_counted_by_none(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         let mut state = self.state();
         *state.sent.entry(from).or_default() += 1;
+        *state.addressed.entry(to).or_default() += 1;
         let (lost, ahead) = match state.disorder.as_mut() {
             Some(draws) => (
                 splitmix(draws) % LOSS_IN == 0,
@@ -362,6 +364,12 @@ impl Net {
             state.queues.get(&at).map_or(0, VecDeque::len),
             state.sent.get(&at).copied().unwrap_or(0),
         )
+    }
+
+    /// The datagrams sent to `at` since the network was made, whether or not an end was bound there
+    /// to take them.
+    fn addressed_to(&self, at: SocketAddr) -> usize {
+        self.state().addressed.get(&at).copied().unwrap_or(0)
     }
 
     /// The datagrams waiting at the ends bound on `host`.
@@ -1033,16 +1041,40 @@ impl Sim {
         config: CoopConfig,
         storage: crate::arena::OpenStorage,
     ) -> EngineHold<SimEngine> {
-        CoopEngine::open_made_in(
-            self.links(),
-            self.clock.clone(),
-            SeededEntropy(self.seed),
+        self.try_open_made_in(
+            self.entropy(),
             move || config,
             wz_session_core::policy::SessionPolicy::defaults(),
-            crate::OpenKeyIds::none(),
             storage,
         )
         .expect("the session opens")
+    }
+
+    /// The open of `CoopEngine::open_made_in` on the simulated network and the simulation's
+    /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
+    /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
+    /// to its refusal as well as to what it reserves.
+    pub(super) fn try_open_made_in(
+        &self,
+        entropy: impl EntropySource + Send + 'static,
+        source: impl crate::open_source::OpenSource,
+        policy: wz_session_core::policy::SessionPolicy,
+        storage: crate::arena::OpenStorage,
+    ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
+        CoopEngine::open_made_in(
+            self.links(),
+            self.clock.clone(),
+            entropy,
+            source,
+            policy,
+            crate::OpenKeyIds::none(),
+            storage,
+        )
+    }
+
+    /// The entropy the seed gives a session of the simulation, as [`Self::open`] draws it.
+    pub(super) fn entropy(&self) -> SeededEntropy {
+        SeededEntropy(self.seed)
     }
 
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or
@@ -1132,6 +1164,13 @@ impl Sim {
     pub(super) fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
         WORLD.with(World::moved);
+    }
+
+    /// The datagrams sent to `at` since the simulation began, whether or not anything was bound
+    /// there: what a test that asserts nothing was dialled reads, an open that dials sending its
+    /// first datagram to the address it dials.
+    pub(super) fn addressed_to(&self, at: SocketAddr) -> usize {
+        self.net.addressed_to(at)
     }
 
     /// The datagrams waiting at the session's ends, read by none of its steps yet.

@@ -4475,6 +4475,10 @@ mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 mod arena;
+// What an open over the host's links on the host's clock reserves.
+mod arena_host;
+// What the links the engine opens on a host do with the buffers their session's arena lends them.
+mod arena_links;
 mod closure_drops;
 mod congestion;
 mod decl_watch;

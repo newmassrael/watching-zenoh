@@ -302,7 +302,8 @@ socket's `bind` takes no receiver, so the network a bind reaches is the world of
 thread; and a second engine on the network is stepped by the world's turn as a stand-in is, so a
 test of two sessions stays one thread. The tests whose subject is the read task (its stop, its
 keep-alive timing) stay with the host's threads. It is the next seam to build; `tests::listen`,
-`tests::one_face`, `tests::app_listen` and the shared key ids' tests wait on it.
+`tests::one_face`, `tests::app_listen`, `tests::arena_links` and the shared key ids' tests wait
+on it.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -427,18 +428,28 @@ no lane builds still counts.
 
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
    `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
-   `tests::direct_receive`, `tests::entity_tables` and `tests::faces` (section 8),
+   `tests::direct_receive`, `tests::entity_tables`, `tests::faces` and `tests::arena` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. A helper that a module still on the host takes moves to the test
    root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
-   session under the same name and keeps no host form beside it. The next modules each need the world to grow first, in
+   session under the same name and keeps no host form beside it. `tests::arena` moved split by
+   subject. The plan an open is held to is the engine's over any links and any clock
+   (`arena::plan_over`, the reckoning of `CoopEngine::open_holds`), so an open in the world is held
+   to the plan over the world's links and clock, row for row as one on the host is to the host's.
+   What is the host's own stays on the host in two modules of its own: the arena an open over the
+   host's links on the host's clock reserves, a measurement of what a program on the host
+   reserves (`tests::arena_host`, `system`); and what the links the engine opens on a host do
+   with the buffers and slots the arena lends them, a datagram read into the lent buffer, puts
+   through the one lent slot, a redial over the buffers the lost link held (`tests::arena_links`,
+   `pending`): the world's links bring buffers of their own and take none the arena lends, so
+   over them those tests would pass over a fake of their subject (section 3). The next modules each need the world to grow first, in
    `tests::sim`:
 
    | Module | What the world needs first |
    |---|---|
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
    | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); all three moved. The helpers that ask a get (`get::ask`) are of any engine, and the host's `settle` is the test root's, so the modules still on the host ask through them |
-   | `tests::listen`, `tests::one_face` | the world's sockets under the real `IpLinks` (section 3, the stream seam): not built |
+   | `tests::listen`, `tests::one_face`, `tests::arena_links` | the world's sockets under the real `IpLinks` (section 3, the stream seam): not built |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`); moved |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
@@ -447,7 +458,8 @@ no lane builds still counts.
    stand-in's commands they send are in the world.
 3. **System layer by nature**, kept there and brought to the rules of section 4: the slow-reader
    pool test (`tests::tx_pool`, the kernel's stream buffers are its subject), the host's groups
-   (`tests::host_group`), the TLS provider and sessions (`tests/tls_provider.rs`,
+   (`tests::host_group`), the arena an open over the host's links reserves (`tests::arena_host`,
+   a measurement of the host's own plan), the TLS provider and sessions (`tests/tls_provider.rs`,
    `tests/tls_sessions.rs`), `scout/tests.rs`, the two-thread step test, the test root while
    any module needs its host stand-in, and outside this crate the interoperation suites
    (`wz-integration-tests`, `wz-runtime-tokio`'s end-to-end tests), whose past flakes were each
@@ -517,6 +529,10 @@ size and instruction lanes read the same as on its base.
 | `tests::faces` | The face a session stands on: the router's zid and role, one UDP link from the session's end to the router's, an outbound budget | host stand-in over loopback, the router's port | the world's stand-in, under each seed of `SEEDS`: the link from the session's host to the stand-in's address | a snapshot that misses the link or names its ends wrong |
 | `tests::faces` | A watcher is told the face lost and the one dialled again, in order, with the session free; the told bits and tombs of a replaying listener follow the face across its loss and its return, under the same key and under another node's | the stand-in closed, then started again on its port (or as another node), reads until the events, loops of 5 s | the stand-in's close ends the face; a stand-in made again at its address (or as another node, `Sim::stand_in_as`); the dial again stepped on the session's clock, 10 ms a step (`Sim::steps_with_time`), past the redial wait | an event told out of order or under the lock; a tomb lost, kept twice or told twice |
 | `tests::faces` | Walking the faces and noting what a listener was told allocate nothing | the test thread's allocations counted | the same count, which covers no call of the world | a row built or a ledger kept on the heap |
+| `tests::arena` | An open reserves the arena its plan lays out, with the ABI's handle's place and without it, and an open by a region the plan of its config | host stand-in; the plan over the host's links on the host's clock | the world's stand-in, under each seed of `SEEDS`; the plan over the world's links on its clock (`plan_over::<SimLinks, SetClock>`), the engine's one reckoning over any links and clock | an open that reserves a plan other than the one it lends from |
+| `tests::arena` | An open refused for its memory, for a limit over the build's or for limits its region was not laid out for dials nothing; CONTROL: the same open with memory dials | a probe socket on loopback read for 300 ms of the wall clock | the datagrams the network counts sent to the address the open dials (`Sim::addressed_to`), whether or not anything is bound there, read once the open returned | a dial made before the arena is reserved and the limits judged |
+| `tests::arena` | An open refused after its lend (an endpoint's text too long, a drawn zid the entropy refused) gives its arena back once, every byte | a static memory shared by one run, over the host's links | a memory of its own for each seed's run (`Recorded::leaked`), over the world's links (`Sim::try_open_made_in`) | an arena kept past a refusal, or given back twice |
+| `tests::arena` | A link's actions lie in its cell across a redial; a link nothing holds back takes no cell of the gates; a face past `max_faces` is not attached; a session rejoins the chains its config states; the pico preset holds two liveliness subscribers; the planes and the engine lie in the session's memory; a session its lost link ended reads closed | host stand-in thread; loops of 5 s; the stand-in started again on its port | the world's stand-in, under each seed of `SEEDS`; reads until the outcome (`Sim::reads_until`); a stand-in made again at its address and the dial again stepped on the session's clock, 10 ms a step | as each test names |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
