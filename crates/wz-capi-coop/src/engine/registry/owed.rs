@@ -70,10 +70,9 @@ impl Owed {
     /// owed holds one of them at least, so the faces owing at once are never more; none for a
     /// session of one face, whose one face never goes.
     pub(super) const fn place(at: usize) -> SeqPlace {
-        SeqPlace::of::<FaceTokens>(
+        SeqPlace::of_room::<FaceTokens, { wz_session_core::caps::SESSION_MAX_REMOTE_DECLS }>(
             at.wrapping_add(core::mem::offset_of!(Self, 0)),
             0,
-            wz_session_core::caps::SESSION_MAX_REMOTE_DECLS,
         )
         .counted(RowCount::OwedTokens)
     }

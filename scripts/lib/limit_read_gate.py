@@ -138,6 +138,11 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-session-core/src/face_plane.rs", "MAX_WATCHERS", "a constant that sizes a face plane's list of watchers from the build's listeners of transports and of links; a session's limits hold each kind to fewer"),
     ("crates/wz-session-core/src/link.rs", "fmt", "the message of a locator refused for its length names the length of the build's row it did not fit"),
     ("crates/wz-session-core/src/match_set.rs", "SET_WORDS", "a constant that sizes a subscriber set's words, a bit for each row of a table of the build's MAX_SUBSCRIPTIONS"),
+    ("crates/wz-session-core/src/session_tables.rs", "PENDING_GET_ROWS", "a constant that sizes the gets' one table from the build's pending queries and liveliness snapshots; a session's limits hold each kind to fewer (TableRows::pending_queries, TableRows::pending_snapshots)"),
+    ("crates/wz-capi-coop/src/engine/registry.rs", "SNAPSHOT_LEGS", "a constant that sizes a face's table of the legs of liveliness snapshots, a leg for each snapshot the build's table of gets holds; a plan lends it the session's count of snapshots and the session's table of gets holds them to fewer"),
+    ("crates/wz-capi-coop/src/engine/registry/owed.rs", "OWED_ROWS", "a constant that sizes the relation of the tokens owed where the tables take their memory on use: a face's token table of the build's MAX_REMOTE_DECLS rows for each place a face may take; Owed::counted takes the rows the session's limits count"),
+    ("crates/wz-capi-coop/src/engine/registry/owed.rs", "counted", "the rows each face that may go is held room for are the session's MAX_REMOTE_DECLS under the build's, the most rows a face's token table holds on use whatever its quota, by which the relation is sized"),
+    ("crates/wz-session-core/src/link.rs", "BOUND", "the longest locator a pair held in the link names: the length of the LocatorText row it keeps each end in, which a link's admission asks of its ends as stream_link's fit and udp_link's ends_fit do"),
 )
 
 #: (path pattern relative to the root, innermost item, reason): a site that reads a snapshot it
