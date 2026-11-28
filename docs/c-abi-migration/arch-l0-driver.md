@@ -403,3 +403,15 @@ off the whole table, or a refused publish holds a place). Only the round with `l
 Session state and delivery (the entity tables, keys, the query plane, the round of deliveries,
 the declaration watches, the face reports, `replay`) are phase 4's, carried by lane
 arch-l3-rows; this lane writes none of it, so that one fact is moved by one lane.
+
+### 7.6 The logic census of the files 6c met
+
+The census coverage gate (`scripts/lib/logic_census_coverage_gate.py`) was red on the base of
+this lane, apart from 6c's own rows (`face_send.rs`, `handed.rs` in `files.md` and S1 rows 87
+and 88, landed with 6c-1): ten files had no row and two rows named the removed get plane.
+One commit places them. S7 rows 155 to 158 cite the cache ring, the on-use rows, the
+registry's descriptions and the tokens owed by faces that went; S2 row 72 cites a face's get
+legs; S5 row C19 cites the IP stack's closed link type; S1 row 24 cites the transmit state the
+conduits moved to, whose old `session_actions.rs` lines no longer held them; S5 row M1 cites a
+group's send driver. The two new test files are excluded as tests. What holds it: the gate's
+`--check`, which reads every file of a read crate against the rows of the slices named for it.
