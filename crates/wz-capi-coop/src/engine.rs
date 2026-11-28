@@ -3508,7 +3508,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     }
 }
 
-#[cfg(any(feature = "listen", feature = "connectivity"))]
+// Its one caller adds a face taken beside the dial role's (`faces_added`).
+#[cfg(feature = "listen")]
 impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
     /// Build the face numbered `id` that holds `link`, its life of `role` over `endpoints`
     /// endpoints counted in `times`, in `place`, the free place of the faces' table it keeps
