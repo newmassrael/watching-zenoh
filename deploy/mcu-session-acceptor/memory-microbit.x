@@ -41,7 +41,15 @@
  *
  * The split is from measurement, not a guess: .data + .bss are 8812 bytes,
  * so RAM = 9K leaves them 404 bytes to grow, and the stack's peak — printed
- * by every boot — must stay `wz_mcu_stack::MARGIN_BYTES` under STACK. Moving
+ * by every boot — must stay `wz_mcu_stack::MARGIN_BYTES` under STACK.
+ *
+ * Moved on 2026-11-28: the lwIP driver reserves its link's send slot in the
+ * driver (348edd8a26, one datagram-wide slot a link, where zenoh-pico keeps
+ * its one write buffer) instead of a pbuf per frame, so the heap holds 256
+ * more bytes and its 4 KB no longer took the session's open (`memory
+ * allocation of 190 bytes failed` at await-initack). The heap is 5 KB, .bss
+ * grows by that 1 KB, and STACK gives it: the stack peaked at 4460 bytes
+ * (Layer Q, 11-23 to 11-25), so 6K leaves it the margin with 1.4 KB to spare. Moving
  * the line moves both numbers at once; read them off the boot's verdict line
  * and the link, not off this comment.
  */
@@ -49,8 +57,8 @@
 MEMORY
 {
   FLASH : ORIGIN = 0x00000000, LENGTH = 256K
-  STACK : ORIGIN = 0x20000000, LENGTH = 7K
-  RAM   : ORIGIN = 0x20001C00, LENGTH = 9K
+  STACK : ORIGIN = 0x20000000, LENGTH = 6K
+  RAM   : ORIGIN = 0x20001800, LENGTH = 10K
 }
 
 _stack_start = ORIGIN(STACK) + LENGTH(STACK);

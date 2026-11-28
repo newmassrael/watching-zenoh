@@ -62,12 +62,14 @@ use wz_mcu_session_acceptor::{AcceptorE2eOutcome, ClockSource, DataMode, Fixture
 // room to spare. The microbit (Cortex-M0, nrf51822) has 16 KB SRAM total;
 // the thumbv6m build is the slim profile (buffer-pool-session-rx-slim), whose
 // measured peak heap is ~3.15 KB (vs ~32 KB on the default pool), so a 4 KB
-// heap holds it (matching deploy/mcu-qemu-demo's microbit heap) while leaving
-// lwIP's static MEM_SIZE + stack + .bss inside the remaining ~12 KB.
+// heap held it while leaving lwIP's static MEM_SIZE + stack + .bss inside the
+// remaining ~12 KB. Since the lwIP driver reserves its link's send slot (256
+// bytes on the slim profile) in the driver rather than lending a pbuf per frame,
+// the heap is 5 KB; memory-microbit.x gives it the KB from the stack's region.
 #[cfg(all(feature = "heap", target_has_atomic = "32"))]
 const HEAP_SIZE: usize = 1024 * 256;
 #[cfg(all(feature = "heap", not(target_has_atomic = "32")))]
-const HEAP_SIZE: usize = 1024 * 4;
+const HEAP_SIZE: usize = 1024 * 5;
 
 #[cfg(feature = "heap")]
 #[global_allocator]
