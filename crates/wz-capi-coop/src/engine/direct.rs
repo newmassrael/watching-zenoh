@@ -1417,7 +1417,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
     /// What the link brings to its life at this look, at `now_us`: a handshake completed, a pump
     /// that ended or was asked to, a dial the network answered, or only the time. With `listen`
     /// the dial role's face reads the node its link reached too (`Self::read_node`), and a dial an
-    /// attach began has its life looked at in this turn (`Self::wake_for_record_dial`).
+    /// attach began has its life looked at in this turn (`Self::wake_for_record_dial`). A face
+    /// that holds no link and no dial reads the departure of the one it lost (`Self::departure_of`).
     fn next_input(&mut self, core: &mut Core<L, C>, end: &EndFlags, now_us: u64) -> LinkInput {
         // The face's record holds the link exactly while its parts hold the pump. The life reads
         // it: its establishment off the wire, its end off the flags the read and the link's end
@@ -1440,11 +1441,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
             #[cfg(feature = "listen")]
             None => {
                 self.wake_for_record_dial(core);
-                self.read_node(core, LinkInput::Tick, false)
+                let input = Self::departure_of(core, self.at());
+                self.read_node(core, input, false)
             }
             #[cfg(not(feature = "listen"))]
-            None => LinkInput::Tick,
+            None => Self::departure_of(core, self.at()),
         }
+    }
+
+    /// What the face at `at`, holding no link and no dial, reads of the departure of the link it
+    /// lost, which the dial role's face waits for before it dials again.
+    fn departure_of(core: &Core<L, C>, at: usize) -> LinkInput {
+        core.transport
+            .links
+            .face(at)
+            .map_or(LinkInput::Tick, |face| face.read_departure())
     }
 
     /// What the node the dial role's face reached makes of `input`, read off its link (`over` once
@@ -2235,6 +2246,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
 
     fn dial(&mut self, row: usize) -> LinkInput {
         self.slot.dial_row(self.core, row)
+    }
+
+    /// The departure the loss held is told by the hand-out after the read, which the life's next
+    /// look reads (`DirectSlot::next_input`).
+    fn departure(&mut self) -> LinkInput {
+        self.core
+            .transport
+            .links
+            .face(self.slot.at())
+            .map_or(LinkInput::DepartureTold, |face| face.read_departure())
     }
 }
 

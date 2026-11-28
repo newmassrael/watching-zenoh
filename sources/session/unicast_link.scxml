@@ -25,6 +25,9 @@
                   dialled again when the wait the host armed is over.
     Held        - the dial role's handshake reached a node another face holds: it stands by,
                   and dials again once no other face holds the node.
+    Departing   - the dial role's established link ended and the session dials again, once the
+                  face's departure is told to the session's watchers of its faces: its place
+                  holds one departure untold at most, and the next arrival comes after it.
     Closed      - the session is closed, or ended because the link is gone and none is dialled
                   again; for a taken face, the face is gone.
 
@@ -59,7 +62,10 @@
     handshake.next      - the handshake ended or ran out of time: dial the next endpoint.
     handshake.exhausted - the same with no endpoint left, and the session dials again later.
     handshake.ended     - the same with no endpoint left, and the session dials none again.
-    link.lost           - the established link ended, and the session dials again at once.
+    link.lost           - the established link ended, and the session dials again once its
+                          departure is told.
+    departure.told      - the lost link's departure is told, or was held for no watcher:
+                          dial the first endpoint.
     link.ended          - the established link ended, and the session dials none again.
     backoff.over        - the wait is over.
     dial.gone           - a taken face's dial failed: the face goes.
@@ -141,7 +147,7 @@
     <onentry>
       <sce:action name="bring_up" effect="duty"/>
     </onentry>
-    <transition event="link.lost" target="Dialing">
+    <transition event="link.lost" target="Departing">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.ended" target="Closed">
@@ -166,6 +172,13 @@
 
   <state id="Held">
     <transition event="held.over" target="Dialing"/>
+    <transition event="link.close" target="Closed"/>
+  </state>
+
+  <!-- Nothing is held here: the lost link was let go of on the way in, so a close lets go of
+       nothing more. -->
+  <state id="Departing">
+    <transition event="departure.told" target="Dialing"/>
     <transition event="link.close" target="Closed"/>
   </state>
 

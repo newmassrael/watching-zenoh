@@ -3506,6 +3506,18 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     fn life_mut(&mut self) -> &mut UnicastLink {
         &mut self.life
     }
+
+    /// A departure is held only where the session's watchers of its faces are told them.
+    fn owes_departure(&self) -> bool {
+        #[cfg(feature = "connectivity")]
+        {
+            self.untold.owes_departure()
+        }
+        #[cfg(not(feature = "connectivity"))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(any(feature = "listen", feature = "connectivity"))]
@@ -5573,6 +5585,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for RoundL
     fn dial(&mut self, row: usize) -> LinkInput {
         self.core.dial_endpoint(self.at, row, self.read, self.last)
     }
+
+    /// The departure the loss held is told by the hand-out after the step, which the life's next
+    /// look reads (`LinkSupervisor::read_face`).
+    fn departure(&mut self) -> LinkInput {
+        self.core
+            .transport
+            .links
+            .face(self.at)
+            .map_or(LinkInput::DepartureTold, |face| face.read_departure())
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
@@ -5817,9 +5839,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 LinkPhase::Up => face.replay.next_turn_ms().map(|ms| ms.saturating_mul(1000)),
                 LinkPhase::Backoff { until_us } => Some(until_us),
                 LinkPhase::Idle | LinkPhase::Closed => None,
-                LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. } | LinkPhase::Held => {
-                    return None
-                }
+                LinkPhase::Dialing { .. }
+                | LinkPhase::Handshaking { .. }
+                | LinkPhase::Held
+                | LinkPhase::Departing => return None,
             };
             if let Some(at_us) = at_us {
                 due_us = due_us.min(at_us);

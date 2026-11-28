@@ -136,6 +136,17 @@ pub trait FaceRecord<N: CountKind = OneTask> {
     /// The life of the face's link, to give an input.
     fn life_mut(&mut self) -> &mut UnicastLink;
 
+    /// Whether the face's place holds the departure of its lost link untold to the session's
+    /// watchers of its faces: the dial role's face dials again only once it does not, so its one
+    /// place never holds the next arrival beside that departure.
+    fn owes_departure(&self) -> bool;
+
+    /// What a look at the face reads of the departure of its lost link
+    /// ([`UnicastLink::read_departure`]): the input that dials the dial role's face again.
+    fn read_departure(&self) -> LinkInput {
+        self.life().read_departure(|| self.owes_departure())
+    }
+
     /// The face's link while it is established: what the session's sends go through.
     fn up(&self) -> Option<&Self::Wire> {
         if self.life().phase() == LinkPhase::Up {
@@ -3000,10 +3011,17 @@ impl<
         }
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
-        let LinkRead { input, over } = face.link().wire().map_or(LinkRead::NOTHING, |wire| {
-            face.life()
-                .read_link(now_us, || wire.established(), || wire.finished())
-        });
+        // A face that holds no link reads the departure of the one it lost, which the dial role's
+        // face waits for before it dials again.
+        let LinkRead { input, over } = match face.link().wire() {
+            Some(wire) => face
+                .life()
+                .read_link(now_us, || wire.established(), || wire.finished()),
+            None => LinkRead {
+                input: face.read_departure(),
+                over: false,
+            },
+        };
         #[cfg(feature = "listen")]
         let input = self.read_node(at, id, role, phase, input, over);
         #[cfg(not(feature = "listen"))]
@@ -3523,6 +3541,7 @@ mod tests {
             LinkInput::HandshakeBegun,
             LinkInput::Established,
             LinkInput::Ended,
+            LinkInput::DepartureTold,
             LinkInput::DialRefused,
             LinkInput::DialRefused,
         ])
@@ -3570,6 +3589,11 @@ mod tests {
 
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
+        }
+
+        /// Nothing watches these tests' faces, so no departure is held.
+        fn owes_departure(&self) -> bool {
+            false
         }
     }
 
@@ -4241,6 +4265,11 @@ mod tests {
 
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
+        }
+
+        /// Nothing watches these tests' faces, so no departure is held.
+        fn owes_departure(&self) -> bool {
+            false
         }
     }
 
@@ -5216,6 +5245,11 @@ mod tests {
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
         }
+
+        /// Nothing watches these tests' faces, so no departure is held.
+        fn owes_departure(&self) -> bool {
+            false
+        }
     }
 
     /// The faces ended while a read holds a face's place: the face's link is aborted at once and
@@ -5518,6 +5552,34 @@ mod tests {
 
         let past = faces.read_face(9, 9, 0, &mut None, &mut None);
         assert_eq!(past.input, LinkInput::Tick, "past the table");
+    }
+
+    /// The dial role's face whose link was lost reads the departure of that link told once its
+    /// place holds it no more, so its life dials again; a face that holds no link and waits for
+    /// nothing reads only the time. Turned red by a look that reads nothing for a face with no
+    /// link (`LinkRead::NOTHING`), which leaves the lost link's life departing for good.
+    #[test]
+    fn a_face_whose_link_was_lost_reads_its_departure_told() {
+        let mut faces = supervisor(Link::Idle, 1);
+        set_life(
+            &mut faces,
+            life_in(&[
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+                LinkInput::Established,
+                LinkInput::Ended,
+            ]),
+        );
+        assert_eq!(
+            faces.face(0).map(|face| face.life.phase()),
+            Some(LinkPhase::Departing)
+        );
+        let read = faces.read_face(0, 100, 0, &mut None, &mut None);
+        assert_eq!(read.input, LinkInput::DepartureTold);
+        set_life(&mut faces, backing_off());
+        let read = faces.read_face(0, 100, 0, &mut None, &mut None);
+        assert_eq!(read.input, LinkInput::Tick, "a wait reads only the time");
     }
     /// A face is read in the role of its row: the first, which the table never lets go of, is the
     /// dial role's, and any other, or one past the table, one taken besides. Turned red by a role

@@ -63,7 +63,9 @@ fn a_closed_session_refuses_a_face_watch() {
 /// A watcher is told when the face goes and when the link dialled again brings one up, in that
 /// order and with what the face was. The face the open brought up is no event to a watcher that
 /// came after it. The sink runs with the session free: it lists the faces from inside the event.
-/// A watcher that stopped hears no more.
+/// The lost link is not dialled again before its departure is told, so the face's one place never
+/// holds the next arrival beside it: red where the loss dials at once. A watcher that stopped
+/// hears no more.
 #[test]
 fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     let router = Router::start(CatchAll::None);
@@ -76,6 +78,8 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
     let told: Told = Arc::default();
     let into = told.clone();
     let reach = engine.clone();
+    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let phases_into = phases.clone();
     let id = engine
         .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
             move |kind: FaceEventKind, face: &FaceSnapshot| {
@@ -85,6 +89,7 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
                     face.links.len(),
                     reach.face_snapshots().len(),
                 ));
+                phases_into.lock().unwrap().push(reach.dial_phase());
             },
         )))
         .expect("an open session watches its faces");
@@ -103,6 +108,11 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
         *told.lock().unwrap(),
         [(FaceEventKind::Down, 0xc3, 1, 0)],
         "the face as it was, told with no face standing and the session free"
+    );
+    assert_eq!(
+        phases.lock().unwrap().first().copied(),
+        Some(Some(LinkPhase::Departing)),
+        "the lost link waits for its departure to be told before it dials again"
     );
     assert!(
         !matches!(engine.dial_phase(), Some(LinkPhase::Up | LinkPhase::Closed)),
