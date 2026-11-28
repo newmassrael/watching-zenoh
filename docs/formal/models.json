@@ -202,6 +202,13 @@
           "promise": "broken"
         },
         {
+          "config": "FaceCollisions_without_park_graph.cfg",
+          "expect": "violates",
+          "invariant": "GraphKept",
+          "without": "Park",
+          "promise": "broken"
+        },
+        {
           "config": "FaceCollisions_without_third_refusal.cfg",
           "expect": "violates",
           "invariant": "NoneLost",

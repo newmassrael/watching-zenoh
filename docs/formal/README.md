@@ -87,7 +87,7 @@ documents, which waits until the move keeps their size.
 |---|---|---|---|---|
 | `SecondLinks` | `ZidRule` | two crossing links are judged by the zids | both links refused (`OneWhenSettled`) | broken |
 | `SecondLinks` | `EstablishedHolds` | an established row keeps its place | both links carrying (`AtMostOne`) | broken |
-| `FaceCollisions` | `Park` | a kept link waits for the face it replaces to leave | two faces to the node (`OneFace`) | broken |
+| `FaceCollisions` | `Park` | a kept link waits for the face it replaces to leave | two faces to the node (`OneFace`), and the replaced face's departure taking the node's link out of the graph while the kept face stands (`GraphKept`), one configuration each | broken |
 | `FaceCollisions` | `ThirdRefused` | a link to a node whose face is closing is refused | a kept link parked behind no face (`NoneLost`) | kept |
 
 Not modelled there: links that went the same way and a superseded row's own refusal at the
@@ -287,9 +287,9 @@ in the same integration.
    by hand (`PicoApiService`, `FragmentPacing`, the three of `conn-events`) must come back unchanged
    or their difference be read before it is committed. `--record` runs past the problems of the
    declaration (`models.rs`, `run`: they stop only a run without it), so it writes the counts even
-   while section 7's last two rows stand; without `--record` those two rows refuse
-   `docs/formal/models.json` whole. The layer is applied when they are fixed, or with that manifest
-   left out of its loop until then; `conn-events/models.json` is refused nothing.
+   where the declaration is refused. Section 7's last two rows are fixed in the declaration and
+   their runs are read by hand, not run: this first record is their first run, and the layer is
+   applied once it answers as declared; `conn-events/models.json` is refused nothing.
 3. **The layer, in `scripts/run-ci.sh`**, beside Layer B2, its id free today (`FM`):
 
    ```bash
@@ -344,9 +344,12 @@ Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revi
 | `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing` | a model that states no progress must say why | `no_progress` declared with the reason, 2026-11-28 |
 | `FragmentPacing` | its holding run recorded no states | 57,162, the count of the hand run (section 2) |
 | `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | fixed: the holding run and the run without `RefuseFull` (whose promise run checks `Refines`) take no constraint. With `Remember`, `Latest` and `NeverEvict` in, a peer's endings rise, so it has at most one a generation and the states are finite by the model's constants; `Short` stays in the three runs that take one of those out, which check an invariant only |
-| `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | a part whose removal breaks it, or `GraphKept` left to `Refines` where the promise states the graph; to be run before it is declared |
+| `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | fixed: `FaceCollisions_without_park_graph.cfg` takes `Park` out and checks `GraphKept`. The graph is keyed by the node's zid, so a kept link admitted beside the face it replaces loses the node's link when that face departs: the trace `Fresh(l1)`, `Rival(l2, l1, TRUE)`, `Depart(l1)` ends with `faces = {l2}` and `graph = FALSE`. That is why `Park` exists; the promise is broken by the same trace's second step, two faces held |
 
 Every module of `docs/formal` is in the manifest, every configuration is declared, and no module
-takes anything on trust. The `ResetGenerations` fix changes no action of the model, only where
-the constraint is: its finiteness is read from the actions, not run. The `FaceCollisions` row is a
-model change that needs TLC; this file does not claim it.
+takes anything on trust. Neither fix changes an action of a model: the `ResetGenerations` one moves
+where the constraint is, its finiteness read from the actions; the `FaceCollisions` one adds a
+configuration whose trace is read by hand. Neither is run: the first record (section 6, step 2)
+runs both, and a `GraphKept` run that holds, or a `ResetGenerations.cfg` that does not end, is a
+finding to read before the record is committed. With them, and the nine counts recorded, the judge
+refuses nothing of `models.json`, so section 6's layer runs both manifests without `--record`.
