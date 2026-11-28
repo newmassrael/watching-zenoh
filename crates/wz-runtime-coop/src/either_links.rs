@@ -657,14 +657,15 @@ mod tests {
     /// A dial of an address is planned by the network of the stack the value chose, not by the
     /// type's: a stack with no resolver beside one that has one dials the address its endpoint
     /// writes, where a plan read for a resolver would hand the address to a resolver that stack
-    /// has not. CONTROL: the type's constant answers for the stack that resolves. Turned red by a
-    /// dial planned by the type's constant (`crate::dial::begin`) in a build without
-    /// `dial-address-reader`, or by an either that answers `resolves` off one side.
+    /// has not. CONTROL, held when the test compiles: the type's constant answers for the stack
+    /// that resolves. Turned red by a dial planned by the type's constant (`crate::dial::begin`)
+    /// in a build without `dial-address-reader`, or by an either that answers `resolves` off one
+    /// side.
     #[cfg(target_has_atomic = "ptr")]
     #[test]
     fn a_dial_is_planned_by_the_chosen_stacks_network() {
         type Resolving = EitherLinks<Owned<true>, Shared>;
-        assert!(
+        const _: () = assert!(
             <Resolving as SessionLinks>::RESOLVES,
             "CONTROL: one stack resolves"
         );
