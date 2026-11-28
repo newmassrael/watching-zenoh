@@ -103,7 +103,6 @@ use wz_session_mcu::group_drive::{GroupDue, GroupLink, GroupTxPace, GroupTxStage
 #[cfg(feature = "connectivity")]
 use {
     super::FacePlane,
-    wz_capi_port::told::{ToldBits, ToldKey, ToldPlane},
     wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
     wz_session_core::face_plane::{Announced, Untold, UntoldChange},
     wz_session_core::multicast_dispatch::RowsHeld,
@@ -130,19 +129,15 @@ use crate::round::Round;
 /// no cap.
 pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 
-/// A member as a row of the group's member table holds it. With `connectivity`, the row notes the
-/// connectivity listeners whose history is being replayed that were told the member stands, and a
-/// member that went while one of them is still to be told so stays in its row, gone, as its tomb
-/// (`wz_capi_port::told`).
+/// A member as a row of the group's member table holds it. With `connectivity`, a member that went
+/// while a change of its row is untold stays in its row, gone, until the change is told.
 #[derive(Clone, Copy)]
 struct MemberRow {
     member: MulticastMember,
     #[cfg(feature = "connectivity")]
-    told: ToldBits,
-    #[cfg(feature = "connectivity")]
     gone: bool,
     /// The row's arrival and departure the session's watchers of its faces are not told yet,
-    /// which keep a gone member's row as a tomb keeps it, and move with the row.
+    /// which keep a gone member's row, and move with the row.
     #[cfg(feature = "connectivity")]
     untold: Untold<MulticastMember>,
 }
@@ -152,19 +147,17 @@ impl MemberRow {
         Self {
             member,
             #[cfg(feature = "connectivity")]
-            told: ToldBits::default(),
-            #[cfg(feature = "connectivity")]
             gone: false,
             #[cfg(feature = "connectivity")]
             untold: Untold::new(),
         }
     }
 
-    /// Whether a gone member's row is owed to no one: no replaying listener is owed its tomb, and
-    /// the watchers of the faces were told every change it holds.
+    /// Whether a gone member's row is owed to no one: the watchers of the faces were told every
+    /// change it holds.
     #[cfg(feature = "connectivity")]
     fn is_spent(&self) -> bool {
-        self.gone && self.told.is_empty() && self.untold.is_empty()
+        self.gone && self.untold.is_empty()
     }
 
     /// Whether a gone member's row holds a change its watchers are not told yet: a row no member
@@ -174,7 +167,7 @@ impl MemberRow {
         self.gone && !self.untold.is_empty()
     }
 
-    /// Whether the member stands: a tomb is a member that went.
+    /// Whether the member stands: a gone member's row is held for its untold changes alone.
     fn stands(&self) -> bool {
         #[cfg(feature = "connectivity")]
         {
@@ -187,27 +180,11 @@ impl MemberRow {
     }
 }
 
-/// The key a member's row is told under: its zid, as its row holds it, of a group's member.
-#[cfg(feature = "connectivity")]
-fn member_key(member: &MulticastMember) -> ToldKey {
-    let mut zid = [0u8; 16];
-    for (into, byte) in zid.iter_mut().zip(member.peer.as_slice()) {
-        *into = *byte;
-    }
-    ToldKey {
-        zid,
-        is_multicast: true,
-        link: 0,
-    }
-}
-
 /// The members a group holds, in the order they came, in as many rows as its session's member
 /// table: reserved when the group is joined, so a member that comes or goes allocates nothing and
-/// a reader of the session's faces reads each member in place. A member's tomb holds its row until
-/// the listeners it is owed to were told it went, or until a member the group admits finds no
-/// other row: a member that stands comes before a departure a replaying listener is owed. A row
-/// that holds a change the watchers of the faces are not told is kept until it is told, and the
-/// group's admission counts it, so no member that comes needs it.
+/// a reader of the session's faces reads each member in place. A row that holds a change the
+/// watchers of the faces are not told is kept until it is told, and the group's admission counts
+/// it, so no member that comes needs it.
 struct MemberRows {
     /// The rows held, in the order their members came, and only those: a member's row is written
     /// when it comes, so a group joined writes no row.
@@ -221,28 +198,11 @@ impl MemberRows {
         }
     }
 
-    /// Note `member`; `false` when every row is held by a member that stands.
+    /// Note `member`; `false` when every row is held, by a member that stands or by one whose
+    /// changes are untold, which the group's admission counts (`Self::rows_held`), so a row holds
+    /// one member's changes alone and its watchers lose none of them.
     fn push(&mut self, member: MulticastMember) -> bool {
-        #[cfg(feature = "connectivity")]
-        let row = self.row_for(member);
-        #[cfg(not(feature = "connectivity"))]
-        let row = MemberRow::of(member);
-        self.rows.push(row).is_ok()
-    }
-
-    /// The row `member` is held in, a row made free for it when every row is held: the oldest
-    /// tomb whose changes its watchers were all told is given up, and its replaying listeners are
-    /// not told that member left. A row that holds a change untold is not given up: the group
-    /// admits no member it would need it for (`Self::rows_held`), so a row holds one member's
-    /// changes alone and its watchers lose none of them.
-    #[cfg(feature = "connectivity")]
-    fn row_for(&mut self, member: MulticastMember) -> MemberRow {
-        if self.rows.len() >= GROUP_MEMBERS {
-            if let Some(at) = self.position(|row| row.gone && !row.holds_untold()) {
-                self.drop_row(at);
-            }
-        }
-        MemberRow::of(member)
+        self.rows.push(MemberRow::of(member)).is_ok()
     }
 
     /// The rows kept for members that went whose changes their watchers are not told yet, which
@@ -254,16 +214,12 @@ impl MemberRows {
     }
 
     /// The member `peer` went: hand it back, its row let go of, the ones after it moving up a
-    /// row, or kept as its tomb while a replaying listener told it stands is owed its departure.
+    /// row, or kept while a change of it is untold.
     fn remove(&mut self, peer: &MulticastPeerId) -> Option<MulticastMember> {
         let at = self.position(|row| row.stands() && row.member.peer == *peer)?;
         let member = self.rows.get(at)?.member;
         #[cfg(feature = "connectivity")]
-        if let Some(row) = self
-            .rows
-            .get_mut(at)
-            .filter(|row| !row.told.is_empty() || !row.untold.is_empty())
-        {
+        if let Some(row) = self.rows.get_mut(at).filter(|row| !row.untold.is_empty()) {
             row.gone = true;
             return Some(member);
         }
@@ -296,85 +252,12 @@ impl MemberRows {
         self.iter().count()
     }
 
-    /// Note `listener` of `plane` told the member of `key` stands: the member it is to be told,
-    /// none for a member of no known role (no row reports it) and one it was told already.
+    /// Keep, gone, the members of `ended` whose changes are untold: the rows of a join that ended,
+    /// its members gone with it, which this table takes over.
     #[cfg(feature = "connectivity")]
-    fn came(
-        &mut self,
-        plane: ToldPlane,
-        listener: usize,
-        key: &ToldKey,
-    ) -> Option<MulticastMember> {
-        let row = self.rows.iter_mut().find(|row| {
-            row.stands() && row.member.whatami.is_some() && member_key(&row.member) == *key
-        })?;
-        row.told.set(plane, listener).then_some(row.member)
-    }
-
-    /// Whether the tomb of the member of `key` owes `listener` of `plane` its departure.
-    #[cfg(feature = "connectivity")]
-    fn owes(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> bool {
-        self.position(|row| {
-            row.gone && member_key(&row.member) == *key && row.told.has(plane, listener)
-        })
-        .is_some()
-    }
-
-    /// Note `listener` of `plane` told the member of `key` went: the member its tomb holds, when
-    /// the tomb owed it that.
-    #[cfg(feature = "connectivity")]
-    fn went(
-        &mut self,
-        plane: ToldPlane,
-        listener: usize,
-        key: &ToldKey,
-    ) -> Option<MulticastMember> {
-        let at = self.position(|row| {
-            row.gone && member_key(&row.member) == *key && row.told.has(plane, listener)
-        })?;
-        let member = self.rows.get(at)?.member;
-        self.forget_at(at, plane, listener);
-        Some(member)
-    }
-
-    /// The first member whose departure `listener` of `plane` is owed.
-    #[cfg(feature = "connectivity")]
-    fn first_gone(&self, plane: ToldPlane, listener: usize) -> Option<MulticastMember> {
-        self.rows
-            .iter()
-            .find(|row| row.gone && row.told.has(plane, listener))
-            .map(|row| row.member)
-    }
-
-    /// Note nothing more for `listener` of `plane`: a tomb owed only to it is let go of.
-    #[cfg(feature = "connectivity")]
-    fn forget(&mut self, plane: ToldPlane, listener: usize) {
-        // From the last row, so a row let go of moves none still to be looked at.
-        let mut at = self.rows.len();
-        while let Some(before) = at.checked_sub(1) {
-            at = before;
-            self.forget_at(at, plane, listener);
-        }
-    }
-
-    /// Take `listener` of `plane` off the row at `at`, let go of when it is a tomb owed to no one.
-    #[cfg(feature = "connectivity")]
-    fn forget_at(&mut self, at: usize, plane: ToldPlane, listener: usize) {
-        let spent = self.rows.get_mut(at).is_some_and(|row| {
-            row.told.clear(plane, listener);
-            row.is_spent()
-        });
-        if spent {
-            self.drop_row(at);
-        }
-    }
-
-    /// Keep, as tombs, the members of `ended` some replaying listener was told stand: the rows of
-    /// a join that ended, its members gone with it, which this table takes over.
-    #[cfg(feature = "connectivity")]
-    fn keep_tombs_of(&mut self, ended: &Self) {
+    fn keep_untold_of(&mut self, ended: &Self) {
         for row in ended.rows.iter() {
-            if row.told.is_empty() && row.untold.is_empty() {
+            if row.untold.is_empty() {
                 continue;
             }
             if self.rows.push(MemberRow { gone: true, ..*row }).is_err() {
@@ -1522,8 +1405,8 @@ impl<W: LinkWaits> GroupFace<W> {
         {
             self.end_read = true;
         }
-        // The members go with the group's link, and a watcher of the faces is told each went. Those
-        // a replaying listener was told stand stay as tombs until it was told they went.
+        // The members go with the group's link, and a watcher of the faces is told each went: their
+        // rows stay until it was.
         let gone = core::mem::take(&mut *self.shared.members.borrow_mut());
         #[cfg(feature = "connectivity")]
         {
@@ -1532,7 +1415,7 @@ impl<W: LinkWaits> GroupFace<W> {
                 self.shared.events.went(row);
             }
             let mut members = self.shared.members.borrow_mut();
-            members.keep_tombs_of(&gone);
+            members.keep_untold_of(&gone);
             self.shared.events.publish(&members);
         }
         #[cfg(not(feature = "connectivity"))]
@@ -1713,68 +1596,6 @@ impl<W: LinkWaits> GroupFace<W> {
         FaceLinkRow::of_group_member(member, &label.group, &label.endpoint, label.is_shm)
     }
 
-    /// Note `listener` of `plane` told the member of `key` stands (`SessionEngine::tell_came`):
-    /// its row, read as `member_row` reads it, when it is to be told; a group whose session ended
-    /// holds none that stands.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn tell_came(
-        &self,
-        plane: ToldPlane,
-        listener: usize,
-        key: &ToldKey,
-    ) -> Option<FaceLinkRow> {
-        if self.has_ended() {
-            return None;
-        }
-        let member = self
-            .shared
-            .members
-            .borrow_mut()
-            .came(plane, listener, key)?;
-        let label = &self.shared.events.label;
-        FaceLinkRow::of_group_member(&member, &label.group, &label.endpoint, label.is_shm)
-    }
-
-    /// Whether `listener` of `plane` is still to be told the member of `key` went.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn owes_departure(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> bool {
-        self.shared.members.borrow().owes(plane, listener, key)
-    }
-
-    /// Note `listener` of `plane` told the member of `key` went (`SessionEngine::tell_went`):
-    /// its row, read from its tomb as `member_row` reads a member that stands, when a tomb of the
-    /// group owed it that.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn tell_went(
-        &self,
-        plane: ToldPlane,
-        listener: usize,
-        key: &ToldKey,
-    ) -> Option<FaceLinkRow> {
-        let member = self
-            .shared
-            .members
-            .borrow_mut()
-            .went(plane, listener, key)?;
-        let label = &self.shared.events.label;
-        FaceLinkRow::of_group_member(&member, &label.group, &label.endpoint, label.is_shm)
-    }
-
-    /// The row of the first member whose departure `listener` of `plane` is owed, read from its
-    /// tomb as `member_row` reads a member that stands.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn first_told_gone(&self, plane: ToldPlane, listener: usize) -> Option<FaceLinkRow> {
-        let member = self.shared.members.borrow().first_gone(plane, listener)?;
-        let label = &self.shared.events.label;
-        FaceLinkRow::of_group_member(&member, &label.group, &label.endpoint, label.is_shm)
-    }
-
-    /// Note nothing more for `listener` of `plane` (`SessionEngine::forget_told`).
-    #[cfg(feature = "connectivity")]
-    pub(super) fn forget_told(&self, plane: ToldPlane, listener: usize) {
-        self.shared.members.borrow_mut().forget(plane, listener);
-    }
-
     /// The row of the `at`-th member the session's watchers were last told stands
     /// (`SessionEngine::announced_face_link_at`), among the members of a known role, read off its
     /// row in place; past the last, `None`, with `at` moved on by the members read.
@@ -1802,12 +1623,13 @@ impl<W: LinkWaits> GroupFace<W> {
         Some((kind, self.shared.events.row_of(&member)?))
     }
 
-    /// Take over the tombs of `ended`, the join of this group that ended, which this one replaces.
+    /// Take over the rows of `ended`, the join of this group that ended, which this one replaces,
+    /// whose changes are untold.
     #[cfg(feature = "connectivity")]
-    pub(super) fn keep_tombs_of(&self, ended: &Self) {
+    pub(super) fn keep_untold_of(&self, ended: &Self) {
         let ended = ended.shared.members.borrow();
         let mut members = self.shared.members.borrow_mut();
-        members.keep_tombs_of(&ended);
+        members.keep_untold_of(&ended);
         self.shared.events.publish(&members);
     }
 
@@ -2929,8 +2751,6 @@ mod told_tests {
         }
     }
 
-    const PLANE: ToldPlane = ToldPlane::Transports;
-
     /// A group joined holds no member; a member that goes, told to no listener, leaves its row and
     /// the members after it keep the order they came in; a member that never came is not handed
     /// back. Turned red by a row let go of out of order (the last row moved into its place).
@@ -2948,70 +2768,16 @@ mod told_tests {
         assert_eq!(rows.rows.len(), 2);
     }
 
-    /// A member a replaying listener was told stays in its row, gone, until the listener was told
-    /// it went; one no listener was told leaves its row at once.
-    ///
-    /// # Control
-    ///
-    /// Letting go of the row whatever its bits (the member table before the told bits) reds the
-    /// `owes` assertion.
+    /// A member that comes to rows every one of which a member that stands holds is refused.
+    /// Turned red by a push past the rows.
     #[test]
-    fn a_member_told_stays_as_its_tomb_until_its_departure_is_told() {
-        let mut rows = MemberRows::new();
-        assert!(rows.push(member(1)));
-        assert!(rows.push(member(2)));
-        let key = member_key(&member(1));
-        assert_eq!(
-            rows.came(PLANE, 0, &key),
-            Some(member(1)),
-            "the member to tell"
-        );
-        assert!(rows.came(PLANE, 0, &key).is_none(), "told once");
-
-        assert_eq!(rows.remove(&member(2).peer), Some(member(2)));
-        assert_eq!(
-            rows.rows.len(),
-            1,
-            "a member no listener was told leaves its row"
-        );
-        assert_eq!(rows.remove(&member(1).peer), Some(member(1)));
-        assert_eq!(rows.rows.len(), 1, "a member told stays as its tomb");
-        assert_eq!(rows.iter().count(), 0, "a tomb is no member that stands");
-        assert!(rows.owes(PLANE, 0, &key));
-        assert!(!rows.owes(PLANE, 1, &key), "only to the listener told it");
-        assert!(
-            rows.came(PLANE, 1, &key).is_none(),
-            "a tomb is told to no one as standing"
-        );
-        assert_eq!(rows.first_gone(PLANE, 0), Some(member(1)));
-        assert_eq!(
-            rows.went(PLANE, 0, &key),
-            Some(member(1)),
-            "the departure is of the member its tomb holds"
-        );
-        assert!(rows.went(PLANE, 0, &key).is_none(), "told once");
-        assert_eq!(rows.rows.len(), 0, "the tomb owed to no one is let go of");
-    }
-
-    /// A member the group admits when every row is held takes the oldest tomb's row: a member that
-    /// stands comes before a departure owed.
-    ///
-    /// # Control
-    ///
-    /// A push that refuses a full table without looking for a tomb reds the first assertion.
-    #[test]
-    fn a_member_admitted_to_full_rows_takes_the_oldest_tomb() {
+    fn a_member_past_full_rows_is_refused() {
         let mut rows = MemberRows::new();
         for first in 0..GROUP_MEMBERS {
             assert!(rows.push(member(u8::try_from(first).expect("a few members"))));
         }
-        let key = member_key(&member(0));
-        assert!(rows.came(PLANE, 0, &key).is_some());
-        assert!(rows.remove(&member(0).peer).is_some());
-        assert!(rows.push(member(200)), "the tomb's row is taken");
-        assert!(!rows.owes(PLANE, 0, &key), "the tomb was given up");
+        assert!(!rows.push(member(200)), "no row past members that stand");
         assert_eq!(rows.iter().count(), GROUP_MEMBERS);
-        assert!(!rows.push(member(201)), "no row past members that stand");
     }
 
     /// A plane of the faces made in a box of its own, where it stays.
@@ -3028,7 +2794,7 @@ mod told_tests {
     /// A gone member's row that holds a change its watchers are not told is given to no member
     /// that comes: at full rows that member finds none, and the row is what the group's admission
     /// counts (`rows_held`), so the group's session turns it away first. Once the change is told
-    /// the row goes and a member takes its place. Turned red by `row_for` giving up a row that
+    /// the row goes and a member takes its place. Turned red by a push that gives up a row that
     /// holds a change untold, or by `rows_held` counting a row that holds none.
     #[test]
     fn a_row_whose_departure_is_untold_is_given_to_no_member() {
@@ -3050,31 +2816,26 @@ mod told_tests {
         assert!(rows.push(member(200)));
     }
 
-    /// The tombs of a join that ended are taken over by the join that replaces it, and a listener
-    /// forgotten lets go of a tomb owed only to it.
-    ///
-    /// # Control
-    ///
-    /// `keep_tombs_of` that copies nothing reds the first `owes`.
+    /// The rows of a join that ended whose changes are untold are taken over, gone, by the join
+    /// that replaces it, counted as held until the change is told. Turned red by
+    /// `keep_untold_of` copying nothing (the departure is lost) or every row (a member whose
+    /// changes were all told kept).
     #[test]
-    fn a_rejoin_keeps_the_tombs_and_a_forgotten_listener_lets_them_go() {
+    fn a_rejoin_keeps_the_rows_whose_changes_are_untold() {
+        let plane = plane();
         let mut ended = MemberRows::new();
         assert!(ended.push(member(3)));
         assert!(ended.push(member(4)));
-        let key = member_key(&member(3));
-        assert!(ended.came(ToldPlane::Links, 2, &key).is_some());
+        let place = ended.place_of(&member(3).peer).expect("the member stands");
+        let went = place.member;
+        plane.went(&mut place.untold, went);
         let mut joined = MemberRows::new();
-        joined.keep_tombs_of(&ended);
-        assert_eq!(joined.rows.len(), 1, "only the member a listener was told");
-        assert!(joined.owes(ToldPlane::Links, 2, &key));
-        assert_eq!(joined.iter().count(), 0, "kept as a tomb");
-        joined.forget(ToldPlane::Transports, 2);
-        assert!(
-            joined.owes(ToldPlane::Links, 2, &key),
-            "another plane forgets nothing here"
-        );
-        joined.forget(ToldPlane::Links, 2);
-        assert_eq!(joined.rows.len(), 0);
+        joined.keep_untold_of(&ended);
+        assert_eq!(joined.rows.len(), 1, "only the row holding a change untold");
+        assert_eq!(joined.iter().count(), 0, "kept gone");
+        assert_eq!(joined.rows_held(), 1);
+        assert_eq!(joined.take_untold(), Some((FaceEventKind::Down, member(3))));
+        assert_eq!(joined.rows.len(), 0, "told, the row goes");
     }
 }
 

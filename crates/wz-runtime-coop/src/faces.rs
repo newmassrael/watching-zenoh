@@ -2972,8 +2972,7 @@ impl<
         answer: &mut DialAnswer<L::Pump, N>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceRead {
-        // A session that takes no face besides its dial has the dial role alone: a place past the
-        // first holds a departed face's tomb there, which never moves.
+        // A session that takes no face besides its dial has the dial role alone.
         #[cfg(feature = "listen")]
         let role = if at == 0 || !P::TAKES {
             LinkRole::Dial
@@ -5607,8 +5606,8 @@ mod tests {
                 LinkRole::Taken
             );
         }
-        // Without `listen` no face is taken besides the dial: a place past the first holds only a
-        // departed face's tomb, read in the one role there is.
+        // Without `listen` no face is taken besides the dial: a place past the first is read in the
+        // one role there is.
         #[cfg(not(feature = "listen"))]
         {
             assert_eq!(

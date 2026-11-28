@@ -141,7 +141,7 @@ impl SpareSets {
 }
 
 impl Registry {
-    /// Tables for a face that has come: those at the first place no face holds and no tomb keeps,
+    /// Tables for a face that has come: those at the first place no face holds and no departed face keeps,
     /// empty, as its peer has said nothing yet, built there first when no face took the place
     /// before; the key of the face, whose place its link and its room keep as well. [`FacesFull`]
     /// when every place is held: the open reserved one for each face the config admits, so the
@@ -164,8 +164,8 @@ impl Registry {
         Ok(HeldFace::new(at, id))
     }
 
-    /// Build the set of every place up to `at` that has none, in place order: a place a tomb kept
-    /// before any face took it is passed on the way.
+    /// Build the set of every place up to `at` that has none, in place order: a place no face took
+    /// yet is passed on the way.
     fn build_to(&mut self, at: usize) -> Result<(), FacesFull> {
         let mut built = Ok(());
         while built.is_ok() && self.sets.len() <= at {

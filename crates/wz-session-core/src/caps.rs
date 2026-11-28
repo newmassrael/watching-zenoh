@@ -684,11 +684,6 @@ pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 /// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 
-/// The transport or link events a connectivity listener declared with history holds while its
-/// history is replayed. Past them, the rest of the replay's window is told by comparing the
-/// transports that stand with those the listener was told.
-pub const MAX_CONNECTIVITY_REPLAY_EVENTS: usize = generated::MAX_CONNECTIVITY_REPLAY_EVENTS;
-
 /// The interfaces a scouting window asks on: the rows its ask sockets are held in, beside the
 /// group's socket. An interface past them is left out and counted, as zenoh-pico's scout leaves
 /// out one past `Z_MAX_NUM_SCOUT_INTERFACES`.

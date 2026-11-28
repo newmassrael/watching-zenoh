@@ -431,11 +431,6 @@ use wz_session_core::face::{
 use wz_session_core::face_plane::Untold;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query::QueryEnvelope;
-#[cfg(feature = "connectivity")]
-use {
-    told::FaceTold,
-    wz_capi_port::told::{ToldKey, ToldPlane},
-};
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
@@ -3341,10 +3336,9 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
-    /// What the connectivity listeners whose history is being replayed were told of the face, and
-    /// the tomb of a row of it that went (`told`).
+    /// The face went and its place is kept for its departure untold alone (`told`).
     #[cfg(feature = "connectivity")]
-    told: FaceTold,
+    departed: bool,
     /// The face's arrival and departure its watchers are not told yet, which the hand-out tells in
     /// the session's order of its faces' changes (`told`).
     #[cfg(feature = "connectivity")]
@@ -3565,7 +3559,7 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
             core::ptr::addr_of_mut!((*at).replay).write(Replay::idle());
             core::ptr::addr_of_mut!((*at).facts).write(None);
             #[cfg(feature = "connectivity")]
-            core::ptr::addr_of_mut!((*at).told).write(FaceTold::default());
+            core::ptr::addr_of_mut!((*at).departed).write(false);
             #[cfg(feature = "connectivity")]
             core::ptr::addr_of_mut!((*at).untold).write(Untold::new());
             &mut *at
@@ -5688,8 +5682,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The times the life of each of the session's links is counted in: asked of a face taken
-    /// beside the dial role's, and of a departed face's tomb, which only these builds hold.
-    #[cfg(any(feature = "listen", feature = "connectivity"))]
+    /// beside the dial role's, which only this build holds.
+    #[cfg(feature = "listen")]
     fn link_times(&self) -> LinkTimes {
         link_times(&self.config)
     }
@@ -6072,9 +6066,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
             self.transport.end_peer_chains(&zid);
         }
-        // What a replaying listener was told of the face is read while its facts are held.
-        #[cfg(feature = "connectivity")]
-        self.face_went(at);
         self.transport.links.put_link(at, Link::Idle);
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         if let Some(face) = self.transport.links.face_mut(at) {
@@ -6702,10 +6693,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                             }
                         }
                         if let Some(ended) = self.transport.groups.get_mut(at) {
-                            // A departure owed to a replaying listener outlives the join that
-                            // ended.
+                            // A change of a member untold outlives the join that ended.
                             #[cfg(feature = "connectivity")]
-                            joined.keep_tombs_of(ended);
+                            joined.keep_untold_of(ended);
                             #[cfg(feature = "resource-snapshot")]
                             self.retired_groups.retire(&ended.message_reading());
                             *ended = joined;
@@ -6761,7 +6751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// taken out, and is the only face of a session that takes none besides it.
     #[cfg(feature = "listen")]
     fn remove_face(&mut self, at: usize) {
-        // A face whose departure a replaying listener is owed keeps its place for its tomb.
+        // A face whose departure is untold keeps its place until it is told.
         #[cfg(feature = "connectivity")]
         if self.keep_departed(at) {
             return;
@@ -7554,7 +7544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 replay: Replay::idle(),
                 facts: None,
                 #[cfg(feature = "connectivity")]
-                told: FaceTold::default(),
+                departed: false,
                 #[cfg(feature = "connectivity")]
                 untold: Untold::new(),
             },
@@ -12207,32 +12197,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn end_face_history(&self) {
         self.faces.end_history();
         self.deliver();
-    }
-
-    // The told bits live on the session's own face rows (`told`), not in a ledger.
-    #[cfg(feature = "connectivity")]
-    fn tell_came(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> Option<FaceLinkRow> {
-        self.live()
-            .and_then(|mut core| core.0.tell_came(plane, listener, key))
-    }
-
-    #[cfg(feature = "connectivity")]
-    fn tell_went(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> Option<FaceLinkRow> {
-        self.live()
-            .and_then(|mut core| core.0.tell_went(plane, listener, key))
-    }
-
-    #[cfg(feature = "connectivity")]
-    fn first_told_gone(&self, plane: ToldPlane, listener: usize) -> Option<FaceLinkRow> {
-        self.live()
-            .and_then(|core| core.0.first_told_gone(plane, listener))
-    }
-
-    #[cfg(feature = "connectivity")]
-    fn forget_told(&self, plane: ToldPlane, listener: usize) {
-        if let Some(mut core) = self.live() {
-            core.0.forget_told(plane, listener);
-        }
     }
 
     // The faces are told a row at a time, as they are written in place: a watcher of snapshots is

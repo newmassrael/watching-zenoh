@@ -298,10 +298,6 @@ impl SessionEngine for SharedSession {
         all
     }
 
-    fn told_ledger(&self) -> Option<&wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>> {
-        Some(&self.told)
-    }
-
     // Every watch of the port is the record's, which watches the registry once: the registry tells
     // a face from the task that changed it, outside its lock, so only the record orders what a
     // history reads against what is told after it.

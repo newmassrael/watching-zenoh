@@ -4442,30 +4442,6 @@ reason = "No key of upstream's configuration bounds it: zenoh holds the key ids 
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
 
 [[limit]]
-id = "MAX_CONNECTIVITY_REPLAY_EVENTS"
-kconfig = "WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS"
-kind = "bound"
-driven = "remote"
-default = 8
-storage = "capacity"
-scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The transport or link events a connectivity listener declared with history
-holds while its history is replayed, each told after it in order. A put
-followed by a delete of the same transport cancel out, and a delete then a
-put of it (a reconnect) are both told. When every row is held, the rest of
-the replay's window is told by comparing the transports that stand with
-those the listener was told, which may lose one reconnect.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the events a listener holds during its history: zenoh-pico queues them on the heap with no constant, and zenoh tells the history and the events under one lock, holding none."
-
-[[limit]]
 id = "MAX_SCOUT_INTERFACES"
 kconfig = "WZ_LIMIT_MAX_SCOUT_INTERFACES"
 kind = "bound"

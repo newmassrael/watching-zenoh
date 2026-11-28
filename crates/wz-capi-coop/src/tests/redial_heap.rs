@@ -370,13 +370,16 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
     let allocations = counted(|| {
         plane.came(&mut place);
         plane.went(&mut place, went);
-        while let Some(change) = place.take_first() {
-            match change {
-                UntoldChange::Came(of) => {
-                    plane.tell(FaceEventKind::Up, of.as_ref().unwrap_or(&row))
-                }
-                UntoldChange::Went(of) => plane.tell(FaceEventKind::Down, &of),
-            }
+        // Each change told by its stamp, as the plane's hand-out numbers it.
+        while let Some(at) = place.first() {
+            let Some(change) = place.take_first() else {
+                break;
+            };
+            let (kind, row) = match change {
+                UntoldChange::Came(of) => (FaceEventKind::Up, of.unwrap_or_else(|| row.clone())),
+                UntoldChange::Went(of) => (FaceEventKind::Down, of),
+            };
+            plane.tell(kind, &NumberedRow { at, row });
         }
     });
     assert_eq!(

@@ -2807,9 +2807,6 @@ pub struct SharedSession {
     /// (`vendor/zenoh-pico/src/api/api.c`, the publisher put and delete, the querier get, the
     /// query replies and the batch calls).
     closed: Arc<std::sync::atomic::AtomicBool>,
-    /// What each connectivity listener whose history is being replayed was told of the faces
-    /// ([`wz_capi_port::SessionEngine::told_ledger`]), on the heap, as the faces are read.
-    pub(crate) told: wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>,
     /// The faces as the session's watchers through its port were last told them, and the one
     /// teller of their changes, which a history of them is read from
     /// ([`wz_capi_port::face_record`]).
@@ -3348,7 +3345,6 @@ impl SharedSession {
             policy,
             aggregation,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            told: wz_capi_port::os::Mutex::new(wz_capi_port::told::ToldLedger::new()),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
             kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),

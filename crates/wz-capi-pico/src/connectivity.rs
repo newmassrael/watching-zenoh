@@ -95,7 +95,6 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, Mutex, MutexGuard};
 
-use wz_capi_port::told::ToldPlane;
 use wz_capi_port::SessionEngine;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
 use wz_session_core::text_out::{FixedText, TextOut};
@@ -573,6 +572,14 @@ fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t 
 /// pico's closure callback shape: `void call(<loaned>*, void *context)`.
 pub type Callback<T> = Option<unsafe extern "C" fn(*mut T, *mut c_void)>;
 
+/// The listener tables of a session's hub, each with its own rows: the transport events listeners
+/// (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners (`MAX_LINK_EVENTS_LISTENERS`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListenerPlane {
+    Transports,
+    Links,
+}
+
 /// An event a listener is told, naming the plane it is of, each as that plane's C callback reads
 /// it.
 enum ConnEvent {
@@ -584,10 +591,10 @@ enum ConnEvent {
 
 impl ConnEvent {
     /// The plane whose listeners are told the event.
-    fn plane(&self) -> ToldPlane {
+    fn plane(&self) -> ListenerPlane {
         match self {
-            Self::Transport(_) => ToldPlane::Transports,
-            Self::Link(_) => ToldPlane::Links,
+            Self::Transport(_) => ListenerPlane::Transports,
+            Self::Link(_) => ListenerPlane::Links,
         }
     }
 
@@ -653,7 +660,7 @@ fn erase_link_call(call: Callback<z_loaned_link_event_t>) -> EventCall {
 /// running.
 pub(crate) struct Delivery {
     /// The plane whose events the closure reads.
-    plane: ToldPlane,
+    plane: ListenerPlane,
     gate: Mutex<Option<CClosure<EventCall>>>,
     /// The word of the thread calling the closure now (`wz_capi_port::os::current_word`), `0`
     /// while none does: written by the caller under `gate`, read by an undeclare, which must not
@@ -675,7 +682,7 @@ impl Delivery {
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; the delivery is not
     /// moved from it until it is dropped there. `closure`'s function reads `plane`'s events.
-    unsafe fn write_in(place: NonNull<Self>, plane: ToldPlane, closure: CClosure<EventCall>) {
+    unsafe fn write_in(place: NonNull<Self>, plane: ListenerPlane, closure: CClosure<EventCall>) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
         // it is inside the place, and the lock is made there.
@@ -777,8 +784,8 @@ impl Listener {
     /// first row, a link listener by each row it wants.
     fn hears(&self, row: &FaceLinkRow) -> bool {
         match self.delivery.plane {
-            ToldPlane::Transports => row.link == 0,
-            ToldPlane::Links => self.wants(row),
+            ListenerPlane::Transports => row.link == 0,
+            ListenerPlane::Links => self.wants(row),
         }
     }
 }
@@ -834,18 +841,18 @@ impl Table {
     }
 
     /// The rows of `plane`'s listeners.
-    fn rows(&self, plane: ToldPlane) -> &[ListenerRow] {
+    fn rows(&self, plane: ListenerPlane) -> &[ListenerRow] {
         match plane {
-            ToldPlane::Transports => &self.transports,
-            ToldPlane::Links => &self.links,
+            ListenerPlane::Transports => &self.transports,
+            ListenerPlane::Links => &self.links,
         }
     }
 
     /// The rows of `plane`'s listeners, to change.
-    fn rows_mut(&mut self, plane: ToldPlane) -> &mut [ListenerRow] {
+    fn rows_mut(&mut self, plane: ListenerPlane) -> &mut [ListenerRow] {
         match plane {
-            ToldPlane::Transports => &mut self.transports,
-            ToldPlane::Links => &mut self.links,
+            ListenerPlane::Transports => &mut self.transports,
+            ListenerPlane::Links => &mut self.links,
         }
     }
 
@@ -897,17 +904,17 @@ unsafe fn count_closure(object: *const ListenerState) {
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
 /// transport, or its link, a member's starting at the session's `group`.
 fn event_of_row(
-    plane: ToldPlane,
+    plane: ListenerPlane,
     kind: z_sample_kind_t,
     row: &FaceLinkRow,
     group: Option<&GroupText>,
 ) -> ConnEvent {
     match plane {
-        ToldPlane::Transports => ConnEvent::Transport(z_loaned_transport_event_t {
+        ListenerPlane::Transports => ConnEvent::Transport(z_loaned_transport_event_t {
             kind,
             transport: transport_of_row(row),
         }),
-        ToldPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
+        ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
             kind,
             link: link_of_row(row, group),
         }),
@@ -957,7 +964,7 @@ impl Connectivity {
     /// with the hold does not wait on it.
     fn next_listener(
         &self,
-        plane: ToldPlane,
+        plane: ListenerPlane,
         change: u64,
         at: &mut usize,
     ) -> Option<(*mut ListenerState, HeldIn)> {
@@ -1001,7 +1008,7 @@ impl Connectivity {
     /// `object` is a place of a [`ListenerPlace`] its owner filled and holds.
     unsafe fn admit(
         &self,
-        plane: ToldPlane,
+        plane: ListenerPlane,
         object: *mut ListenerState,
         name: impl FnOnce(u64),
         since: u64,
@@ -1034,18 +1041,18 @@ impl Connectivity {
         match kind {
             FaceEventKind::Up => {
                 if row.link == 0 {
-                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_PUT, told);
+                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, told);
                 }
                 if has_link {
-                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_PUT, told);
+                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, told);
                 }
             }
             FaceEventKind::Down => {
                 if has_link {
-                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_DELETE, told);
+                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_DELETE, told);
                 }
                 if row.is_last_of_face() {
-                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
+                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
                 }
             }
         }
@@ -1054,7 +1061,7 @@ impl Connectivity {
     /// Tell each listener of `plane` owed the change `told` is of that its row came or left, as
     /// `kind` says: a transport listener its face's transport, a link listener its link when it is
     /// filtered to none or to its transport.
-    fn fan(&self, plane: ToldPlane, kind: z_sample_kind_t, told: &NumberedRow) {
+    fn fan(&self, plane: ListenerPlane, kind: z_sample_kind_t, told: &NumberedRow) {
         let row = &told.row;
         let mut at = 0;
         while let Some((object, hold)) = self.next_listener(plane, told.at, &mut at) {
@@ -1076,13 +1083,13 @@ impl Connectivity {
     fn place_listener(
         hub: &Strong<Self>,
         engine: &crate::session::EngineHold,
-        plane: ToldPlane,
+        plane: ListenerPlane,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Option<*mut ListenerState> {
         let kind = match plane {
-            ToldPlane::Transports => Kind::TransportEventsListener,
-            ToldPlane::Links => Kind::LinkEventsListener,
+            ListenerPlane::Transports => Kind::TransportEventsListener,
+            ListenerPlane::Links => Kind::LinkEventsListener,
         };
         let place = Slot::<ListenerPlace>::take_entity(engine, kind)?;
         let state = ListenerState {
@@ -1138,7 +1145,7 @@ impl Connectivity {
     fn declare(
         hub: &Strong<Self>,
         engine: &crate::session::EngineHold,
-        plane: ToldPlane,
+        plane: ListenerPlane,
         history: bool,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
@@ -2064,7 +2071,7 @@ pub unsafe extern "C" fn z_declare_transport_events_listener(
             return Z_ERR_SESSION_CLOSED;
         }
         let history = !options.is_null() && (*options).history;
-        let plane = ToldPlane::Transports;
+        let plane = ListenerPlane::Transports;
         match Connectivity::declare(hub, engine_held(handle), plane, history, None, closure) {
             Ok(object) => {
                 *listener = z_owned_transport_events_listener_t::of(object.cast());
@@ -2164,7 +2171,7 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
         if handle.drive.is_closed() {
             return Z_ERR_SESSION_CLOSED;
         }
-        let plane = ToldPlane::Links;
+        let plane = ListenerPlane::Links;
         match Connectivity::declare(hub, engine_held(handle), plane, history, filter, closure) {
             Ok(object) => {
                 *listener = z_owned_link_events_listener_t::of(object.cast());
@@ -2317,7 +2324,7 @@ pub(crate) mod tests {
         let make = |place: NonNull<Delivery>| {
             // SAFETY: the place is the box's, valid for one delivery, holding none, never moved;
             // the closure reads transport events.
-            unsafe { Delivery::write_in(place, ToldPlane::Transports, closure) }
+            unsafe { Delivery::write_in(place, ListenerPlane::Transports, closure) }
         };
         // SAFETY: `make` makes the whole delivery in the place it is handed.
         unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
@@ -2335,7 +2342,7 @@ pub(crate) mod tests {
         history: bool,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        let plane = ToldPlane::Transports;
+        let plane = ListenerPlane::Transports;
         Connectivity::declare(hub, engine, plane, history, None, closure)
     }
 
@@ -2347,7 +2354,7 @@ pub(crate) mod tests {
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        Connectivity::declare(hub, engine, ToldPlane::Links, history, filter, closure)
+        Connectivity::declare(hub, engine, ListenerPlane::Links, history, filter, closure)
     }
 
     fn link_closure(log: &'static Log) -> CClosure<EventCall> {
@@ -2638,7 +2645,7 @@ pub(crate) mod tests {
         let log = log();
         let object = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
-        for row in lock(&hub.listeners).rows_mut(ToldPlane::Transports) {
+        for row in lock(&hub.listeners).rows_mut(ListenerPlane::Transports) {
             row.since = 3;
         }
         tell_numbered(&hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
@@ -2730,7 +2737,7 @@ pub(crate) mod tests {
         assert_eq!(log.released.load(Ordering::SeqCst), 0);
 
         let mut at = 0;
-        let in_flight = hub.next_listener(ToldPlane::Transports, 0, &mut at);
+        let in_flight = hub.next_listener(ListenerPlane::Transports, 0, &mut at);
         assert!(in_flight.is_some(), "the dispatcher holds the listener");
         hub.undeclare(id);
         assert_eq!(
