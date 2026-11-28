@@ -3,11 +3,14 @@
 
 //! The session that listens: it binds a `tcp/` port, takes the connections that arrive as faces of
 //! its own, and is the same session on each. The peers here are the engine itself in its client
-//! role, over loopback, so what is proved is the engine against the engine and not against a
-//! stand-in; every session is stepped by its read task, as a C program's would be.
+//! role, so what is proved is the engine against the engine and not against a stand-in. The tests
+//! of what the listener takes, keeps and lets go run in the simulated world (`tests::sim`) under
+//! each seed of its list, every session handed to the world and stepped by its turns as a read task
+//! steps it (`Sim::hand`), a connection that never speaks a stream the test holds, and the bounds
+//! read on the session's clock. The tests whose subject is a read on the test's own thread beside
+//! a client stepped by its read task, over loopback, stay on the host.
 
-use std::io::Read;
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +20,7 @@ use wz_capi_port::{
     BatchStep, QueryHolder, QueryableSink, ReplyCallback, SessionDrive, SessionEngine,
     SubscriberSink, WireKey,
 };
+use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -27,6 +31,7 @@ use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid, open_with, Engine};
 use crate::CoopConfig;
 use crate::EngineHold;
@@ -90,143 +95,6 @@ pub(super) fn client(endpoint: &str, id: u8) -> Stepped {
     }))
 }
 
-/// Whether the other end has closed `stream` within `within`: a read that returns end of stream.
-/// A stream still open is a read that times out, which is the answer of a peer that holds it.
-fn closed_by_peer(stream: &mut TcpStream, within: Duration) -> bool {
-    stream
-        .set_read_timeout(Some(within))
-        .expect("a read timeout");
-    let mut byte = [0u8; 1];
-    matches!(stream.read(&mut byte), Ok(0))
-}
-
-/// A listener hears what each of two clients publishes, asks both of them with one get, and goes
-/// on over the other when one is lost. The control is the listener before any client: it is open,
-/// bound to the port it states, and has no face.
-#[test]
-fn a_listener_hears_and_asks_every_client_it_has_taken() {
-    let (listener, endpoint) = listening(|_| {});
-    assert!(
-        endpoint.starts_with("tcp/127.0.0.1:") && !endpoint.ends_with(":0"),
-        "the endpoint states the port the kernel picked, not the 0 asked for: {endpoint}"
-    );
-    assert_eq!(
-        listener.faces_up(),
-        0,
-        "CONTROL: a listener holds no face until a peer comes"
-    );
-
-    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let into = heard.clone();
-    listener
-        .declare_subscriber_on_wire("demo/l/**", WireKey::literal(), Locality::Any, None, {
-            let into = into.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            })
-        })
-        .expect("the session declares the subscriber");
-
-    let first = client(&endpoint, 0xc1);
-    let second = client(&endpoint, 0xc2);
-    eventually("the listener to hold both faces", || {
-        listener.faces_up() == 2
-    });
-
-    for (peer, text) in [(&first, &b"from-first"[..]), (&second, &b"from-second"[..])] {
-        peer.publish_on_wire_all(
-            "demo/l/x",
-            &WireKey::literal(),
-            text,
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    }
-    eventually("the listener to hear both", || {
-        heard.lock().unwrap().len() == 2
-    });
-    let mut payloads = heard.lock().unwrap().clone();
-    payloads.sort();
-    assert_eq!(payloads, [b"from-first".to_vec(), b"from-second".to_vec()]);
-
-    // Each client answers on a key of its own under the one the listener asks: the get names no
-    // consolidation, so it consolidates `Latest` over both legs, one reply a key, and two clients
-    // answering one key would leave one answer. The listener's one get is one leg for each face,
-    // with one callback for the get, dropped once both Finals are in.
-    for (peer, key, text) in [
-        (&first, "demo/g/first", &b"a-first"[..]),
-        (&second, "demo/g/second", &b"a-second"[..]),
-    ] {
-        peer.declare_queryable_on_wire(
-            "demo/g/**",
-            WireKey::literal(),
-            false,
-            Locality::Any,
-            None,
-            QueryableSink::shared(
-                move |_query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.reply_keyed(key, text)
-                        .expect("a reply on a key under the query's");
-                },
-            ),
-        )
-        .expect("the engine has queryables in this build");
-    }
-    let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let ended = Arc::new(Mutex::new(0usize));
-    struct End(Arc<Mutex<usize>>);
-    impl Drop for End {
-        fn drop(&mut self) {
-            *self.0.lock().unwrap() += 1;
-        }
-    }
-    let issued = listener.get_on_wire(
-        "demo/g/*",
-        &WireKey::literal(),
-        &remote_get(),
-        None,
-        &mut || {
-            let end = End(ended.clone());
-            let into = replies.clone();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let _held = &end;
-                into.lock()
-                    .unwrap()
-                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
-            })
-        },
-    );
-    assert_eq!(issued, Ok(2), "one leg for each face the listener holds");
-    eventually("the get to end with both legs", || {
-        *ended.lock().unwrap() == 1
-    });
-    let mut answers = replies.lock().unwrap().clone();
-    answers.sort();
-    assert_eq!(
-        answers,
-        [
-            ("demo/g/first".to_owned(), b"a-first".to_vec()),
-            ("demo/g/second".to_owned(), b"a-second".to_vec()),
-        ],
-        "each client's answer, on its own key"
-    );
-
-    // A client that goes takes its face and nothing else with it.
-    drop(first);
-    eventually("the lost client's face to go", || listener.faces_up() == 1);
-    second
-        .publish_on_wire_all(
-            "demo/l/y",
-            &WireKey::literal(),
-            b"still-here",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    eventually("the listener to hear the client that is left", || {
-        heard.lock().unwrap().len() == 3
-    });
-}
-
 /// A listener with a face and a port to watch waits on both at once: a read that finds nothing
 /// returns after the idle wait, where looking at each in turn a millisecond apart returns about a
 /// thousand times a second. The reads are counted over half a second of an idle session; the idle
@@ -250,33 +118,231 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
     );
 }
 
+/// A session of the world that listens on a `tcp/` port the world's stack picks on the session's
+/// host and dials nothing, handed to the world, with the endpoint it is bound to. `tune` states
+/// what a test changes.
+fn world_listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> (HandedSession, String) {
+    let mut config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{SESSION_HOST}:0")],
+        ..client_config()
+    };
+    tune(&mut config);
+    let engine = sim.open_ip(config);
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    (sim.hand(engine), endpoint)
+}
+
+/// The host `10.0.0.{last}` of the world, beside the session's.
+fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// A client session on the host `10.0.0.{last}` that dials `endpoint`, handed to the world: its
+/// open's waits turn the sessions handed over before it, the listener among them.
+fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> HandedSession {
+    sim.open_handed(
+        host(last),
+        CoopConfig {
+            endpoints: vec![endpoint.to_owned()],
+            zid: config_zid(id),
+            ..client_config()
+        },
+    )
+}
+
+/// A connection the test holds from the host `10.0.0.{last}` to the port `endpoint` names, which
+/// never speaks.
+fn raw_dial(endpoint: &str, last: u8) -> SimStream {
+    let at: SocketAddr = endpoint
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    SimTcpDial::on(host(last))
+        .dial(at)
+        .expect("the port accepts")
+}
+
+/// Whether the other end has closed `stream`: a read past what waits finds the end of the stream.
+/// A stream still open reads nothing, which is the answer of a peer that holds it.
+fn closed_by_peer(stream: &SimStream) -> bool {
+    let mut buf = [0u8; 256];
+    loop {
+        match stream.try_read(&mut buf) {
+            Ok(Some(0)) | Err(_) => return true,
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+        }
+    }
+}
+
+/// A subscriber on `key` of `session`, and what it has heard.
+fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let into = heard.clone();
+    session
+        .declare_subscriber_on_wire(
+            key,
+            WireKey::literal(),
+            Locality::Any,
+            None,
+            SubscriberSink::shared(move |sample: &dyn SampleView| {
+                into.lock().unwrap().push(sample.payload().to_vec());
+            }),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// `peer` puts `payload` on `key`, remote only.
+fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+    peer.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+    .expect("a put the link carries");
+}
+
+/// A listener hears what each of two clients publishes, asks both of them with one get, and goes
+/// on over the other when one is lost. The control is the listener before any client: it is open,
+/// bound to the port it states, and has no face. Run in the world under each seed of `SEEDS`,
+/// every session handed to it.
+#[test]
+fn a_listener_hears_and_asks_every_client_it_has_taken() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert!(
+            endpoint.starts_with(&format!("tcp/{SESSION_HOST}:")) && !endpoint.ends_with(":0"),
+            "the endpoint states the port the stack picked, not the 0 asked for: {endpoint}"
+        );
+        assert_eq!(
+            listener.faces_up(),
+            0,
+            "CONTROL: a listener holds no face until a peer comes"
+        );
+        let heard = hearing(&listener, "demo/l/**");
+
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the listener to hold both faces", || {
+            listener.faces_up() == 2
+        });
+        put(&first, "demo/l/x", b"from-first");
+        put(&second, "demo/l/x", b"from-second");
+        sim.turns_until("the listener to hear both", || {
+            heard.lock().unwrap().len() == 2
+        });
+        let mut payloads = heard.lock().unwrap().clone();
+        payloads.sort();
+        assert_eq!(payloads, [b"from-first".to_vec(), b"from-second".to_vec()]);
+
+        // Each client answers on a key of its own under the one the listener asks: the get names no
+        // consolidation, so it consolidates `Latest` over both legs, one reply a key, and two clients
+        // answering one key would leave one answer. The listener's one get is one leg for each face,
+        // with one callback for the get, dropped once both Finals are in.
+        for (peer, key, text) in [
+            (&first, "demo/g/first", &b"a-first"[..]),
+            (&second, "demo/g/second", &b"a-second"[..]),
+        ] {
+            peer.declare_queryable_on_wire(
+                "demo/g/**",
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                None,
+                QueryableSink::shared(
+                    move |_query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        out.reply_keyed(key, text)
+                            .expect("a reply on a key under the query's");
+                    },
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        }
+        let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let ended = Arc::new(Mutex::new(0usize));
+        struct End(Arc<Mutex<usize>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+        let issued = listener.get_on_wire(
+            "demo/g/*",
+            &WireKey::literal(),
+            &remote_get(),
+            None,
+            &mut || {
+                let end = End(ended.clone());
+                let into = replies.clone();
+                ReplyCallback::shared(move |view: &dyn ReplyView| {
+                    let _held = &end;
+                    into.lock()
+                        .unwrap()
+                        .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                })
+            },
+        );
+        assert_eq!(issued, Ok(2), "one leg for each face the listener holds");
+        sim.turns_until("the get to end with both legs", || {
+            *ended.lock().unwrap() == 1
+        });
+        let mut answers = replies.lock().unwrap().clone();
+        answers.sort();
+        assert_eq!(
+            answers,
+            [
+                ("demo/g/first".to_owned(), b"a-first".to_vec()),
+                ("demo/g/second".to_owned(), b"a-second".to_vec()),
+            ],
+            "each client's answer, on its own key"
+        );
+
+        // A client that goes takes its face and nothing else with it.
+        drop(first);
+        sim.turns_until("the lost client's face to go", || listener.faces_up() == 1);
+        put(&second, "demo/l/y", b"still-here");
+        sim.turns_until("the listener to hear the client that is left", || {
+            heard.lock().unwrap().len() == 3
+        });
+    });
+}
+
 /// A connection that arrives when the session holds as many faces as it may is closed unread, and
 /// the faces it holds go on. The control is the same flow with room for one more, where the
-/// connection is kept: it is the listener's bound and not its handling of a raw connection that
-/// closes the first.
+/// connection is kept once the world rests: it is the listener's bound and not its handling of a
+/// raw connection that closes the first. Run under each seed of `SEEDS`.
 #[test]
 fn a_connection_past_max_faces_is_closed_unread() {
-    let (full, endpoint) = listening(|config| config.max_faces = 1);
-    let held = client(&endpoint, 0xc1);
-    eventually("the one face to be up", || full.faces_up() == 1);
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let mut over = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        closed_by_peer(&mut over, Duration::from_secs(3)),
-        "the listener is full, so it closes the connection"
-    );
-    assert_eq!(full.faces_up(), 1, "and the face it holds stands");
-    drop(held);
-
-    let (roomy, endpoint) = listening(|config| config.max_faces = 2);
-    let _held = client(&endpoint, 0xc1);
-    eventually("the one face to be up", || roomy.faces_up() == 1);
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let mut kept = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        !closed_by_peer(&mut kept, Duration::from_millis(300)),
-        "CONTROL: with room for another face the connection is kept"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (full, endpoint) = world_listening(&sim, |config| config.max_faces = 1);
+        let _held = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the one face to be up", || full.faces_up() == 1);
+        let over = raw_dial(&endpoint, 4);
+        sim.turns_until("the listener, full, to close the connection", || {
+            closed_by_peer(&over)
+        });
+        assert_eq!(full.faces_up(), 1, "and the face it holds stands");
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (roomy, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let _held = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the one face to be up", || roomy.faces_up() == 1);
+        let kept = raw_dial(&endpoint, 4);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&kept),
+            "CONTROL: with room for another face the connection is kept"
+        );
+    });
 }
 
 /// A full listener counts a face it has lost track of until the face's lease ends, as zenoh-pico
@@ -286,230 +352,214 @@ fn a_connection_past_max_faces_is_closed_unread() {
 /// closed unread, and one that arrives after the lease took the face is taken. The link of the
 /// face taken in its place, and the face that stood all along, carry every sample whole: no link
 /// reads into buffers another still holds. The CONTROL is the full listener before the face goes
-/// silent, whose two faces are heard.
+/// silent, whose two faces are heard. The face goes silent when the test takes it back from the
+/// world, and its lease ends on the clock the turns move. Run under each seed of `SEEDS`.
 #[test]
 fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before() {
-    let (full, endpoint) = listening(|config| {
-        config.max_faces = 2;
-        config.accept_pending = 1;
-    });
-    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let into = heard.clone();
-    full.declare_subscriber_on_wire(
-        "demo/full/**",
-        WireKey::literal(),
-        Locality::Any,
-        None,
-        SubscriberSink::shared(move |sample: &dyn SampleView| {
-            into.lock().unwrap().push(sample.payload().to_vec());
-        }),
-    )
-    .expect("the session declares the subscriber");
-    let put = |peer: &Stepped, tag: u8, at: u8| {
-        // Long enough that a batch holds a few, so a sample read into another link's buffer
-        // would show in its bytes.
-        let payload = vec![tag ^ at; 200 + usize::from(at)];
-        // Blocking: under the clients' pico profile a droppable put that finds its link's send
-        // held by the client's own read task (a keep-alive) is dropped and told, and every sample
-        // is what the listener's links are read for here.
-        peer.publish_on_wire_all(
-            "demo/full/x",
-            &WireKey::literal(),
-            &payload,
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block),
-        )
-        .expect("a put the link carries");
-        payload
-    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (full, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 2;
+            config.accept_pending = 1;
+        });
+        let heard = hearing(&full, "demo/full/**");
+        let put = |peer: &IpEngine, tag: u8, at: u8| {
+            // Long enough that a batch holds a few, so a sample read into another link's buffer
+            // would show in its bytes.
+            let payload = vec![tag ^ at; 200 + usize::from(at)];
+            peer.publish_on_wire_all(
+                "demo/full/x",
+                &WireKey::literal(),
+                &payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+            .expect("a put the link carries");
+            payload
+        };
 
-    let silent = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        lease_ms: 600,
-        ..client_config()
-    }));
-    let standing = client(&endpoint, 0xc2);
-    eventually("the listener to be full", || full.faces_up() == 2);
-    let mut expected = vec![put(&silent, 0x10, 0), put(&standing, 0x20, 0)];
-    // Which sample is missing, and whether its client stood on its link, tells a put its client
-    // sent before its link was up from one the listener did not read.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while heard.lock().unwrap().len() < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for CONTROL: both faces heard: heard the samples tagged {:?}, \
-             the listener holds {} faces up, the silent client {} and the standing one {}",
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|sample| sample.first().copied())
-                .collect::<Vec<_>>(),
-            full.faces_up(),
-            silent.faces_up(),
-            standing.faces_up()
+        let silent = sim.open_ip_on(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(0xc1),
+                lease_ms: 600,
+                ..client_config()
+            },
         );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        let silent_turned = sim.beside(&silent);
+        let standing = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the listener to be full", || full.faces_up() == 2);
+        let mut expected = vec![put(&*silent, 0x10, 0), put(&*standing, 0x20, 0)];
+        sim.turns_until("CONTROL: both faces heard", || {
+            heard.lock().unwrap().len() == 2
+        });
 
-    // The face goes silent: its socket stays open and nothing of its session is stepped, so the
-    // listener learns of it only when the lease it advertised ends.
-    SessionDrive::stop_read_task(&*silent).expect("the read task stops");
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let mut early = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        closed_by_peer(&mut early, Duration::from_secs(3)),
-        "the silent face is still counted, so the listener is full and closes the connection"
-    );
-    eventually("the silent face's lease to end", || full.faces_up() == 1);
+        // The face goes silent: its link stays open and nothing of its session is stepped, so the
+        // listener learns of it only when the lease it advertised ends.
+        drop(silent_turned);
+        let early = raw_dial(&endpoint, 5);
+        sim.turns_until(
+            "the listener, full while the silent face is counted, to close the connection",
+            || closed_by_peer(&early),
+        );
+        sim.turns_with_time(10, "the silent face's lease to end", || {
+            full.faces_up() == 1
+        });
 
-    let late = client(&endpoint, 0xc3);
-    eventually("the face taken in its place", || full.faces_up() == 2);
-    for at in 1..=12u8 {
-        expected.push(put(&standing, 0x20, at));
-        expected.push(put(&late, 0x30, at));
-    }
-    eventually("every sample of both links", || {
-        heard.lock().unwrap().len() == expected.len()
+        let late = world_client(&sim, &endpoint, 6, 0xc3);
+        sim.turns_until("the face taken in its place", || full.faces_up() == 2);
+        for at in 1..=12u8 {
+            expected.push(put(&*standing, 0x20, at));
+            expected.push(put(&*late, 0x30, at));
+        }
+        sim.turns_until("every sample of both links", || {
+            heard.lock().unwrap().len() == expected.len()
+        });
+        let mut got = heard.lock().unwrap().clone();
+        got.sort();
+        expected.sort();
+        assert_eq!(got, expected, "each sample whole, as it was sent");
     });
-    let mut got = heard.lock().unwrap().clone();
-    got.sort();
-    expected.sort();
-    assert_eq!(got, expected, "each sample whole, as it was sent");
-    drop(silent);
 }
 
 /// A connection that arrives while as many handshakes are under way as the session allows is
-/// closed unread; one inside the bound is kept.
+/// closed unread; one inside the bound is kept, and the handshake under way is not disturbed.
+/// Run under each seed of `SEEDS`, the absences read once the world rests.
 #[test]
 fn a_connection_past_accept_pending_is_closed_unread() {
-    let (listener, endpoint) = listening(|config| config.accept_pending = 1);
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let mut pending = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        !closed_by_peer(&mut pending, Duration::from_millis(300)),
-        "CONTROL: the first connection is inside the bound and is kept"
-    );
-    let mut over = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        closed_by_peer(&mut over, Duration::from_secs(3)),
-        "a second handshake is past the bound, so the listener closes the connection"
-    );
-    assert!(
-        !closed_by_peer(&mut pending, Duration::from_millis(100)),
-        "and the handshake under way is not disturbed"
-    );
-    assert_eq!(listener.faces_up(), 0);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 1);
+        let pending = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&pending),
+            "CONTROL: the first connection is inside the bound and is kept"
+        );
+        let over = raw_dial(&endpoint, 4);
+        sim.turns_until(
+            "the listener to close the second handshake's connection",
+            || closed_by_peer(&over),
+        );
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&pending),
+            "and the handshake under way is not disturbed"
+        );
+        assert_eq!(listener.faces_up(), 0);
+    });
 }
 
-/// A connection that never speaks is let go when the handshake's bound passes: the face it took is
-/// removed with its link, and the port takes the next connection as before.
+/// A connection that never speaks is let go when the handshake's bound passes, by the session's
+/// clock and not before: the face it took is removed with its link, and the port takes the next
+/// connection as before. The CONTROL is the connection at rest inside the bound, kept. Run under
+/// each seed of `SEEDS`, the clock moved 10 ms a turn.
 #[test]
 fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
-    let (listener, endpoint) = listening(|config| {
-        config.timeouts.accepting_inactivity_ms = 300;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
+        let silent = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&silent),
+            "CONTROL: inside the bound the connection is kept"
+        );
+        let since = sim.clock().now_us();
+        sim.turns_with_time(10, "the listener to let the silent connection go", || {
+            closed_by_peer(&silent)
+        });
+        assert!(
+            sim.clock().now_us() - since >= 300_000,
+            "let go at {} us, inside the bound",
+            sim.clock().now_us() - since
+        );
+        // The port is not spent: a client that speaks is taken.
+        let _client = world_client(&sim, &endpoint, 4, 0xc1);
+        sim.turns_until("a client to be taken after it", || listener.faces_up() == 1);
     });
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let mut silent = TcpStream::connect(format!("127.0.0.1:{port}")).expect("the port accepts");
-    assert!(
-        !closed_by_peer(&mut silent, Duration::from_millis(100)),
-        "CONTROL: inside the bound the connection is kept"
-    );
-    assert!(
-        closed_by_peer(&mut silent, Duration::from_secs(3)),
-        "past the bound the listener closes it"
-    );
-    // The port is not spent: a client that speaks is taken.
-    let _client = client(&endpoint, 0xc1);
-    eventually("a client to be taken after it", || listener.faces_up() == 1);
 }
 
 /// A session that listens on a `udp/` port takes each client that dials it as a face of its own,
 /// over the port's one socket: it hears what each publishes, and when one goes it keeps the other's
 /// face. The CONTROL is the listener before any client: bound to the port it states, holding no
-/// face.
+/// face. Run under each seed of `SEEDS`.
 #[cfg(feature = "udp-listen")]
 #[test]
 fn a_udp_listener_takes_each_client_as_a_face_of_its_own() {
-    let (listener, endpoint) =
-        listening(|config| config.listen = vec!["udp/127.0.0.1:0".to_owned()]);
-    assert!(
-        endpoint.starts_with("udp/127.0.0.1:") && !endpoint.ends_with(":0"),
-        "the endpoint states the port the kernel picked, not the 0 asked for: {endpoint}"
-    );
-    assert_eq!(
-        listener.faces_up(),
-        0,
-        "CONTROL: a listener holds no face until a peer comes"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+        });
+        assert!(
+            endpoint.starts_with(&format!("udp/{SESSION_HOST}:")) && !endpoint.ends_with(":0"),
+            "the endpoint states the port the stack picked, not the 0 asked for: {endpoint}"
+        );
+        assert_eq!(
+            listener.faces_up(),
+            0,
+            "CONTROL: a listener holds no face until a peer comes"
+        );
+        let heard = hearing(&listener, "demo/u/**");
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the listener to hold both faces", || {
+            listener.faces_up() == 2
+        });
+        put(&first, "demo/u/x", b"u-first");
+        put(&second, "demo/u/x", b"u-second");
+        sim.turns_until("the listener to hear both", || {
+            heard.lock().unwrap().len() == 2
+        });
+        let mut payloads = heard.lock().unwrap().clone();
+        payloads.sort();
+        assert_eq!(payloads, [b"u-first".to_vec(), b"u-second".to_vec()]);
 
-    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let into = heard.clone();
-    listener
-        .declare_subscriber_on_wire("demo/u/**", WireKey::literal(), Locality::Any, None, {
-            let into = into.clone();
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().push(sample.payload().to_vec());
-            })
-        })
-        .expect("the session declares the subscriber");
-
-    let first = client(&endpoint, 0xc1);
-    let second = client(&endpoint, 0xc2);
-    eventually("the listener to hold both faces", || {
-        listener.faces_up() == 2
-    });
-    for (peer, text) in [(&first, &b"u-first"[..]), (&second, &b"u-second"[..])] {
-        peer.publish_on_wire_all(
-            "demo/u/x",
-            &WireKey::literal(),
-            text,
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    }
-    eventually("the listener to hear both", || {
-        heard.lock().unwrap().len() == 2
-    });
-    let mut payloads = heard.lock().unwrap().clone();
-    payloads.sort();
-    assert_eq!(payloads, [b"u-first".to_vec(), b"u-second".to_vec()]);
-
-    // A client that goes takes its face and its source on the port with it, and nothing else.
-    drop(first);
-    eventually("the lost client's face to go", || listener.faces_up() == 1);
-    second
-        .publish_on_wire_all(
-            "demo/u/y",
-            &WireKey::literal(),
-            b"u-still-here",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    eventually("the listener to hear the client that is left", || {
-        heard.lock().unwrap().len() == 3
+        // A client that goes takes its face and its source on the port with it, and nothing else.
+        drop(first);
+        sim.turns_until("the lost client's face to go", || listener.faces_up() == 1);
+        put(&second, "demo/u/y", b"u-still-here");
+        sim.turns_until("the listener to hear the client that is left", || {
+            heard.lock().unwrap().len() == 3
+        });
     });
 }
 
 /// A datagram that opens no session, sent to a `udp/` port, takes no face, and the port takes a
-/// client that dials after it. The CONTROL is that client.
+/// client that dials after it. The CONTROL is that client. Run under each seed of `SEEDS`, the
+/// absence read once the world rests.
 #[cfg(feature = "udp-listen")]
 #[test]
 fn a_stray_datagram_on_a_udp_port_takes_no_face() {
-    let (listener, endpoint) =
-        listening(|config| config.listen = vec!["udp/127.0.0.1:0".to_owned()]);
-    let port = endpoint.rsplit(':').next().unwrap().to_owned();
-    let stray = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket of the test's");
-    stray
-        .send_to(&[0x05, 0x00], format!("127.0.0.1:{port}"))
-        .expect("the datagram is sent");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(listener.faces_up(), 0, "a stray opens no face");
-    let _client = client(&endpoint, 0xc1);
-    eventually("CONTROL: a client to be taken after it", || {
-        listener.faces_up() == 1
+    use wz_runtime_coop::udp_link::DatagramSocket;
+
+    use super::sim::SimUdpSocket;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.listen = vec![format!("udp/{SESSION_HOST}:0")];
+        });
+        let at: SocketAddr = endpoint
+            .trim_start_matches("udp/")
+            .parse()
+            .expect("a udp endpoint names an address");
+        let stray =
+            SimUdpSocket::bind(SocketAddr::new(host(3), 0)).expect("a socket of the test's");
+        stray
+            .send_to(at, &[0x05, 0x00])
+            .expect("the datagram is sent");
+        sim.turns_to_rest();
+        assert_eq!(listener.faces_up(), 0, "a stray opens no face");
+        let _client = world_client(&sim, &endpoint, 4, 0xc1);
+        sim.turns_until("CONTROL: a client to be taken after it", || {
+            listener.faces_up() == 1
+        });
     });
 }
 
