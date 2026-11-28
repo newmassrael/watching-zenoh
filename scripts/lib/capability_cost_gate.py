@@ -135,8 +135,12 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
   Windows package job, since only a Windows host builds them. The rule of a row is
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
-  of both (`ceiling_cases`), so a Windows row is checked for its shape on every tree, wherever it
-  is graded.
+  of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
+  checked for its shape on every tree, wherever it is graded.
+- TARGETS. Every case of this gate is held to WIN as above. The release DLL whole carries work
+  zenoh-pico does not, so it has no win target: its row is a ratchet that only refuses growth,
+  with no debt and no lock (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9
+  rule 10).
 
 ## The builds at once
 
@@ -223,8 +227,8 @@ from artifact_root import artifact  # noqa: E402  (a sibling: where products are
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
-    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, ceil_ratio,
-    ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
+    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_RATCHET, TARGET_WIN,
+    ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
     row_findings, table_findings,
 )
 
@@ -2841,15 +2845,15 @@ def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[s
 # gate's is the population of its own cases, how a case is read, and the command that reads one.
 
 
-def ceiling_cases() -> list[str]:
-    """The cases the ceiling holds: every pico case of this gate, the ones `case_reference`
-    builds a reference for, and the release DLL of each width of Windows with the like-for-like
-    library and each door over it, which the Windows package lane builds and grades
-    (`pico_windows_package.CEILING_CASES`, `pico_windows_package.FEATURE_CASES`). This gate holds
-    the table to all of them, so a row of either lane is checked on every tree whichever host
-    builds it."""
-    return ([c.id for c in CASES if c.package == "wz-capi-pico"]
-            + list(pico_windows_package.CEILING_CASES) + list(pico_windows_package.FEATURE_CASES))
+def ceiling_cases() -> dict[str, str]:
+    """The cases the ceiling holds, each with the target it is held to: every pico case of this
+    gate, the ones `case_reference` builds a reference for, each held to WIN, and the release DLL
+    of each width of Windows with the like-for-like library and each door over it, which the
+    Windows package lane builds, grades and declares the target of
+    (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
+    either lane is checked on every tree whichever host builds it."""
+    return ({c.id: TARGET_WIN for c in CASES if c.package == "wz-capi-pico"}
+            | pico_windows_package.CASE_TARGETS)
 
 
 def measure_command(case_id: str) -> str:
@@ -3900,6 +3904,38 @@ def cmd_selftest() -> int:
     blank, _ = grade_ceiling("t", unfilled, set_from, measure_command("t"))
     expect("an unfilled row fails, saying how to fill it with this run's row",
            len(blank) == 1 and "--measure t" in blank[0] and '"ratio_at_most": 2.52' in blank[0])
+    # A case with no win target (D9 rule 10): a ratchet that only refuses growth, no debt, no lock.
+    held = ceiling_row(set_from, debt, TARGET_RATCHET)
+    expect("a case with no win target sets a ratchet with no debt, even from a WIN",
+           held == {"target": TARGET_RATCHET, "ratio_at_most": 2.52, "reading": set_from}
+           and ceiling_row(win, debt, TARGET_RATCHET) == {"target": TARGET_RATCHET,
+                                                          "ratio_at_most": 0.99, "reading": win}
+           and row_findings("t", held, TARGET_RATCHET) == []
+           and row_findings("t", ceiling_row(win, None, TARGET_RATCHET), TARGET_RATCHET) == [])
+    expect("a case with no win target over pico at its ratchet passes, and inside the tolerance",
+           grade_ceiling("t", held, rd(2_520_000, 1_000_000)) == ([], [])
+           and grade_ceiling("t", held, rd(2_582_000, 1_000_000)) == ([], []))
+    grew, _ = grade_ceiling("t", held, rd(2_584_000, 1_000_000))
+    expect("a case with no win target that grew past the tolerance fails, saying its row refuses growth",
+           len(grew) == 1 and "over its ratchet 2.52" in grew[0] and "refuses growth" in grew[0])
+    passed, tighter_held = grade_ceiling("t", held, rd(999_999, 1_000_000))
+    expect("a case with no win target that reads WIN passes and is asked for no lock, only the "
+           "tighter ratchet",
+           passed == [] and len(tighter_held) == 1 and '"target": "ratchet"' in tighter_held[0]
+           and '"verdict"' not in tighter_held[0])
+    blank_held, _ = grade_ceiling("t", {"target": TARGET_RATCHET, "ratio_at_most": None, "reading": None},
+                                  set_from)
+    expect("an unfilled row of a case with no win target fails and asks for no debt",
+           len(blank_held) == 1 and '"target": "ratchet"' in blank_held[0] and "debt" not in blank_held[0])
+    expect("a row whose target is not its lane's is a finding, either way, and so is a stated win",
+           row_findings("t", held, TARGET_WIN) != [] and row_findings("t", ratchet, TARGET_RATCHET) != []
+           and row_findings("t", {**ratchet, "target": TARGET_WIN}, TARGET_WIN) != []
+           and row_findings("t", {**held, "target": "none"}, TARGET_RATCHET) != [])
+    expect("a row with no win target that states a debt or a lock is a finding",
+           row_findings("t", {**held, "debt": debt}, TARGET_RATCHET) != []
+           and row_findings("t", {**held, "verdict": "win"}, TARGET_RATCHET) != []
+           and row_findings("t", {"target": TARGET_RATCHET, "reading": set_from}, TARGET_RATCHET) != []
+           and row_findings("t", {**held, "ratio_at_most": 2.6}, TARGET_RATCHET) != [])
     # A ratio is read only from two libraries that hold no build path.
     clean_ref = Reference(text=1_000_000, pin="e1ab223a28aa", toolchain="cc 1", refused=())
     clean_got = Measured(text=2_520_000, symbols=[], exports=0)
@@ -3924,14 +3960,16 @@ def cmd_selftest() -> int:
            and case_reading(unpacked_got, packed_ref, "2026-11-20") is None
            and case_reading(packed_got, unpacked_ref, "2026-11-20") is None)
     # The table's shape, static: the population, the two row forms and their readings.
-    good = {"schema": HOST_CEILING_SCHEMA, "cases": {"a": ratchet, "b": locked, "c": unfilled}}
-    expect("a table with one well-formed row per case passes",
-           table_findings(good, ["a", "b", "c"]) == [])
-    expect("a case with no row, and a row for no case, are findings",
-           len(table_findings(good, ["a", "b", "c", "d"])) == 1
-           and len(table_findings(good, ["a", "b"])) == 1
-           and len(table_findings(None, ["a"])) == 1
-           and len(table_findings({"schema": 0, "cases": {}}, [])) == 1)
+    good = {"schema": HOST_CEILING_SCHEMA, "cases": {"a": ratchet, "b": locked, "c": unfilled, "r": held}}
+    targets = {"a": TARGET_WIN, "b": TARGET_WIN, "c": TARGET_WIN, "r": TARGET_RATCHET}
+    expect("a table with one well-formed row per case, each of its lane's target, passes",
+           table_findings(good, targets) == [])
+    expect("a case with no row, a row for no case, and a row of another target are findings",
+           len(table_findings(good, {**targets, "d": TARGET_WIN})) == 1
+           and len(table_findings(good, {k: v for k, v in targets.items() if k != "c"})) == 1
+           and len(table_findings(good, {**targets, "r": TARGET_WIN})) == 1
+           and len(table_findings(None, {"a": TARGET_WIN})) == 1
+           and len(table_findings({"schema": 0, "cases": {}}, {})) == 1)
     bad_rows = (
         {**ratchet, "verdict": "win"},  # both forms
         {"debt": debt, "reading": set_from},  # neither

@@ -68,10 +68,12 @@ names, both when it names none, and prints each DLL's sizes, read from its own s
 `size` reads a library on Linux. That gate reads ELF libraries on Linux; a Windows DLL is measured only on Windows, so these
 cases are printed here and gate nothing.
 
-`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, under zenoh-pico built as
-the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
+`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, against zenoh-pico built
+as the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
-by (`pico_host_ceiling.py`). Three steps, so that a host with no Python can build the reference:
+by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
+of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
+10). Three steps, so that a host with no Python can build the reference:
 `--size-plan` derives, from a package zip, zenoh-pico's switches for the package's features (the
 derivation the size gate and the host performance matrix use) and the rest of the same build
 (`REFERENCE_CMAKE`, the width's CMake platform), and refuses a package of another form than the one a
@@ -231,7 +233,7 @@ SIZE_CASES = (
     ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp",
      ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
 )
-# The DLL a release ships, of each width, held under zenoh-pico by its row of
+# The DLL a release ships, of each width, held against zenoh-pico by its row of
 # `deploy/pico_host_ceiling.json`: the case -> its width.
 CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 # The release DLL's zenoh-pico features alone: the release profile without wz's own doors, so the
@@ -254,6 +256,13 @@ RELEASE_DOORS = (
 FEATURE_CASES = {
     **{f"pico-api-windows-{arch}": (arch, None) for arch in ARCHES},
     **{f"pico-api-windows-{arch}-with-{door}": (arch, door) for arch in ARCHES for door in RELEASE_DOORS},
+}
+# What each case of this lane is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28):
+# the like-for-like library is zenoh-pico's preset bundle and is held to WIN; the release DLL whole
+# does work zenoh-pico does not, so it has no win target and its row only refuses growth.
+CASE_TARGETS = {
+    **{case: ceiling.TARGET_RATCHET for case in CEILING_CASES},
+    **{case: ceiling.TARGET_WIN for case in FEATURE_CASES},
 }
 # The machine a DLL of each width states in its COFF header, and the platform CMake's Visual Studio
 # generator builds that width for (`-A`).
@@ -1599,11 +1608,12 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     finding. `remeasure` names the command that prints the row again."""
     row = ceiling.ceiling_rows(ceiling.load_ceiling()).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
-    say(f"{where}: the row this reading sets: "
-        f"{ceiling.format_row(case, ceiling.ceiling_row(point, debt if isinstance(debt, str) else None))}")
+    target = CASE_TARGETS[case]
+    sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target)
+    say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
-    shape = ceiling.row_findings(case, row)
+    shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
     return ceiling.grade_ceiling(case, row, point, remeasure)
@@ -2623,12 +2633,49 @@ def selftest() -> int:
            found == [] and len(said) == 1 and "Z_FEATURE_QUERY" in said[0])
     committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
     expect("the committed ceiling table has a well-formed row for the release DLL of each width",
-           all(case in committed_rows and ceiling.row_findings(case, committed_rows[case]) == []
+           all(case in committed_rows
+               and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in CEILING_CASES))
     expect("the committed ceiling table has a well-formed row for the like-for-like library and for "
            "each door over it, of each width",
-           all(case in committed_rows and ceiling.row_findings(case, committed_rows[case]) == []
+           all(case in committed_rows
+               and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in FEATURE_CASES))
+    expect("every case of this lane has its target, the release DLL no win target and the "
+           "like-for-like library the win target",
+           set(CASE_TARGETS) == set(CEILING_CASES) | set(FEATURE_CASES)
+           and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET for case in CEILING_CASES)
+           and CASE_TARGETS["pico-api-windows-x64"] == CASE_TARGETS["pico-api-windows-x86"]
+           == ceiling.TARGET_WIN)
+    # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
+    # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
+    # and one that reads WIN passes with no lock asked of it.
+    release_case = ceiling_case("x64")
+    release_row = committed_rows[release_case]
+    then = release_row["reading"]
+
+    def release_reading(wz_text: int) -> dict:
+        return ceiling.ceiling_reading(wz_text, then["pico_text"], then["pico_pin"], then["toolchain"],
+                                       "2026-11-28")
+
+    expect("the release DLL's row states no debt and is held to no WIN",
+           release_row.get("target") == ceiling.TARGET_RATCHET
+           and "debt" not in release_row and "verdict" not in release_row)
+    expect("a release DLL over zenoh-pico at its ratchet passes with no note",
+           then["wz_text"] > then["pico_text"]
+           and ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"])) == ([], []))
+    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100))
+    expect("a release DLL that grew past its ratchet fails, saying the row refuses growth",
+           len(grown) == 1 and "refuses growth" in grown[0])
+    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1))
+    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet",
+           won == [] and len(tighter) == 1 and '"target": "ratchet"' in tighter[0]
+           and "verdict" not in tighter[0])
+    expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
+           ceiling.row_findings(release_case, {k: v for k, v in release_row.items() if k != "target"},
+                                CASE_TARGETS[release_case]) != []
+           and ceiling.row_findings("pico-api-windows-x64", committed_rows["pico-api-windows-x64"],
+                                    ceiling.TARGET_RATCHET) != [])
     expect("one like-for-like case of each width and one of each door and width, none a release case",
            len(FEATURE_CASES) == len(ARCHES) * (1 + len(RELEASE_DOORS))
            and FEATURE_CASES["pico-api-windows-x86"] == ("x86", None)
