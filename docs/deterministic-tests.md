@@ -360,8 +360,19 @@ it that moved by the network's moves, which nothing but that stand-in makes whil
 whichever kind its link is. A test that fills a link dials one of these, as the link that fills on
 a host is a stream. `tests::sim::a_stand_in_listening_on_tcp_takes_the_session_that_dials_it_over_a_stream`
 holds it.
-Not moved yet: `tests::listen`, `tests::one_face` and the shared key ids' tests, which now
-have what they wait on. `tests::app_listen`, planned
+
+Built: sessions handed whole. `Sim::hand` hands a session over the engine's own links to the
+world for as long as the test holds it (`HandedSession`): each turn steps it, as a read task steps
+a host's session, and it is closed when let go of; `Sim::open_handed` opens one on a host and
+hands it over. A test whose sessions are all handed over steps none of them: it calls them (puts,
+gets, declarations, dials, which wait for nothing) and waits by the turns (`Sim::turns_until`,
+`Sim::turns_with_time` with the clock moved each turn, `Sim::turns_to_rest` until a turn moves
+nothing, before an absence is asserted). The order the seed draws for each turn is the order the
+sessions are stepped in, which is the interleaving two read tasks reached by their schedule.
+`tests::sim::a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of` holds it.
+`tests::listen`'s tests of what the listener takes, keeps and lets go and `tests::one_face` run
+over it; `tests::listen`'s tests of a read on the test's thread beside a client stepped by its
+read task, and the shared key ids' tests, are not moved yet. `tests::app_listen`, planned
 here, needed none of it: its session listens over the program's transport, which is its links,
 and it took only the world's clock and entropy.
 
@@ -512,7 +523,7 @@ no lane builds still counts.
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
    | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); all three moved. The helpers that ask a get (`get::ask`) are of any engine, and the host's `settle` is the test root's, so the modules still on the host ask through them |
    | `tests::arena_links` | built: the datagram half of the stream seam (`SimUdpSocket`, `Sim::open_ip`); moved |
-   | `tests::listen`, `tests::one_face` | built: the stream half of the stream seam and a second engine stepped by the turn (section 3: `SimTcpDial`, `Sim::beside`, `Sim::open_ip_on`); not moved yet |
+   | `tests::listen`, `tests::one_face` | built: the stream seam, a second engine stepped by the turn and sessions handed whole (section 3: `SimTcpDial`, `Sim::beside`, `Sim::hand`); `tests::one_face` and `tests::listen`'s take and let-go tests moved; its reads beside a read task not yet |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`, on streams; `Sim::tcp_stand_in`); moved |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
@@ -599,6 +610,12 @@ size and instruction lanes read the same as on its base.
 | `tests::arena_links` | A datagram link over the buffers the arena lent reads where the arena holds its buffer, and gives them back when it goes | a host UDP socket sends to the link's host socket; reads for up to 5 s of the wall clock | a socket of the world sends to the link's; the datagram waits when the link reads, so one read takes it | a link that reads into a buffer of its own |
 | `tests::arena_links` | Puts leave from the one slot the arena lent the link, none on the heap; a redial takes the buffers the lost link held | host stand-in thread over the host's links; loops of 5 s; the stand-in started again on its port | the engine's own links over the world's sockets (`Sim::open_ip`), under each seed of `SEEDS`; the world's stand-in, made again at its address; the dial again stepped on the session's clock, 10 ms a step | a frame built on the heap; a lost link that keeps its buffers, so the redial finds none |
 | `tests::app_listen` | A listener at the build's limits opens over the program's transport | the host's clock and entropy | the world's clock and the seed's entropy, under each seed of `SEEDS` | an open at the build's own limits refused |
+| `tests::listen` | A listener hears what each of two clients publishes, asks both with one get, and goes on over the other when one is lost; CONTROL: no face before a client | three sessions over loopback, each stepped by its read task; loops of 5 s | three sessions of the world on three hosts, each handed to the world (`Sim::hand`), under each seed of `SEEDS`; waits by turns (`Sim::turns_until`) | a client's face not taken, a leg missing from the get, a lost face that takes the other with it |
+| `tests::listen` | A connection past `max_faces` or past `accept_pending` is closed unread, and what the listener holds goes on; CONTROL: with room the connection is kept | a raw `TcpStream` read with a timeout of 300 ms to 3 s | a stream the test holds (`SimTcpDial::dial`), read for its end once the listener let it go, and found open once the world rests (`Sim::turns_to_rest`) | a full listener that takes the connection, or closes one inside its bound |
+| `tests::listen` | A full listener counts a silent face until its lease ends, then takes a new face in its place, and every sample of both links arrives whole; CONTROL: both faces heard before the silence | the silent client's read task stopped; lease 600 ms on the wall clock | the silent client taken back from the world (its `Sim::beside` hold let go of); the lease ended on the clock the turns move, 10 ms a turn | a lost face not counted, or a link that reads into buffers another holds |
+| `tests::listen` | A connection that never speaks is let go when the handshake's bound passes, not before, and the port takes the next; CONTROL: kept inside the bound | a raw `TcpStream`; 3 s of the wall clock | a stream the test holds; let go of at 300 ms or later of the session's clock, 10 ms a turn | a bound not kept, or kept too short |
+| `tests::listen` | A `udp/` listener takes each client as a face of its own, and a stray datagram takes none (`udp-listen`) | host datagram sockets; a 200 ms sleep before the absence | the world's datagram sockets (`SimUdpSocket`), the absence read once the world rests | a stray that opens a face; two clients folded onto one |
+| `tests::one_face` | Two nodes that dial each other at once keep one link, the lower zid's, neither seeing a face come up and go down; a second dial to a held node is refused; a node's dial role stands by for a node it holds and dials again once it is lost | twelve rounds of two threads released from one barrier; 300 ms sleeps; a port re-bound on loopback | under each seed of `SEEDS`, both dials begun before either node is stepped again and the seed's order of turns deciding which completes first, each zid order once; one face kept over 300 ms of the clock; the node made again at its fixed address of the world, the redial on the clock | a face kept at each end over different links, or a pair that keeps none |
 | `tests::arena` | A link's actions lie in its cell across a redial; a link nothing holds back takes no cell of the gates; a face past `max_faces` is not attached; a session rejoins the chains its config states; the pico preset holds two liveliness subscribers; the planes and the engine lie in the session's memory; a session its lost link ended reads closed | host stand-in thread; loops of 5 s; the stand-in started again on its port | the world's stand-in, under each seed of `SEEDS`; reads until the outcome (`Sim::reads_until`); a stand-in made again at its address and the dial again stepped on the session's clock, 10 ms a step | as each test names |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
