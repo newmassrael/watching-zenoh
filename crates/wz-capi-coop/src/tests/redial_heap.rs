@@ -386,11 +386,6 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
         2,
         "the arrival and the departure"
     );
-    assert_eq!(
-        plane.coalesced(),
-        0,
-        "two changes of a place coalesce nothing"
-    );
 }
 
 /// A session built without the connectivity plane tells no face, so a watch of the faces' rows is

@@ -9,11 +9,10 @@
 //!
 //! A place holds at most its arrival and its departure untold. The owner of the places hands out
 //! the change of the lowest stamp first, so the watchers are told the changes in the order the
-//! face table made them; a third change of one place before a hand-out finds its place holding an
-//! arrival and a departure, and the arrival and departure of one face that no watcher was told
-//! coalesce: the place is told its last state, and no watcher hears of the face that came and went
-//! between two hand-outs. Nothing is lost past a bound and nothing is reconciled after: the state
-//! a watcher is told is always the face table's.
+//! face table made them. A place is not given to another face, nor dialled again, until its
+//! departure is told, so an arrival is held only in a place that holds nothing untold and a third
+//! change is never held: every change of every face is told, once and in order, and nothing is
+//! lost past a bound or reconciled after.
 //!
 //! A change is held only while something watches: the face the open brought up is not announced
 //! to a watcher that came after it, which reads the faces that stand for its history, as
@@ -90,48 +89,27 @@ impl<T> Untold<T> {
         self.went.is_some()
     }
 
-    /// The stamp of the first change the place holds untold.
+    /// The stamp of the first change the place holds untold: its arrival, held only in an empty
+    /// place and so before the departure beside it, or its departure.
     pub fn first(&self) -> Option<u64> {
-        match (self.came, &self.went) {
-            (Some(came), Some((went, _))) => Some(came.min(*went)),
-            (Some(came), None) => Some(came),
-            (None, Some((went, _))) => Some(*went),
-            (None, None) => None,
-        }
+        self.came.or_else(|| self.went.as_ref().map(|(at, _)| *at))
     }
 
-    /// Hold the arrival stamped `at`: whether it coalesced an arrival and a departure of one face
-    /// that were both untold. The same change again is held once.
-    fn came(&mut self, at: u64) -> bool {
-        match (self.came, &self.went) {
-            (Some(came), Some((went, _))) if came < *went => {
-                self.went = None;
-                self.came = Some(at);
-                true
-            }
-            (Some(_), _) => false,
-            (None, _) => {
-                self.came = Some(at);
-                false
-            }
-        }
+    /// Hold the arrival stamped `at`, in a place that holds nothing untold: the owner of the
+    /// places gives a place to no face, and dials no face again, while its departure is untold.
+    fn came(&mut self, at: u64) {
+        debug_assert!(
+            self.is_empty(),
+            "an arrival is held only in a place that holds nothing untold, not beside its departure"
+        );
+        self.came = Some(at);
     }
 
-    /// Hold the departure stamped `at` of the face that went as `of`: whether it coalesced an
-    /// arrival and a departure of one face that were both untold. The same change again is held
-    /// once.
-    fn went(&mut self, at: u64, of: T) -> bool {
-        match (self.came, &self.went) {
-            (Some(came), Some((went, _))) if *went < came => {
-                self.came = None;
-                true
-            }
-            (_, Some(_)) => false,
-            (_, None) => {
-                self.went = Some((at, of));
-                false
-            }
-        }
+    /// Hold the departure stamped `at` of the face that went as `of`, in a place that holds no
+    /// departure untold: a face goes once before its place takes another.
+    fn went(&mut self, at: u64, of: T) {
+        debug_assert!(self.went.is_none(), "a place holds one departure untold");
+        self.went = Some((at, of));
     }
 
     /// The first change the place holds untold, taken out.
@@ -139,14 +117,7 @@ impl<T> Untold<T> {
     where
         T: Clone,
     {
-        let came_first = match (self.came, &self.went) {
-            (Some(came), Some((went, _))) => came < *went,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => return None,
-        };
-        if came_first {
-            self.came = None;
+        if self.came.take().is_some() {
             return Some(UntoldChange::Came(
                 self.went.as_ref().map(|(_, of)| of.clone()),
             ));
@@ -161,13 +132,11 @@ impl<T> Default for Untold<T> {
     }
 }
 
-/// The session's order of its faces' changes: the stamp the next change is given, whether a
-/// change may be held untold since the owner of the places last found none, and how many
-/// arrivals and departures of one face coalesced untold.
+/// The session's order of its faces' changes: the stamp the next change is given, and whether a
+/// change may be held untold since the owner of the places last found none.
 struct Order {
     next: u64,
     owed: bool,
-    coalesced: usize,
     /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
     /// ([`FacePlane::hand_out`]).
     telling: bool,
@@ -217,7 +186,6 @@ impl<K: LockFamily> FacePlane<K> {
                 order.write(Order {
                     next: 0,
                     owed: false,
-                    coalesced: 0,
                     telling: false,
                 })
             });
@@ -274,23 +242,13 @@ impl<K: LockFamily> FacePlane<K> {
     /// under the lock the owner of the places changes them under, so the stamps are the order
     /// the face table made the changes in.
     pub fn came<T>(&self, place: &mut Untold<T>) {
-        self.order.with(|order| {
-            let at = order.stamp();
-            if place.came(at) {
-                order.coalesced = order.coalesced.wrapping_add(1);
-            }
-        });
+        self.order.with(|order| place.came(order.stamp()));
     }
 
     /// Hold untold in `place` that its face went, as `of`, stamped next in the session's order;
     /// called as [`Self::came`] is.
     pub fn went<T>(&self, place: &mut Untold<T>, of: T) {
-        self.order.with(|order| {
-            let at = order.stamp();
-            if place.went(at, of) {
-                order.coalesced = order.coalesced.wrapping_add(1);
-            }
-        });
+        self.order.with(|order| place.went(order.stamp(), of));
     }
 
     /// Whether a change may be held untold since the owner of the places last found none, read
@@ -303,13 +261,6 @@ impl<K: LockFamily> FacePlane<K> {
     /// which every change is held under: the plane owes nothing until the next change.
     pub fn settled(&self) {
         self.order.with(|order| order.owed = false);
-    }
-
-    /// How many times an arrival and a departure of one face, both untold, coalesced: a face that
-    /// came and went between two hand-outs, told to no watcher. Zero while a hand-out follows
-    /// every step that changes a face, one place changing at most twice in a step.
-    pub fn coalesced(&self) -> usize {
-        self.order.with(|order| order.coalesced)
     }
 
     /// Hand out the changes the owner of the places takes out with `take` (the change of the
@@ -525,9 +476,9 @@ mod tests {
     }
 
     /// A place holds its arrival and its departure untold, and tells them in the order they were
-    /// held; the departure tells the face it went as, which the place's next face does not change.
-    /// Turned red by a place that tells its arrival of the face that holds it after its departure
-    /// (the arrival of `2` read where `1` came), or its changes out of their order.
+    /// held, the arrival of the face its departure is of; once told, the place holds nothing and
+    /// takes the next face's arrival. Turned red by a place that tells its changes out of their
+    /// order, or an arrival of another face than the one that went.
     #[test]
     fn a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were() {
         let plane = plane::<StdLocks>();
@@ -540,43 +491,40 @@ mod tests {
         assert_eq!(place.take_first(), Some(UntoldChange::Went(1)));
         assert!(place.take_first().is_none() && place.is_empty());
 
-        plane.went(&mut place, 1_u8);
         plane.came(&mut place);
-        assert_eq!(place.take_first(), Some(UntoldChange::Went(1)));
+        assert_eq!(place.first(), Some(2), "stamped after the first face's two");
         assert_eq!(
             place.take_first(),
             Some(UntoldChange::Came(None)),
             "the face that holds the place now came"
         );
-        assert_eq!(plane.coalesced(), 0, "two changes a place coalesce nothing");
     }
 
-    /// A third change of a place before a hand-out coalesces the arrival and the departure of one
-    /// face, both untold, and the place tells its last state: a face that came and went between
-    /// two hand-outs is told to no watcher, and the face told came before it was told left is
-    /// told left. Each coalesced pair is counted once. Turned red by a coalescing that drops the
-    /// other pair (an arrival told of a face that went, or a departure of a face never told came),
-    /// or that counts nothing.
+    /// A place never holds a third change: an arrival beside a departure untold is a fault of the
+    /// owner of the places, which gives the place to no face and dials none again until that
+    /// departure is told. Turned red by a place that takes the arrival (and so merges or loses a
+    /// change).
+    #[cfg(debug_assertions)]
     #[test]
-    fn a_third_change_coalesces_the_untold_pair_and_tells_the_last_state() {
+    #[should_panic(expected = "not beside its departure")]
+    fn an_arrival_beside_a_departure_untold_is_a_fault() {
         let plane = plane::<StdLocks>();
-        // Came, went, came: the first face's pair coalesces; the second face came.
         let mut place = Untold::<u8>::new();
         plane.came(&mut place);
         plane.went(&mut place, 1_u8);
         plane.came(&mut place);
-        assert_eq!(plane.coalesced(), 1);
-        assert_eq!(place.take_first(), Some(UntoldChange::Came(None)));
-        assert!(place.is_empty());
+    }
 
-        // Went, came, went: the second face's pair coalesces; the first face went.
+    /// A place holds one departure untold: a second is a fault of the owner of the places, as a
+    /// third change is. Turned red by a place that takes the second departure.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "one departure untold")]
+    fn a_second_departure_untold_is_a_fault() {
+        let plane = plane::<StdLocks>();
         let mut place = Untold::<u8>::new();
         plane.went(&mut place, 1_u8);
-        plane.came(&mut place);
         plane.went(&mut place, 2_u8);
-        assert_eq!(plane.coalesced(), 2);
-        assert_eq!(place.take_first(), Some(UntoldChange::Went(1)));
-        assert!(place.is_empty(), "the face of 2 is told nothing");
     }
 
     /// Changes of several places are taken out in the order they were held, whichever place holds
