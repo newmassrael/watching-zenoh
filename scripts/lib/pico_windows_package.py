@@ -98,7 +98,8 @@ alone. On the Windows host that made the reading in `READING-DIR`, it builds, as
 is built (without `std`, the `capi-nostd` profile and configuration, the same link), the library
 of the release profile without its doors (`LIKE_PROFILE`) and each door over that library alone,
 and grades each against the reading's zenoh-pico by its row (`FEATURE_CASES`), printing each
-door's bytes over the library without it. It refuses a reading whose zenoh-pico is not the same
+door's bytes over the library without it: the library without its doors is held to WIN, and each
+door to a size budget of its own, its reading until the owner approves one (`CASE_TARGETS`). It refuses a reading whose zenoh-pico is not the same
 build of a library it builds (a door that turns a switch of zenoh-pico's on), and the release's
 features that are not `LIKE_PROFILE`'s and exactly `RELEASE_DOORS` are a finding.
 
@@ -259,10 +260,13 @@ FEATURE_CASES = {
 }
 # What each case of this lane is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28):
 # the like-for-like library is zenoh-pico's preset bundle and is held to WIN; the release DLL whole
-# does work zenoh-pico does not, so it has no win target and its row only refuses growth.
+# does work zenoh-pico does not, so it has no win target and its row only refuses growth; each door
+# over the like-for-like library is held to a size budget of its own, which the owner approves, and
+# until then to its reading.
 CASE_TARGETS = {
     **{case: ceiling.TARGET_RATCHET for case in CEILING_CASES},
-    **{case: ceiling.TARGET_WIN for case in FEATURE_CASES},
+    **{case: ceiling.TARGET_WIN if door is None else ceiling.TARGET_BUDGET
+       for case, (_, door) in FEATURE_CASES.items()},
 }
 # The machine a DLL of each width states in its COFF header, and the platform CMake's Visual Studio
 # generator builds that width for (`-A`).
@@ -2641,12 +2645,30 @@ def selftest() -> int:
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in FEATURE_CASES))
-    expect("every case of this lane has its target, the release DLL no win target and the "
-           "like-for-like library the win target",
+    expect("every case of this lane has its target, the release DLL and each door no win target and "
+           "the like-for-like library the win target",
            set(CASE_TARGETS) == set(CEILING_CASES) | set(FEATURE_CASES)
            and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET for case in CEILING_CASES)
            and CASE_TARGETS["pico-api-windows-x64"] == CASE_TARGETS["pico-api-windows-x86"]
-           == ceiling.TARGET_WIN)
+           == ceiling.TARGET_WIN
+           and all(CASE_TARGETS[case] == ceiling.TARGET_BUDGET
+                   for case, (_, door) in FEATURE_CASES.items() if door is not None)
+           and sum(target == ceiling.TARGET_BUDGET for target in CASE_TARGETS.values())
+           == len(ARCHES) * len(RELEASE_DOORS))
+    # A door's row holds its reading until the owner approves its budget: at that reading it passes,
+    # grown past the tolerance it fails, and it states no debt and no lock.
+    door_case = "pico-api-windows-x86-with-time-base"
+    door_row = committed_rows[door_case]
+    door_then = door_row["reading"]
+    door_grown, _ = ceiling.grade_ceiling(
+        door_case, door_row,
+        ceiling.ceiling_reading(door_then["wz_text"] * 103 // 100, door_then["pico_text"],
+                                door_then["pico_pin"], door_then["toolchain"], "2026-11-28"))
+    expect("a door's row is a budget row with no debt, which passes at its reading and fails grown",
+           door_row.get("target") == ceiling.TARGET_BUDGET
+           and "debt" not in door_row and "verdict" not in door_row
+           and ceiling.grade_ceiling(door_case, door_row, door_then) == ([], [])
+           and len(door_grown) == 1 and "budget of its own" in door_grown[0])
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.

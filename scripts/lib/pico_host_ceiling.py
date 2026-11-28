@@ -13,9 +13,10 @@ cdylib of each pico case, and `pico_windows_package.py --size-judge` (the Platfo
 Windows package job), the DLL a release ships, for each width of Windows. A row means the same in
 both. A case held to WIN (`TARGET_WIN`) is locked at WIN, or a ratchet set from a stated reading
 under the open-debt item the case is registered with, moving only down. A case with no win target
-(`TARGET_RATCHET`: the release DLL whole, which carries work zenoh-pico does not) is a ratchet set
-from a stated reading and nothing more: it refuses growth, owes no debt and is never locked
-(docs/upstream-parity.md D9 rule 10). So the rule of a row is written once, here, and each lane
+(`TARGET_RATCHET`: the release DLL whole, which carries work zenoh-pico does not; `TARGET_BUDGET`:
+one door over the like-for-like library, held to a budget of its own the owner approves, its
+reading until then) is a ratchet set from a stated reading and nothing more: it refuses growth,
+owes no debt and is never locked (docs/upstream-parity.md D9 rule 10). So the rule of a row is written once, here, and each lane
 names its own cases, the target of each, and how it reads them; neither lane's builds are this
 module's.
 
@@ -62,12 +63,25 @@ DEBT_PLACEHOLDER = "debt-TBD"
 READING_KEYS = ("date", "wz_text", "pico_text", "pico_pin", "toolchain")
 # What a case is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28). The win target is
 # zenoh-pico's own preset bundle compared like for like; a library that does work zenoh-pico does
-# not (the release DLL whole) has none, and its row only refuses growth. The lane that grades a case
-# declares its target and the row states it, so no case leaves the win target by an edit of its
-# row. A row held to WIN states no `target`; every other row states its own.
+# not (the release DLL whole) has none, and its row only refuses growth. A door over the
+# like-for-like library has none either: it is held to a size budget of its own, proposed with the
+# reasons of what its work costs and approved by the owner; until a budget is approved its row holds
+# its reading, graded as the release DLL's is. The lane that grades a case declares its target and
+# the row states it, so no case leaves the win target by an edit of its row. A row held to WIN
+# states no `target`; every other row states its own.
 TARGET_WIN = "win"
 TARGET_RATCHET = "ratchet"
-NO_WIN_TARGETS = (TARGET_RATCHET,)
+TARGET_BUDGET = "budget"
+NO_WIN_TARGETS = (TARGET_RATCHET, TARGET_BUDGET)
+# What a reading over the bound of a row is told, by the row's target.
+OVER_BOUND = {
+    TARGET_WIN: "A ratchet only moves down",
+    TARGET_RATCHET: ("The case has no win target and its row refuses growth "
+                     "(docs/upstream-parity.md D9 rule 10)"),
+    TARGET_BUDGET: ("The case is one door, held to a budget of its own; until the owner approves "
+                    "one, its row holds its reading and refuses growth (docs/upstream-parity.md D9 "
+                    "rule 10)"),
+}
 ROW_KEYS = frozenset(("target", "verdict", "ratio_at_most", "debt", "reading"))
 CEILING_NO_BUDGET = ("no budget or row move clears it: take the bytes back, or the owner "
                      "decides (docs/upstream-parity.md D9)")
@@ -279,12 +293,9 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
         then = row["reading"]
         host = ("" if then["toolchain"] == reading["toolchain"] else
                 f"; the row was read with {then['toolchain']}, this run with {reading['toolchain']}")
-        held = ("A ratchet only moves down" if target == TARGET_WIN else
-                f"The case has no win target and its row ({target}) refuses growth "
-                f"(docs/upstream-parity.md D9 rule 10)")
         findings.append(f"{said}, over its ratchet {at_most} (with the {RATIO_TOLERANCE:.1%} "
                         f"tolerance, {limit:.4f}; set {then['date']} from {then['wz_text']} against "
-                        f"{then['pico_text']}){host}. {held}: {CEILING_NO_BUDGET}")
+                        f"{then['pico_text']}){host}. {OVER_BOUND[target]}: {CEILING_NO_BUDGET}")
     elif ratio * (1 + RATIO_TOLERANCE) < at_most:
         notes.append(f"{case_id}: ratio {ratio:.4f} is under its ratchet {at_most} by more than the "
                      f"tolerance; commit the tighter row: "

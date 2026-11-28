@@ -139,8 +139,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   checked for its shape on every tree, wherever it is graded.
 - TARGETS. Every case of this gate is held to WIN as above. The release DLL whole carries work
   zenoh-pico does not, so it has no win target: its row is a ratchet that only refuses growth,
-  with no debt and no lock (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9
-  rule 10).
+  with no debt and no lock. Each door over the like-for-like library has none either: it is held
+  to a size budget of its own the owner approves, and until then its row holds its reading as a
+  ratchet (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
 
@@ -227,8 +228,8 @@ from artifact_root import artifact  # noqa: E402  (a sibling: where products are
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
-    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_RATCHET, TARGET_WIN,
-    ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
+    DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_BUDGET, TARGET_RATCHET,
+    TARGET_WIN, ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
     row_findings, table_findings,
 )
 
@@ -3936,6 +3937,15 @@ def cmd_selftest() -> int:
            and row_findings("t", {**held, "verdict": "win"}, TARGET_RATCHET) != []
            and row_findings("t", {"target": TARGET_RATCHET, "reading": set_from}, TARGET_RATCHET) != []
            and row_findings("t", {**held, "ratio_at_most": 2.6}, TARGET_RATCHET) != [])
+    # A door before its budget is approved: graded as the ratchet above, told why it is held.
+    door = ceiling_row(set_from, None, TARGET_BUDGET)
+    door_grew, _ = grade_ceiling("t", door, rd(2_584_000, 1_000_000))
+    expect("a door's row holds its reading as a ratchet until its budget is approved",
+           door == {"target": TARGET_BUDGET, "ratio_at_most": 2.52, "reading": set_from}
+           and row_findings("t", door, TARGET_BUDGET) == []
+           and row_findings("t", door, TARGET_RATCHET) != [] and row_findings("t", held, TARGET_BUDGET) != []
+           and grade_ceiling("t", door, rd(2_520_000, 1_000_000)) == ([], [])
+           and len(door_grew) == 1 and "budget of its own" in door_grew[0])
     # A ratio is read only from two libraries that hold no build path.
     clean_ref = Reference(text=1_000_000, pin="e1ab223a28aa", toolchain="cc 1", refused=())
     clean_got = Measured(text=2_520_000, symbols=[], exports=0)
