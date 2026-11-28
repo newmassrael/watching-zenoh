@@ -6,33 +6,33 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 319943,
-        "pico_text": 400269,
+        "date": "2026-11-28",
+        "wz_text": 270637,
+        "pico_text": 398645,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-small": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 319943,
-        "pico_text": 400269,
+        "date": "2026-11-28",
+        "wz_text": 272437,
+        "pico_text": 398645,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-udp": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 326810,
-        "pico_text": 404758,
+        "date": "2026-11-28",
+        "wz_text": 275308,
+        "pico_text": 403086,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-nostd": {
@@ -40,10 +40,10 @@
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-28",
-        "wz_text": 237978,
+        "wz_text": 227262,
         "pico_text": 329664,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-nostd-on-use": {
@@ -51,51 +51,51 @@
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-28",
-        "wz_text": 241680,
+        "wz_text": 232028,
         "pico_text": 329664,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-unstable": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 331372,
-        "pico_text": 406624,
+        "date": "2026-11-28",
+        "wz_text": 280096,
+        "pico_text": 404952,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-local": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 332258,
-        "pico_text": 407094,
+        "date": "2026-11-28",
+        "wz_text": 280924,
+        "pico_text": 405486,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-connectivity": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 395530,
-        "pico_text": 441759,
+        "date": "2026-11-28",
+        "wz_text": 327704,
+        "pico_text": 439863,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-admin-space": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 427252,
+        "date": "2026-11-28",
+        "wz_text": 389277,
         "pico_text": 444356,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
@@ -105,11 +105,11 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 436397,
+        "date": "2026-11-28",
+        "wz_text": 394902,
         "pico_text": 437696,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.5"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-local-queryable": {
@@ -117,7 +117,7 @@
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-28",
-        "wz_text": 421142,
+        "wz_text": 414866,
         "pico_text": 440232,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
@@ -127,19 +127,19 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-26",
-        "wz_text": 390531,
-        "pico_text": 412095,
+        "date": "2026-11-28",
+        "wz_text": 302461,
+        "pico_text": 410463,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-peer-coop": {
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 411577,
+        "date": "2026-11-28",
+        "wz_text": 352991,
         "pico_text": 415599,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
@@ -149,8 +149,8 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 411577,
+        "date": "2026-11-28",
+        "wz_text": 352991,
         "pico_text": 415599,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
@@ -158,24 +158,24 @@
     },
     "pico-default": {
       "target": "ratchet",
-      "ratio_at_most": 1.934,
+      "ratio_at_most": 1.6365,
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 1174269,
+        "date": "2026-11-28",
+        "wz_text": 993642,
         "pico_text": 607197,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 3.28.3"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-api-coop-nostd": {
-      "ratio_at_most": 1.505,
+      "ratio_at_most": 1.4685,
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-28",
-        "wz_text": 759315,
+        "wz_text": 740907,
         "pico_text": 504559,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.5"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-release-windows-x64": {
