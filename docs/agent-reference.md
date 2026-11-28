@@ -267,6 +267,59 @@ called `wz_artifact_root_init`, `artifact("<rel>")` in a gate or a test helper.
 Layer Ero runs Ewire and its pico oracle build in a read-only mount of the
 checkout to measure it.
 
+### Giving test executables back from a shared target
+
+`scripts/lib/nondefault-tests-gate.sh` builds a test executable per test
+target and feature set, so it gives back what its legs link; the target is
+shared with every other cargo of the checkout, and `scripts/lib/artifact_reap.py`
+is the one place anything leaves it.
+
+- A leg runs as `artifact_reap.py run-tests`: the leg's `cargo test` built
+  with `--no-run --message-format=json-render-diagnostics` (messages kept,
+  diagnostics rendered as before), then run as written, the whole under the
+  profile's run lock `.wz-test-run-lock`, held shared.
+- `artifact_reap.py evict` takes only units that build compiled (`fresh`
+  false, `artifact_filenames.built_executables`), and a unit whole:
+  `deps/<name>-<h>`, `deps/<name>-<h>.<ext>` and `.fingerprint/<pkg>-<h>/`,
+  the fingerprint first. It plans and removes under `remove_units`: the run
+  lock and cargo's three locks of the directory, exclusive, in cargo's order.
+  `sweep-target.sh`'s exact reap removes through the same function.
+- The units of one build (package, feature arguments, environment) go after
+  the last leg of that build in the invocation; an eviction that finds a lock
+  held is retried after the next leg, and the run's end waits for the locks.
+
+What was read in cargo 1.97.0 (`src/tools/cargo` at rust tag 1.97.0):
+
+- `Layout::new` takes `.cargo-build-lock` (exclusive), `.cargo-lock`
+  (shared) and `.cargo-artifact-lock` (exclusive); `BuildRunner::compile`
+  consumes the layout, and `ops::run_tests` executes the binaries after that
+  returns. So no cargo lock is held while a test runs, which is why the run lock
+  exists and is held to the last test.
+- `check_filesystem` (`fingerprint/mod.rs`) finds a unit stale when one of
+  its outputs is missing, so an executable deleted with its fingerprint kept is
+  linked again, not judged fresh. The `could not execute process ... (never
+  executed)` failure is the other shape: an executable removed between another
+  cargo's build and its run, which the old `find ... -delete` over every
+  executable of `deps/` did to any command sharing the target.
+- `pkg_dir` and `c_extra_filename` both return `Metadata::unit_id`, so the
+  executable and the fingerprint directory of a unit carry one hash.
+
+Why not one eviction at the end of the run: the run lock already keeps an
+eviction off a runner's binaries at any moment, and holding every leg's units
+to the end brings back the measured 90 GB of one `--all-legs` run.
+
+Held by `artifact_reap.py --selftest`: an eviction defers while a runner holds
+the run lock and while a cargo holds the build lock, refuses an executable of
+another directory, and removes nothing in those three cases; after it, no unit
+has an executable without its fingerprint or the reverse, the compiled unit
+and the one whose executable was already gone are gone, and the unit found
+current, the unit no message names and a library unit are whole.
+`artifact_filenames.py --selftest` holds that a unit found current is not
+taken as built.
+
+Residue: a cargo outside `run-tests` that runs a test of the very unit a leg
+built is not covered by the run lock.
+
 ### Oracles a machine builds once (the oracle store)
 
 `$WZ_ORACLE_STORE`, else `$XDG_CACHE_HOME/watching-zenoh/oracles`, else
