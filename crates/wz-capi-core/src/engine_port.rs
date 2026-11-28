@@ -880,7 +880,6 @@ impl SharedSession {
         made: impl FnOnce(WireKey) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         if self.is_closed() {
-            drop(wire);
             return Err(Refusal::Closed);
         }
         made(wire)
