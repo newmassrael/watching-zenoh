@@ -1,6 +1,11 @@
 //! The blocking scouting window over sockets a test owns: a responder on loopback stands in for a
 //! node that answers the group, so the window's reading, sending and ending are checked without a
 //! multicast host.
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): the host's datagram sockets are the
+//! subject. That a window ran to its deadline is read between two readings of the clock it runs
+//! on, made around it ([`ran_to_its_deadline`]); that it ended early is read from what it
+//! recorded, never from a while of the wall clock.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +28,27 @@ use wz_session_core::scouting_host::{
 use super::*;
 
 const WHAT: u8 = 0x03;
+
+/// The grain of a window's deadline: it counts its budget in whole milliseconds of its own clock,
+/// from an epoch of its own, so it ends no sooner than its budget less one grain after its first
+/// reading.
+const GRAIN_US: u64 = 1_000;
+
+/// Whether a window of `budget_ms` ran to its deadline, read between the readings `before_us` and
+/// `after_us` of the clock it runs on, the one made before it began and the other after it ended.
+fn ran_to_its_deadline(before_us: u64, after_us: u64, budget_ms: u64) -> bool {
+    after_us.saturating_sub(before_us) + GRAIN_US > budget_ms * 1_000
+}
+
+/// A clock that never moves: a window on it whose deadline was ever waited for never ends.
+#[derive(Clone, Copy)]
+struct FrozenClock;
+
+impl ClockSource for FrozenClock {
+    fn now_us(&self) -> u64 {
+        0
+    }
+}
 
 /// A table for a window, where a test keeps it: on the heap, as a host's scout keeps none of its
 /// own on a stack.
@@ -159,9 +185,9 @@ fn a_survey_collects_every_answer_for_its_whole_budget() {
         hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]),
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let started = Instant::now();
+    let before = PosixClock.now_us();
     let actions = run_window(&PosixClock, members, params(300, false));
-    let took = started.elapsed();
+    let after = PosixClock.now_us();
 
     let hellos = actions.scouted_hellos();
     assert_eq!(
@@ -175,10 +201,10 @@ fn a_survey_collects_every_answer_for_its_whole_budget() {
         "every locator the Hello advertised"
     );
     assert_eq!(responder.scouts(), 1, "one Scout for the whole window");
-    // The window reads the clock in whole milliseconds, so it can end up to one short of its budget.
     assert!(
-        took + Duration::from_millis(1) >= Duration::from_millis(300),
-        "a survey runs to its deadline, ended after {took:?}"
+        ran_to_its_deadline(before, after, 300),
+        "a survey runs to its deadline, ended within {} us",
+        after - before
     );
 }
 
@@ -190,22 +216,18 @@ fn a_lookup_ends_at_the_first_answer() {
         hello_datagram(0, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let started = Instant::now();
     let actions = run_window(&PosixClock, members, params(5_000, true));
-    let took = started.elapsed();
 
     assert_eq!(
         actions.discovered_locator().as_deref(),
         Some("tcp/10.0.0.1:7447")
     );
+    // The second Hello came in the same answer as the first: a window that went on to its
+    // deadline would have recorded it.
     assert_eq!(
         actions.scouted_hellos().len(),
         1,
         "the window stopped at the first"
-    );
-    assert!(
-        took < Duration::from_millis(2_000),
-        "the lookup did not wait out its 5 s budget: {took:?}"
     );
 }
 
@@ -281,13 +303,18 @@ fn the_window_over_one_datagram_socket_finds_nothing_when_nobody_answers() {
 fn a_window_nobody_answers_ends_empty_at_its_deadline() {
     let responder = Responder::start(Vec::new());
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let started = Instant::now();
+    let before = PosixClock.now_us();
     let actions = run_window(&PosixClock, members, params(200, false));
+    let after = PosixClock.now_us();
 
     assert!(actions.scouted_hellos().is_empty());
     assert_eq!(actions.discovered_locator(), None);
     assert_eq!(responder.scouts(), 1);
-    assert!(started.elapsed() + Duration::from_millis(1) >= Duration::from_millis(200));
+    assert!(
+        ran_to_its_deadline(before, after, 200),
+        "a window nobody answers runs to its deadline, ended within {} us",
+        after - before
+    );
 }
 
 /// A datagram that is not an answer is named and dropped, and neither ends an exit-on-first window
@@ -377,19 +404,32 @@ fn the_group_socket_asks_when_nothing_else_can() {
     );
 }
 
-/// With no member at all there is no window, and it ends at once with nothing.
+/// With no member at all there is no window, and it ends at once with nothing: on a clock that
+/// never moves, so a window that waited for its deadline would never end. A stall guard bounds the
+/// wait for its end, on a thread of its own, and is no verdict.
 #[test]
 fn no_member_is_no_window() {
-    let started = Instant::now();
-    let none = run_window(
-        &PosixClock,
-        ScoutMembers::<PosixUdpSocket>::asking(Vec::new()),
-        params(5_000, false),
-    );
-    assert!(none.scouted_hellos().is_empty());
+    const STALL: Duration = Duration::from_secs(10);
+    let window = std::thread::spawn(|| {
+        run_window(
+            &FrozenClock,
+            ScoutMembers::<PosixUdpSocket>::asking(Vec::new()),
+            params(5_000, false),
+        )
+        .scouted_hellos()
+        .is_empty()
+    });
+    let deadline = Instant::now() + STALL;
+    while !window.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "stalled: a window with no member waits for a deadline its clock never reaches"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "no member, no window: it ended at once"
+        window.join().expect("the window's thread"),
+        "no member, no window: nothing recorded"
     );
 }
 
@@ -398,7 +438,7 @@ fn no_member_is_no_window() {
 /// only what must hold anywhere: a window nobody answers delivers nothing and returns on time.
 #[test]
 fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
-    let started = Instant::now();
+    let before = PosixClock.now_us();
     let mut seen = 0usize;
     // A group and port nothing else is expected to use.
     let delivered = run_scout::<PosixUdpSocket, _>(
@@ -412,8 +452,13 @@ fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
         &mut [0u8; 2048],
         |_| seen += 1,
     );
+    let after = PosixClock.now_us();
     assert_eq!((delivered, seen), (0, 0));
-    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(
+        ran_to_its_deadline(before, after, 150),
+        "a public window nobody answers runs to its deadline, ended within {} us",
+        after - before
+    );
     assert!(scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         ask(
