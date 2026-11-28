@@ -230,6 +230,32 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// Begin a history of the faces for a watcher being registered, and hand `register` the
+    /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
+    /// numbered below it were taken out to be told, and the faces as they left them are read with
+    /// [`Self::announced_face_link_at`]; the watcher is owed every change numbered at it and past.
+    /// `register` is called once, in the engine's span in which no change is taken out, so a
+    /// watcher it puts where the hand-out reads its watchers misses none and is told none twice;
+    /// it takes no lock of the engine's. Until [`Self::end_face_history`] nothing is handed out,
+    /// so the faces read stay as announced while the history is read with no lock held, and a
+    /// history's reader may call into the session. The provided answer, for an engine that tells
+    /// no change, starts at `0`.
+    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
+        register(0);
+    }
+
+    /// The row at cursor `at` of the faces as the changes taken out before the history begun with
+    /// [`Self::begin_face_history`] left them, read as [`Self::face_link_at`] reads the faces that
+    /// stand; `None` past the last. The provided answer, for an engine that tells no change, reads
+    /// the faces that stand.
+    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+        self.face_link_at(at)
+    }
+
+    /// End a history begun with [`Self::begin_face_history`], and hand out what waited for it.
+    /// The provided answer does nothing.
+    fn end_face_history(&self) {}
+
     /// The told bits of the faces of an engine that reads its faces from snapshots, kept on the
     /// heap ([`ToldLedger`]), which the provided told answers below read. `None`, the provided
     /// answer, for an engine that keeps them on its own face rows, and answers those itself, or
@@ -296,13 +322,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// its links in order, or the one row of a face with none, and answer the id that stops it
     /// ([`Self::unwatch_faces`]). Where the sink runs and when the watch is refused are as for
     /// [`Self::watch_faces`], and [`Refusal::TableFull`] by an engine whose table of watchers is
-    /// at its bound. An engine that writes its rows in place tells them with nothing allocated for
-    /// an event; the provided answer watches the snapshots and hands each on as its rows
-    /// ([`crate::face_rows::rows_of_snapshots`]), the watcher of rows in a place of its own:
-    /// [`Refusal::NoRoom`], with `sink` let go of, when the heap has none.
+    /// at its bound. Each row carries the number of its change, in the sequence a history starts
+    /// in ([`Self::begin_face_history`]): an engine that writes its rows in place numbers them as
+    /// it hands them out, with nothing allocated for an event, and one that tells snapshots
+    /// numbers them in the record of its faces ([`crate::face_record`]). The provided answer is
+    /// [`Refusal::NotBuilt`], as for [`Self::watch_faces`].
     fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Refusal> {
-        let place = crate::lodge::Lent::try_boxed().map_err(|_| Refusal::NoRoom)?;
-        self.watch_faces(crate::face_rows::rows_of_snapshots(sink, place))
+        let _ = sink;
+        Err(Refusal::NotBuilt)
     }
 
     /// Stop the face watch `id`, of snapshots or of rows: `true` when one was registered under

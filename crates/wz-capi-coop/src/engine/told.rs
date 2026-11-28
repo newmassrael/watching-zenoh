@@ -28,7 +28,7 @@
 use super::*;
 use wz_capi_port::told::{ToldBits, ToldKey, ToldPlane};
 use wz_runtime_coop::faces::FacePlaces;
-use wz_session_core::face_plane::UntoldChange;
+use wz_session_core::face_plane::{Announced, UntoldChange};
 
 /// A row of a face that went, as its listeners were told it, and those still to be told it left.
 pub(super) struct Tomb {
@@ -281,6 +281,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             match at.checked_sub(group.member_rows()) {
                 Some(rest) => at = rest,
                 None => return group.member_row(at),
+            }
+        }
+        None
+    }
+
+    /// The row at cursor `at` of the faces as the changes taken out announced them
+    /// (`SessionEngine::announced_face_link_at`), read from what each place holds untold
+    /// (`Untold::announced`) and nothing kept beside it: a place whose arrival is untold is not
+    /// read, one whose departure alone is untold is read as the row it went as, and one that holds
+    /// nothing untold as its face stands; each face's place in order, then each group's member
+    /// rows. Read while a history holds the hand-out, so no change is taken out between two rows.
+    pub(super) fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+        let mut at = at;
+        for (_, face) in self.transport.links.placed() {
+            let row = match face.untold.announced() {
+                Announced::Absent => None,
+                Announced::As(row) => Some(row),
+                Announced::AsItStands => face.facts().and_then(|facts| facts.standing_row()),
+            };
+            let Some(row) = row else {
+                continue;
+            };
+            // A face holds one link, the row its place reads: past it the cursor moves on by one.
+            match at.checked_sub(1) {
+                Some(rest) => at = rest,
+                None => return Some(row.clone()),
+            }
+        }
+        #[cfg(feature = "group")]
+        for group in &self.transport.groups {
+            if let Some(row) = group.announced_member_row(&mut at) {
+                return Some(row);
             }
         }
         None

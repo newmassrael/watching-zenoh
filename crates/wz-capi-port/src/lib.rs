@@ -84,8 +84,10 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-// A watcher of the faces' snapshots told through their rows, and one of their rows through their
-// snapshots.
+// The faces of an engine that tells snapshots, as its watchers were last told them.
+pub mod face_record;
+// A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
+// their rows.
 pub mod face_rows;
 pub mod group;
 pub mod held_key;

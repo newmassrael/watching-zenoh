@@ -12183,6 +12183,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.live().and_then(|core| core.0.face_link_at(at))
     }
 
+    // The number a history starts at is read, and its watcher registered, in the span of the core
+    // lock the hand-out takes each change out under, so no change falls between the two.
+    #[cfg(feature = "connectivity")]
+    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
+        let _core = self.core.lock();
+        register(self.faces.begin_history());
+    }
+
+    // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are still
+    // told and which were announced as standing; one its close let go of holds none.
+    #[cfg(feature = "connectivity")]
+    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+        let guard = self.core.lock();
+        let core = &guard.0;
+        if core.released {
+            return None;
+        }
+        core.announced_face_link_at(at)
+    }
+
+    #[cfg(feature = "connectivity")]
+    fn end_face_history(&self) {
+        self.faces.end_history();
+        self.deliver();
+    }
+
     // The told bits live on the session's own face rows (`told`), not in a ledger.
     #[cfg(feature = "connectivity")]
     fn tell_came(&self, plane: ToldPlane, listener: usize, key: &ToldKey) -> Option<FaceLinkRow> {

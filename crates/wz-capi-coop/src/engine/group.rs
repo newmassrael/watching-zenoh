@@ -105,7 +105,7 @@ use {
     super::FacePlane,
     wz_capi_port::told::{ToldBits, ToldKey, ToldPlane},
     wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
-    wz_session_core::face_plane::{Untold, UntoldChange},
+    wz_session_core::face_plane::{Announced, Untold, UntoldChange},
     wz_session_core::multicast_dispatch::RowsHeld,
 };
 #[cfg(feature = "query")]
@@ -396,6 +396,30 @@ impl MemberRows {
     /// The place of the member that came last, to hold its arrival untold in.
     fn last_place(&mut self) -> Option<&mut MemberRow> {
         self.rows.last_mut()
+    }
+
+    /// The member of the `at`-th row the watchers were last told stands, among the members of a
+    /// known role (`Untold::announced`): a row whose arrival is untold is not read, one whose
+    /// departure alone is untold is read as the member it went as, and one that holds nothing
+    /// untold as its member when it stands. Past the last, `None`, with `at` moved on by the rows
+    /// read.
+    fn announced(&self, at: &mut usize) -> Option<MulticastMember> {
+        for row in self.rows.iter() {
+            let member = match row.untold.announced() {
+                Announced::Absent => continue,
+                Announced::As(member) => *member,
+                Announced::AsItStands if row.stands() => row.member,
+                Announced::AsItStands => continue,
+            };
+            if member.whatami.is_none() {
+                continue;
+            }
+            match at.checked_sub(1) {
+                Some(rest) => *at = rest,
+                None => return Some(member),
+            }
+        }
+        None
     }
 
     /// The stamp of the first change the rows hold untold.
@@ -1749,6 +1773,15 @@ impl<W: LinkWaits> GroupFace<W> {
     #[cfg(feature = "connectivity")]
     pub(super) fn forget_told(&self, plane: ToldPlane, listener: usize) {
         self.shared.members.borrow_mut().forget(plane, listener);
+    }
+
+    /// The row of the `at`-th member the session's watchers were last told stands
+    /// (`SessionEngine::announced_face_link_at`), among the members of a known role, read off its
+    /// row in place; past the last, `None`, with `at` moved on by the members read.
+    #[cfg(feature = "connectivity")]
+    pub(super) fn announced_member_row(&self, at: &mut usize) -> Option<FaceLinkRow> {
+        let member = self.shared.members.borrow().announced(at)?;
+        self.shared.events.row_of(&member)
     }
 
     /// The stamp of the first change of a member the group holds untold.
