@@ -274,3 +274,24 @@ zenoh-pico's put waits for its transmit lock (`src/transport/common/tx.c` @
 preset off; `contract-switches.md` section 2.1 names it. Building it moves the threaded read's
 waits on a face's place under `S` and is step FP-T1b (section 8), with the threaded read's tests in
 both forms; until it lands the preset's library keeps each face's place (C26 in effect on).
+
+### 9.5 The reds of FP-M1b's repayment, each repaid where it arose
+
+- `InterestSide`'s AGGREGATE chain bound `replies` to a bare literal, so its saturating add had no
+  type to call it on (E0689) in every build with `interest-future` (the declaration-subset clippy,
+  `wz-capi-pico --lib`, the heap and slot sets). The binding is `usize`, what `has_room` takes.
+- In `wz-capi-coop` with no default features
+  (`group,query,queryable,liveliness,connectivity`): `liveliness_subscriber_numbered` and
+  `Owed::len` were test-only helpers whose one reader is a host test (`tests`, and the registries'
+  tests that run a router stand-in), all behind `std`; they carry that gate now, as does
+  `Owed::is_empty`'s test half under `wz_round`. The base of the lane has the same gates; the set
+  compiled only as far as `engine::get`'s tests before 9.4.
+- The same set's integration tests (`engine_rows`, `no_engine_rows`) link the runtime without a
+  host lock, so its critical sections had no implementation. The crate's test builds take
+  critical-section's std one as a dev-dependency, as `wz-runtime-coop`'s and `wz-runtime-posix`'s
+  tests do; a build with a host lock reaches none of it.
+- `declare-undeclare`'s public sites in `wz-session-core` are all `all(interest-future,
+  declare-undeclare)` since FP-M1b, the retraction of an AGGREGATE answer reading the kept row, so
+  the census's deferral word for it is `compound-cfg` (`scripts/lib/feature_gate_diagnostic.py`).
+- Bytes and receive Ir: none. A type annotation, cfg gates of test code, a dev-dependency and a
+  census row.
