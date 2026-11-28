@@ -369,7 +369,7 @@ an impl block in another file than its type, or a product item; an integration t
    commands (`Command`) move to the simulated stand-in as each module needs them.
 
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
-   `tests::dial_in_flight` and `tests::queryable` (section 8),
+   `tests::dial_in_flight`, `tests::queryable` and `tests::congestion` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. The next modules each need the world to grow first, in
    `tests::sim`:
@@ -379,7 +379,7 @@ an impl block in another file than its type, or a product item; an integration t
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
    | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); `tests::queryable` moved |
    | `tests::listen`, `tests::one_face` | a peer that dials the session's port in the world, and ends the test holds of its own |
-   | `tests::congestion` | a link whose room the test withholds and gives back |
+   | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`); moved |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
    (the table names what each takes): a simulated pair of those helpers moves the ones among them
@@ -435,6 +435,12 @@ size and instruction lanes read the same as on its base.
 | `tests::dial_in_flight` | An attached dial never answered is given up once the open's time is over, and dialled once; CONTROL: the dial role's link stands | 300 ms open time on the wall clock, a 5 s loop | the open's 300 ms on the session's clock, moved 10 ms a step: still dialling at 290 ms, given up after | a read that keeps no time for a dial it did not begin (`DirectSlot::wake_for_record_dial`) |
 | `tests::queryable` | The stand-in's query is answered by the session's queryable outside the session's lock, the Final after the replies | host stand-in thread, reads for up to 5 s | the world's stand-in sends `Command::Query`; steps until the answers come, under each seed of `SEEDS` | a callback run under the session's lock (its own read inside it waits on it), a Final before a reply |
 | `tests::queryable` | A kept query holds its Final until it is let go; a query past the Finals held is refused with no callback and no Final | 400 ms of wall-clock reads, then the absence asserted | the session at rest (`Sim::rest`: links settled, nothing waiting at its ends, a turn brings nothing), then the absence asserted | a Final sent while its query is kept, a refused query answered |
+| `tests::congestion` | The session's counters and its message reading are its links' | host stand-in thread over loopback | the world's stand-in, under each seed of `SEEDS` | puts not counted on the link, a reading the port leaves at `None` |
+| `tests::congestion` | A droppable publish behind the one face's held send place is dropped at once and told, under pico's profile; CONTROL: sent with the place free | a second thread publishes while the test holds the place, its answer awaited 2 s | the publish made inside the test's own hold of the place (`holding_the_dial_send_place`), under each seed | a droppable leg that waits for the place as a blocking one does (on one thread it would never return: the harness's timeout, not a red, is what a regression meets) |
+| `tests::congestion` | Behind a blocking publish that holds its full link waiting, a droppable one asks for room within its own `wait_before_drop` under zenoh's profile and is dropped with success, closing nothing; the blocking one waits out `wait_before_close` and the session closes | a peer over TCP that stops reading; blocking publishes of 64 KiB from a thread until one stops moving for 300 ms; times on the wall clock (droppable under 1 s, blocking at least 2 s) | the stand-in's link withheld of room (`Sim::withhold_room`); one blocking publish, the droppable made inside its wait (`Sim::beside_withheld_room`); times on the session's clock, which a withheld wait spends whole (droppable at least its 1 ms and under 1 s, blocking at least 2 s); the close stepped to (`Sim::steps_until_closed`) | a droppable publish that waits for the session, or one that asks no room; a blocking one that does not wait its bound |
+| `tests::congestion` | Under pico's profile the same droppable publish is dropped at once and told, asking nothing | as above, under 1 s | as above: it takes none of the session's clock | an ask of the full link under pico's profile |
+| `tests::congestion` | That droppable publish allocates nothing, with or without an encoding schema and an attachment | as above, the publishing thread counted | as above, the publish counted inside the wait (`redial_heap::counted`), the world's waits left out | a drop that copies the faces, the schema or the attachment onto the heap |
+| `tests::congestion` | Beside a blocking publish on one face's full link, the droppable one is dropped on that face alone and the other face is sent it once, under either profile | a listening publisher and two clients over TCP, one stopped; the other's hearing waited for 5 s, then 300 ms more | the publisher dials two stand-ins (`attach_face`), the first withheld of room; what the second heard read after one turn of the world | a drop that names every face, a face with room passed over or sent the publish twice |
 | `tests::queryable` | Keeping, answering and letting go of a query allocate nothing | the test thread's allocations counted (`redial_heap::counted`) | the same count, the world's sends and waits left out of it (`redial_heap::uncounted`): the network and the stand-in are not the session | a keep that copies the query's key or parameters onto the heap |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the

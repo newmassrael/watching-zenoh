@@ -1122,6 +1122,12 @@ impl Sim {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
 
+    /// The simulation's clock, which a test reads where something it runs cannot reach the
+    /// simulation (`Self::beside_withheld_room`).
+    pub(super) fn clock(&self) -> SetClock {
+        self.clock.clone()
+    }
+
     /// Move the clock on by `ms`.
     pub(super) fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
