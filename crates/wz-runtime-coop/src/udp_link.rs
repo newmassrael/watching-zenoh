@@ -770,6 +770,10 @@ where
     }
 }
 
+// Where a stack's links are one closed type (`crate::ip_link::IpLink`), its tag test calls these
+// entries directly while this driver's table holds them too (the copying send reads four of them,
+// `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
+// there, so the test calls the body the table holds and copies none of it in.
 impl<S, B, T, W> BoxedLinkDriver for UdpDriver<S, B, T, W>
 where
     S: DatagramSocket + 'static,
@@ -798,15 +802,18 @@ where
     // holds one open beside the message it encodes next, which is why there can be two. An ask
     // with every slot out is refused, which the lend-only profile counts rather than answering
     // from the heap.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         // The socket writes the datagram's own headers, so the frame starts at the slot's front.
         self.tx.acquire(0)
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
         self.tx.storage(slot)
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -821,6 +828,7 @@ where
         }
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         self.tx.release(slot);
     }
@@ -854,6 +862,7 @@ where
     // None until the peer is known: a dialled link's from its construction, an accepting one's
     // from the `InitSyn` that binds it. The addresses are lent as they are; a reader that reports
     // the link writes its locators, so a node that reports none writes no locator's text.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         let peer = self.binding.peer()?;
         Some(LinkEnds::ip(
@@ -872,6 +881,7 @@ where
     // storage it lends, and the batch it advertises is at most the datagram it receives whole, as
     // lwIP's session socket declares its slot (`link_mtu` bounds the session's send budget, so a
     // message past it fragments instead of being encoded into a slot too short for it).
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_mtu(&self) -> usize {
         if self.tx.lends() {
             self.tx.slot_len()
