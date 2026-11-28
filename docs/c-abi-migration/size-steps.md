@@ -108,9 +108,9 @@ its job bound or is red at its landing.
 
 | step | bodies | expected | note |
 |---|---|---:|---|
-| OU-1 (new) one untyped drop walk of a first-use column | `bounded::drop_row::<FaceTables>` 798, `drop_glue::<SessionTables<_, OnUse>>` 793 | -900 to -1,200 | a column drops its rows by one body given the row's drop function and stride, as `take_column` already takes them by one body (`heap-native.md` 7.37). This does not repeat the stopped S3 of `base-driver.md`: those were four values each with its own drop; here one column body walks rows of any type |
-| OU-2 (new) counted sets built by one constructor | `registry::counted::count_set` 749, `RegistryOf::counted` 258, `CountedIds::<HeapKey, 16>` 263 | -500 to -800 | the counted form is the region form with each column's count read at first use (heap-native 2.2). Its constructor is the region form's lender over `OnUse`'s source, not a second maker |
-| OU-3 (new) `SlotMap::counted` one body | four copies of 250 B (`Keyexpr`, `Subscriber`, `WriteFilter`, `MatchingListener`) | -600 to -750 | the constructor writes `Core` and an empty column, so it needs no type: one `counted_core(rows)` |
+| OU-1 one untyped drop of a first-use column, **built** (`c3b51a94b4`) | `bounded::drop_row::<FaceTables>` 798, `drop_glue::<SessionTables<_, OnUse>>` 793 | -600 to -1,200 | The walk over the rows was one body already (`bounded::drop_rows`); what each column type carried was the drop around it: its base, the walk's call, and the give-back with its size and count checks. `on_use::drop_column(rows, from, to, count, &RowFacts)` is now that one body, out of line, and the drop of a `FirstUse` and of its iterator hand it the column's words and a static `RowFacts` of their type (size, alignment, the row's drop or none), so the drop glue of a table of columns (`FaceTables`, `SessionTables<_, OnUse>`) makes one call a column. Tests: `on_use::tests::every_value_of_a_column_is_dropped_once` (unchanged) and `one_body_drops_every_columns_values_where_they_lie` (values of no bytes dropped once each at a place aligned for them, by the column and by its iterator; no walk for a type with no drop). D12 keeps no first-use column, so only the on-use twin moves; a session's drop is not on the receive path, so its instructions do not move. This does not repeat the stopped S3 of `base-driver.md`: those were four values each with its own drop; here one column body drops rows of any type |
+| OU-2 (new) counted sets built by one constructor | `registry::counted::count_set` 749, `RegistryOf::counted` 258, `CountedIds::<HeapKey, 16>` 263 | -500 to -800 | the counted form is the region form with each column's count read at first use (heap-native 2.2). Its constructor is the region form's lender over `OnUse`'s source, not a second maker. Not started: no step lands before its constructor is written as the region lender over `OnUse`'s source (heap-native 2.2), which this lane has not designed |
+| OU-3 (new) `SlotMap::counted` one body | four copies of 250 B (`Keyexpr`, `Subscriber`, `WriteFilter`, `MatchingListener`) | -600 to -750 | the constructor writes `Core` and an empty column, so it needs no type: one `counted_core(rows)`. **Held** (2026-11-28): the premise holds (the value it writes is two `FirstUse` of no rows and a `Core`, none of it typed), but the body as written folds to a few compares and stores, so the 250 B a copy are not its own work; which inlined code they carry needs the disassembly of one copy (`objdump -d -l --inlines` of `SlotMap::<_, _, _, OnUse>::counted` in the on-use twin) before a step is written |
 
 ## 4. Doors (D12 39,190, on use 39,904, against 19,034)
 
@@ -156,7 +156,7 @@ bring it back under 1.
 | DR-1 driver-diet (integration l) | closed links' receive entries | -903 | driver-diet |
 | DR-2 L0 6b-2 to 6b-6 | `faces` 2,431, `session_drive` 1,151, `ip_link` 1,136, `link_cells` 1,095 (in part) | -1,300 to -2,750 | arch-l0-driver |
 | DR-3 S2, S5, S6 | `udp_link` 1,233, `stream_link` 2,122, the dial's writes into cells | -1,400 to -2,200 | base-driver |
-| DR-4 (new) the lock in line only at the receive | `wz_host_sync` 2,067 (the typed lock inlined at 52 door sites, `base-driver.md` 1) | -1,500 to -1,900 | new |
+| DR-4 the lock in line only at the receive, **built** (`a03559fd9c`) | `wz_host_sync` 2,067 (the typed lock inlined at 52 door sites, `base-driver.md` 1) | -300 to -800 (cap 1,767) | `RawLock::lock_called` and `unlock_called` (`#[inline(never)]`), `in_place::Mutex::with_called` and `std_lock::Mutex::with_called`; `wz_capi_port::sync::Lock::with` takes the lock through them. Tests in `in_place.rs` (the lock held for the closure and let go; poisoned, and let go, when the closure panics under std) |
 | DR-5 (new) one owner of a link's buffers | `link_storage` 2,000 (`own_link_buffers` 288), `kept` 1,364 | -800 to -1,300 | new, after heap-native's 3c |
 
 DR-4: `size.md` 3.4 measured the lock taken out of line at every site, and the receive cost 3,020
@@ -220,7 +220,9 @@ at all). Proposed row for `contract-switches.md` section 3:
    API cases' other machines (`scouting`, `peer_connection`, `multicast_peer` and the rest) move to
    the module that includes them, which main reads before it moves a row.
 2. OU-1 to OU-3 (on use; after heap-native's N5 rows are re-read, no file of another open lane);
-   DS-5; DR-4.
+   DS-5; DR-4. DR-4 built (`a03559fd9c`); OU-1 built (`c3b51a94b4`); OU-3 held for its
+   disassembly and OU-2 not started (3.3); DS-5 waits on base-sd, which edits
+   `wz-capi-pico/src/bytes.rs`.
 3. SS-10 (T-ROWS), then SS-3 with t-decl's F6, then SS-4 with `arch-put.md`.
 4. SS-11 and DR-2 after 6b-6; SS-7 with F7.
 5. TS-1 after the SCE ADR and the pin move; TS-5; SS-9 last, after TS-1 and SS-11.
