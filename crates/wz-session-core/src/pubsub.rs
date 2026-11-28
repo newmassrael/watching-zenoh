@@ -1965,7 +1965,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
                 messages, reliable, ..
             }) => {
-                let mut untaken = 0;
+                let mut untaken: usize = 0;
                 if let Some(messages) = crate::driver_loop::owned_records(messages) {
                     let reliability = Reliability::from_reliable_bool(*reliable);
                     for message in messages {
