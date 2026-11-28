@@ -233,6 +233,9 @@ gate runs the judge once on each manifest under `docs/formal`.
   branch `adr0144-formal-judge` (92dee02bf86), item 446 of SCE's landing queue, and not yet on
   SCE's main.
 - What SCE has to land for wz: that branch on its main. Levels 1 and 2 need nothing more.
+- Landed: SCE's main carries `sce-codegen formal` from 3fbffb5110d (models, proofs, traces,
+  isolation, properties, quantities, install). The formal track names the revision on or after it
+  that wz pins; section 6 is the gate wz applies with that pin move.
 
 ## 4. Order of work
 
@@ -262,3 +265,87 @@ gate runs the judge once on each manifest under `docs/formal`.
   code at this revision. A change of the code that moves a lock moves the model's ground, and no
   check says so until level 5 reads runs of the code.
 - That the promise is what a querier and a queryable rely on. A person reads it.
+
+## 6. The gate, ready to apply with the pin move
+
+Nothing of this runs before `vendor/sce` moves to the revision the formal track names green. The
+pin move is its own commit, by its own procedure, the submodule pointer checked; the steps below go
+in the same integration.
+
+1. **Tools.** `sce-codegen formal install --tool tlc` and `--tool apalache` (each installs the Java
+   runtime it runs on): TLC for every run, Apalache for its standard module `Apalache`, which
+   `conn-events/ConnEventsService.tla` extends and the judge hands TLC from the pinned Apalache.
+   They are kept under `~/.cache/sce-formal` (TLC also where `TLA2TOOLS` names), admitted by the
+   digests of `vendor/sce/sce-build/src/formal/toolchain.json`. A build host carries them through a
+   `[tools]` row of `bx.toml` whose `version_file` is that file, as `arm-gnu-toolchain`'s row
+   reads its script.
+2. **The first record, once, by the integration.** For each manifest:
+   `sce-codegen formal models --manifest docs/formal/models.json --record` and
+   `sce-codegen formal models --manifest docs/formal/conn-events/models.json --record`, the binary
+   reached as every other consumer reaches it (`sce_codegen_ensure` and `sce_codegen_binary` of
+   `scripts/lib/sce-codegen-oracle.sh`). Read the diff: only `states` may move. The counts written
+   by hand (`PicoApiService`, `FragmentPacing`, the three of `conn-events`) must come back unchanged
+   or their difference be read before it is committed. `--record` runs past the problems of the
+   declaration (`models.rs`, `run`: they stop only a run without it), so it writes the counts even
+   while section 7's last two rows stand; without `--record` those two rows refuse
+   `docs/formal/models.json` whole. The layer is applied when they are fixed, or with that manifest
+   left out of its loop until then; `conn-events/models.json` is refused nothing.
+3. **The layer, in `scripts/run-ci.sh`**, beside Layer B2, its id free today (`FM`):
+
+   ```bash
+   layer_fm_formal_models() {
+       sce_codegen_ensure "Layer FM"
+       case $? in
+           0) ;;
+           2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+           *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
+       esac
+       local bin manifest rc failed=0
+       bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+       for manifest in docs/formal/models.json docs/formal/*/models.json; do
+           "$bin" formal models --manifest "$manifest"
+           rc=$?
+           case $rc in
+               0) ;;
+               15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                       echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                       failed=1
+                   else
+                       echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install)"
+                   fi ;;
+               *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+           esac
+       done
+       return "$failed"
+   }
+   ```
+
+   registered as `run_layer FM layer_fm_formal_models || overall=1` after `run_layer B2`, and in
+   every list of the layers the plan and the census read (`--layer` help, `[checks.ci]` of
+   `bx.toml`, `scripts/lib/runci_plan.py`). Exit 1 is a verdict; 15 is "could not run", never a
+   pass.
+4. **The hosted job.** `codegen-verify` in `.github/workflows/ci.yml` (Layers B, B2 and Bc), which
+   already builds the pinned `sce-codegen`: a step that restores `~/.cache/sce-formal` keyed by the
+   hash of `toolchain.json` and runs `formal install` on a miss, then
+   `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
+   is measured on the first hosted run (the largest run here is `PicoApiService.cfg`, 974,934
+   states); past it the runs are spread with `--shard k/N` over a matrix.
+5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
+   no proofs manifest.
+
+## 7. What the judge at 3fbffb5110d refuses of these manifests today
+
+Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revision, not run.
+`conn-events/models.json`: nothing. `models.json`:
+
+| Model | Refused | Fix |
+|---|---|---|
+| `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters` | a holding run records no distinct states (nine runs) | the first `--record` (section 6, step 2) |
+| `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing` | a model that states no progress must say why | `no_progress` declared with the reason, 2026-11-28 |
+| `FragmentPacing` | its holding run recorded no states | 57,162, the count of the hand run (section 2) |
+| `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | a model change: the bound moved into the actions (a guard on what `Short` counts), or `Refines` checked in a run without the constraint; to be run before it is declared |
+| `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | a part whose removal breaks it, or `GraphKept` left to `Refines` where the promise states the graph; to be run before it is declared |
+
+Every module of `docs/formal` is in the manifest, every configuration is declared, and no module
+takes anything on trust. The last two rows are model changes that need TLC; this file does not
+claim them.
