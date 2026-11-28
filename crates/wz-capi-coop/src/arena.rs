@@ -751,20 +751,6 @@ pub enum PlanFrom {
     /// is a word and a tag whichever way its rows come, and no image copies them on the way.
     #[cfg(any(feature = "runtime-plan", test))]
     Config(&'static HeldPlaces),
-    /// The region the build laid out for the sessions whose shape and limits it knows when it is
-    /// compiled (a dial role's, under the limits a config that states none opens under), taken
-    /// whole by an open whose config it admits ([`OpenRegion::admit`]); any other config has its
-    /// rows laid out at the open, and after them the ABI's places `held` names, as
-    /// [`Self::Config`] lays them out. The plan is a function of the shape and the limits alone,
-    /// so a session of the region's is laid out once, when the build is compiled, and not at
-    /// each open; `held` is the ABI's places the region was laid out with.
-    #[cfg(feature = "runtime-plan")]
-    RegionElseConfig {
-        /// The region of the shape and limits the build knows.
-        region: &'static OpenRegion,
-        /// The ABI's places, laid out after the rows of a config the region does not admit.
-        held: &'static HeldPlaces,
-    },
 }
 
 /// The rows of a session's tables a build knows when it is compiled: the plan of a session of
@@ -772,27 +758,9 @@ pub enum PlanFrom {
 /// so an open by it runs none of the walk.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArenaRegion {
-    plan: RegionPlan,
+    plan: ArenaPlan,
     shape: PlanShape,
     limits: SessionLimits,
-}
-
-/// The plan a region keeps. Where the open lays its plans out (`runtime-plan`) the one reader of a
-/// region's plan is the open, which takes it on into a plan that lists no row ([`OpenPlan`]), so
-/// the region lists none either and a build's constant holds its sums and its layers' rows alone.
-#[cfg(feature = "runtime-plan")]
-type RegionPlan = OpenPlan;
-#[cfg(not(feature = "runtime-plan"))]
-type RegionPlan = ArenaPlan;
-
-/// A plan of no rows of the form a region keeps ([`RegionPlan`]).
-#[cfg(feature = "runtime-plan")]
-const fn region_plan() -> RegionPlan {
-    OpenPlan::blank()
-}
-#[cfg(not(feature = "runtime-plan"))]
-const fn region_plan() -> RegionPlan {
-    ArenaPlan::vacant()
 }
 
 impl ArenaRegion {
@@ -800,9 +768,8 @@ impl ArenaRegion {
     /// refuses it: the rows of its tables, which an open by it takes once the engine's places are
     /// laid out after them ([`OpenRegion`]).
     pub const fn of(shape: PlanShape, limits: SessionLimits) -> Result<Self, ArenaRefused> {
-        let mut plan = region_plan();
-        match plan.lay_out(shape, &limits) {
-            Ok(()) => Ok(Self {
+        match ArenaPlan::planned(shape, &limits) {
+            Ok(plan) => Ok(Self {
                 plan,
                 shape,
                 limits,
@@ -837,16 +804,8 @@ impl ArenaRegion {
         config: &CoopConfig<E>,
     ) -> Result<(), ArenaRefused> {
         self.admit(config)?;
-        self.lay_admitted_on(plan);
-        Ok(())
-    }
-
-    /// Lay out on `plan` this region's rows for an open whose config [`Self::admit`] admitted
-    /// already: what [`Self::lay_out_on`] lays out past its admission, so an open that chose the
-    /// region by admitting its config asks the admission once.
-    #[cfg(feature = "runtime-plan")]
-    pub(crate) fn lay_admitted_on<const ROWS: usize>(&self, plan: &mut ArenaPlan<ROWS>) {
         plan.take_on(&self.plan);
+        Ok(())
     }
 
     /// Lay out on `plan`, [`ArenaPlan::vacant`] as made, this region's rows for an open of
