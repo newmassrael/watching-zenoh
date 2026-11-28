@@ -824,7 +824,10 @@ impl KeyMaker<KeyRef> for LentKeys {
     }
 
     /// The block the arena keeps `text` in already, one holder more, whoever holds it
-    /// ([`KeySpace::kept`]); a new block otherwise, as [`Self::key`].
+    /// ([`KeySpace::kept`]); a new block otherwise, as [`Self::key`]. Out of line: the walk of
+    /// the blocks and the new block's making are one body for every table that declares a key,
+    /// which each declaration reaches by one call.
+    #[inline(never)]
     fn shared(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
         let Some(keys) = &self.0 else {
             return Err(KeyUnkept::NoRoom);
