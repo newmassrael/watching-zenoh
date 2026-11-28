@@ -36,14 +36,18 @@
 //
 //   <program>: ready to start <ms> ms after the start of the program
 //
-// (bench_say_ready) and reads the instant from its standard input, one line of digits. A receiver says the
-// line whether or not it was given -a -: its listener is bound and its subscriber declared, which is what a
-// sender that dials it waits for, so every run of it starts its sender on that fact and none on a lead of
-// time; without -a - it reads nothing. The script that starts the processes
-// of a run (scripts/pico-compare.sh bench_launch_ready) writes it once every one of them said so. A
-// receiver that counts a window then keeps its session until a second line on its standard input, or the
-// input's end, which the script writes once the sender has ended: it outlasts the sender by that event
-// and not by a time. The end is a line and not the input's close because the script holds the FIFO open
+// (bench_say_ready) and reads the instant from its standard input, one line of digits. A run that counts the
+// whole process (strace, perf) cuts no window, and its sender is written the line `now` instead: it begins its
+// span when it reads the line (bench_read_start). A receiver says the ready line whether or not it was given
+// -a -: its listener is bound and its subscriber declared, which is what a sender that dials it waits for, so
+// every run of it starts its sender on that fact and none on a lead of time. On a multicast group it then says
+// a second line once it heard a member, the sender (bench_api.h, the members): a group takes a member's frames
+// only from a member whose JOIN it heard, so the sender's own readiness, a member heard by it, says nothing of
+// the receiver's, and the script writes the instant or `now` only once both lines came. The script that starts
+// the processes of a run (scripts/pico-compare.sh bench_launch_ready) writes it once every one of them said
+// so. A receiver keeps its session until a further line on its standard input, or the input's end, which the
+// script writes once the sender has ended, and then until the sender's session has left it (bench_wait_members):
+// it outlasts the sender by those events and not by a time, and counts what the sender sent before its close. The end is a line and not the input's close because the script holds the FIFO open
 // for writing (a line written after its reader ended must not raise SIGPIPE), and the processes it starts
 // inherit that descriptor. Standard input is read a byte at a time with read(2), so that no stdio buffer
 // holds the end line where poll(2) would not see it.
@@ -117,21 +121,34 @@ static inline void bench_say_ready(const char *program, uint64_t begin_ns) {
     fflush(stdout);
 }
 
-// Says the program is ready and reads its start instant: the instant, or 0, with the reason printed, when the
-// input ended before one came or the line is not one.
-static inline uint64_t bench_await_start(const char *program, uint64_t begin_ns) {
-    bench_say_ready(program, begin_ns);
+// The line that starts a run that cuts no window at once, where the program takes it (bench_read_start).
+#define BENCH_START_NOW "now"
+
+// Reads the start line: the instant, or, where at_once is given and the line is BENCH_START_NOW, the time it was
+// read with *at_once set; 0, with the reason printed, when the input ended before a line came or the line is
+// neither.
+static inline uint64_t bench_read_start(const char *program, int *at_once) {
     char line[64];
     if (bench_read_line(line, sizeof line) < 0) {
         printf("%s: standard input ended before a start instant came\n", program);
         return 0;
+    }
+    if (at_once != NULL && strcmp(line, BENCH_START_NOW) == 0) {
+        *at_once = 1;
+        return bench_now_ns();
     }
     const uint64_t start_ns = bench_parse_instant(line);
     if (start_ns == 0) printf("%s: \"%s\" on standard input is not a start instant\n", program, line);
     return start_ns;
 }
 
-// The receiver's end under -a -: the next line on standard input, whatever it says, or the input's end.
+// Says the program is ready and reads its start instant (bench_read_start, no line `now`).
+static inline uint64_t bench_await_start(const char *program, uint64_t begin_ns) {
+    bench_say_ready(program, begin_ns);
+    return bench_read_start(program, NULL);
+}
+
+// The receiver's end: the next line on standard input, whatever it says, or the input's end.
 static inline void bench_await_end_line(void) {
     char byte;
     while (bench_read_byte(&byte) && byte != '\n') {

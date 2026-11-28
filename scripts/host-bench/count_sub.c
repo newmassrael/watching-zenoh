@@ -9,21 +9,29 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   count_sub -m peer -l tcp/127.0.0.1:PORT -d SECONDS [-k KEY] [-a START|- -t SECONDS -g MS]
+//   count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-a START|- -t SECONDS -g MS]
 //
-// It listens for -d SECONDS and ends with one line: `count_sub received=<n>`.
+// It says it is ready once its subscriber is declared (bench_window.h, the start on readiness): its listener is
+// bound by then, so a script starts the publisher that dials it on that line and on no lead of time. On a
+// multicast group it says a second line once it heard a member, the publisher:
+//
+//   count_sub: heard a member of the group <ms> ms after the start of the program
+//
+// a group takes a member's frames only from a member whose JOIN it heard (bench_api.h, the members), so the
+// publisher's own readiness says nothing of this one's, and a script starts the publisher's span on both lines.
+// It ends on a line of its standard input, which the script writes once the publisher has ended, and then once
+// the publisher's session has left it, up to -L SECONDS (20, past a lease of 10 s, for a close a group lost): a
+// session takes a peer's close after everything the peer sent before it, so what it counted is what reached it.
+// Its last line is `count_sub received=<n>`.
 //
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds) it counts a window for
 // scripts/pico-compare.sh subprofile (scripts/host-bench/bench_window.h): it calls bench_window_open() at
-// START less -g MS and bench_window_close() at START + -t SECONDS plus -g MS, listens until the later of
-// that and the end of -d SECONDS, and the line adds ` in_window=<n>`, what it received between the two.
-// It says it is ready once its subscriber is declared, with or without -a (bench_window.h, the start on
-// readiness): its listener is bound by then, so a script starts the publisher that dials it on that line
-// and on no lead of time. With -a - it then reads START from its standard input, and after the window keeps
-// its session until a second line there instead of -d SECONDS.
+// START less -g MS and bench_window_close() at START + -t SECONDS plus -g MS, and the line adds
+// ` in_window=<n>`, what it received between the two. With -a - it reads START from its standard input once it
+// is ready (and on a group once it heard the publisher); the end line is the one after it.
 //
 // Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a deployment of one task ships) no
-// task reads for the program, so the subscriber spins its session for the SECONDS itself, with no sleep
+// task reads for the program, so the subscriber spins its session until its end itself, with no sleep
 // between spins, as upstream's single-threaded examples drive theirs; a sleep would cap the rate it reads.
 #include <stdatomic.h>
 #include <stdint.h>
@@ -48,10 +56,27 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
 
 static void drop_context(void *context) { (void)context; }
 
+// On a group, waits for a member heard, the publisher, and says so; or, should the input give a line first (the
+// publisher ended unheard), stops waiting and leaves that line for the end. The script bounds the wait: it stops
+// a run whose publisher it did not start.
+static void await_member(const z_loaned_session_t *session, uint64_t begin_ns) {
+    for (;;) {
+        if (bench_members(session) > 0) {
+            printf("count_sub: heard a member of the group %llu ms after the start of the program\n",
+                   (unsigned long long)((bench_now_ns() - begin_ns) / 1000000ULL));
+            fflush(stdout);
+            return;
+        }
+        if (bench_end_line_due()) return;
+        bench_member_look(session);
+    }
+}
+
 int main(int argc, char **argv) {
     const uint64_t begin_ns = bench_now_ns();
     const char *keyexpr = "thr";
-    unsigned seconds = 8;
+    unsigned leave_s = 20;
+    int on_group = 0;
     uint64_t start_ns = 0;
     int start_on_input = 0;
     unsigned window_s = 0;
@@ -60,19 +85,20 @@ int main(int argc, char **argv) {
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:l:m:d:a:t:g:")) != -1) {
+    while ((opt = getopt(argc, argv, "k:l:m:L:a:t:g:")) != -1) {
         switch (opt) {
             case 'k':
                 keyexpr = optarg;
                 break;
             case 'l':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_LISTEN_KEY, optarg);
+                on_group |= bench_endpoint_is_group(optarg);
                 break;
             case 'm':
                 BENCH_CONFIG_INSERT(config, Z_CONFIG_MODE_KEY, optarg);
                 break;
-            case 'd':
-                seconds = (unsigned)strtoul(optarg, NULL, 10);
+            case 'L':
+                leave_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             case 'a':
                 if (bench_start_is_input(optarg)) {
@@ -92,7 +118,7 @@ int main(int argc, char **argv) {
                 guard_ms = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: count_sub -m peer -l ENDPOINT -d SECONDS [-k KEY] [-a START|- -t SECONDS -g MS]\n");
+                fprintf(stderr, "usage: count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-a START|- -t SECONDS -g MS]\n");
                 return 2;
         }
     }
@@ -114,14 +140,13 @@ int main(int argc, char **argv) {
         printf("count_sub: unable to declare the subscriber\n");
         return 1;
     }
+    bench_say_ready("count_sub", begin_ns);
+    if (on_group) await_member(z_loan(s), begin_ns);
     if (start_on_input) {
-        start_ns = bench_await_start("count_sub", begin_ns);
+        start_ns = bench_read_start("count_sub", NULL);
         if (start_ns == 0) return 1;
-    } else {
-        bench_say_ready("count_sub", begin_ns);
     }
 
-    uint64_t end = bench_now_ns() + (uint64_t)seconds * 1000000000ULL;
     uint64_t open_ns = 0, close_ns = 0;
     if (start_ns != 0) {
         const uint64_t guard_ns = (uint64_t)guard_ms * 1000000ULL;
@@ -131,7 +156,6 @@ int main(int argc, char **argv) {
             printf("count_sub: the subscriber was ready after its window was to open\n");
             return 1;
         }
-        if (close_ns > end) end = close_ns;
     }
     unsigned long before = 0, in_window = 0;
 #if Z_FEATURE_MULTI_THREAD == 1
@@ -143,19 +167,13 @@ int main(int argc, char **argv) {
         bench_window_close();
         in_window = atomic_load_explicit(&received, memory_order_relaxed) - before;
     }
-    if (start_on_input) {
-        bench_await_end_line();
-    } else {
-        bench_sleep_until_ns(end);
-    }
 #else
     // The window's edges are read between two spins: the spin in progress at an edge is the only one
     // that may fall on either side of it.
-    // Under -a - the input is asked for its end line only once the window has closed, so the window holds
-    // no call of it.
+    // The input is asked for its end line only once the window has closed, so the window holds no call of it.
     int window = start_ns != 0 ? 0 : 2;
     for (uint64_t now = bench_now_ns();; now = bench_now_ns()) {
-        if (start_on_input ? window == 2 && bench_end_line_due() : now >= end) break;
+        if (window == 2 && bench_end_line_due()) break;
         if (window == 0 && now >= open_ns) {
             before = atomic_load_explicit(&received, memory_order_relaxed);
             bench_window_open();
@@ -167,8 +185,11 @@ int main(int argc, char **argv) {
         }
         (void)zp_spin_once(z_loan(s));
     }
-    if (start_on_input) bench_await_end_line();
 #endif
+    bench_await_end_line();
+    if (!bench_wait_members(z_loan(s), leave_s, 0)) {
+        printf("count_sub: the publisher's session was still listed %u s after the end line\n", leave_s);
+    }
     printf("count_sub received=%lu", atomic_load_explicit(&received, memory_order_relaxed));
     if (start_ns != 0) printf(" in_window=%lu", in_window);
     printf("\n");

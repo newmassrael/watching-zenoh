@@ -41,7 +41,9 @@
 // first slot is at START rather than as soon as the publisher is ready, so that a subscriber given the
 // same instant counts a window around the run; open_lead_ms= says how long before START the session was
 // open, and a publisher not ready by START says so and exits 1. With -a - it says it is ready once its
-// publisher is declared and reads START from its standard input (bench_window.h, the start on readiness).
+// publisher is declared and reads START from its standard input (bench_window.h, the start on readiness), or the
+// line `now`, which begins the span when it is read: the start of a run that counts the whole process and cuts
+// no window, given once the subscriber said it heard this publisher on a group.
 // -g then keeps the session open past the subscriber's window. A RATE of 0 puts nothing for SECONDS: the idle run.
 //
 // Two switches exist to tell where a loss at the end of a run comes from, and are off in a measurement:
@@ -88,6 +90,7 @@ int main(int argc, char **argv) {
     int best_effort = 0;
     uint64_t start_ns = 0;
     int start_on_input = 0;
+    int at_once = 0;
     unsigned match_s = 10;
     int on_group = 0;
 
@@ -211,7 +214,8 @@ int main(int argc, char **argv) {
     z_owned_bytes_t payload;
     z_bytes_from_buf(&payload, value, len, free_with_context, NULL);
     if (start_on_input) {
-        start_ns = bench_await_start("paced_pub", begin_ns);
+        bench_say_ready("paced_pub", begin_ns);
+        start_ns = bench_read_start("paced_pub", &at_once);
         if (start_ns == 0) return 1;
     }
 
@@ -222,7 +226,7 @@ int main(int argc, char **argv) {
     double owed = 0.0;
     unsigned long sent = 0, failed = 0, late = 0;
     uint64_t slot = 0;
-    if (start_ns != 0) {
+    if (start_ns != 0 && !at_once) {
         const uint64_t ready = bench_now_ns();
         if (ready >= start_ns) {
             printf("paced_pub: ready %llu ms after the start instant\n",
@@ -269,7 +273,7 @@ int main(int argc, char **argv) {
     }
     printf("paced_pub sent=%lu failed=%lu elapsed_s=%.3f late_slots=%lu", sent, failed, (double)(end - t0) / 1e9,
            late);
-    if (start_ns != 0) printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
+    if (start_ns != 0 && !at_once) printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
     printf("\n");
     fflush(stdout);
 

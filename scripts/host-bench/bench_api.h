@@ -26,7 +26,13 @@
 //     the group does tell is its members: a member is listed (z_info_peers_zid) once its JOIN was heard. A
 //     receiver on the group says it is ready only once its subscriber is declared, and the publisher's own
 //     JOIN went to the group when its session opened, so a member heard is the publisher's readiness there,
-//     an event that comes within a member's join interval and not a bound that runs out.
+//     an event that comes within a member's join interval and not a bound that runs out;
+//   * the members a session lists (bench_members, bench_wait_members), the one fact both ends of a run read about
+//     each other: a receiver on a group says it heard the sender only once the sender is listed, as a member's
+//     frames are taken only from a member whose JOIN was heard
+//     (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `Dropping _Z_FRAME from unknown peer`), so the sender's
+//     member heard says nothing of the receiver's; and a receiver ends once its sender is no longer listed, as a
+//     session takes a peer's close after everything the peer sent before it.
 //
 // BENCH_ZENOHC is defined by the build for a zenoh-c family (the zenoh-c library or the wz library
 // that stands in for it); without it the source is built for zenoh-pico or the wz pico ABI.
@@ -36,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BENCH_MATCHED 1
 #define BENCH_UNMATCHED 0
@@ -68,9 +75,76 @@ static inline int bench_config_insert(z_loaned_config_t *config, const char *key
 }
 #define BENCH_CONFIG_INSERT(config, key, value) bench_config_insert(z_loan_mut(config), (key), (value))
 
+#include <unistd.h>
+
+// A look between two reads of the session's members: zenoh-c reads its links on tasks of its own.
+static inline void bench_member_look(const z_loaned_session_t *session) {
+    (void)session;
+    usleep(10000);
+}
+
+#else
+
+#include "zenoh-pico.h"
+
+#define BENCH_CONFIG_INSERT(config, key, value) zp_config_insert(z_loan_mut(config), (key), (value))
+
+#if Z_FEATURE_MULTICAST_DECLARATIONS == 1
+// The group is told and asked what a unicast face is, write filters included, so its members match as peers do.
+#define BENCH_GROUP_MATCHES 1
+#else
+#define BENCH_GROUP_MATCHES 0
+#endif
+
+// A look between two reads of the session's members: every 10 ms on a library that reads its link on a task of its
+// own, a spin of the session on a library of one thread, which reads its link only then.
+static inline void bench_member_look(const z_loaned_session_t *session) {
+#if Z_FEATURE_MULTI_THREAD == 1
+    (void)session;
+    const struct timespec look = {0, 10000000L};
+    nanosleep(&look, NULL);
+#else
+    (void)zp_spin_once(session);
+#endif
+}
+
+#endif
+
+__attribute__((unused)) static void bench_count_member(const z_id_t *id, void *context) {
+    (void)id;
+    (*(int *)context)++;
+}
+
+// The members the session lists now (the peers it holds a transport with, on a group the members whose JOIN it
+// heard), or -1 when the library refused the list.
+static inline int bench_members(const z_loaned_session_t *session) {
+    int members = 0;
+    z_owned_closure_zid_t callback;
+    z_closure(&callback, bench_count_member, NULL, &members);
+    if (z_info_peers_zid(session, z_move(callback)) < 0) return -1;
+    return members;
+}
+
+// Waits until the session lists a member (listed 1) or lists none (listed 0), up to bound_s on CLOCK_MONOTONIC, the
+// list read between looks (bench_member_look), which no count includes as the library tells no listener of a member:
+// 1 once it does, 0 when the bound ran out or the library refused the list.
+static inline int bench_wait_members(const z_loaned_session_t *session, unsigned bound_s, int listed) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const time_t until = now.tv_sec + (time_t)bound_s;
+    for (;;) {
+        const int members = bench_members(session);
+        if (listed ? members > 0 : members == 0) return 1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= until) return 0;
+        bench_member_look(session);
+    }
+}
+
+#ifdef BENCH_ZENOHC
+
 // zenoh-c's stable API reads the status; the publisher asks it every 10 ms, a look that no count includes. zenoh
 // announces a session's subscribers on every group it holds, so a group's member is matched as a peer is.
-#include <unistd.h>
 static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
                                       unsigned bound_s, int on_group) {
     (void)session;
@@ -84,57 +158,6 @@ static inline int bench_wait_matching(const z_loaned_session_t *session, const z
 }
 
 #else
-
-#include "zenoh-pico.h"
-
-#define BENCH_CONFIG_INSERT(config, key, value) zp_config_insert(z_loan_mut(config), (key), (value))
-
-#include <time.h>
-
-#if Z_FEATURE_MULTICAST_DECLARATIONS == 1
-// The group is told and asked what a unicast face is, write filters included, so its members match as peers do.
-#define BENCH_GROUP_MATCHES 1
-#else
-#define BENCH_GROUP_MATCHES 0
-#endif
-
-#if BENCH_GROUP_MATCHES == 0
-
-__attribute__((unused)) static void bench_count_member(const z_id_t *id, void *context) {
-    (void)id;
-    (*(unsigned *)context)++;
-}
-
-// The members of the session's group heard so far.
-static inline unsigned bench_members(const z_loaned_session_t *session) {
-    unsigned members = 0;
-    z_owned_closure_zid_t callback;
-    z_closure(&callback, bench_count_member, NULL, &members);
-    if (z_info_peers_zid(session, z_move(callback)) < 0) return 0;
-    return members;
-}
-
-// A member heard, up to the bound on CLOCK_MONOTONIC: the list is read every 10 ms, a look no count includes, as
-// the library tells no listener of it; a library of one thread is spun between the looks instead, as it reads its
-// link only then.
-static inline int bench_wait_member(const z_loaned_session_t *session, unsigned bound_s) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const time_t until = now.tv_sec + (time_t)bound_s;
-    for (;;) {
-        if (bench_members(session) > 0) return BENCH_MEMBER_HEARD;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if (now.tv_sec >= until) return BENCH_UNMATCHED;
-#if Z_FEATURE_MULTI_THREAD == 1
-        const struct timespec look = {0, 10000000L};
-        nanosleep(&look, NULL);
-#else
-        (void)zp_spin_once(session);
-#endif
-    }
-}
-
-#endif
 
 #if Z_FEATURE_MATCHING == 1 && Z_FEATURE_MULTI_THREAD == 1
 
@@ -224,7 +247,7 @@ static inline int bench_wait_status(const z_loaned_session_t *session, const z_l
 static inline int bench_wait_matching(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
                                       unsigned bound_s, int on_group) {
 #if BENCH_GROUP_MATCHES == 0
-    if (on_group) return bench_wait_member(session, bound_s);
+    if (on_group) return bench_wait_members(session, bound_s, 1) ? BENCH_MEMBER_HEARD : BENCH_UNMATCHED;
 #else
     (void)on_group;
 #endif

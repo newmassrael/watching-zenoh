@@ -222,20 +222,6 @@ static void on_matching(const z_matching_status_t *status, void *context) {
     pthread_mutex_unlock(&lock);
 }
 
-static void count_peer(const z_id_t *id, void *context) {
-    (void)id;
-    (*(int *)context)++;
-}
-
-// The peers the session lists now: after the count, whether the session still had its peer.
-static int peer_count(void) {
-    int peers = 0;
-    z_owned_closure_zid_t closure;
-    z_closure_zid(&closure, count_peer, NULL, &peers);
-    z_info_peers_zid(z_loan(session), z_closure_zid_move(&closure));
-    return peers;
-}
-
 // Each operation answers the library's code: 0 when it was done, the code of its refusal otherwise.
 static int op_none(void) { return 0; }
 
@@ -637,7 +623,7 @@ int main(int argc, char **argv) {
     printf("op_probe op=%s done=%lu failed=%lu late=%lu replies=%lu", op, done, failed, late,
            atomic_load_explicit(&replies, memory_order_relaxed));
     if (failed != 0) printf(" first_error=%d", first_error);
-    if (!opens) printf(" peers_at_end=%d", peer_count());
+    if (!opens) printf(" peers_at_end=%d", bench_members(z_loan(session)));
     if (start_ns != 0 && !opens) {
         printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
     }

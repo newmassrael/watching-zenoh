@@ -581,24 +581,28 @@ nodrop() {
 # a stated rate, counted by `strace -f -c`, for each library. strace slows the process, so no rate is read
 # from it: what it says is how many calls of each kind one put costs (the sent count is the divisor).
 profile() {
-    local size="${1:-1024}" rate="${2:-50000}" variant port dir
+    local size="${1:-1024}" rate="${2:-50000}" variant port dir sub sub_gate
     echo "system calls of the publisher, $size B at $rate msg/s for 3 s; publisher on $pub_cpus, subscriber on $sub_cpus; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
-        compose "$variant" "$sub_cpus" timeout 25 "$out/bin/count_sub_$variant" -m peer -l "tcp/127.0.0.1:$port" -d 12
-        "${CMD[@]}" >"$dir/sub" 2>&1 &
-        local sub=$!
-        if ! bench_ready "$sub" "$dir/sub" 10; then
-            echo "  profile sub=$variant: NOT-MEASURED, count_sub did not say it was ready; it said: $(bench_said "$dir/sub")"
-            bench_stop "$sub"
+        compose "$variant" "$sub_cpus" timeout 60 "$out/bin/count_sub_$variant" -m peer -l "tcp/127.0.0.1:$port"
+        if ! bench_launch_ready count_sub "$dir/sub" 10; then
+            echo "  profile sub=$variant: NOT-MEASURED, $BENCH_WHY; it said: $(bench_said "$dir/sub")"
+            bench_stop "$BENCH_PID"
+            bench_gate_close "$BENCH_GATE_FD" "$dir/sub.gate"
             rm -rf "$dir"
             continue
         fi
+        sub="$BENCH_PID"
+        sub_gate="$BENCH_GATE_FD"
         compose "$variant" "$pub_cpus" strace -f -c -o "$dir/strace" "$out/bin/paced_pub_$variant" -m peer \
             -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 3 ${PICO_CMP_DROP:+-d}
         "${CMD[@]}" >"$dir/pub" 2>&1
+        # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
+        printf 'end\n' >&"$sub_gate"
         wait "$sub" 2>/dev/null
+        bench_gate_close "$sub_gate" "$dir/sub.gate"
         echo "  profile pub=$variant: $(tail -n 1 "$dir/pub")"
         echo "  profile sub=$variant: $(tail -n 1 "$dir/sub")"
         echo "  calls by kind (publisher, all its threads):"
@@ -611,24 +615,28 @@ profile() {
 # per THREAD (`strace -f -o`, then the thread ids of its own lines): which thread sends, and which threads
 # hand work to each other. The first thread listed is the one that runs `main`.
 tids() {
-    local size="${1:-1024}" rate="${2:-5000}" variant port dir
+    local size="${1:-1024}" rate="${2:-5000}" variant port dir sub sub_gate
     echo "calls per thread of the publisher, $size B at $rate msg/s for 2 s; wz engine: $wz_engine"
     for variant in P W; do
         port="$(bench_port)"
         dir="$(mktemp -d)"
-        compose "$variant" "$sub_cpus" timeout 25 "$out/bin/count_sub_$variant" -m peer -l "tcp/127.0.0.1:$port" -d 10
-        "${CMD[@]}" >"$dir/sub" 2>&1 &
-        local sub=$!
-        if ! bench_ready "$sub" "$dir/sub" 10; then
-            echo "  tids pub=$variant: NOT-MEASURED, count_sub did not say it was ready; it said: $(bench_said "$dir/sub")"
-            bench_stop "$sub"
+        compose "$variant" "$sub_cpus" timeout 60 "$out/bin/count_sub_$variant" -m peer -l "tcp/127.0.0.1:$port"
+        if ! bench_launch_ready count_sub "$dir/sub" 10; then
+            echo "  tids pub=$variant: NOT-MEASURED, $BENCH_WHY; it said: $(bench_said "$dir/sub")"
+            bench_stop "$BENCH_PID"
+            bench_gate_close "$BENCH_GATE_FD" "$dir/sub.gate"
             rm -rf "$dir"
             continue
         fi
+        sub="$BENCH_PID"
+        sub_gate="$BENCH_GATE_FD"
         compose "$variant" "$pub_cpus" strace -f -e trace=sendto,futex,epoll_wait,pselect6,poll,recvfrom -o "$dir/strace" \
             "$out/bin/paced_pub_$variant" -m peer -e "tcp/127.0.0.1:$port" -s "$size" -r "$rate" -t 2 ${PICO_CMP_DROP:+-d}
         "${CMD[@]}" >"$dir/pub" 2>&1
+        # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
+        printf 'end\n' >&"$sub_gate"
         wait "$sub" 2>/dev/null
+        bench_gate_close "$sub_gate" "$dir/sub.gate"
         echo "  tids pub=$variant: $(tail -n 1 "$dir/pub")"
         echo "  main thread: $(sed -n 1p "$dir/strace" | cut -d' ' -f1)"
         echo "  calls (count, thread id, call):"
@@ -713,10 +721,13 @@ monotonic_ns() {
 # opprofile_trial are each a run of them, and neither fixes an instant before every process it starts is ready.
 # No mode starts a sender by a lead of time either: count_sub says the same line once its listener is bound and its
 # subscriber declared, with or without -a -, so profile, tids and subprofile's whole-process tools start paced_pub
-# on it (bench_ready) and nodrop.py on the same line; upstream's z_pong and z_sub_thr say nothing, so rtt and thr
-# start the dialer once the kernel lists the listener (bench_listening). What follows the dial (the declarations
+# on it (bench_launch_ready) and nodrop.py on the same line; upstream's z_pong and z_sub_thr say nothing, so rtt and
+# thr start the dialer once the kernel lists the listener (bench_listening). What follows the dial (the declarations
 # reaching the publisher) is the publisher's own wait: paced_pub's matching status or a group member heard, and in
-# upstream's z_ping its own pause.
+# upstream's z_ping its own pause. On a group the receiver's side of it is count_sub's second line, a member heard
+# (bench_heard), and the sender's span starts only once both came: subprofile's whole-process runs write paced_pub
+# the line `now` then. count_sub ends in every mode on a line the script writes once its sender has ended, and
+# once the sender's session left it, never by a time.
 
 # bench_gate <fifo>: a FIFO at <fifo> for the standard input of a process that reads its start instant there, held
 # open for reading and writing on a descriptor of this shell whose number is left in BENCH_GATE_FD (empty when the
@@ -740,21 +751,45 @@ bench_gate_close() {
     exec {fd}>&-
 }
 
-# bench_ready <pid> <file> <seconds>: waits for the process <pid> to say on <file> that it is ready (the line of
-# bench_window.h, "<program>: ready to start"), looking a tenth of a second apart: 0 once it said so, 1 when it
-# ended first, 2 when it did not say so in <seconds>. The looks are the script's and no count includes them; the
-# bound only ends an attempt that would otherwise wait for ever, and starts nothing.
-bench_ready() {
-    local pid="$1" file="$2" looks=$(($3 * 10))
+# bench_line <pid> <file> <seconds> <pattern>: waits for the process <pid> to write on <file> a line that matches the
+# grep pattern, looking a tenth of a second apart: 0 once it did, 1 when it ended first, 2 when it did not in
+# <seconds>. The looks are the script's and no count includes them; the bound only ends an attempt that would
+# otherwise wait for ever, and starts nothing.
+bench_line() {
+    local pid="$1" file="$2" looks=$(($3 * 10)) pattern="$4"
     for _ in $(seq 1 "$looks"); do
-        grep -q '^[a-z_]*: ready to start' "$file" 2>/dev/null && return 0
+        grep -q -- "$pattern" "$file" 2>/dev/null && return 0
         if ! peer_alive "$pid"; then
-            grep -q '^[a-z_]*: ready to start' "$file" 2>/dev/null && return 0
+            grep -q -- "$pattern" "$file" 2>/dev/null && return 0
             return 1
         fi
         sleep 0.1
     done
     return 2
+}
+
+# bench_ready <pid> <file> <seconds>: bench_line for the line of bench_window.h, "<program>: ready to start".
+bench_ready() {
+    bench_line "$1" "$2" "$3" '^[a-z_]*: ready to start'
+}
+
+# bench_heard <what> <pid> <file> <seconds>: on a group (PICO_CMP_TRANSPORT=multicast), waits for the receiver <pid>
+# to say on <file> that it heard a member of the group, the sender (count_sub, bench_window.h): a group takes a
+# member's frames only from a member whose JOIN it heard
+# (vendor/zenoh-pico/src/transport/multicast/rx.c @ `Dropping _Z_FRAME from unknown peer`), so the sender's own
+# readiness, a member heard by the sender, says nothing of the receiver's. 0 at once over tcp, where the receiver
+# accepted the sender's connection before the sender's declarations could reach it; 1 otherwise, why in BENCH_WHY.
+bench_heard() {
+    local what="$1" pid="$2" file="$3" seconds="$4"
+    BENCH_WHY=""
+    [ "$bench_transport" = multicast ] || return 0
+    bench_line "$pid" "$file" "$seconds" '^[a-z_]*: heard a member of the group'
+    case "$?" in
+        0) return 0 ;;
+        1) BENCH_WHY="$what ended before it heard a member of the group" ;;
+        *) BENCH_WHY="$what heard no member of the group in $seconds s" ;;
+    esac
+    return 1
 }
 
 # bench_port_listening <:PORT in hex> [table...]: whether a TCP socket of this host listens on the port, by the
@@ -890,16 +925,20 @@ subprofile_pace() {
     awk -v c="$1" -v s="$2" 'BEGIN { printf "%.6f", c / s }'
 }
 
-# subprofile_trial <tool> <variant> <count> <seconds> <size> <listen> <slack> <stem>: one run of the subscriber of
-# <variant> under <tool> (strace, perfstat or perfrecord) for <listen> seconds from its readiness, and of the
-# publisher, started once the subscriber said it is ready (its listener bound and its subscriber declared:
-# bench_ready, bounded by PICO_CMP_SUBPROF_READY_S) and putting <count> messages over <seconds> once its own matching
-# status, or on a group a member heard, says the subscriber is known; these tools count the whole process, so no
-# instant is shared. A subscriber that is not ready ends the run, and why is added to <stem>.pub. Leaves <stem>.sub,
-# <stem>.pub and the tool's files.
+# subprofile_trial <tool> <variant> <count> <seconds> <size> <slack> <stem>: one run of the subscriber of <variant>
+# under <tool> (strace, perfstat or perfrecord), and of the publisher putting <count> messages over <seconds>, each
+# step on the fact before it, each bounded by PICO_CMP_SUBPROF_READY_S:
+#   * the subscriber says it is ready (its listener bound and its subscriber declared), then the publisher is
+#     started and says it is ready once its own matching status, or on a group a member heard, says the subscriber
+#     is known (bench_launch_ready, both);
+#   * on a group the subscriber says it heard the publisher (bench_heard);
+#   * the publisher is written `now` and puts; these tools count the whole process, so no instant is shared;
+#   * once the publisher has ended the subscriber is written its end line, and leaves once the publisher's session
+#     has left it.
+# A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
 subprofile_trial() {
-    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" listen="$6" slack="$7" stem="$8"
-    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" tool_words=()
+    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
+    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" tool_words=() life sub sub_gate pub="" pub_gate="" why=""
     case "$tool" in
         strace) tool_words=(strace -f -c -o "$stem.strace") ;;
         perfstat) tool_words=(perf stat -x "," -o "$stem.perfstat" -e "$SUBPROF_EVENTS" --) ;;
@@ -907,20 +946,35 @@ subprofile_trial() {
     esac
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
-    compose "$variant" "$sub_cpus" timeout $((listen + ready + 120)) "${tool_words[@]}" "$out/bin/count_sub_$variant" \
-        -m peer "${LISTEN_END[@]}" -d "$listen"
-    "${CMD[@]}" >"$stem.sub" 2>&1 &
-    local sub=$!
-    if ! bench_ready "$sub" "$stem.sub" "$ready"; then
-        echo "pico-compare: paced_pub not run, the subscriber on ${LISTEN_END[1]} did not say it was ready in $ready s; it said: $(bench_said "$stem.sub")" \
-            >>"$stem.pub"
-        bench_stop "$sub"
-        return 0
+    # What a process of the run may live at most, the readiness bounds and count_sub's leave bound included: a bound
+    # for timeout(1) only.
+    life=$((3 * ready + seconds + slack + 120))
+    compose "$variant" "$sub_cpus" timeout "$life" "${tool_words[@]}" "$out/bin/count_sub_$variant" \
+        -m peer "${LISTEN_END[@]}"
+    bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
+    sub="$BENCH_PID"
+    sub_gate="$BENCH_GATE_FD"
+    if [ -z "$why" ]; then
+        compose "$variant" "$pub_cpus" timeout "$life" "$out/bin/paced_pub_$variant" -m peer \
+            "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - -M "$ready"
+        bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
+        pub="$BENCH_PID"
+        pub_gate="$BENCH_GATE_FD"
     fi
-    compose "$variant" "$pub_cpus" timeout $((seconds + slack + 60)) "$out/bin/paced_pub_$variant" -m peer \
-        "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds"
-    "${CMD[@]}" >"$stem.pub" 2>&1
-    wait "$sub" 2>/dev/null
+    [ -n "$why" ] || bench_heard "the subscriber on ${LISTEN_END[1]}" "$sub" "$stem.sub" "$ready" || why="$BENCH_WHY"
+    if [ -z "$why" ]; then
+        printf 'now\n' >&"$pub_gate"
+        wait "$pub" 2>/dev/null
+        # The publisher has ended: the subscriber's end line lets it count what reached it and leave.
+        printf 'end\n' >&"$sub_gate"
+        wait "$sub" 2>/dev/null
+    else
+        bench_stop "$pub" "$sub"
+        echo "pico-compare: the run did not start, $why; paced_pub said: $(bench_said "$stem.pub"); count_sub said: $(bench_said "$stem.sub")" \
+            >>"$stem.pub"
+    fi
+    bench_gate_close "$sub_gate" "$stem.sub.gate"
+    bench_gate_close "$pub_gate" "$stem.pub.gate"
 }
 
 # subprofile_window_trial <variant> <count> <seconds> <size> <slack> <guard> <stem>: callgrind's run of the subscriber
@@ -929,7 +983,8 @@ subprofile_trial() {
 #   * count_sub, under callgrind, listens on a port of bench_port and says it is ready once its subscriber is
 #     declared; then paced_pub says it is ready once its publisher's matching status says the subscriber's
 #     declaration has reached it, or on a group once a member was heard (bench_wait_matching, bounded by
-#     PICO_CMP_SUBPROF_READY_S as the readiness is);
+#     PICO_CMP_SUBPROF_READY_S as the readiness is), and on a group the subscriber says it heard the publisher
+#     (bench_heard);
 #   * then the start instant, the first put, is taken <guard> ms plus PICO_CMP_SUBPROF_START_MS (2000) from that
 #     and written to both, so the window, which opens <guard> ms before it, opens after both were ready and the
 #     publisher's session was open more than the guard before it (window_lead_ok);
@@ -967,6 +1022,7 @@ subprofile_window_trial() {
             pub="$BENCH_PID"
             pub_gate="$BENCH_GATE_FD"
         fi
+        [ -n "$why" ] || bench_heard "the subscriber on ${LISTEN_END[1]}" "$sub" "$stem.sub" "$ready" || why="$BENCH_WHY"
         if [ -z "$why" ]; then
             start=$(($(monotonic_ns) + (guard + start_ms) * 1000000))
             printf '%s\n' "$start" >&"$sub_gate"
@@ -1207,7 +1263,7 @@ subprofile() {
     local size="${1:-8}" count="${2:-12000}" rate="${3:-10000}" base="${PICO_CMP_SUBPROF_BASE:-2000}"
     local cg_rate="${PICO_CMP_SUBPROF_CALLGRIND_RATE:-1000}"
     local slack="${PICO_CMP_SUBPROF_SLACK_S:-10}" guard="${PICO_CMP_SUBPROF_GUARD_MS:-1000}"
-    local run tool variant n trial_rate seconds listen status=0 counts=()
+    local run tool variant n trial_rate seconds status=0 counts=()
     for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$slack" "$guard" "${PICO_CMP_SUBPROF_READY_S:-60}" \
         "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
@@ -1248,18 +1304,14 @@ subprofile() {
         counts=("$base" "$count")
         [ "$tool" = perfrecord ] && counts=("$count")
         [ "$tool" = callgrind ] && counts=(0 "$base" "$count")
-        # One span of puts for every count of a tool (paced_pub takes whole seconds), and one listening time from
-        # the subscriber's readiness, long enough for the publisher's open, its wait for the subscriber and the
-        # span, for the tools that count the whole process.
+        # One span of puts for every count of a tool (paced_pub takes whole seconds).
         seconds=$(((count + trial_rate - 1) / trial_rate))
-        listen=$((4 + seconds + slack))
         for variant in P W; do
             for n in "${counts[@]}"; do
                 if [ "$tool" = callgrind ]; then
                     subprofile_window_trial "$variant" "$n" "$seconds" "$size" "$slack" "$guard" "$run/$tool-$variant-$n"
                 else
-                    subprofile_trial "$tool" "$variant" "$n" "$seconds" "$size" "$listen" "$slack" \
-                        "$run/$tool-$variant-$n"
+                    subprofile_trial "$tool" "$variant" "$n" "$seconds" "$size" "$slack" "$run/$tool-$variant-$n"
                 fi
             done
             subprofile_arm "$tool" "$variant" "$base" "$count" "$guard" "$run" >"$run/arm.txt" || status=2
@@ -1349,7 +1401,8 @@ opprofile_counts() {
 #     or count_sub's subscriber); for get the relay then listens on a port the system gives it (opprofile_relay);
 #   * op_probe, connected to the relay for get and to the peer for the others, says it is ready once its session
 #     knows the peer's entity: a get's querier, a put's publisher or, for the others but open, a publisher
-#     declared for the purpose finds it by its matching status (op_probe.c);
+#     declared for the purpose finds it by its matching status (op_probe.c), and on a group count_sub says it
+#     heard op_probe's session (bench_heard);
 #   * then the start instant is taken <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then and written to
 #     both processes' standard input (bench_gate), so that the peer's window, which opens <guard> ms before the
 #     instant, opens after every process was ready.
@@ -1405,6 +1458,9 @@ opprofile_trial() {
             probe="$BENCH_PID"
             probe_gate="$BENCH_GATE_FD"
         fi
+        # On a group count_sub hears op_probe's session; the queryable of get is never a group's.
+        [ -n "$why" ] || [ "$op" = get ] || bench_heard "the peer on ${LISTEN_END[1]}" "$peer" "$stem.peer" "$ready" \
+            || why="$BENCH_WHY"
         if [ -z "$why" ]; then
             start=$(($(monotonic_ns) + (guard + start_ms) * 1000000))
             printf '%s\n' "$start" >&"$peer_gate"
@@ -2429,6 +2485,32 @@ selftest() {
     kill "$p" 2>/dev/null
     wait "$p" 2>/dev/null
     selftest_check "bench_ready: a process unready past its bound is not ready" "$held" 2
+    q="$bench_transport"
+    bench_transport=tcp
+    sh -c 'echo "count_sub: ready to start 3 ms after the start of the program"; exec sleep 30' >"$dir/unheard" &
+    p=$!
+    bench_heard count_sub "$p" "$dir/unheard" 1
+    held="$? $BENCH_WHY"
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+    selftest_check "bench_heard: over tcp the receiver's acceptance is the fact, no line is awaited" "$held" "0 "
+    bench_transport=multicast
+    sh -c 'echo "count_sub: ready to start 3 ms after the start of the program"
+echo "count_sub: heard a member of the group 9 ms after the start of the program"; exec sleep 30' >"$dir/heard" &
+    p=$!
+    bench_heard count_sub "$p" "$dir/heard" 10
+    held=$?
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+    selftest_check "bench_heard: on a group a receiver that heard a member has heard the sender" "$held" 0
+    sh -c 'echo "count_sub: ready to start 3 ms after the start of the program"' >"$dir/deaf" &
+    p=$!
+    bench_heard count_sub "$p" "$dir/deaf" 10
+    held="$? $BENCH_WHY"
+    wait "$p" 2>/dev/null
+    selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
+        "1 count_sub ended before it heard a member of the group"
+    bench_transport="$q"
     held=no
     if bench_gate "$dir/gate"; then
         p="$BENCH_GATE_FD"
