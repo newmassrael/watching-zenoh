@@ -501,7 +501,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         now_ms: u64,
         on_event: &mut F,
     ) -> bool {
-        match crate::drive::dispatch_pending_at(actions, engine, now_ms) {
+        match crate::drive::dispatch_pending(actions, engine) {
             Some(outcome) => {
                 self.router
                     .report_copied(&outcome, actions, now_ms, on_event);
@@ -522,8 +522,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         now_ms: u64,
         on_event: &mut F,
     ) {
-        let outcome =
-            crate::drive::dispatch_link_event_at(LinkEvent::Rx(frame), actions, engine, now_ms);
+        let outcome = crate::drive::dispatch_link_event(LinkEvent::Rx(frame), actions, engine);
         self.router
             .report_copied(&outcome, actions, now_ms, on_event);
     }
@@ -540,7 +539,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
         now_ms: u64,
         on_event: &mut F,
     ) -> bool {
-        match crate::drive::dispatch_parked_in_place(actions, engine, now_ms) {
+        match crate::drive::dispatch_parked_in_place(actions, engine) {
             Some(outcome) => {
                 self.router
                     .report_parked(&outcome, actions, now_ms, on_event);

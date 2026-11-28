@@ -950,7 +950,7 @@ mod handshake_records {
         ];
         let (read, _) = read_control(&wire).expect("an InitAck");
         let facts = *read.facts();
-        actions.observe_control(&facts, 0);
+        actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot).as_deref(),
             Some(&ZID[..]),
@@ -959,7 +959,10 @@ mod handshake_records {
         let ControlFacts::Init(init) = facts else {
             panic!("an Init: {facts:?}");
         };
-        actions.observe_control(&ControlFacts::Init(InitFacts { zid: None, ..init }), 0);
+        actions.observe_control(
+            &ControlFacts::Init(InitFacts { zid: None, ..init }),
+            crate::session_actions::TurnTime(0),
+        );
         assert_eq!(
             actions.fact_remote_peer_zid(|slot| *slot),
             None,
@@ -4525,13 +4528,14 @@ mod unicast_transport {
         );
     }
 
-    /// A transport message the in-place receive reads by its copying decode (a KeepAlive here)
-    /// stamps the link's last receipt with the time of the turn that read its datagram, as a
-    /// `Frame` read in place does, and not with a reading of the session's clock, which stands at
-    /// 0 here. Turned red by a control read that stamps a reading of its own.
+    /// A transport message other than a `Frame` that the in-place receive reads (a KeepAlive
+    /// here) keeps the peer's lease: it stamps the link's last receipt, at a reading of the
+    /// session's clock, which stands at 0 here, and not at the time of the turn that read its
+    /// datagram, which the in-place read hands no further down than a `Frame`'s stamp. Turned red
+    /// by a control read that stamps nothing, or one that carries the turn's time down to it.
     #[cfg(all(feature = "rx-in-place", feature = "codec-keep-alive"))]
     #[test]
-    fn a_control_message_read_in_place_stamps_its_receipt_at_the_time_of_its_turn() {
+    fn a_control_message_read_in_place_stamps_its_receipt_at_the_sessions_clock() {
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
@@ -4540,6 +4544,7 @@ mod unicast_transport {
                 slot.write(())
             })
             .expect("built");
+        assert_eq!(actions.link.fact_last_inbound_at(|slot| *slot), None);
         let _ = transport.on_datagram(
             &[wz_codecs::wire_const::T_MID_KEEP_ALIVE],
             &mut engine,
@@ -4549,8 +4554,8 @@ mod unicast_transport {
         );
         assert_eq!(
             actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the receipt is stamped at the turn's time"
+            Some(0),
+            "the receipt is stamped at the session's clock"
         );
     }
 

@@ -222,7 +222,7 @@ impl RxStorage for Slot {
     fn as_slice(&self) -> &[u8] {
         // SAFETY: this is reached only through a range of the slot, which holds a handle on it, so
         // no buffer is filling it (see `Slot`).
-        unsafe { &**self.bytes.get() }
+        unsafe { &*self.bytes.get() }
     }
 }
 
@@ -525,7 +525,7 @@ impl RecycledBuf {
         match &self.store {
             // SAFETY: this buffer took the slot free and holds it until it is handed up, so
             // nothing else reads or writes its bytes meanwhile (see `Slot`).
-            Store::Pooled(slot) => unsafe { &**slot.bytes.get() },
+            Store::Pooled(slot) => unsafe { &*slot.bytes.get() },
             Store::OneShot(bytes) => bytes,
         }
     }
