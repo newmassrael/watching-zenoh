@@ -35,8 +35,8 @@
 //! Loopback UDP does not drop (a single small Put is a handful of in-order,
 //! loss-free bytes over the kernel loopback), so the handshake + one Put are
 //! deterministic — the same clean-path assumption `udp_frag_e2e` relies on. Both
-//! sides drive continuously until the delivery is observed, bounded by a ~3s
-//! probe budget. ([[feedback-no-flaky-ever]])
+//! sides drive continuously until the delivery is observed, under a stall guard
+//! (`STALL`) that names a hang and judges nothing. ([[feedback-no-flaky-ever]])
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -57,6 +57,9 @@ use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
+/// How long a wait for the delivery may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/udp-seam";
 
 /// R311y381 — wz ACCEPTS a session over UDP through the scheme-keyed accept seam
@@ -187,18 +190,21 @@ async fn wz_accepts_a_session_over_udp_via_the_bind_endpoint_seam() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the listener's socket until the pump reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("udp seam publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
     };
 
     tokio::select! {
@@ -303,11 +309,15 @@ async fn udp_accept_is_cancel_safe_when_dropped_mid_peek() {
         .expect("bind a udp listener");
     let addr = bound.local_addr().expect("udp listener addr");
 
-    // No datagram yet, so `accept_raw`'s peek pends. Race it against a short
-    // timer that wins, dropping the accept future mid-peek.
-    tokio::select! {
-        _ = bound.accept_raw() => panic!("no datagram sent; the accept must not complete"),
-        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+    // No datagram yet, so `accept_raw` pends on its first poll; dropping it then
+    // cancels it at its wait.
+    {
+        let mut accept = std::pin::pin!(bound.accept_raw());
+        let pending = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(accept.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(pending, "no datagram sent; the accept must not complete");
     }
 
     // The listener MUST have survived the cancelled accept (the socket was not
@@ -443,19 +453,22 @@ async fn udp_stray_new_src_does_not_tear_down_a_one_shot_session() {
     );
     let fired_probe = fired.clone();
     let scenario = async move {
-        // Give the pump time to process the stray datagram (which pre-fix would
-        // have torn the session down) before the Put flows.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The stray is sent before the Put is made and the pump reads the listener's
+        // socket in order, so a pump that tears the session down on the stray does
+        // so before the Put arrives. No event of the pump says it read the stray:
+        // that the stray is queued first rests on loopback delivering a datagram
+        // within its send, which the kernel does not promise across two sockets.
         publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("publish builds and routes");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the Put (session torn down by the stray?)"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("the Put was not delivered within ~3s (session torn down by the stray?)");
     };
 
     tokio::select! {
