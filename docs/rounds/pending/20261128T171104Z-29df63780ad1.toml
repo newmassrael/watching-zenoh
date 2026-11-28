@@ -1,0 +1,21 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"]
+decision = '''
+Build the first part of ruling D22 of docs/session-lifecycle-intent.md 5c: configure is a sealed verb whose object names the written key and the SHA-256 of the value, the node holds the value to that digest before the monitor, and the decision record keeps sixteen bytes of it.
+'''
+changes = '''
+wz-command-seal: Verb::Configure and Object as an enum (Peer {peer, generation} or Write {key, value digest}); a write's key is 1 to 128 bytes and the sealed bounds grow to 375 (payload 219, Sig_structure 319); a malformed write object is refused; digest_of is SHA-256; Command, Sealed and Verified borrow the key from the bytes; docs/command-seal.md carries the CDDL.
+wz-session-core sealed_command: a sealed write is held to the key and to the digest of the value it carries before the monitor (SealRefused::NotTheValue, the refusal sealed to the request); lifecycle_monitor Request::write judges the node and the key, Object::digest is read by no grant, Decided::digest keeps 16 bytes and DecisionLine writes digest=<32 hex>.
+lifecycle_node: Command::Configure and the Configure arm of lifecycle_verdict (monitor first, then LifecycleNode::configure, which refuses by default); ConfigureVerdict words; a declaration can grant configure to a zid.
+Not yet: configure is not among the VERBS a key names, so no transport carries it, and D23 is not begun; docs/session-lifecycle-intent.md 5c says what waits.
+The admin kit image's text row is 354800 bytes.
+'''
+verification = '''
+wz-command-seal: 55 passed, seal_command example builds; wz-session-core with the lifecycle and sealed-commands features --lib: 2153 passed, and it builds without sealed-commands; wz-session-mcu admin_fixed (sealed): 9, sealed-commands,adminspace-fixed,session-slot --lib: 30, admin_open_query with three verbs: 10; wz-runtime-tokio lifecycle_seal: 7 and node_declaration: 3.
+clippy -D warnings, all targets: wz-command-seal, wz-session-core, wz-session-mcu, wz-runtime-tokio; host-slot-node with verbs,tls builds; the integration tests build.
+wz_sealed_commander_zenohd_interop --ignored: 7 passed (4 fixed, 3 heap).
+scripts/kit-lane.sh build of the six kit images: every gate holds but the admin image's text, committed here; the admin image's passive and sealed scenarios hold on the T2G kit.
+The round-fed array of the pre-push hook on this tree: 195 of 195 exit 0.
+'''
+carry = '''
+D22: the configure query on both profiles (VERBS, key grammar, the effect behind LifecycleNode::configure). D23: a sample carrying its link's proven zid, grants_anyone refused on secure images, the TLS admin images and the kit lane's REST write moved to declared writers.
+'''
