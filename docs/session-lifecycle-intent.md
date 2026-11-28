@@ -1749,8 +1749,8 @@ made, and handed to the verbs before their queryable is registered
 (`deploy/host-slot-node/src/bin/declared_node.rs` @ `fn start_seal(zid: [u8; 16])`). The
 node's `verbs` feature brings `wz-session-mcu/sealed-commands` and, beside the channel a
 commander needs, `wz-tls-mbedtls/es256`; it links no `ring`. The node now says its record:
-every decision of the verbs' monitor is a console line, `HOST-WZ-DECISION made=<n>
-subject=<who> verb=<verb> decision=<decision>`, the subject `sealed:<zid>` for a sealed command.
+every decision of the verbs' monitor is a console line, `HOST-WZ-DECISION` and the record's line
+in the words of D24, the subject `sealed:<zid>` for a sealed command.
 
 The Zephyr admin image (`deploy/zephyr-admin-node`, `fixed_admin.rs`) does not verify one yet:
 its in-band verbs are the admin node's `Verbs`, which take no verifier
@@ -1853,6 +1853,25 @@ entry point that takes an attachment verifies it. `Verbs<N>` and `VerbLegs`
 verifier. The admin image (`deploy/zephyr-admin-node`, `fixed_admin.rs`) gets a window sized by its
 declaration (D19) and an echo from the TLS library's generator, and joins the target matrix of D18
 with the sealed scenario.
+
+D19 and D20 are built (2026-11-28): `ReplayWindow<S>` holds a `Slot` per granted commander, made
+by `FixedSeal::new` from the image's declaration and by `lifecycle_seal_from_os_entropy` from the
+heap node's; `SealError::NoContext` names a key with no slot; `Freshness::started` is the one start,
+and `fresh.rs` cites appendix B.1.1 as the sender's.
+
+D24 is built (2026-11-28): the table of words is `crates/wz-session-core/src/lifecycle_wire/decision_words.rs`,
+re-exported by `lifecycle_wire` (`verb_word`, `channel_word`, `grounds_word`, `refusal_word`,
+`decision_word`, `reason_word`, `write_subject`), and `DecisionLine` writes one decision as
+`made=<n> subject=<who> verb=<verb> [peer=<zid>] [generation=<n>] channel=<channel>
+decision=<permit|deny> reason=<reason> [key=<key>]`, its test pinning every word and two lines byte for
+byte. The fixed node's ring (`crates/wz-session-mcu/src/decision_log.rs`, `DecisionLog<N>`) keeps the
+number each row was made under, `DECISION_ROWS` is `CONFIG_WZ_DECISION_ROWS` (default 4, handed to
+cargo as `WZ_DECISION_ROWS`), and `session_slot_bytes.py` measures one ring as
+`decision_ring_bytes` from the probe `WZ_DECISION_RING_BYTES`. The declared node's console
+(`HOST-WZ-DECISION <line>`) and the heap profile's `LogRecord` (`lifecycle monitor: <line>`, numbered
+per process) both write `DecisionLine`, and a `Commander` displays as its subject word. The table
+has no `open_passive`: the monitor decides an open the same in either mode, so its record carries no
+mode, and the key and the value's digest of a write wait on D22.
 
 Order of work: D19 and D20 (one change of `wz-command-seal` and its two hosts), D24 (independent of
 the others), D25, D21 (a signer on each profile: `ring` on the heap profile, the PSA Crypto API's
