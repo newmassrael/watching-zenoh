@@ -267,12 +267,15 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
     }
     gate.open();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // How long the wait for every write may run before the test names it stalled: a guard
+    // against a hang, never a verdict.
+    const STALL: Duration = Duration::from_secs(30);
+    let stall = Instant::now() + STALL;
     for (i, wire) in wires.iter().enumerate() {
         while wire.puts() < BURST {
             assert!(
-                Instant::now() < deadline,
-                "subscriber {i} was written {} of the {BURST} puts",
+                Instant::now() < stall,
+                "stalled with subscriber {i} written {} of the {BURST} puts",
                 wire.puts()
             );
             std::thread::sleep(Duration::from_millis(5));
