@@ -32,6 +32,28 @@ use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
 use crate::sample::BoundedEncoding;
 
+/// How many dropped publishes of each priority a session keeps for the faces they are still owed
+/// to: the sizes of its transmission queues, as a message that finds its queue full is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandedLimits {
+    at_most: [usize; Priority::NUM],
+}
+
+impl HandedLimits {
+    /// At most `at_most[p]` publishes of priority `p` kept at once.
+    pub const fn new(at_most: [usize; Priority::NUM]) -> Self {
+        Self { at_most }
+    }
+
+    /// Whether a publish of `priority` is kept beside the `held` of its priority kept already;
+    /// one that is not is dropped on every face, the drop it already is.
+    pub fn keeps(&self, priority: Priority, held: usize) -> bool {
+        self.at_most
+            .get(usize::from(priority.wire_byte()))
+            .is_some_and(|most| held < *most)
+    }
+}
+
 /// A set of the places of a session's table of rooms, `WORDS` words of bits, read when the
 /// table's mark stood at [`Self::as_of`]: the faces a droppable publish was dropped on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,6 +413,22 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
         }
     }
 
+    /// Keep the publish as [`Self::keep`] does, within `limits`: `false`, keeping nothing, where
+    /// its priority keeps as many publishes already as `limits` allows it, as a message that
+    /// finds its transmission queue full is dropped.
+    pub fn keep_within(
+        &mut self,
+        limits: &HandedLimits,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions<'_>,
+        dropped_on: FaceSlots<WORDS>,
+    ) -> bool {
+        let priority = options.priority_band();
+        limits.keeps(priority, self.held_at(priority))
+            && self.keep(keyexpr, payload, options, dropped_on)
+    }
+
     /// The first publish kept, taken out to be sent. Its taker gives it back under the same lock it
     /// took it under ([`Self::give_back`]), so that its place is free for the next.
     pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, P>> {
@@ -434,6 +472,7 @@ fn write_parts(into: &mut [u8], parts: [&[u8]; 3]) -> bool {
 mod tests {
     use super::*;
     use crate::bounded::{Arena, ARENA_ALIGN};
+    use crate::sample::QosLevel;
     use core::alloc::Layout;
     use core::ptr::NonNull;
 
@@ -525,6 +564,53 @@ mod tests {
             handed.take_first().map(|leg| leg.payload() == b"two"),
             Some(true)
         );
+    }
+
+    /// A publish is kept below its priority's limit and not at it; a priority with no room keeps
+    /// none, and the limits of the priorities are apart.
+    #[test]
+    fn a_publish_is_kept_below_its_prioritys_limit() {
+        let mut at_most = [2; Priority::NUM];
+        at_most[usize::from(Priority::Background.wire_byte())] = 0;
+        let limits = HandedLimits::new(at_most);
+        assert!(limits.keeps(Priority::Data, 0));
+        assert!(limits.keeps(Priority::Data, 1));
+        assert!(!limits.keeps(Priority::Data, 2));
+        assert!(!limits.keeps(Priority::Data, 3));
+        assert!(!limits.keeps(Priority::Background, 0));
+        assert!(limits.keeps(Priority::RealTime, 1));
+    }
+
+    /// A publish past its priority's limit is not kept and takes no place, while a publish of
+    /// another priority still is, and a place given back makes room again. Red if the limit is
+    /// read off the whole table rather than the priority, or a refused publish holds a place.
+    #[test]
+    fn a_publish_past_its_prioritys_limit_is_not_kept() {
+        let mut arena = arena(1 << 14);
+        let mut handed = table(&mut arena, 3, 32);
+        let mut at_most = [1; Priority::NUM];
+        at_most[usize::from(Priority::Background.wire_byte())] = 0;
+        let limits = HandedLimits::new(at_most);
+        let put = PublishOptions::put();
+        assert_eq!(put.priority_band(), Priority::Data);
+        assert!(handed.keep_within(&limits, "demo/a", b"one", &put, FaceSlots::none(0)));
+        assert!(
+            !handed.keep_within(&limits, "demo/b", b"two", &put, FaceSlots::none(0)),
+            "the priority keeps its one already"
+        );
+        assert_eq!(handed.held_at(Priority::Data), 1);
+        let mut urgent = PublishOptions::put();
+        urgent.qos = Some(QosLevel::DEFAULT.with_priority(Priority::RealTime));
+        assert!(
+            handed.keep_within(&limits, "demo/c", b"three", &urgent, FaceSlots::none(0)),
+            "another priority has a limit of its own"
+        );
+        let mut idle = PublishOptions::put();
+        idle.qos = Some(QosLevel::DEFAULT.with_priority(Priority::Background));
+        assert!(!handed.keep_within(&limits, "demo/d", b"four", &idle, FaceSlots::none(0)));
+        let first = handed.take_first().expect("the first kept");
+        handed.give_back(first);
+        assert!(handed.keep_within(&limits, "demo/b", b"two", &put, FaceSlots::none(0)));
     }
 
     /// A set names a place's face only when that face held the place when the set was read, and

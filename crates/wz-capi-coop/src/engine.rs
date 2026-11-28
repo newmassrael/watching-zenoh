@@ -192,7 +192,9 @@ use wz_session_core::face_send::{
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 use wz_session_core::face_send::{after_probe, AfterProbe, ProbeAnswer};
 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-use wz_session_core::face_send::{place_of_mark, DropSet, HandedLimits};
+use wz_session_core::face_send::{place_of_mark, DropSet};
+#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+use wz_session_core::handed::HandedLimits;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_push;
 use wz_session_core::limits::SessionLimits;
@@ -10127,11 +10129,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         opts: &PublishOptions<'_>,
         dropped_on: DroppedOn,
     ) {
-        let priority = opts.priority_band();
         {
             let mut handed = self.handed();
-            let room = self.handed_limits.keeps(priority, handed.held_at(priority));
-            if room && handed.keep(keyexpr, payload, opts, dropped_on) {
+            if handed.keep_within(&self.handed_limits, keyexpr, payload, opts, dropped_on) {
                 self.owed.store(true, Ordering::SeqCst);
             }
         }

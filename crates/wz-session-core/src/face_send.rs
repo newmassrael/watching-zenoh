@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The sending side of a session's faces as a value: whether a publish may be dropped, what one
-//! that finds the session held does, whether a publish dropped on some faces is kept for the
-//! others, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
+//! that finds the session held does, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
 //! and what each face of a fan-out is sent, with no I/O in any of it.
 //!
 //! The transport's half of a face's sending (layer L2 of `docs/c-abi-architecture.md`): the
@@ -195,28 +194,6 @@ impl Holder {
             },
             Holder::Step => Room::Stepping,
         }
-    }
-}
-
-/// How many dropped publishes of each priority a session keeps for the faces they are still owed
-/// to: the sizes of its transmission queues, as a message that finds its queue full is dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandedLimits {
-    at_most: [usize; Priority::NUM],
-}
-
-impl HandedLimits {
-    /// At most `at_most[p]` publishes of priority `p` kept at once.
-    pub const fn new(at_most: [usize; Priority::NUM]) -> Self {
-        Self { at_most }
-    }
-
-    /// Whether a publish of `priority` is kept beside the `held` of its priority kept already;
-    /// one that is not is dropped on every face, the drop it already is.
-    pub fn keeps(&self, priority: Priority, held: usize) -> bool {
-        self.at_most
-            .get(usize::from(priority.wire_byte()))
-            .is_some_and(|most| held < *most)
     }
 }
 
@@ -526,21 +503,6 @@ mod tests {
         }
         assert!(!Holder::Waiting.asks_room(HeldDrop::WaitForRoom));
         assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
-    }
-
-    /// A publish is kept below its priority's limit and not at it; a priority with no room keeps
-    /// none, and the limits of the priorities are apart.
-    #[test]
-    fn a_publish_is_kept_below_its_prioritys_limit() {
-        let mut at_most = [2; Priority::NUM];
-        at_most[usize::from(Priority::Background.wire_byte())] = 0;
-        let limits = HandedLimits::new(at_most);
-        assert!(limits.keeps(Priority::Data, 0));
-        assert!(limits.keeps(Priority::Data, 1));
-        assert!(!limits.keeps(Priority::Data, 2));
-        assert!(!limits.keeps(Priority::Data, 3));
-        assert!(!limits.keeps(Priority::Background, 0));
-        assert!(limits.keeps(Priority::RealTime, 1));
     }
 
     /// The dial role's face comes first, the others by number.
