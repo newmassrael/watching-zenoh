@@ -8,6 +8,8 @@
 //! `wz_runtime_tokio::session::Subscriber` is unchanged.
 
 use super::*;
+#[cfg(feature = "transport-unicast")]
+use wz_session_core::row_callback::RowCallback as _;
 
 /// R245 — options bundle for [`Session::declare_subscriber`].
 /// Mirrors zenoh-pico's `z_subscriber_options_t`
@@ -197,13 +199,10 @@ pub struct Subscriber<R: SessionRuntime = TokioRuntime> {
     pub(super) id: SubscriptionId,
     pub(super) keyexpr: String,
     pub(super) options: SubscribeOptions,
-    /// R311lh — the deferred-fire cell holding the user callback (the
-    /// registry-installed sink only stages an owned `Sample` copy; the
-    /// drain runs the callback outside the observer lock — the R311lf
-    /// lock-free callback invariant on the subscriber-sample plane).
-    /// Unconditional like the plane itself (the subscriber registry is
-    /// always compiled).
-    pub(super) cell: SampleCell<R>,
+    /// What the handle holds of the callback, which its teardown stops: the deferred cell of an
+    /// exclusive one, or the latch of a shared one. Either way the row's sink never runs the
+    /// callback under the observer lock.
+    pub(super) callback: SubscriberCallback<R>,
     /// R311lo — RAII disarm flag. [`Self::undeclare`] runs the teardown
     /// once and clears this so the natural [`Drop`] frees the owned
     /// fields (keyexpr String, the Session Arc clone, the cell Arc)
@@ -230,6 +229,100 @@ pub struct Subscriber<R: SessionRuntime = TokioRuntime> {
 /// convention).
 pub(super) type BoxedSampleCallback = Box<dyn FnMut(&dyn SampleView) + Send + 'static>;
 
+/// What a subscriber's handle holds of its callback, which is what its teardown stops.
+pub(super) enum SubscriberCallback<R: SessionRuntime> {
+    /// An exclusive callback in its deferred cell, called by the jobs its sink stages.
+    Exclusive(SampleCell<R>),
+    /// A shared callback and the latch of its calls, called by the dispatch that matched it
+    /// (`super::sample_round`).
+    #[cfg(feature = "transport-unicast")]
+    Shared(super::sample_round::SharedSampleCallback),
+}
+
+impl<R: SessionRuntime> SubscriberCallback<R> {
+    /// Begin no call of the callback from here: a sample matched before and not handed yet is
+    /// not handed.
+    pub(super) fn stop(&self) {
+        match self {
+            Self::Exclusive(cell) => cell.kill(),
+            #[cfg(feature = "transport-unicast")]
+            Self::Shared(callback) => {
+                callback.retire();
+            }
+        }
+    }
+}
+
+/// How a declaration hands its subscriber's callback, which decides how its row reaches it.
+pub(super) trait CallbackForm {
+    /// The sink the row keeps and what the handle keeps, for a callback shown each sample's
+    /// timestamp when `expose`, staging on `queue` what it hands at a drain.
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink);
+}
+
+/// An exclusive callback (`FnMut`): called once at a time, in the order the session accepted
+/// its samples, through a deferred cell.
+pub(super) struct ExclusiveCallback<F>(pub(super) F);
+
+impl<F: FnMut(&dyn SampleView) + Send + 'static> CallbackForm for ExclusiveCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        let mut callback = self.0;
+        // `entity-timestamp-opt-in`: the one place a subscriber's samples are handed to its
+        // callback, so the one place the declaration's choice about the timestamp is applied.
+        let callback = move |sample: &dyn SampleView| {
+            if expose {
+                callback(sample);
+            } else {
+                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
+                    sample,
+                ));
+            }
+        };
+        let (cell, sink) = deferred_sample_sink(queue, callback);
+        (SubscriberCallback::Exclusive(cell), sink)
+    }
+}
+
+/// A shared callback (`Fn + Send + Sync`): called through a shared borrow, from the thread of
+/// the dispatch that matched it, with no cell between the row and the call.
+#[cfg(feature = "transport-unicast")]
+pub(super) struct SharedCallback<F>(pub(super) F);
+
+#[cfg(feature = "transport-unicast")]
+impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for SharedCallback<F> {
+    fn install<R: SessionRuntime>(
+        self,
+        queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+        expose: bool,
+    ) -> (SubscriberCallback<R>, wz_session_core::sink::BoxedSink) {
+        let callback = self.0;
+        // The timestamp choice is made once here, and not at every call.
+        let callback: super::sample_round::SharedSampleFn = if expose {
+            Box::new(callback)
+        } else {
+            Box::new(move |sample: &dyn SampleView| {
+                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
+                    sample,
+                ));
+            })
+        };
+        let callback = super::sample_round::SharedSampleCallback::new(callback);
+        let sink = super::sample_round::SharedSampleSink::new(callback.clone(), queue.clone());
+        (
+            SubscriberCallback::Shared(callback),
+            wz_session_core::sink::BoxedSink::from_frame_sink(sink),
+        )
+    }
+}
+
 /// R311ou — the type-erased wire retraction a ROUTED subscriber carries.
 /// `Session<_, _, Unicast>::declare_subscriber` emitted a
 /// `Declare(DeclSubscriber)` to announce the subscription to the router, so on
@@ -250,47 +343,31 @@ pub(super) type SubscriberRetraction = Box<dyn FnMut() + Send + 'static>;
 pub(super) type SampleCell<R> =
     wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedSampleCallback>;
 
-// R311mp (Level B, B4) — `deferred_sample_sink` is the helper
-// [`Session::declare_subscriber`] installs; that declare method became
-// TRANSPORT-AGNOSTIC in B4 (it reads only `self.fires` + the observer's
-// subscriber registry, never `self.actions()`), so this helper's `impl`
-// block is ungated too — it compiles in EVERY transport configuration
-// (unicast-only / both / the multicast-only build a multicast `Session`
-// declares subscribers in). B2 had gated it `transport-unicast` only
-// because `declare_subscriber` was still in the unicast block then; B4
-// lifted both. (The aliased counterpart `declare_subscriber_aliased` stays
-// unicast: it resolves through the unicast outbound mapping table, which a
-// connectionless multicast session has no analogue of.)
-impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, Tp> {
-    /// R311lh — build the deferred cell + the staging sink one
-    /// `declare_subscriber{_aliased}` call installs in the registry:
-    /// the sink materializes each matched borrowed view into the owned
-    /// retention [`crate::sample::Sample`] (via `Sample::from_view` —
-    /// full-fidelity copy including the five rich metadata fields) and
-    /// stages one queue job per sample; the job redelivers the owned
-    /// sample as `&dyn SampleView` when it invokes the user callback
-    /// OUTSIDE the observer lock. The callback signature is unchanged —
-    /// deferral is invisible at the type level.
-    pub(super) fn deferred_sample_sink(
-        &self,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
-    ) -> (SampleCell<R>, wz_session_core::sink::BoxedSink) {
-        let erased: BoxedSampleCallback = Box::new(callback);
-        let cell: SampleCell<R> = wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
-        let sink = DeferredSampleSink {
-            cell: cell.clone(),
-            queue: self.fires.clone(),
-            batch: None,
-            spare: Arc::new(R::new_mutex(PlainLists::default())),
-        };
-        (
-            cell,
-            wz_session_core::sink::BoxedSink::from_frame_sink(sink),
-        )
-    }
+/// R311lh — build the deferred cell + the staging sink an exclusive callback's declaration
+/// installs in the registry: the sink materializes each matched borrowed view into the owned
+/// retention [`crate::sample::Sample`] (via `Sample::from_view` — full-fidelity copy including
+/// the five rich metadata fields) and stages one job on `queue` per sample; the job redelivers
+/// the owned sample as `&dyn SampleView` when it invokes the user callback OUTSIDE the observer
+/// lock. The callback signature is unchanged — deferral is invisible at the type level.
+fn deferred_sample_sink<R: SessionRuntime>(
+    queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
+    callback: impl FnMut(&dyn SampleView) + Send + 'static,
+) -> (SampleCell<R>, wz_session_core::sink::BoxedSink) {
+    let erased: BoxedSampleCallback = Box::new(callback);
+    let cell: SampleCell<R> = wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
+    let sink = DeferredSampleSink {
+        cell: cell.clone(),
+        queue: queue.clone(),
+        batch: None,
+        spare: Arc::new(R::new_mutex(PlainLists::default())),
+    };
+    (
+        cell,
+        wz_session_core::sink::BoxedSink::from_frame_sink(sink),
+    )
 }
 
-/// The sink [`Session::deferred_sample_sink`] installs in the subscriber registry: it never
+/// The sink [`deferred_sample_sink`] installs in the subscriber registry: it never
 /// runs the callback (the observer lock is held), it stages the callback's call on the
 /// deferred-fire queue.
 ///
@@ -496,9 +573,9 @@ impl<R: SessionRuntime> Subscriber<R> {
     /// subscription stays declared on both sides of the wire.
     ///
     /// Dropping the handle afterwards frees its owned fields, the retraction
-    /// closure included, without running it; the registry's staging sink
-    /// holds its own clone of the cell, so delivery does not depend on the
-    /// handle.
+    /// closure included, without running it; the registry's sink holds its
+    /// own clone of the cell or the shared callback, so delivery does not
+    /// depend on the handle.
     pub fn background(mut self) {
         self.armed = false;
     }
@@ -507,9 +584,9 @@ impl<R: SessionRuntime> Subscriber<R> {
     /// single source of the kill-then-unregister discipline (R311lh
     /// previously had to keep the `undeclare` and `Drop` bodies in
     /// lock-step by hand). Idempotent via `armed`: the first caller
-    /// kills the deferred cell FIRST (suppressing a sample staged before
-    /// this call but not yet drained, so the callback never observes a
-    /// post-undeclare sample), unregisters the staging sink under the
+    /// stops the callback FIRST (suppressing a sample matched before
+    /// this call but not yet handed, so the callback never observes a
+    /// post-undeclare sample), unregisters the row's sink under the
     /// observer lock, and only then, with the lock let go, sends the
     /// wire retraction; a second call is a no-op. Returns
     /// whether THIS call removed the registry entry. `unregister` is
@@ -521,7 +598,7 @@ impl<R: SessionRuntime> Subscriber<R> {
             return false;
         }
         self.armed = false;
-        self.cell.kill();
+        self.callback.stop();
         // R311ou — emit the wire `Declare(UndeclSubscriber)` for a ROUTED
         // subscriber, as zenoh-pico's `_z_undeclare_subscriber` does
         // (`_z_send_undeclare` and `_z_unregister_subscription`,
@@ -652,6 +729,24 @@ pub enum SubscribeAliasError {
     /// The session's subscriber table refused the local registration, and
     /// nothing was announced. Projected from [`SubscribeError::Refused`].
     Refused(RegisterError),
+}
+
+/// What a literal subscriber declare reports of the error its routed declare answered: the same
+/// refusal, as the literal form's type.
+#[cfg(feature = "transport-unicast")]
+pub(super) fn literal_subscribe_error(e: SubscribeAliasError) -> SubscribeError {
+    match e {
+        SubscribeAliasError::InvalidKeyexpr(inner) => SubscribeError::InvalidKeyexpr(inner),
+        SubscribeAliasError::ExceedsCapacity => SubscribeError::ExceedsCapacity,
+        SubscribeAliasError::FeatureDisabled => SubscribeError::FeatureDisabled,
+        SubscribeAliasError::TransportUnavailable => SubscribeError::TransportUnavailable,
+        SubscribeAliasError::FragmentChainAbandoned => SubscribeError::FragmentChainAbandoned,
+        SubscribeAliasError::Refused(refusal) => SubscribeError::Refused(refusal),
+        // A literal announce names no mapping, so none can be unknown.
+        SubscribeAliasError::UnknownMapping(id) => {
+            unreachable!("a literal subscriber declare reported unknown mapping {id}")
+        }
+    }
 }
 
 #[cfg(feature = "transport-unicast")]

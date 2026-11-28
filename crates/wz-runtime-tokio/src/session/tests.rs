@@ -1757,6 +1757,108 @@ fn a_callback_that_undeclares_itself_is_not_called_again_in_the_same_frame() {
     );
 }
 
+/// A shared callback hears a frame of plain Puts from the dispatch that matched it, before the
+/// dispatch returns: once a Put that routes, in the order they lie in the frame, with its key and
+/// payload, told that a key repeats only when it repeats the one it was handed just before. Red
+/// on a dispatch whose span does not hand over what its rows owed it.
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_it() {
+    let (session, _driver) = build_session();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let seen_cb = seen.clone();
+    let _sub = session
+        .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |sample| {
+            seen_cb.lock().unwrap().push((
+                sample.keyexpr().to_string(),
+                sample.payload().to_vec(),
+                sample.keyexpr_unchanged(),
+            ));
+        })
+        .expect("declared");
+
+    let first = plain_puts_frame(&[
+        (0, Some("home/a"), b"1"),
+        (0, Some("home/a"), b"2"),
+        (9, None, b"nobody declared 9"),
+        (0, Some("home/b"), b"3"),
+    ]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&first));
+    let second = plain_puts_frame(&[(0, Some("home/b"), b"4")]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&second));
+
+    let want: Vec<(String, Vec<u8>, bool)> = [
+        ("home/a", "1", false),
+        ("home/a", "2", true),
+        ("home/b", "3", false),
+        ("home/b", "4", false),
+    ]
+    .iter()
+    .map(|(key, payload, same)| (key.to_string(), payload.as_bytes().to_vec(), *same))
+    .collect();
+    assert_eq!(*seen.lock().unwrap(), want);
+}
+
+/// A shared callback that undeclares its own subscriber in the middle of a frame is not handed
+/// the Puts after it: each owed Put reads the subscriber's latch before it is handed. Red on a
+/// hand-over that does not read the retirement.
+#[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
+#[test]
+fn a_shared_callback_that_undeclares_itself_is_not_handed_the_rest_of_its_frame() {
+    let (session, _driver) = build_session();
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (slot_cb, calls_cb) = (slot.clone(), calls.clone());
+    let sub = session
+        .declare_subscriber_shared("home/**", SubscribeOptions::default(), move |_| {
+            calls_cb.fetch_add(1, Ordering::SeqCst);
+            if let Some(sub) = slot_cb.lock().unwrap().take() {
+                let sub: Subscriber<crate::runtime_impl::TokioRuntime> = sub;
+                sub.undeclare();
+            }
+        })
+        .expect("declared");
+    *slot.lock().unwrap() = Some(sub);
+
+    let outcome = plain_puts_frame(&[
+        (0, Some("home/a"), b"1"),
+        (0, Some("home/a"), b"2"),
+        (0, Some("home/a"), b"3"),
+    ]);
+    session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the first call undeclared the subscriber; the two after it must not reach it"
+    );
+}
+
+/// A shared callback is handed a loopback publish, which no dispatch's span owes it, from the
+/// deferred queue the publish drains before it returns. Red on a sink that drops what no span
+/// is open for.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "pubsub-allow-loop"
+))]
+#[test]
+fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
+    let (session, _driver) = build_session();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let heard_cb = heard.clone();
+    let _sub = session
+        .declare_subscriber_shared("home/loop", SubscribeOptions::default(), move |sample| {
+            assert_eq!(sample.payload(), b"x");
+            heard_cb.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("declared");
+    session
+        .publish("home/loop", b"x", PublishOptions::put())
+        .unwrap();
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
 /// The lane reads an `M=0` alias, an id this session declared, as the owned path does.
 #[cfg(all(
     feature = "codec-push",

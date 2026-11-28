@@ -523,6 +523,10 @@ mod querier;
 mod held_query;
 #[cfg(feature = "transport-unicast")]
 mod queryable;
+// The calls a dispatch owes the session's shared subscriber callbacks, which only a unicast
+// session's declarations make.
+#[cfg(feature = "transport-unicast")]
+mod sample_round;
 mod subscriber;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
@@ -3257,30 +3261,19 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// (`vendor/zenoh-pico/src/net/primitives.c:213-234`). The wire emit half
     /// lives in [`Session::announce_subscriber`] (unicast only).
     ///
-    /// R311lh — the registry stores a staging sink that copies each matched
-    /// sample to the owned retention form and stages it on the deferred-fire
-    /// queue; `callback` runs at a drain site OUTSIDE the observer lock and may
-    /// re-enter any observer-locking session API (publish loopback, queries,
-    /// declares, handle Drop, even its own handle's `undeclare`).
+    /// R311lh — the registry stores a sink that never runs the callback under the observer lock:
+    /// an exclusive callback's stages each matched sample on the deferred-fire queue, and a shared
+    /// callback's owes it to the dispatch that matched it (`sample_round`). Either way
+    /// `callback` runs OUTSIDE the observer lock and may re-enter any observer-locking session
+    /// API (publish loopback, queries, declares, handle Drop, even its own handle's `undeclare`).
     fn register_subscriber_local(
         &self,
         keyexpr: &str,
         options: &SubscribeOptions,
-        mut callback: impl FnMut(&dyn SampleView) + Send + 'static,
-    ) -> Result<(SubscriptionId, SampleCell<R>), RegisterError> {
-        // `entity-timestamp-opt-in`: the one place a subscriber's samples are handed to its
-        // callback, so the one place the declaration's choice about the timestamp is applied.
-        let expose_timestamp = options.expose_timestamp_by(&self.policy);
-        let callback = move |sample: &dyn SampleView| {
-            if expose_timestamp {
-                callback(sample);
-            } else {
-                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
-                    sample,
-                ));
-            }
-        };
-        let (cell, sink) = self.deferred_sample_sink(callback);
+        callback: impl CallbackForm,
+    ) -> Result<(SubscriptionId, SubscriberCallback<R>), RegisterError> {
+        let (callback, sink) =
+            callback.install(&self.fires, options.expose_timestamp_by(&self.policy));
         // R311de — observer access via R::with_mutex_mut closure form.
         // The table admits what the quota its creator stated admits, on every backing, so a
         // refusal is the caller's to report.
@@ -3304,7 +3297,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             }
             Ok(id)
         })?;
-        Ok((id, cell))
+        Ok((id, callback))
     }
 }
 
@@ -4043,14 +4036,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         callback: impl FnMut(&dyn SampleView) + Send + 'static,
     ) -> Result<Subscriber<R>, RegisterError> {
         let keyexpr_string = keyexpr.into();
-        let (id, cell) = self.register_subscriber_local(&keyexpr_string, &options, callback)?;
+        let (id, callback) =
+            self.register_subscriber_local(&keyexpr_string, &options, ExclusiveCallback(callback))?;
         Ok(Subscriber {
             observer: self.observer.clone(),
             declaration_order: self.declaration_order.clone(),
             id,
             keyexpr: keyexpr_string,
             options,
-            cell,
+            callback,
             armed: true,
             retraction: None,
         })
@@ -4942,6 +4936,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // `declarations_synced` reports on; the registries below read the same final for their own
         // interests, so this notes it without claiming it.
         self.actions().note_declare_finals_in(event);
+        // What the dispatch owes the shared subscriber callbacks it matches is handed over when
+        // this span ends, after the locks below are let go and before what the dispatch staged on
+        // the queue runs, which is what the rows staged behind ([`sample_round`]).
+        let round = sample_round::RoundScope::enter();
         // What the dispatch owes the peer (the replies its queryables staged, the declarations
         // that answer the peer's interests) is decided under the observer and sent once the
         // observer is let go, all under the declaration order ([`SessionInner::declaration_order`]).
@@ -4949,6 +4947,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             self.dispatch_under_observer(event, under_lock, owed);
             owed.send(self.actions().as_ref());
         });
+        drop(round);
         self.drain_deferred_fires();
     }
 
@@ -7260,18 +7259,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
-        let base = self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .ok_or(SubscribeAliasError::UnknownMapping(mapping_id))?;
-        let resolved = match inline_suffix {
-            None => base,
-            Some(s) => {
-                let mut composed = base;
-                composed.push_str(s);
-                composed
-            }
-        };
+        let resolved = self.resolve_subscriber_alias(mapping_id, inline_suffix)?;
         // R311ou — ONE routed SSOT with the literal declare, and the same
         // local-registration rollback on a gate reject.
         //
@@ -7280,7 +7268,54 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // literal too, which put a declared keyexpr's full text back on the wire
         // — the one thing a declaration exists to keep off it, and not what
         // zenoh-pico sends for a subscriber on a declared key.
-        self.declare_subscriber_on_wire(resolved, mapping_id, inline_suffix, options, callback)
+        self.declare_subscriber_on_wire(
+            resolved,
+            mapping_id,
+            inline_suffix,
+            options,
+            ExclusiveCallback(callback),
+        )
+    }
+
+    /// [`Self::declare_subscriber_aliased`] for a shared callback, as
+    /// [`Self::declare_subscriber_shared`] declares one on a literal.
+    pub fn declare_subscriber_aliased_shared(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<Subscriber<R>, SubscribeAliasError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        let resolved = self.resolve_subscriber_alias(mapping_id, inline_suffix)?;
+        self.declare_subscriber_on_wire(
+            resolved,
+            mapping_id,
+            inline_suffix,
+            options,
+            SharedCallback(callback),
+        )
+    }
+
+    /// The literal `mapping_id` and `inline_suffix` name, resolved through the outbound mapping
+    /// table at declare time.
+    fn resolve_subscriber_alias(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+    ) -> Result<String, SubscribeAliasError> {
+        let mut resolved = self
+            .actions()
+            .resolve_outbound_mapping(mapping_id)
+            .ok_or(SubscribeAliasError::UnknownMapping(mapping_id))?;
+        if let Some(suffix) = inline_suffix {
+            resolved.push_str(suffix);
+        }
+        Ok(resolved)
     }
 
     /// R246 / R311ow — declare a ROUTED [`Queryable`] for `keyexpr` + `options`
@@ -8357,21 +8392,35 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
         T: 'static,
     {
-        self.declare_subscriber_on_wire(keyexpr.into(), 0, None, options, callback)
-            .map_err(|e| match e {
-                SubscribeAliasError::InvalidKeyexpr(inner) => SubscribeError::InvalidKeyexpr(inner),
-                SubscribeAliasError::ExceedsCapacity => SubscribeError::ExceedsCapacity,
-                SubscribeAliasError::FeatureDisabled => SubscribeError::FeatureDisabled,
-                SubscribeAliasError::TransportUnavailable => SubscribeError::TransportUnavailable,
-                SubscribeAliasError::FragmentChainAbandoned => {
-                    SubscribeError::FragmentChainAbandoned
-                }
-                SubscribeAliasError::Refused(refusal) => SubscribeError::Refused(refusal),
-                // A literal announce names no mapping, so none can be unknown.
-                SubscribeAliasError::UnknownMapping(id) => {
-                    unreachable!("a literal subscriber declare reported unknown mapping {id}")
-                }
-            })
+        self.declare_subscriber_on_wire(
+            keyexpr.into(),
+            0,
+            None,
+            options,
+            ExclusiveCallback(callback),
+        )
+        .map_err(literal_subscribe_error)
+    }
+
+    /// [`Self::declare_subscriber`] for a callback the session may call through a shared borrow
+    /// from any thread (`Fn + Send + Sync`), as zenoh's own subscriber callbacks are. Its row holds
+    /// the callback and the latch of its calls: a dispatch that matches it begins a call under the
+    /// observer and makes it once the observer is let go, on its own thread and in the order it
+    /// matched, with no deferred cell between the row and the call; what no dispatch owes it (a
+    /// loopback publish) is staged on the deferred queue and begun when a drainer runs it.
+    pub fn declare_subscriber_shared(
+        &self,
+        keyexpr: impl Into<String>,
+        options: SubscribeOptions,
+        callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
+    ) -> Result<Subscriber<R>, SubscribeError>
+    where
+        <R as SessionRuntime>::LinkSink: Send + Sync,
+        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
+        T: 'static,
+    {
+        self.declare_subscriber_on_wire(keyexpr.into(), 0, None, options, SharedCallback(callback))
+            .map_err(literal_subscribe_error)
     }
 
     /// The one routed subscriber declare: register the callback on `literal`
@@ -8392,7 +8441,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl CallbackForm,
     ) -> Result<Subscriber<R>, SubscribeAliasError>
     where
         <R as SessionRuntime>::LinkSink: Send + Sync,
@@ -8400,7 +8449,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         T: 'static,
     {
         let keyexpr_string = literal;
-        let (id, cell) = self
+        let (id, callback) = self
             .register_subscriber_local(&keyexpr_string, &options, callback)
             .map_err(SubscribeAliasError::Refused)?;
         let wire_suffix = if mapping_id == 0 {
@@ -8420,9 +8469,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // pico parity (`_z_register_subscriber`, primitives.c:243): roll
                 // back the just-registered local entry when the wire announce
                 // fails, so a gate-rejected keyexpr leaves no orphan local
-                // subscriber. `cell.kill()` suppresses any sample staged between
-                // the register and this rollback.
-                cell.kill();
+                // subscriber. `stop` suppresses any sample matched between the
+                // register and this rollback.
+                callback.stop();
                 R::with_mutex_mut(&self.observer, |observer| {
                     observer.unregister_subscriber(id)
                 });
@@ -8435,7 +8484,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             id,
             keyexpr: keyexpr_string,
             options,
-            cell,
+            callback,
             armed: true,
             retraction,
         })

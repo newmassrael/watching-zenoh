@@ -538,6 +538,13 @@ impl<F> Shared<F> {
     pub fn callback(&self) -> &F {
         &self.callback
     }
+
+    /// Whether the row was retired, calls of it still running or not: a call begun before the
+    /// retirement and made after the lock that began it reads it here before it hands anything.
+    #[inline]
+    pub fn retired(&self) -> bool {
+        self.latch.retired()
+    }
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -548,6 +555,15 @@ impl<F> ArcCallback<F> {
             latch: CallLatch::new(),
             callback,
         }))
+    }
+}
+
+/// Another handle on the same closure and latch: the row keeps one and the entity's holder the
+/// other, so either retires the row, and each call begun on one is counted on both.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl<F> Clone for ArcCallback<F> {
+    fn clone(&self) -> Self {
+        Self(alloc::sync::Arc::clone(&self.0))
     }
 }
 
@@ -710,5 +726,22 @@ mod tests {
         assert!(!moved.drained());
         assert!(ended(&moved, call));
         assert!(moved.drained());
+    }
+
+    /// A clone of the Rust form names the same row: a call begun on one is counted on the other,
+    /// the other retires it, and a call that runs reads the retirement before it hands anything.
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    #[test]
+    fn a_clone_of_a_rust_closure_retires_the_same_row() {
+        let row = ArcCallback::new(|x: u32| x * 2);
+        let holder = row.clone();
+        let call = row.begin().expect("live");
+        assert!(!call.retired(), "nothing retired the row yet");
+        assert!(!holder.retire(), "a call begun on the row's handle runs");
+        assert!(call.retired(), "the running call reads the retirement");
+        assert!(row.begin().is_none(), "retired through either handle");
+        assert!(!row.drained());
+        assert!(ended(&row, call));
+        assert!(holder.drained(), "the call ended on one is ended on both");
     }
 }
