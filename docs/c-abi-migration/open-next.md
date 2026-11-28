@@ -96,6 +96,8 @@ gate's preset cases.
 | `4a96700d03` | section 5's read | `PICO_CMP_SEPARATE_THREADS=1` runs the op role of `opprofile` under callgrind's `--separate-threads=yes`; the role's line is the sum of its threads' totals, and beside it `op_stages.py threads` gives, per thread slot, the Ir per operation, the read task's turns per operation (calls of `_zp_unicast_read_task_fn` on P, `*CoopEngine*>::face_turn` on W, `PICO_CMP_OPPROF_THREAD_TURN_<P\|W>` for others) and what the thread started in; then each thread's top functions, and an operation's stages for every thread as one and for each | `op_stages.py --selftest`: calls counted from `calls=`, three synthetic thread files read as 50, 25 (2.00 turns) and 3 Ir per operation, a slot only the larger run had counted from nothing, `--thread all` the sum, refusals of a run of one file, a missing thread and an arm not P or W; `pico-compare.sh selftest`: `opprofile_ir` sums thread files (42) and reads one file otherwise, `opprofile_calls` sums calls (3) |
 | `65e49986de` | N5b, the lock in two steps | `init_lock_at` on the host's in-place and `std` mutexes (`wz-host-sync`), the kernel's (`wz-capi-port` `os.rs`) and `OneThreadLock`: the lock made where it stays and its value's place handed back; `os::mutex_place_in`; `LockForm::init_lock_at`, with `init_at` (the maker form, its check of the place written) provided over it | `a_mutex_made_in_two_steps_holds_what_was_written_at_its_place` in `in_place`, `std_lock` and `os` (red if the place handed back lies outside the mutex or the mutex is made held), `form::tests::each_forms_lock_made_in_two_steps_holds_what_was_written` (both forms), `one_thread_lock`'s `a_lock_made_in_place_holds_the_value_written_there` (now in two steps); the maker-form tests unchanged |
 | `926cda2283` | N5b, the engine's state where it stays | `SharedClaim` is the place of a held value of the heap (`try_new`) or of counted memory (`placed`), written at `value` and held by `written`; its drop gives back the heap's memory or the count of the memory and drops no value (`Shared::placed_with` and `SharedClaim::made` are gone). After the open's last refusal `assemble` claims the engine's place, makes its lock (`CoreLock::init_lock_at`) and writes `Core`, its `TransportState` and its `SessionState` field by field from the locals they were made in, a pattern naming every field; `engine_of` takes the claim and the written state, guards the key arena by the lock (`CoreLock::guard_keys`), writes the engine's other fields and holds it | `kept::tests::a_placed_claim_let_go_of_before_its_value_is_written_gives_its_count_back` (new: red if a claim's drop frees a place it did not allocate, keeps the memory's count or drops a value), `a_value_made_from_its_place_lies_there` and the claim tests through `value` and `written`; every open (`tests::arena`, the region-only legs, `tests::on_use`) through the one path |
+| `c132417ab0` | N5c, the registry where the lend keeps it | `Registry::init_at` (`wz_lent`) makes what precedes the registry (its lists' counts, the watches, the pools, the spares), writes each field at the place it is handed, a pattern naming every field, and lends its tables there (`lend_rows`); a refusal after the write lets go of it there (`ptr::drop_in_place`), so nothing is left at the place on `Err`. `RegistryRows` carries the plan's three counts (seven arguments, as `new` had). `lend_session` lends the runtime's place and the engine's before the registry, so the registry is the lend's last refusal, hands `init_at` the lend's own field, and writes every other field of `SessionLent` from its local, a pattern naming every field | `registry::tests` hold the registry through `Registry::new`, now the tests' by-value form over `init_at` (every lend, set and face of those tests through the one body); every open (`tests::arena`, the region-only legs, `tests::on_use`) lends through the field-by-field form |
+| `0156a59b88` | N5c, the lend read where it lies | `assemble` holds the lend where `lend_session` wrote it (`LentHold`): read there, let go of there, whole, by any refusal after the lend (its `Drop`, `drop_in_place`), no `assume_init` copy. No part leaves it before the last refusal but the runtime's place, which has nothing to drop (`const` assertion on `RuntimePlace`). The udp ports leave `TransportTables` and come back apart (`PortsLent`, an out place of `lend_session`) and go to the links first, the open's last refusal; then the hold is given up (`LentHold::let_go`) and each part is read out once (`ptr::read`) as the value of its write into `Core` or `LentApart`, the reassembly handle no part keeps dropped where it lies, a pattern naming every field of the lend and of its transport's tables | `tests::arena::an_open_refused_at_its_ports_book_gives_its_arena_back_once` (new, `udp-listen`): links whose ports' book the heap refuses; the open answers `heap_refused(64)` and its memory is reserved once and given back once, every byte (red if the ports' line goes after `held.let_go()`, which leaves the lend held by nothing and its arena kept, or if the hold's drop or the runtime's is lost or doubled); `an_open_refused_after_its_lend_gives_its_arena_back_once` and `an_open_refused_at_its_drawn_zid_gives_its_arena_back_once` now hold the hold's drop of the whole lend (red if `LentHold`'s `drop_in_place` is removed or run twice) |
 
 N3 (one scan of an endpoint's text for its cuts) was not taken in the first round: about -150 an open for a
 body of its own in the doors, where the preset cases must shrink; it goes with N4, whose reading
@@ -175,14 +177,43 @@ calls) now land in the cell, so -350 to -450 an open; bytes negative (one copy l
 environment, `engine_of` and `assemble` with smaller frames). The registry is still built in
 `Registry::new`'s frame (262) and copied through `lend_session`'s (250) and `SessionLent`.
 
-**N5c, not taken this round.** `Registry::new` (the build that lends its tables, `wz_lent`) builds
-the registry in its frame and answers it by value, and `lend_session` writes `SessionLent` whole
-(`MaybeUninit::new`), which `assemble` copies out (`assume_init`). Built where it lies, the
-registry is written field by field into `SessionLent`'s place, whose other fields are written the
-same way, and a refusal after it drops it there; `assemble` then reads the lend where it lies, which
-changes how each of its refusals lets the lend go (today a drop of the local `lent`). That is one
-step of its own, with its tests the refusals of the registry's lend (`tests::arena`), so it is
-the lane's next.
+**N5c, landed; expected, not measured.** The registry is written once, at the lend's place, by
+`Registry::init_at` (`c132417ab0`), and the lend is never copied whole (`0156a59b88`): the copies
+of `Registry::new`'s frame and its `Result` (262), of `lend_session`'s `SessionLent` (250) and
+`assemble`'s `assume_init` of the whole lend go; each part is copied once, from the lend's place
+into the engine's. Expected: -400 to -750 an open; bytes negative on the `wz_lent` cases (no
+`Result<Registry, _>`, no `SessionLent` temporary and its copy, one drop of the lend on every
+refusal path where the compiler kept a drop flag for each partly moved field), about neutral on
+the region cases (the field-by-field writes and the hold only). `subprofile`'s receive does not
+move. What stays: the registry is copied once more, from the lend into `Core`. Built where it
+stays, it would lie in the arena as the region form's does (`RegionField`): a row of the plan and
+of every region, the engine's place smaller by as much, every preset sum moved; not taken here.
+
+How each refusal lets the lend go, in the open's order:
+
+| refusal | where | what the lend holds | how it goes |
+|---|---|---|---|
+| the arena, the tables' lender, the round, the steps, the plane, the runtime's and the engine's places | `lend_session` | nothing at its place | `lend_session`'s locals, as the compiler drops them |
+| the registry's lists, watches, pools, spares | `Registry::init_at`, before its write | nothing at its place | as above |
+| the registry's tables, its sets' marks, its unpeered set, its lent sets | `Registry::init_at`, after its write | the registry alone | `ptr::drop_in_place` of the registry where it lies, then `lend_session`'s locals (the plane, the round, the arena) after it |
+| the endpoints' texts, the entropy's cell, the zid, the rooms' place, the faces' read slots, the watchers' plane, the admission, the wait room | `assemble` | the whole lend | what the open made since, in reverse, then the hold: `drop_in_place` of the lend, its fields in their order, the arena last |
+| the runtime's tables | `assemble` | the lend, its runtime's place read out (nothing to drop) | as above |
+| the ports' book (`udp-listen`) | `assemble` | the lend; the ports apart, let go of by the links' refusal | as above |
+
+After `held.let_go()` nothing refuses: every part is read out once, or let go of where it lies.
+
+**The lines this lane holds in `crates/wz-capi-coop/src/engine.rs`**, for the order of merges with
+client-transport-1128, which is to change `assemble`'s cold error plumbing: `LentHold` and
+`PortsLent` (after `SessionLent`); `lend_session`'s signature and its body from the transport's
+lend to its end (the ports apart, the places before the registry, `Registry::init_at`, the
+field writes and their pattern); in `assemble`, the lend's call and its hold, the runtime's read
+(`.runtime(clock.clone(), ...)`), the ports' line moved before `held.let_go()` and everything
+after it that reads the lend (the links' tables and cells, the rooms' places, every
+`ptr::read(&lent...)` in the state's writes, `LentApart`'s reads, the reassembly's drop and
+`_every_part_is_taken`). The refusals' own `map_err` lines before the hold is given up and
+the helpers `heap_refused`, `lend_refused` and `lend_exhausted` are not changed: a change of the
+error plumbing that keeps those calls where they are merges beside this; a refusal moved after
+`held.let_go()` breaks the hold's one rule.
 
 **N6 read against the code: its premise holds, its size does not.** The zenoh-pico preset opens
 by regions and links no walk: `config-policy` is the one feature of `wz-capi-pico` that names
@@ -227,6 +258,19 @@ begun there), and T3 changes `wz-session-core`'s drive, which every engine steps
 The read of step 1 is `PICO_CMP_SEPARATE_THREADS=1 scripts/pico-compare.sh opprofile open`
 (`4a96700d03`): the open's line by thread slot, and the read task's turns an open as the calls of
 its turn function in its own thread. T2 and T3 are designed against that reading.
+
+**The per-thread reading, and what it changes.** Main's run of `PICO_CMP_SEPARATE_THREADS=1
+scripts/pico-compare.sh opprofile open` at `4a96700d03` over the base with N1's bytes: P's
+opening thread 48,770 an open, its read task's thread 1,189 and no turn of it within the open; W's
+opening thread 50,854 an open with 3.13 calls of `face_turn` an open, its read task's thread 2,066
+with 0.32. The turns this section counted are the opening thread's own: `open_links` waits for the
+handshake by turning the faces itself (`face_turn`, the pump's step, the look), and the read task
+starts too late to make more than one in three opens. W's opening thread, by its largest bodies:
+`memcpy` 3,104, `Turn::run` 1,042, `TableLender::lend_stride` 1,008, `cell_spans` 578,
+`enter_states_from_rows` 565, `strtoul` 485, `RawRows::retain` 475, `Turn::take_event` 474,
+`memset` 454. So T2 and T3 are designed against the opener's turns in `open_links`, about three an
+open: by the per-turn figures above, -900 to -1,250 an open; the read task's 0.32 a turn gives them
+little. That is the lane's next step.
 
 ## 6. The request to SCE (O4): the link's machines turned without rows
 
