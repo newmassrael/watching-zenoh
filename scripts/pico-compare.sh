@@ -1029,18 +1029,14 @@ subprofile_pace() {
 # A step that fails ends the run, and why is added to <stem>.pub. Leaves <stem>.sub, <stem>.pub and the tool's files.
 subprofile_trial() {
     local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" slack="$6" stem="$7"
-    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" tool_words=() life sub sub_gate pub="" pub_gate="" why=""
-    case "$tool" in
-        strace) tool_words=(strace -f -c -o "$stem.strace") ;;
-        perfstat) tool_words=(perf stat -x "," -o "$stem.perfstat" -e "$SUBPROF_EVENTS" --) ;;
-        *) tool_words=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$stem.perf.data" --) ;;
-    esac
+    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" life sub sub_gate pub="" pub_gate="" why=""
+    subprofile_words "$tool" "$stem"
     bench_ends "$(bench_port)"
     rm -f "$stem.sub" "$stem.pub"
     # What a process of the run may live at most, the readiness bounds and count_sub's leave bound included: a bound
     # for timeout(1) only.
     life=$((3 * ready + seconds + slack + 120))
-    compose "$variant" "$sub_cpus" timeout "$life" "${tool_words[@]}" "$subprofile_bin/count_sub_$variant" \
+    compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "$subprofile_bin/count_sub_$variant" \
         -m peer "${LISTEN_END[@]}"
     bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
     sub="$BENCH_PID"
@@ -1098,8 +1094,8 @@ subprofile_window_trial() {
         why=""
         pub=""
         pub_gate=""
-        compose "$variant" "$sub_cpus" timeout "$life" valgrind --tool=callgrind \
-            "--callgrind-out-file=$stem.callgrind" "--zero-before=bench_window_open*" \
+        subprofile_words callgrind "$stem"
+        compose "$variant" "$sub_cpus" timeout "$life" "${SUBPROF_WORDS[@]}" "--zero-before=bench_window_open*" \
             "--dump-before=bench_window_close*" "$subprofile_bin/count_sub_$variant" -m peer \
             "${LISTEN_END[@]}" -a - -t $((seconds + slack)) -g "$guard"
         bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
@@ -1209,6 +1205,31 @@ rows = sorted(((high.get(k, 0) - low.get(k, 0), k) for k in set(low) | set(high)
 for extra, name in rows[:top] if top else rows:
     print(f"    {extra / messages:14.3f}  {name}")
 PY
+}
+
+# subprofile_words <tool> <stem>: the words in front of the subscriber of a run under <tool>, in SUBPROF_WORDS, its
+# files under <stem>; the window run of callgrind adds its window's options (subprofile_window_trial).
+SUBPROF_WORDS=()
+subprofile_words() {
+    case "$1" in
+        strace) SUBPROF_WORDS=(strace -f -c -o "$2.strace") ;;
+        perfstat) SUBPROF_WORDS=(perf stat -x "," -o "$2.perfstat" -e "$SUBPROF_EVENTS" --) ;;
+        perfrecord)
+            SUBPROF_WORDS=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$2.perf.data" --)
+            ;;
+        *) SUBPROF_WORDS=(valgrind --tool=callgrind "--callgrind-out-file=$2.callgrind") ;;
+    esac
+}
+
+# subprofile_refusal <tool> <stem>: <tool>'s words (subprofile_words) run on true(1): says nothing and answers 0
+# when it ran, else says the first two lines the tool said and answers 1. A host can keep a tool on PATH and refuse
+# it (perf above the perf_event_paranoid it allows, strace where ptrace is denied), which is that tool's leg not
+# measured, read before any run, and not a subscriber that ends before it was ready.
+subprofile_refusal() {
+    subprofile_words "$1" "$2"
+    "${SUBPROF_WORDS[@]}" true >"$2.probe" 2>&1 && return 0
+    awk 'NF { printf "%s%s", (n++ ? " " : ""), $0; if (n == 2) exit }' "$2.probe"
+    return 1
 }
 
 # subprofile_has <tool>: whether the programs the leg runs are on PATH.
@@ -1354,7 +1375,7 @@ subprofile() {
     local size="${1:-8}" count="${2:-12000}" rate="${3:-10000}" base="${PICO_CMP_SUBPROF_BASE:-2000}"
     local cg_rate="${PICO_CMP_SUBPROF_CALLGRIND_RATE:-1000}"
     local slack="${PICO_CMP_SUBPROF_SLACK_S:-10}" guard="${PICO_CMP_SUBPROF_GUARD_MS:-1000}"
-    local run tool variant n trial_rate seconds status=0 counts=()
+    local run tool variant n trial_rate seconds why status=0 counts=()
     for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$slack" "$guard" "${PICO_CMP_SUBPROF_READY_S:-60}" \
         "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
@@ -1388,6 +1409,11 @@ subprofile() {
     for tool in strace perfstat perfrecord callgrind; do
         if ! subprofile_has "$tool"; then
             echo "  $tool: NOT-MEASURED, the program it runs is not on PATH" | tee -a "$run/report.txt"
+            status=2
+            continue
+        fi
+        if ! why="$(subprofile_refusal "$tool" "$run/probe-$tool")"; then
+            echo "  $tool: NOT-MEASURED, this host refused it: $why" | tee -a "$run/report.txt"
             status=2
             continue
         fi
@@ -2751,6 +2777,16 @@ time.sleep(30)' "$port" &
     held="$? ${BENCH_WHY%% on port*}"
     wait "$p" 2>/dev/null
     selftest_check "bench_listening: a process that ends unbound is gone" "$held" "1 the listener"
+    mkdir -p "$dir/bin"
+    printf '%s\n' '#!/bin/sh' 'echo "Error:"' 'echo' 'echo "Access to performance monitoring is limited."' \
+        'echo "Consider tweaking /proc/sys/kernel/perf_event_paranoid"' 'exit 255' >"$dir/bin/perf"
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$dir/bin/valgrind"
+    chmod +x "$dir/bin/perf" "$dir/bin/valgrind"
+    held="$(PATH="$dir/bin:$PATH" subprofile_refusal perfstat "$dir/probe-perfstat"; echo " rc=$?")"
+    selftest_check "subprofile_refusal: a tool the host refuses says why, in its own first two lines" "$held" \
+        "Error: Access to performance monitoring is limited. rc=1"
+    held="$(PATH="$dir/bin:$PATH" subprofile_refusal callgrind "$dir/probe-callgrind"; echo "rc=$?")"
+    selftest_check "subprofile_refusal: a tool that runs is no refusal" "$held" "rc=0"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
