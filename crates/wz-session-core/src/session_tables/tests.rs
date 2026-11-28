@@ -1054,6 +1054,46 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
+/// A subscriber admitted and put is declared as one declared by value is; one admitted and dropped
+/// unput declares nothing and gives its slot back; an admission refused hands nothing back, the
+/// callback never having left its caller. Turned red by a place dropped unput that leaves a row
+/// or its slot taken, or a put that does not move the subscribers' epoch.
+#[test]
+fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let start = epoch(&tables);
+    let place = tables
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("a table of one has room");
+    drop(place);
+    assert_eq!(tables.subscribers().len(), 0);
+    assert_eq!(epoch(&tables), start, "nothing was declared");
+    let declared = tables
+        .admit_subscriber("a/b", Locality::Any, KeyForm::default())
+        .expect("the slot is free again")
+        .put(4);
+    assert_eq!(epoch(&tables), start.wrapping_add(1));
+    assert_eq!(
+        tables
+            .subscribers()
+            .get(declared.handle)
+            .map(|row| *row.callback()),
+        Some(4)
+    );
+    assert_eq!(reached(&tables, "a/b", false), std::vec![4]);
+    assert_eq!(
+        tables
+            .admit_subscriber("c", Locality::Any, KeyForm::default())
+            .err(),
+        Some(RegisterError::TableFull)
+    );
+}
+
 #[cfg(feature = "keyexpr-wildcard-single")]
 #[test]
 fn a_sample_reaches_a_subscriber_whose_pattern_intersects_its_key() {

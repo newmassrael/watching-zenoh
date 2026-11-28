@@ -88,7 +88,7 @@ use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::RowCallback;
 use crate::sink::RowAccess;
-use crate::slot_map::{Handle, Removal, SlotMap, SlotRows, Slots};
+use crate::slot_map::{Handle, Removal, SlotMap, SlotRows, Slots, Vacant};
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 
@@ -2387,7 +2387,7 @@ struct Declaring<'a, P: Storage> {
     next_entity: &'a mut EntityIds,
 }
 
-impl<P: Storage> Declaring<'_, P> {
+impl<'a, P: Storage> Declaring<'a, P> {
     /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be. Refused
     /// with [`RegisterError::KeyexprHoldsFull`], keeping nothing, when a declaration the row would
     /// hold has as many holders as its count holds: a row that named it holding nothing would name
@@ -2466,49 +2466,96 @@ impl<P: Storage> Declaring<'_, P> {
         self.next_entity.take().ok_or(RegisterError::IdsExhausted)
     }
 
-    /// Hold the declaration `prefix` names once more. Its count was found to have room
-    /// ([`Self::holdable`]); a holder at the row's address that filled it since is let be, as a
-    /// count at its bound is.
-    fn hold(&mut self, prefix: Option<KeyexprHandle>) {
-        hold_keyexpr(self.keyexprs, prefix);
+    /// Admit an entity on `text` into `table`, as `form` asks: a slot of the table taken for its
+    /// row, its key kept, the declarations the key names with room for one more holder, and its
+    /// id; the first refusal met when one fails, with nothing kept. Nothing the row holds besides
+    /// is handed here, so a refusal moves nothing of the caller's: [`EntityPlace::put`] takes it.
+    fn admit<K, R, const N: usize>(
+        mut self,
+        table: &'a mut SlotMap<K, R, N, P>,
+        text: &str,
+        form: KeyForm,
+    ) -> Result<EntityPlace<'a, K, R, N, P>, RegisterError> {
+        let (id, key) = self.keyed(!table.is_full(), text, form)?;
+        // A table that has no slot after all (a growable one that could not grow) refuses as a
+        // full one; the key is let go of here and the id is spent, as before a refused insert.
+        let vacant = table.vacant().ok_or(RegisterError::TableFull)?;
+        Ok(EntityPlace {
+            vacant,
+            keyexprs: self.keyexprs,
+            id,
+            key,
+        })
     }
 
     /// Declare an entity on `text` into `table`: the row `make` builds of its id, its key and
-    /// `callback`, or the refusal with `callback` back.
-    // Out of line: the declaration of each kind measured smaller with the row built and placed
-    // apart from the caller that hands it its parts.
-    #[inline(never)]
+    /// `callback`, or the refusal with `callback` back, for a caller that hands its callback by
+    /// value. The one path is [`Self::admit`] and [`EntityPlace::put`].
     fn declare<K, R: Entity, C, const N: usize>(
-        mut self,
-        table: &mut SlotMap<K, R, N, P>,
+        self,
+        table: &'a mut SlotMap<K, R, N, P>,
         text: &str,
         form: KeyForm,
         callback: C,
         make: impl FnOnce(EntityId, EntityKey<P::Key>, C) -> R,
     ) -> Result<Declared<K>, Refused<C>> {
-        // One refusal hands `callback` back for a full table, a key not kept and the ids run out
-        // alike: each of its own would move the callback into the refusal once more.
-        let (id, key) = match self.keyed(!table.is_full(), text, form) {
-            Ok(keyed) => keyed,
-            Err(why) => return Err(Refused { why, callback }),
-        };
-        let (prefix, named) = key.holds();
-        // The row is built only in the slot it is kept in: a table that refuses it after all hands
-        // its parts back whole, the key let go of here and the callback with the refusal.
-        match table.insert_with_row((id, key, callback), |(id, key, callback)| {
-            make(id, key, callback)
-        }) {
-            Ok((handle, row)) => {
-                let key = row.row_key();
-                self.hold(prefix);
-                self.hold(named);
-                Ok(Declared { handle, id, key })
-            }
-            Err((_, _, callback)) => Err(Refused {
-                why: RegisterError::TableFull,
-                callback,
-            }),
+        match self.admit(table, text, form) {
+            Ok(place) => Ok(place.put(|id, key| make(id, key, callback))),
+            Err(why) => Err(Refused { why, callback }),
         }
+    }
+}
+
+/// An entity admitted to its table ([`Declaring::admit`]): its id, its key, and the slot its row
+/// is written in, with the declarations the key names, which the row holds once it is written.
+/// Dropped unput, the slot is free again and the key let go of.
+struct EntityPlace<'a, K, R, const N: usize, P: Storage> {
+    vacant: Vacant<'a, K, R, N, P>,
+    keyexprs: &'a Keyexprs<P>,
+    id: EntityId,
+    key: EntityKey<P::Key>,
+}
+
+impl<K, R: Entity, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
+    /// Write the row `make` builds of the entity's id and key in the slot taken for it, and hold
+    /// the declarations its key names: what the entity is declared as.
+    fn put(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
+        let (prefix, named) = self.key.holds();
+        let (handle, row) = self.vacant.insert(make(self.id, self.key));
+        let key = row.row_key();
+        // The counts were found to have room when the entity was admitted.
+        hold_keyexpr(self.keyexprs, prefix);
+        hold_keyexpr(self.keyexprs, named);
+        Declared {
+            handle,
+            id: self.id,
+            key,
+        }
+    }
+}
+
+/// A subscriber admitted to the subscribers' table ([`SessionTables::admit_subscriber`]): its row
+/// is written, calling its callback, by [`Self::put`]. Dropped unput, nothing was declared.
+pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
+    place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, { caps::MAX_SUBSCRIPTIONS }, P>,
+    origin: Locality,
+    epoch: &'a mut u64,
+}
+
+impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
+    /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
+    /// from here on. What it is declared as.
+    pub fn put(self, callback: F::Subscriber) -> Declared<kind::Subscriber> {
+        let origin = self.origin;
+        let declared = self.place.put(|id, key| SubscriberRow {
+            facts: KeyFacts::of(key.as_str()),
+            id,
+            key,
+            origin,
+            callback,
+        });
+        *self.epoch = self.epoch.wrapping_add(1);
+        declared
     }
 }
 
@@ -2891,9 +2938,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     // ---- entities --------------------------------------------------------------------------
 
-    /// Declare a subscriber on `key`, hearing what `origin` admits.
-    // Out of line, as `Declaring::declare` is: measured smaller apart from the engine's caller.
+    /// Admit a subscriber on `key`, hearing what `origin` admits, as `form` asks: its slot taken,
+    /// its key kept and its id minted, or the first refusal met, with nothing kept and nothing of
+    /// the caller's moved. Its row is written by [`SubscriberPlace::put`], which takes its
+    /// callback, so a caller keeps the callback in its own place until the row is sure.
+    // Out of line: measured smaller apart from the engine's caller, as the declaration was.
     #[inline(never)]
+    pub fn admit_subscriber(
+        &mut self,
+        key: &str,
+        origin: Locality,
+        form: KeyForm,
+    ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
+        let place = Declaring {
+            keys: &self.keys,
+            keyexprs: &mut self.keyexprs,
+            next_entity: &mut self.next_entity,
+        }
+        .admit(&mut self.subscribers, key, form)?;
+        Ok(SubscriberPlace {
+            place,
+            origin,
+            epoch: &mut self.subscriber_epoch,
+        })
+    }
+
+    /// Declare a subscriber on `key`, hearing what `origin` admits, its callback handed by value:
+    /// [`Self::admit_subscriber`] and [`SubscriberPlace::put`], the callback back with a refusal.
     pub fn declare_subscriber(
         &mut self,
         key: &str,
@@ -2901,29 +2972,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         callback: F::Subscriber,
     ) -> Result<Declared<kind::Subscriber>, Refused<F::Subscriber>> {
-        let declared = Declaring {
-            keys: &self.keys,
-            keyexprs: &mut self.keyexprs,
-            next_entity: &mut self.next_entity,
+        match self.admit_subscriber(key, origin, form) {
+            Ok(place) => Ok(place.put(callback)),
+            Err(why) => Err(Refused { why, callback }),
         }
-        .declare(
-            &mut self.subscribers,
-            key,
-            form,
-            callback,
-            |id, key, callback| SubscriberRow {
-                facts: KeyFacts::of(key.as_str()),
-                id,
-                key,
-                origin,
-                callback,
-            },
-        );
-        // The answer is handed back as it was made, so it is built once, in the caller's place.
-        if declared.is_ok() {
-            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        }
-        declared
     }
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every

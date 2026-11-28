@@ -1085,6 +1085,40 @@ unsafe fn write_none<T>(at: NonNull<u8>) {
     unsafe { at.cast::<Option<T>>().as_ptr().write(None) }
 }
 
+/// A slot of a table taken for one row, holding `None` until [`Self::insert`] writes the row
+/// there ([`SlotMap::vacant`]). While it stands it borrows the table, so no walk of the table meets
+/// the slot without its row. Dropped unwritten, the slot is free again, at its next generation.
+pub struct Vacant<'a, K, T, const N: usize, P: Storage> {
+    table: &'a mut SlotMap<K, T, N, P>,
+    handle: RawHandle,
+    place: NonNull<u8>,
+}
+
+impl<'a, K, T, const N: usize, P: Storage> Vacant<'a, K, T, N, P> {
+    /// Write `row` in the slot: its handle, and the row as it was kept.
+    pub fn insert(self, row: T) -> (Handle<K>, &'a T) {
+        // Written, the slot is the row's: it is not freed as an unwritten one is.
+        let taken = core::mem::ManuallyDrop::new(self);
+        let place = taken.place.cast::<Option<T>>().as_ptr();
+        // SAFETY: `place` is the row's place in the slot `SlotMap::vacant` took, which holds
+        // `None` and which nothing else reaches while the table is borrowed for `'a`: the row is
+        // written once, with nothing dropped under it, and the answer borrows the table for `'a`.
+        unsafe {
+            place.write(Some(row));
+            (taken.handle.tag(), (*place).as_ref().unwrap_unchecked())
+        }
+    }
+}
+
+impl<K, T, const N: usize, P: Storage> Drop for Vacant<'_, K, T, N, P> {
+    fn drop(&mut self) {
+        // Never written: the place still holds `None`, so the slot is freed with nothing dropped.
+        self.table
+            .core
+            .free(&mut self.table.meta, self.handle.place());
+    }
+}
+
 /// A table of at most `N` rows of `T`, named by [`Handle<K>`], kept as the storage policy `P`
 /// keeps a table. See the module.
 pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
@@ -1164,16 +1198,22 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         parts: A,
         make: impl FnOnce(A) -> T,
     ) -> Result<(Handle<K>, &T), A> {
-        let Some((handle, place)) = self.raw_for_insert().take() else {
-            return Err(parts);
-        };
-        let row = place.cast::<Option<T>>().as_ptr();
-        // SAFETY: `take` answered the place of a row of this table's column, which holds `None`
-        // in a slot just taken, so the row is written once and nothing is dropped under it.
-        unsafe { row.write(Some(make(parts))) };
-        // SAFETY: the row was written `Some` just above, and the answer borrows the table.
-        let kept = unsafe { (*row).as_ref().unwrap_unchecked() };
-        Ok((handle.tag(), kept))
+        match self.vacant() {
+            Some(vacant) => Ok(vacant.insert(make(parts))),
+            None => Err(parts),
+        }
+    }
+
+    /// A free slot taken for one row ([`Vacant`]), or `None`, nothing taken, when the table is
+    /// full: an insert in two steps, for a caller that refuses the row on more than the table's
+    /// room and moves nothing the row would hold before it knows the row is kept.
+    pub fn vacant(&mut self) -> Option<Vacant<'_, K, T, N, P>> {
+        let (handle, place) = self.raw_for_insert().take()?;
+        Some(Vacant {
+            table: self,
+            handle,
+            place,
+        })
     }
 
     /// The bytes of one row's place in the rows column.

@@ -12393,15 +12393,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // sent. What the key holds and the sink go back with either refusal, let go of after the
         // session in the one place both are. The row holds the key expression declaration its
         // key is named by for as long as it stands.
-        // Taken by the declaration into the row it offers the tables; let go of, with the session
-        // and the link's place, after it, whether it was declared or not.
+        // Taken by the declaration into the row it writes once the tables admitted it; a refusal
+        // leaves both here, let go of with the session and the link's place, after it.
         let mut unmade = Some((wire, sink));
-        // The row the tables refuse, let go of once the declaration let go of the session and the
-        // link's place: the declaration answers only why, so its answer carries no row.
-        let mut refused_row = None;
         let declared = self.live_on_link(|core, tx| {
-            // Taken once: the declaration runs once.
-            let Some((wire, sink)) = unmade.take() else {
+            let Some((wire, _)) = unmade.as_ref() else {
                 return Err(Declined::NoEntityId);
             };
             let form = core
@@ -12411,26 +12407,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     retraction.map_or(Retraction::ById, Retraction::Named),
                 )
                 .owning(tables(&core.session.registry).keyexpr_by_id(wire.own_declaration()));
-            // The tables' row holds the declarations the key and the retraction name, once each,
-            // in the session's one count; the row keeps what else the key kept.
             // The declaration states no choice about the timestamp, so it takes the session's
             // `entity-timestamp-opt-in`, as the policy the session was opened under resolves it.
-            let row = SubscriberRow::new(wire.into_anchor(), sink, exposed_by(&core.policy));
-            let declared = tables_mut(&mut core.session.registry).declare_subscriber(
+            let exposed = exposed_by(&core.policy);
+            // The tables admit the row before anything the program handed is moved: a refusal
+            // (a full table, a key the session cannot hold, no id left) leaves the sink and what
+            // the key kept in `unmade`.
+            let place = match tables_mut(&mut core.session.registry).admit_subscriber(
                 keyexpr,
                 allowed_origin,
                 form,
-                row,
-            );
-            let declared = match declared {
-                Ok(declared) => declared,
-                // The program's callback goes with the refusal, let go of with no lock held, and
-                // what the key kept with it.
-                Err(refused) => {
-                    refused_row = Some(refused.callback);
-                    return Err(Declined::from(refused.why));
-                }
+            ) {
+                Ok(place) => place,
+                Err(why) => return Err(Declined::from(why)),
             };
+            // Taken once: the declaration runs once.
+            let Some((wire, sink)) = unmade.take() else {
+                return Err(Declined::NoEntityId);
+            };
+            // The row holds the declarations the key and the retraction name, once each, in the
+            // session's one count, and keeps what else the key kept.
+            let declared = place.put(SubscriberRow::new(wire.into_anchor(), sink, exposed));
             // The key as the tables read it off the row they put it in: its text is the row's own,
             // which does not move while the row stands.
             let lent = lent_key(tables(&core.session.registry), declared.key);
@@ -12451,7 +12448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 key: lent,
             })
         });
-        drop(refused_row);
+        drop(unmade);
         match declared {
             Some(Ok(declared)) => {
                 #[cfg(feature = "local-subscriber")]
