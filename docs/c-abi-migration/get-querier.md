@@ -117,3 +117,22 @@ Each step's tests are named in section 6 with the line whose change turns each r
 
 | commit | step | what it did | what its tests hold |
 |---|---|---|---|
+| `52a195b000` | design | this note: the stage table of the run, the three causes read in its callgrind files, steps Q1 to Q3 with their estimates | none (a note) |
+| `17878d7d70` | Q1 | `get.rs`: `ReplyGate` is the asked key alone, `PendingGet` keeps an `Option` of it; `issue_get` reads zenoh-pico's acceptance (the option's `_anyke` or a bare one written) and the row's (`effective_accept_replies`) and keeps a gate only where `door_judges` says they part; `fan_get` takes the asked key from its caller, `fire_reply` judges only with a gate (`ReplyGate::admits`: an Err passes); `liveliness.rs` keeps its gate; `reply_keyexpr::received_reply_is_covered` takes no `anyke` | `get::tests::the_door_judges_a_reply_only_where_it_keeps_a_gate`: a pattern's gate admits a concrete key, drops a disjoint one, passes an Err, and no gate hands a disjoint key (red if `ReplyGate::admits` drops the `ReplyKind::Err` arm, or `fire_reply` judges with `None`); `the_door_keeps_a_gate_only_where_its_reading_and_the_rows_part`: a plain get, an ANY option, a bare `_anyke`, both, and a decoy keep no gate, `_anyke=1` keeps one (red if `door_judges` or the `anyke \|\| written` OR in `issue_get` changes); `a_gets_place_goes_back_with_its_last_leg` asks under the key it was handed (red if `fan_get` passes another text); the anyke append tests on the new `appends_anyke(written, ..)` |
+| `2b369a852d` | Q2 | `get.rs`: `PendingGet::fan` is `Option<CancellableFan>`, made only for a get with a token; the fan handed to the engine and registered is the place's | `a_gets_place_goes_back_with_its_last_leg`: a get with no token is handed no fan and one with a token is, registered once and let go with the place (red if the place's fan is made whatever the token: the no-token `fan.is_none()` reads the place's) |
+| `56fe6017cd` | Q3 | `reply_hold.rs`: a row's owner is an `Option`, a free row is filled again before a row is made, `forget`, `drain` and a refused fill free rows in place, `take` is `take_into(owner, room)`, a copy of the reply's parts through `fill` (out of line, one body), `HeldReply::room`; `session_tables.rs` `take_held_into`; `engine.rs` `hand_out_ended_gets` copies each held reply into one room of the walk | `reply_hold::tests::a_freed_row_is_filled_again_where_it_lies` (new): a taken row and a forgotten row are free and filled again with no row made, a take copies the row's last reply whole (red if `hold` pushes while a free row stands, or `take_into`/`forget` leave the owner); `latest_holds_the_newest_of_each_key_for_each_get`, `monotonic_forwards_at_once_and_keeps_only_the_stamp` (a stamp row freed by the take), `a_full_hold_and_a_reply_past_a_row_are_refused_and_counted`, `a_refused_fill_leaves_the_row_no_key` on the new API; `session_tables::tests` `a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest` and `a_reply_is_admitted_by_its_gets_gate_mode_and_standing` through `take_held_into` |
+
+Main's run of `opprofile get` on `cd4e64b41a` itself read P 11,827 against W 11,857 (1.00), its stages
+those of section 1 within a few instructions.
+
+## 7. What is left of the excess after Q1 to Q3
+
+- **Register** (+132): `issue_get`'s own 610 is the options and the fan inlined (no one body to
+  remove), `hold_leg` 146, `begin_get` 137, and seven generation-checked looks at the get's row
+  (`find_lent_row` 18 each: `hold_leg`, `end_asker_in`, `admit_reply`, `admit_to`, `end_leg`, the
+  deliver pass, `retire_get`). A get with one leg ends its asker's leg in the hold that issues
+  that leg already; the looks are the steps' own.
+- **Executor** (+196) and wait: the read task's turn, `turn-structure-1128`'s structure
+  (`step_pump` 155, `TransportTimers::next_due_ms` 116, `DirectSlot::tell_facts` 85).
+- **Entry** after Q1 (about 580 against 295): `get_inner`'s own 207 (the moved options taken,
+  adopted and lent as `GetMoved`, `GetHeld`, `GetAsk`), `Lender::lend_into` 73.
