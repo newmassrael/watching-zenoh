@@ -2719,7 +2719,7 @@ mod tests {
             "demo/get",
             gate(),
             None,
-            |_, _, _| Err(Refusal::TableFull),
+            &mut |_, _, _| Err(Refusal::TableFull),
         );
         assert_ne!(code, Z_OK, "a refused get is told so");
         assert_eq!(
@@ -2838,8 +2838,8 @@ mod tests {
                 "demo/get",
                 None,
                 None,
-                &mut |_, _, leg| {
-                    legs.push(leg());
+                &mut |_, _, callback| {
+                    legs.push(callback);
                     Ok(1)
                 },
             );
