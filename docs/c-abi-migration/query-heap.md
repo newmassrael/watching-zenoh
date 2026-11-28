@@ -342,6 +342,20 @@ is wz_fanin's own wait before its first put, a publisher's match to make in `con
 both ends hear each other, so no put of a span reaches a receiver that drops it; nodrop's counts are taken at the
 publisher's leave, not at a listening time.
 
+### 2.1g Runs side by side in one tree
+
+Main ran nodrop, rtt and subprofile at once in one tree; each said "the pico library did not build": every mode
+built into the same `target/pico-compare` (the pico build, `bin/`, the logs) and one run's build overwrote what
+another was building or reading. The structure now (`pico-compare.sh`, THE BUILD LOCK): one lock file,
+`$out/.build.lock`, held exclusive by a build and shared by a run from its start to its end (`bench_lock`); the
+libraries, the shipped arm and the bench programs are built once for a tree (`bench_build`: a stamp of the
+commit, the uncommitted changes, the submodules and the settings that choose a build, looked at again under the
+exclusive lock), so runs of one tree read the same build side by side; parity, perf, run-text, batch and fanin
+build their own arms afresh under the lock (`bench_build_locked`); a run directory carries the script's process
+(`bench_run_dir`), so two runs started in one second do not share one. A build waits for the runs that read the
+previous one to end; it never writes under them. Two selftest arms hold it: two builders of one set build once,
+and a build waits for a run that holds the lock shared.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -633,3 +647,4 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `1ec148ce93` | 2.1f | `bench_api.h` `bench_members` and `bench_wait_members` on every build, op_probe's peer count through them; `count_sub.c`: the member-heard line on a group, no `-d`, the end on a line and the publisher's leave (`-L`); `bench_window.h` `bench_read_start` and the line `now`, which paced_pub takes; `pico-compare.sh` `bench_line`, `bench_heard`, profile and tids on a gate with an end line, `subprofile_trial` on readiness with `now`, the window runs and opprofile's group ops on the heard line; `nodrop.py` writes the end line | three selftest arms of `pico-compare.sh selftest`: over tcp `bench_heard` waits for no line (red if the transport test goes), on a group a heard line is heard (red if the pattern changes), a ready line alone is not (red if the pattern loosens to the ready line); the programs by main's runs of `opprofile put,none` with `PICO_CMP_TRANSPORT=multicast`, `subprofile` both transports, `nodrop`, `profile`, `tids` |
 | `d822d14c38` | 2.1f | `readiness.py`: the kernel's tables of tcp, udp and unix sockets and the wait on them; parity, perf (`server_socket`, `Matrix.await_server`) and fanin start their client sides on it, `SETTLE_S` and `LISTEN_SETTLE_S` gone, the Windows plan's `settle_s` kept as `WINDOWS_SETTLE_S`; a Layer C0 leg | `readiness.py --selftest`: a LISTEN row is a listener and an established row is not (red if the state test goes), a bound udp socket is listed whatever its state, a listening unix stream of the name is and a connected one is not (red if the flag test goes), a server that ended or ran out its bound answers why, the endpoint's kind and port, and this process's own listener found in the real tables (red if the hex port read changes); the runners by main's `parity`, `perf` and `fanin` runs |
 | (this commit) | 2.3a | the relay's stage table and the ranking; G2, G6 and the open moved to `turn-structure-1128`, with this lane's read of wz's open by function | none (a note) |
+| `a441ccdb1a` | 2.1g | `pico-compare.sh`: `bench_lock`, `bench_tree_stamp`, `bench_build`, `bench_build_locked`, `bench_run_dir`; the libraries, the shipped arm, the bench programs, the examples, get_relay and the zenoh-c family built once per tree stamp under the exclusive lock, parity, perf, run-text, batch and fanin under it every time, every run under the shared lock | two selftest arms: two builders of one set leave `start end` once (red if the stamp is not looked at again under the exclusive lock, or the lock goes), and a build under the lock waits for a reader that holds it shared (`read done start end`; red if the build takes no lock or the reader takes none); the modes by main's concurrent runs of `nodrop`, `rtt` and `subprofile` in one tree |
