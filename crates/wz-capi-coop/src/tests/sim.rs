@@ -882,9 +882,13 @@ impl Default for SimWaits {
 }
 
 impl LinkWaits for SimWaits {
+    // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
+    // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
-        let mut on = on.to_vec();
-        self.wait_ready(&mut on, timeout_ms);
+        uncounted(|| {
+            let mut on = on.to_vec();
+            self.ready_after_turn(&mut on, timeout_ms);
+        });
     }
 
     // A wait's work is the world's: what it allocates is not the session's.
