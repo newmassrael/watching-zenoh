@@ -2650,6 +2650,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # And with `multicast-send-hold`: the datagram the socket has no room for is held for the
     # next step, where the row above drops it and says so (`group_drive::driver::tests::`).
     "wz-session-mcu|hook|codec-push,transport-multicast,multicast-send-hold|group_drive::"
+    # And with `transport-batching`: the group's batch window holds the session's messages in one
+    # frame until it is flushed (`group_drive::stage::tests`), and the rest of the group's suite
+    # runs with the window built and closed, a JOIN and a Close each flushing what it holds first.
+    "wz-session-mcu|hook|codec-push,transport-batching,transport-multicast|group_drive::"
     # And with `transport-stats`: what the pump receives and what it and the stage send are counted
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
