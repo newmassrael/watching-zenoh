@@ -60,6 +60,19 @@ pub struct Untold<T> {
     went: Option<(u64, T)>,
 }
 
+/// What a place was last announced as to the watchers ([`Untold::announced`]): the state a
+/// history of the faces reads, which every change told after it is a change of.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Announced<'a, T> {
+    /// No face of the place stands as announced.
+    Absent,
+    /// The place's face stands as announced as the one its untold departure is of.
+    As(&'a T),
+    /// The place holds nothing untold: as announced, its face stands when it stands now, as it
+    /// stands.
+    AsItStands,
+}
+
 /// A change a place held untold, as its owner takes it out to hand it out.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UntoldChange<T> {
@@ -112,6 +125,18 @@ impl<T> Untold<T> {
         self.went = Some((at, of));
     }
 
+    /// What the place was last announced as, read from what it holds untold and nothing else: a
+    /// place whose departure is untold was announced standing as the face that departure is of
+    /// (its arrival was taken, or it would be untold too); one whose arrival is untold was not
+    /// announced standing; one that holds nothing was announced as it stands.
+    pub fn announced(&self) -> Announced<'_, T> {
+        match (&self.came, &self.went) {
+            (Some(_), _) => Announced::Absent,
+            (None, Some((_, of))) => Announced::As(of),
+            (None, None) => Announced::AsItStands,
+        }
+    }
+
     /// The first change the place holds untold, taken out.
     pub fn take_first(&mut self) -> Option<UntoldChange<T>>
     where
@@ -143,6 +168,12 @@ struct Order {
     /// How many faces that came were refused while the places that would have taken them held
     /// departures untold ([`FacePlane::refused_for_untold`]).
     refused_held: u64,
+    /// How many changes were taken out to be told: those stamped below it, a prefix of the
+    /// stamps, as the hand-out takes the lowest first.
+    taken: u64,
+    /// How many histories are being read ([`FacePlane::begin_history`]): while any is, nothing is
+    /// taken out.
+    histories: u32,
 }
 
 impl Order {
@@ -191,6 +222,8 @@ impl<K: LockFamily> FacePlane<K> {
                     owed: false,
                     telling: false,
                     refused_held: 0,
+                    taken: 0,
+                    histories: 0,
                 })
             });
         }
@@ -276,26 +309,71 @@ impl<K: LockFamily> FacePlane<K> {
         self.order.with(|order| order.refused_held)
     }
 
-    /// The owner of the places found none holding a change, under the lock it holds them by,
-    /// which every change is held under: the plane owes nothing until the next change.
-    pub fn settled(&self) {
-        self.order.with(|order| order.owed = false);
+    /// Take out, under the owner's lock, the next change the owner's `take` finds (the change of
+    /// the lowest stamp the places hold, with its stamp), for the hand-out to tell after the lock.
+    /// While a history is read ([`Self::begin_history`]) nothing is taken and the plane stays
+    /// owing, so the state a history reads is the one the changes taken so far announced; the
+    /// history's end hands out what is owed. A change taken counts in what a history starts after
+    /// ([`Self::begin_history`]); when `take` finds none the plane owes nothing until the next
+    /// change, which is held under the same lock.
+    pub fn take_next(
+        &self,
+        take: impl FnOnce() -> Option<(u64, FaceEventKind, FaceLinkRow)>,
+    ) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
+        if self.paused() {
+            return None;
+        }
+        let change = take();
+        self.order.with(|order| match &change {
+            Some((at, _, _)) => order.taken = at.wrapping_add(1),
+            None => order.owed = false,
+        });
+        change
     }
 
-    /// Hand out the changes the owner of the places takes out with `take` (the change of the
-    /// lowest stamp, under the owner's lock, and the plane settled when it finds none), telling
-    /// each to the watchers in the order taken: whether any was told. The plane's hand-out is one
-    /// at a time, so the watchers hear the changes in the order they were stamped whichever thread
-    /// delivers: a call that finds a hand-out under way tells nothing and leaves what is owed to
-    /// it, and the hand-out under way looks again once it lets go, so a change held while it told
-    /// is not left owed with no hand-out to tell it.
-    pub fn hand_out(&self, mut take: impl FnMut() -> Option<(FaceEventKind, FaceLinkRow)>) -> bool {
+    /// Whether a history is being read, which the hand-out waits for.
+    fn paused(&self) -> bool {
+        self.order.with(|order| order.histories > 0)
+    }
+
+    /// Begin a history of the faces, under the owner's lock, in the span that registers the
+    /// listener it is read for: the changes stamped below the answer were taken out, so the
+    /// history is the state they announced ([`Untold::announced`]), and the listener is to be told
+    /// each change stamped at or past it. Until [`Self::end_history`] the hand-out takes nothing, so
+    /// that state holds while the history is read with no lock held; the faces go on changing,
+    /// and their changes are held in their places meanwhile.
+    pub fn begin_history(&self) -> u64 {
+        self.order.with(|order| {
+            order.histories = order.histories.saturating_add(1);
+            order.taken
+        })
+    }
+
+    /// End a history begun with [`Self::begin_history`]; the caller hands out what is owed after,
+    /// as a step does.
+    pub fn end_history(&self) {
+        self.order
+            .with(|order| order.histories = order.histories.saturating_sub(1));
+    }
+
+    /// Hand out the changes the owner of the places takes out with `take` (through
+    /// [`Self::take_next`], under the owner's lock), telling each to the watchers in the order
+    /// taken: whether any was told. The plane's hand-out is one at a time, so the watchers hear
+    /// the changes in the order they were stamped whichever thread delivers: a call that finds a
+    /// hand-out under way tells nothing and leaves what is owed to it, and the hand-out under way
+    /// looks again once it lets go, so a change held while it told is not left owed with no
+    /// hand-out to tell it. While a history is read it hands nothing out and leaves what is owed
+    /// to the history's end.
+    pub fn hand_out(
+        &self,
+        mut take: impl FnMut() -> Option<(u64, FaceEventKind, FaceLinkRow)>,
+    ) -> bool {
         let mut handed = false;
-        while self.owed() {
+        while self.owed() && !self.paused() {
             let Some(_telling) = Telling::claim(self) else {
                 return handed;
             };
-            while let Some((kind, row)) = take() {
+            while let Some((_, kind, row)) = take() {
                 self.tell(kind, &row);
                 handed = true;
             }
@@ -503,13 +581,19 @@ mod tests {
     /// The places a test holds, each a face's of the zid it is named by: the owner's walk, which
     /// takes out the change of the lowest stamp, as an engine's hand-out does.
     fn take_next(places: &mut [(u8, Untold<u8>)]) -> Option<(FaceEventKind, u8)> {
+        take_stamped(places).map(|(_, kind, zid)| (kind, zid))
+    }
+
+    /// [`take_next`]'s change with its stamp, as an engine hands it to the plane.
+    fn take_stamped(places: &mut [(u8, Untold<u8>)]) -> Option<(u64, FaceEventKind, u8)> {
         let (zid, place) = places
             .iter_mut()
             .filter(|(_, place)| place.first().is_some())
             .min_by_key(|(_, place)| place.first())?;
+        let at = place.first()?;
         Some(match place.take_first()? {
-            UntoldChange::Came(of) => (FaceEventKind::Up, of.unwrap_or(*zid)),
-            UntoldChange::Went(of) => (FaceEventKind::Down, of),
+            UntoldChange::Came(of) => (at, FaceEventKind::Up, of.unwrap_or(*zid)),
+            UntoldChange::Went(of) => (at, FaceEventKind::Down, of),
         })
     }
 
@@ -598,14 +682,76 @@ mod tests {
     fn take_from<'a>(
         plane: &'a FacePlane<StdLocks>,
         places: &'a HeldPlaces,
-    ) -> impl FnMut() -> Option<(FaceEventKind, FaceLinkRow)> + 'a {
+    ) -> impl FnMut() -> Option<(u64, FaceEventKind, FaceLinkRow)> + 'a {
         move || {
-            let change = take_next(&mut *places.lock().unwrap());
-            if change.is_none() {
-                plane.settled();
-            }
-            change.map(|(kind, zid)| (kind, row(zid)))
+            plane.take_next(|| {
+                take_stamped(&mut *places.lock().unwrap())
+                    .map(|(at, kind, zid)| (at, kind, row(zid)))
+            })
         }
+    }
+
+    /// A place reads as the changes taken out of it announced it, from what it holds untold
+    /// alone. Turned red by a place read as its face stands (an arrival untold read as standing,
+    /// which a history then tells and the hand-out tells again) or as gone while its departure is
+    /// untold (a departure then told of a face the history never showed).
+    #[test]
+    fn a_place_reads_as_the_changes_taken_out_of_it_announced_it() {
+        let plane = plane::<StdLocks>();
+        let mut place = Untold::<u8>::new();
+        assert_eq!(place.announced(), Announced::AsItStands);
+        plane.came(&mut place);
+        assert_eq!(
+            place.announced(),
+            Announced::Absent,
+            "an arrival untold was not announced"
+        );
+        plane.went(&mut place, 1);
+        assert_eq!(
+            place.announced(),
+            Announced::Absent,
+            "nor a face that came and went untold"
+        );
+        assert!(place.take_first().is_some());
+        assert_eq!(
+            place.announced(),
+            Announced::As(&1),
+            "its arrival taken out, its departure untold"
+        );
+        assert!(place.take_first().is_some());
+        assert_eq!(place.announced(), Announced::AsItStands);
+    }
+
+    /// A history begun holds the hand-out until it ends and starts after the changes taken out
+    /// by then; a change held meanwhile stays owed and is told once the history ended. Turned
+    /// red by a take that does not wait for the history (the second change told while it is
+    /// read, so a history reading the places would see it taken), or by a count of the changes
+    /// taken that does not move with a take.
+    #[test]
+    fn a_history_holds_the_hand_out_and_starts_after_what_was_taken() {
+        let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
+        let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
+        let told = Arc::new(AtomicUsize::new(0));
+        plane.watch(counting(&told)).unwrap();
+        plane.came(&mut places.lock().unwrap()[0].1);
+        assert!(plane.hand_out(take_from(&plane, &places)));
+        assert_eq!(plane.begin_history(), 1, "after the one change taken");
+        plane.came(&mut places.lock().unwrap()[1].1);
+        assert!(
+            !plane.hand_out(take_from(&plane, &places)),
+            "nothing is handed out while a history is read"
+        );
+        assert!(plane.owed(), "the change stays owed");
+        assert_eq!(
+            places.lock().unwrap()[1].1.announced(),
+            Announced::Absent,
+            "and is not announced"
+        );
+        plane.end_history();
+        assert!(plane.hand_out(take_from(&plane, &places)));
+        assert_eq!(told.load(Ordering::Relaxed), 2);
+        assert_eq!(plane.begin_history(), 2);
+        plane.end_history();
     }
 
     /// A hand-out asked while one is under way (another thread's delivery, here a watcher's own
@@ -732,7 +878,7 @@ mod tests {
         plane.came(&mut place);
         assert!(plane.owed(), "a change held is owed");
         assert!(place.take_first().is_some());
-        plane.settled();
+        assert!(plane.take_next(|| None).is_none());
         let after = TAKEN.load(Ordering::Relaxed);
         assert!(!plane.owed());
         assert_eq!(TAKEN.load(Ordering::Relaxed), after);

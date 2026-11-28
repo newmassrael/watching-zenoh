@@ -174,19 +174,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// stamp taken out of its place. An arrival is told by the row the face came up with, read off
     /// its facts, or off its departure when that is untold too; a departure by the row it went as.
     /// A departed face's place whose departure is told and that no listener is owed is let go of.
-    pub(super) fn take_face_change(&mut self) -> Option<(FaceEventKind, FaceLinkRow)> {
+    /// The change is answered with its stamp, which counts it among the changes taken.
+    pub(super) fn take_face_change(&mut self) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
         // A change told by no row (an arrival whose row went with its facts before it was told,
         // a watch having come between) is told nothing: the next one is looked for.
         loop {
-            if let Some(change) = self.take_first_untold()? {
-                return Some(change);
+            if let (at, Some((kind, row))) = self.take_first_untold()? {
+                return Some((at, kind, row));
             }
         }
     }
 
-    /// The change of the lowest stamp the places hold untold, taken out: `None` when none holds
-    /// one, `Some(None)` for a change told by no row.
-    fn take_first_untold(&mut self) -> Option<Option<(FaceEventKind, FaceLinkRow)>> {
+    /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
+    /// when none holds one, no row for a change told by none.
+    fn take_first_untold(&mut self) -> Option<(u64, Option<(FaceEventKind, FaceLinkRow)>)> {
         // Where the first change lies: a face's place, or a group's member rows.
         enum First {
             Face(usize),
@@ -209,7 +210,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 }
             }
         }
-        match first?.1 {
+        let (stamp, first) = first?;
+        match first {
             First::Face(at) => {
                 let face = self.transport.links.face_mut(at)?;
                 let change = match face.untold.take_first()? {
@@ -219,10 +221,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
                 };
                 self.let_go_if_spent(at);
-                Some(change)
+                Some((stamp, change))
             }
             #[cfg(feature = "group")]
-            First::Group(at) => Some(self.transport.groups.get(at)?.take_untold()),
+            First::Group(at) => Some((stamp, self.transport.groups.get(at)?.take_untold())),
         }
     }
 

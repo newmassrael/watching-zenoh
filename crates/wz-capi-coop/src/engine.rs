@@ -9039,22 +9039,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// owed, which is answered with no lock taken. A pass that finds none clears the plane's word
     /// under the lock every change is held under, so a change held after it keeps its word.
     #[cfg(feature = "connectivity")]
-    fn next_face_change(&self) -> Option<(FaceEventKind, FaceLinkRow)> {
+    fn next_face_change(&self) -> Option<(u64, FaceEventKind, FaceLinkRow)> {
         if !self.faces.owed() {
             return None;
         }
         // Not `Self::live`: a session a step ended holds the faces it lost, whose departures are
         // still told; one its close let go of holds none to tell.
         let mut guard = self.core.lock();
-        let change = if guard.0.released {
-            None
-        } else {
-            guard.0.take_face_change()
-        };
-        if change.is_none() {
-            self.faces.settled();
-        }
-        change
+        let core = &mut guard.0;
+        let released = core.released;
+        self.faces.take_next(|| {
+            if released {
+                None
+            } else {
+                core.take_face_change()
+            }
+        })
     }
 
     /// Put `called`'s callback back in its row and take the next one owed its verdict out of its
