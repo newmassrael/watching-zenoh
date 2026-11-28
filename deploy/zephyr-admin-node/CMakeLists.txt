@@ -33,6 +33,11 @@ set(no_default_features ${wz_axes_no_default_features})
 # The batch the node's sessions negotiate (CONFIG_WZ_BATCH_BYTES), which sizes its receive and frame
 # buffers: the Rust side reads it when it compiles.
 set(backend_env WZ_BATCH_BYTES=${CONFIG_WZ_BATCH_BYTES})
+# The rows each record of the lifecycle monitor's decisions keeps on the fixed-memory profile
+# (CONFIG_WZ_DECISION_ROWS): the Rust side sizes the rings by it when it compiles.
+if(CONFIG_WZ_FIXED_MEMORY)
+  list(APPEND backend_env WZ_DECISION_ROWS=${CONFIG_WZ_DECISION_ROWS})
+endif()
 
 # The secure channel (decision D9 of docs/session-lifecycle-intent.md): the channel's C side is
 # compiled here, against Zephyr's own Mbed TLS (the crate is built without its `vendored`), and the
