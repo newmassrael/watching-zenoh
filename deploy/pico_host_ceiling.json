@@ -454,6 +454,10 @@
       "target": "ratchet",
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-interest-future": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-link-admission": {
       "target": "ratchet",
       "ratio_at_most": null
@@ -727,6 +731,10 @@
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-interest-answer": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-interest-future": {
       "target": "ratchet",
       "ratio_at_most": null
     },
