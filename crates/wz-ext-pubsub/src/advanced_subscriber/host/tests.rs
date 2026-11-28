@@ -55,7 +55,8 @@ type SubscriptionRecord = (SubId, String, WireKey, Arc<SubscriberSink>);
 /// tokens already alive, and its sink.
 type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>);
 
-/// One get the engine was asked: where, with what parameters, and the legs it minted.
+/// One get the engine was asked: where, with what parameters, and its legs, each holding a share
+/// of the get's one callback, as an engine whose legs are queries of their own counts them.
 struct GetRecord {
     keyexpr: String,
     /// The parameters as the get sends them, the reply-keyexpr-any flag included.
@@ -63,7 +64,7 @@ struct GetRecord {
     /// The parameters the host stated, which the flag rides beside rather than in.
     stated: String,
     destination: Locality,
-    legs: Vec<Arc<Mutex<Option<ReplyCallback>>>>,
+    legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
     /// The key of the fan that cancels the get, when a token can.
     fan: Option<FanKey>,
 }
@@ -196,7 +197,7 @@ impl FanCanceller for ScriptCanceller {
 /// its callback, after letting go of its own lock.
 impl FanCanceller for Script {
     fn cancel_fan(&self, key: FanKey) {
-        let forgotten: Vec<ReplyCallback> = self
+        let forgotten: Vec<Arc<ReplyCallback>> = self
             .gets
             .lock()
             .unwrap()
@@ -391,7 +392,7 @@ impl SessionEngine for Script {
         _wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script is what ends the legs a cancelled fan tagged, as an engine is.
         let tag = match fan {
@@ -404,9 +405,11 @@ impl SessionEngine for Script {
             }
             None => None,
         };
+        // The get's callback goes with its last share: a get of no leg is over as this returns.
+        let callback = Arc::new(callback);
         let mut legs = Vec::new();
         for _ in 0..*self.legs.lock().unwrap() {
-            legs.push(Arc::new(Mutex::new(Some(leg()))));
+            legs.push(Arc::new(Mutex::new(Some(Arc::clone(&callback)))));
         }
         let count = legs.len();
         self.event(format!("get {keyexpr}"));
@@ -1183,11 +1186,11 @@ fn every_row_of_the_table_of_gets_is_written_free() {
     );
 }
 
-/// A get's slot, its fan's registration, its legs, a reply keyed outside the subscription and
-/// the get's end take no memory: the end frees the slot, drops the fan from the token and lets go
-/// of every count of the subscriber the legs held.
+/// A get's slot, its fan's registration, its one callback, a reply keyed outside the subscription
+/// and the get's end take no memory: the end frees the slot, drops the fan from the token and lets
+/// go of the count of the subscriber the callback held.
 #[test]
-fn a_get_its_legs_and_its_end_take_no_memory() {
+fn a_get_its_callback_and_its_end_take_no_memory() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
@@ -1200,17 +1203,15 @@ fn a_get_its_legs_and_its_end_take_no_memory() {
     let slot = shared
         .claim()
         .expect("a subscriber with no get has a free slot");
-    // SAFETY: the slot was taken just above, in `shared`'s table, and no leg of it is out.
+    // SAFETY: the slot was taken just above, in `shared`'s table, and no callback of it is made.
     let fan = unsafe { slot.open(&shared, super::Finish::History) };
     // SAFETY: the token lies in `shared`, which outlives the get; the fan lies in its slot.
     let registered = unsafe { fan.register(TokenRef::placed(&shared.token)) };
-    // SAFETY: this test is the issuer and holds the get until its release below.
-    let legs = unsafe { [slot.leg(&shared), slot.leg(&shared)] };
-    legs[0].call(&outside);
+    // SAFETY: the slot's get was opened just above for `shared`, and its callback is made once.
+    let callback = unsafe { slot.callback(&shared) };
+    callback.call(&outside);
     let active = shared.token.active();
-    // SAFETY: the issuer lets go of its hold once, here.
-    unsafe { slot.release() };
-    drop(legs);
+    drop(callback);
     let during = allocations() - before;
 
     assert!(registered, "a token not cancelling takes the fan");
@@ -1220,7 +1221,7 @@ fn a_get_its_legs_and_its_end_take_no_memory() {
     assert_eq!(
         Strong::strong_count(&shared),
         1,
-        "every leg let go of the subscriber"
+        "the callback let go of the subscriber"
     );
     assert!(
         shared

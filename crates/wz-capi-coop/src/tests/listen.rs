@@ -303,21 +303,19 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 *self.0.lock().unwrap() += 1;
             }
         }
+        let end = End(ended.clone());
+        let into = replies.clone();
         let issued = listener.get_on_wire(
             "demo/g/*",
             &WireKey::literal(),
             &remote_get(),
             None,
-            &mut || {
-                let end = End(ended.clone());
-                let into = replies.clone();
-                ReplyCallback::shared(move |view: &dyn ReplyView| {
-                    let _held = &end;
-                    into.lock()
-                        .unwrap()
-                        .push((view.keyexpr().to_owned(), view.payload().to_vec()));
-                })
-            },
+            ReplyCallback::shared(move |view: &dyn ReplyView| {
+                let _held = &end;
+                into.lock()
+                    .unwrap()
+                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+            }),
         );
         assert_eq!(issued, Ok(2), "one leg for each face the listener holds");
         sim.turns_until("the get to end with both legs", || {

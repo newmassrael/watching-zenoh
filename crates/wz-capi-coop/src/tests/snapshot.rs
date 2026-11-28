@@ -25,7 +25,7 @@ struct Leg {
     ended: bool,
 }
 
-/// Owned by a leg's callback, so the leg is marked ended when the callback is dropped.
+/// Owned by the snapshot's callback, so it is marked ended when the callback is dropped.
 struct Ends(Arc<Mutex<Leg>>);
 
 impl Drop for Ends {
@@ -46,19 +46,17 @@ fn ask(
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
+    let ends = Ends(seen);
+    let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+        let _held = &registration;
+        ends.0.lock().unwrap().replies.push((
+            view.kind(),
+            view.keyexpr().to_owned(),
+            view.payload().to_vec(),
+        ));
+    });
     let issued =
-        engine.liveliness_get_on_wire(keyexpr, &WireKey::literal(), timeout_ms, fan, &mut || {
-            let ends = Ends(seen.clone());
-            let registration = registration.clone();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let _held = &registration;
-                ends.0.lock().unwrap().replies.push((
-                    view.kind(),
-                    view.keyexpr().to_owned(),
-                    view.payload().to_vec(),
-                ));
-            })
-        });
+        engine.liveliness_get_on_wire(keyexpr, &WireKey::literal(), timeout_ms, fan, callback);
     (issued, leg)
 }
 
@@ -109,8 +107,8 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     );
 }
 
-/// A snapshot asked of a closed session is refused as closed and mints no leg: it is not answered
-/// as one that reached nobody.
+/// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with
+/// no reply: it is not answered as one that reached nobody.
 #[test]
 fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     let router = Router::start(CatchAll::None);
@@ -120,8 +118,8 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     assert_eq!(issued, Err(Refusal::Closed));
     let leg = leg.lock().unwrap();
     assert!(
-        leg.replies.is_empty() && !leg.ended,
-        "no leg was minted, so none ended"
+        leg.replies.is_empty() && leg.ended,
+        "its callback was dropped in the call, with no reply"
     );
 }
 

@@ -12,21 +12,20 @@
 //!
 //! The ordering machine ([`super::state`]) and the plans ([`super::plans`]) decide; this module
 //! does what they ask. It names no runtime: the subscription, the liveliness subscriptions and the
-//! detection token are the port's declarations, a get is the port's `get_on_wire` with one
-//! callback per leg, and a periodic job is the port's ticker. So the same host runs on the
+//! detection token are the port's declarations, a get is the port's `get_on_wire` with its one
+//! callback, and a periodic job is the port's ticker. So the same host runs on the
 //! cooperative engine, where a tick is as late as the program is slow to step the session, and on
 //! the tokio engine, where it is a task.
 //!
 //! # How a get ends
 //!
-//! The port ends a leg by dropping its callback. A get is over when the LAST leg's callback is, so
-//! every callback of one get holds the same slot of the subscriber's table of gets in flight, and
-//! what the machine does when a get ends (close its slot, flush what it buffered) runs when the
-//! last holder of the slot lets it go. The host holds the slot once more while it issues the get,
-//! which is what makes a get that no leg was issued for, or that every leg ended while it was
-//! still being issued, end exactly once and after the call returned, with no lock of the engine
-//! held. The table has a slot for each get the session holds pending at once, and a callback is
-//! the engine's raw form over a count of the subscriber, so asking a get takes no memory.
+//! The port hands a get one callback and drops it once, when the get is over: once its last leg
+//! ended and its issue returned, or within the call for a get that reached nobody or was refused.
+//! So the callback holds the get's slot of the subscriber's table of gets in flight, and what the
+//! machine does when a get ends (close its slot, flush what it buffered) runs in its drop, exactly
+//! once, with no count of the get's holders. The table has a slot for each get the session holds
+//! pending at once, and the callback is the engine's raw form over a count of the subscriber, so
+//! asking a get takes no memory.
 //!
 //! # How a subscriber is taken down
 //!
@@ -46,7 +45,7 @@ use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::{
@@ -253,16 +252,13 @@ impl Finish {
     }
 }
 
-/// One get in flight, in its subscriber's table. Taken by the issuer of a get, held by the issuer
-/// while it issues and by each leg's callback, and given back by the last of them, which ends the
-/// get. See the module doc.
+/// One get in flight, in its subscriber's table. Taken by the issuer of a get, held by the get's one
+/// callback, and given back by its drop, which ends the get. See the module doc.
 struct GetSlot<E: EngineHolder> {
     /// The slot holds a get.
     taken: AtomicBool,
-    /// The holders of the get: its issuer while it issues, and each leg not yet ended.
-    holders: AtomicUsize,
-    /// The subscriber whose table the slot is in, as a leg reaches it: its lodging, which a leg
-    /// holds a count of.
+    /// The subscriber whose table the slot is in, as the get's callback reaches it: its lodging,
+    /// which the callback holds a count of.
     owner: UnsafeCell<*const Lodging<Shared<E>>>,
     /// What ends the get; taken by its end.
     finish: UnsafeCell<Option<Finish>>,
@@ -273,8 +269,8 @@ struct GetSlot<E: EngineHolder> {
 }
 
 // SAFETY: `owner`, `finish` and `fan` are written only by the one that took the slot, before it
-// hands out a leg, and by the last holder as it ends the get; in between they are read through
-// shared borrows only, and the fan is `Sync`. The subscriber `owner` names is `Sync`.
+// hands out the get's callback, and by the get's end; in between they are read through shared
+// borrows only, and the fan is `Sync`. The subscriber `owner` names is `Sync`.
 unsafe impl<E: EngineHolder> Send for GetSlot<E> {}
 // SAFETY: as `Send`.
 unsafe impl<E: EngineHolder> Sync for GetSlot<E> {}
@@ -291,7 +287,6 @@ impl<E: EngineHolder> GetSlot<E> {
         unsafe {
             place.write(Self {
                 taken: AtomicBool::new(false),
-                holders: AtomicUsize::new(0),
                 owner: UnsafeCell::new(core::ptr::null()),
                 finish: UnsafeCell::new(None),
                 fan: UnsafeCell::new(None),
@@ -299,18 +294,17 @@ impl<E: EngineHolder> GetSlot<E> {
         }
     }
 
-    /// Fill the slot with a get of `owner` that `finish` ends, held by its issuer, and answer the
-    /// get's fan, registered on no token yet.
+    /// Fill the slot with a get of `owner` that `finish` ends, and answer the get's fan,
+    /// registered on no token yet.
     ///
     /// # Safety
     /// The caller took the slot ([`Shared::claim`]) for `owner`, whose table it is in, and has
-    /// handed out no leg of it.
+    /// made no callback of it.
     unsafe fn open(&self, owner: &Strong<Shared<E>>, finish: Finish) -> &CancellableFan {
         // SAFETY: the caller's: nothing else reaches the slot yet.
         unsafe {
             *self.owner.get() = Strong::as_raw(owner).cast::<Lodging<Shared<E>>>();
             *self.finish.get() = Some(finish);
-            self.holders.store(1, Ordering::Release);
             (*self.fan.get()).insert(CancellableFan::new())
         }
     }
@@ -320,39 +314,35 @@ impl<E: EngineHolder> GetSlot<E> {
     /// # Safety
     /// The caller holds the slot's get, which holds the subscriber.
     unsafe fn owner(&self) -> &Shared<E> {
-        // SAFETY: the caller's: `owner` was written before the get had a holder but its issuer,
-        // and the subscriber stands while the get does.
+        // SAFETY: the caller's: `owner` was written before the get's callback was made, and the
+        // subscriber stands while the get does.
         unsafe { Strong::<Shared<E>>::value_of((*self.owner.get()).cast::<c_void>()) }
     }
 
-    /// One leg's callback, holding the get and the subscriber until the engine lets it go
-    /// ([`end_leg`]).
+    /// The get's one callback, holding the get and the subscriber until the engine lets it go
+    /// ([`end_get`]).
     ///
     /// # Safety
-    /// The caller is the issuer of the slot's get and still holds it; `owner` is the subscriber
-    /// the slot is in.
-    unsafe fn leg(&self, owner: &Strong<Shared<E>>) -> ReplyCallback {
-        self.holders.fetch_add(1, Ordering::AcqRel);
-        // The count of the subscriber the leg holds, let go of by `end_leg`.
+    /// The caller opened the slot's get for `owner`, the subscriber the slot is in, and makes its
+    /// callback once.
+    unsafe fn callback(&self, owner: &Strong<Shared<E>>) -> ReplyCallback {
+        // The count of the subscriber the callback holds, let go of by `end_get`.
         let _ = Strong::into_raw(owner.clone());
         let context = core::ptr::from_ref(self).cast_mut().cast::<c_void>();
-        // SAFETY: the context is this slot, which the leg holds until `end_leg` runs, once, after
-        // its last call; a call reads the subscriber through a shared borrow, which it admits from
-        // any thread.
-        unsafe { ReplyCallback::raw(on_reply::<E>, context, Some(end_leg::<E>)) }
+        // SAFETY: the context is this slot, which the callback holds until `end_get` runs, once,
+        // after its last call; a call reads the subscriber through a shared borrow, which it
+        // admits from any thread.
+        unsafe { ReplyCallback::raw(on_reply::<E>, context, Some(end_get::<E>)) }
     }
 
-    /// Let go of one hold of the get. The last ends it: its finish runs unless the subscriber is
-    /// closing, its fan is dropped where it lies, and the slot is free for the next get.
+    /// End the get: its finish runs unless the subscriber is closing, its fan is dropped where it
+    /// lies, and the slot is free for the next get.
     ///
     /// # Safety
-    /// The caller holds the get (its issuer, or a leg) and lets go of it once; the subscriber the
-    /// slot is in stands for the call.
-    unsafe fn release(&self) {
-        if self.holders.fetch_sub(1, Ordering::AcqRel) != 1 {
-            return;
-        }
-        // SAFETY: the last holder has the slot to itself, and the caller keeps the subscriber.
+    /// Called once for the slot's get: by its callback's drop, or by its issuer for a get whose
+    /// callback was never made; the subscriber the slot is in stands for the call.
+    unsafe fn end(&self) {
+        // SAFETY: the get's end has the slot to itself, and the caller keeps the subscriber.
         unsafe {
             let shared = self.owner();
             if let Some(finish) = (*self.finish.get()).take() {
@@ -366,12 +356,12 @@ impl<E: EngineHolder> GetSlot<E> {
     }
 }
 
-/// A reply of one leg of a get: fed to the machine as a recovered sample.
+/// A reply of any leg of a get: fed to the machine as a recovered sample.
 ///
 /// # Safety
-/// `context` is a slot whose get the leg holds ([`GetSlot::leg`]).
+/// `context` is a slot whose get the callback holds ([`GetSlot::callback`]).
 unsafe fn on_reply<E: EngineHolder>(context: *mut c_void, reply: &dyn ReplyView) {
-    // SAFETY: the caller's: the leg holds the get, which holds the subscriber.
+    // SAFETY: the caller's: the callback holds the get, which holds the subscriber.
     let shared = unsafe { (*context.cast_const().cast::<GetSlot<E>>()).owner() };
     if shared.is_closing() {
         return;
@@ -389,18 +379,19 @@ unsafe fn on_reply<E: EngineHolder>(context: *mut c_void, reply: &dyn ReplyView)
     }
 }
 
-/// A leg's end: it lets go of the get, which the last holder ends, and then of the subscriber.
+/// The get's end, its callback let go of: it ends the get, and then lets go of the subscriber.
 ///
 /// # Safety
-/// `context` is a slot whose get the leg holds ([`GetSlot::leg`]), let go of once, here.
-unsafe fn end_leg<E: EngineHolder>(context: *mut c_void) {
-    // SAFETY: the caller's. The subscriber is read before the get is let go of, since the slot may
-    // hold the next get right after, and the leg's count of it is let go of last, so it stands
+/// `context` is a slot whose get the callback holds ([`GetSlot::callback`]), let go of once,
+/// here.
+unsafe fn end_get<E: EngineHolder>(context: *mut c_void) {
+    // SAFETY: the caller's. The subscriber is read before the get ends, since the slot may hold
+    // the next get right after, and the callback's count of it is let go of last, so it stands
     // while the get ends.
     unsafe {
         let slot = &*context.cast_const().cast::<GetSlot<E>>();
         let owner = *slot.owner.get();
-        slot.release();
+        slot.end();
         drop(Strong::<Shared<E>>::from_raw(
             owner.cast_mut().cast::<c_void>(),
         ));
@@ -1241,25 +1232,24 @@ fn issue_get<E: EngineHolder>(
         end_unasked(shared, finish);
         return;
     };
-    // SAFETY: the slot was taken just above, in `shared`'s table, and no leg of it is out.
+    // SAFETY: the slot was taken just above, in `shared`'s table, and no callback of it is made.
     let fan = unsafe { slot.open(shared, finish) };
     // Registered before the first leg is issued, as upstream orders it, so a teardown that starts
     // now stops the issuing. A refusal is a teardown already under way, which marks the subscriber
     // closing first, so the end below runs no finish.
     // SAFETY: the token lies in the subscriber, which every get holds, so it stands until the last
     // fan is dropped; the fan lies in its slot, where it is dropped, and no engine has it yet.
-    let registered = unsafe { fan.register(TokenRef::placed(&shared.token)) };
-    if registered {
-        let mut leg = || -> ReplyCallback {
-            // SAFETY: this issuer holds the get until the release below.
-            unsafe { slot.leg(shared) }
-        };
-        let _ = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, Some(fan), &mut leg);
+    if !unsafe { fan.register(TokenRef::placed(&shared.token)) } {
+        // SAFETY: no callback of the get was made, so its issuer ends it, once; it holds the
+        // subscriber.
+        unsafe { slot.end() };
+        return;
     }
-    // The hold of the issuer goes last: a get with no leg ends here, and one whose legs all ended
-    // during the call ends here too, after the call returned.
-    // SAFETY: the issuer lets go of its hold once, here, and holds the subscriber.
-    unsafe { slot.release() };
+    // The engine drops the callback once, when the get is over, which ends it: within the call
+    // for a get that reached nobody, so nothing of the slot is read after the call.
+    // SAFETY: the slot's get was opened just above for `shared`, and its callback is made once.
+    let callback = unsafe { slot.callback(shared) };
+    let _ = engine.get_on_wire(keyexpr, &WireKey::literal(), opts, Some(fan), callback);
 }
 
 /// A get that is not asked is over at once: its end runs as a get's end does, unless the

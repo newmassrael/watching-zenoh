@@ -4578,9 +4578,9 @@ fn leg_deadline_ms(now_us: u64, timeout_ms: u32) -> u64 {
 
 /// What every leg of one get is held pending with (`CoopEngine::hold_leg`): the key it was asked
 /// under, the consolidation and the replies' keys its parameters state, read once for every leg,
-/// whether its callback shows a reply's timestamp, its deadline, the mint of that callback and the
-/// get's row in the tables, begun at its first leg, whose one callback every leg hands its replies
-/// to.
+/// whether its callback shows a reply's timestamp, its deadline, the get's one callback until its
+/// row holds it, and the get's row in the tables, begun at its first leg, whose one callback every
+/// leg hands its replies to.
 #[cfg(feature = "query")]
 struct LegAsk<'a> {
     keyexpr: &'a str,
@@ -4593,9 +4593,12 @@ struct LegAsk<'a> {
     /// first leg, which every leg is held with, so its legs time out in one sweep; `None` for a get
     /// that waits with no timeout.
     deadline_ms: Option<u64>,
-    mint: &'a mut dyn FnMut() -> ReplyCallback,
+    /// The get's one callback, which the caller handed the engine, moved into the get's row when
+    /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
+    callback: Option<ReplyCallback>,
     /// The get's row, begun at its first leg with one leg of its own, the asker's, which ends in
-    /// the hold of the get's last leg (`CoopEngine::end_asker_in`), naming none after: written
+    /// the hold of the get's last leg (`CoopEngine::end_asker_in`) for a get no token can cancel,
+    /// naming none after: written
     /// where the caller reads it on every way out of the issue, to end the asker's leg the issue
     /// left standing (`CoopEngine::end_asker`).
     get: &'a mut Option<PendingGetHandle>,
@@ -4658,7 +4661,7 @@ enum LegHeld {
     Held {
         rid: wz_session_core::wire_id::RequestId,
     },
-    /// The table is no longer the session's: the leg is asked of nobody.
+    /// The table is no longer the session's, or the get's asker ended: the leg is asked of nobody.
     Gone,
     /// No row of the table, or of the plane's callbacks or ends, was free: nothing was minted or
     /// held for the leg.
@@ -10677,18 +10680,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Ok(count)
     }
 
-    /// Attach this engine to `fan` as what ends the legs it tags with the fan's key, before a leg
-    /// is issued: the key, `None` for a get no token can cancel, or [`FanCancelled`] for a fan
-    /// cancelled already, whose get issues no leg. Nothing is kept for a leg but its tag.
+    /// The key the legs of a get asked under `fan` are tagged with, read before a leg is issued:
+    /// `None` for a get no token can cancel, or [`FanCancelled`] for a fan cancelled already,
+    /// whose get issues no leg. Nothing is kept for a leg but its tag. The engine is attached to the
+    /// fan once the issue is over ([`Self::attach_after_issue`]): until then no thread but the
+    /// issuer ends the get's legs ([`Self::cut_short`]), so the get's callback, and the fan where
+    /// its caller keeps it, stand for the whole issue.
     #[cfg(feature = "query")]
-    fn tag_of(&self, fan: Option<&CancellableFan>) -> Result<Option<FanKey>, FanCancelled> {
+    fn tag_of(fan: Option<&CancellableFan>) -> Result<Option<FanKey>, FanCancelled> {
         let Some(fan) = fan else {
             return Ok(None);
         };
-        if fan.attach(self.reach.canceller()) {
-            Ok(Some(fan.key()))
-        } else {
+        if fan.is_cancelled() {
             Err(FanCancelled)
+        } else {
+            Ok(Some(fan.key()))
+        }
+    }
+
+    /// Attach this engine to `fan` as what ends the legs it tagged with `tag`, once their issue
+    /// is over and before the asker's own leg ends: from here a cancel on any thread ends them. A
+    /// fan cancelled after the issuing last looked ends what it tagged here, as the issuing would
+    /// have. The last read of the fan by the issue.
+    #[cfg(feature = "query")]
+    fn attach_after_issue(&self, fan: Option<&CancellableFan>, tag: Option<FanKey>) {
+        if let (Some(fan), Some(key)) = (fan, tag) {
+            if !fan.attach(self.reach.canceller()) {
+                self.cancel_fan(key);
+            }
         }
     }
 
@@ -11019,7 +11038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
         get: &mut Option<PendingGetHandle>,
     ) -> Result<usize, Declined> {
         // One leg for each face whose link is up, when the destination admits a peer, and one to
@@ -11033,7 +11052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // this engine reads neither, and asking every link would widen it.
         StatementNotHonoured::of_query(opts)?;
         // A fan cancelled before a leg is issued issues none: the get reached nobody.
-        let Ok(tag) = self.tag_of(fan) else {
+        let Ok(tag) = Self::tag_of(fan) else {
             return Ok(0);
         };
         // What the get reads of the session before its first leg (the row of its own Final, the
@@ -11055,18 +11074,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What every link is asked, read from the options once: the sink of each leg consolidates
         // as the Request states.
         let request = opts.query_parts();
-        // What every leg of this get is held with, the mint of its one callback among it; whether
-        // that callback shows a reply's timestamp is read under the first hold.
+        // What every leg of this get is held with, its one callback among it until its row holds
+        // it; whether that callback shows a reply's timestamp is read under the first hold.
         let mut ask = LegAsk {
             keyexpr,
             consolidation: request.sink_consolidation(),
             accept: opts.effective_accept_replies(),
             expose: false,
             fan: tag,
-            mint: leg,
+            callback: Some(callback),
             get,
             deadline_ms: None,
         };
+        // The asker's own leg ends in the hold of the get's last leg, so the issue takes no hold of
+        // its own to end it, but only for a get no token can cancel: the issue reads a fan after
+        // its last leg (`Self::cut_short`, `Self::attach_after_issue`), so the asker's leg of a get
+        // with one, which keeps the get's callback and the fan where its caller keeps it, ends
+        // after the issue (`Self::end_asker`).
+        let ends_in_hold = tag.is_none();
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow> = None;
         let remote = opts.allowed_destination.allows_remote();
@@ -11129,7 +11154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(feature = "local-queryable"))]
                 let links_last = !cfg!(feature = "group");
                 let Some(face) = core.transport.next_up_face(remote, asked) else {
-                    if links_last {
+                    if links_last && ends_in_hold {
                         self.end_asker_in(core, &mut *ask.get);
                     }
                     return LegTurn::Done;
@@ -11194,7 +11219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return LegTurn::Skipped;
                 }
                 more = core.transport.next_up_face(remote, asked).is_some();
-                if !more && links_last {
+                if !more && links_last && ends_in_hold {
                     self.end_asker_in(core, &mut *ask.get);
                 }
                 LegTurn::Issued
@@ -11242,7 +11267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let groups_last = own.is_none();
                 #[cfg(not(feature = "local-queryable"))]
                 let groups_last = true;
-                if groups_last {
+                if groups_last && ends_in_hold {
                     self.end_asker_in(core, &mut *ask.get);
                 }
                 break;
@@ -11327,14 +11352,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             };
             // The session's own leg is the get's last: the asker's own leg ends in its hold.
-            self.end_asker_in(core, &mut *ask.get);
+            if ends_in_hold {
+                self.end_asker_in(core, &mut *ask.get);
+            }
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                let _ = self.cut_short(fan, tag);
+                let cut = self.cut_short(fan, tag);
                 self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
+                // A get cut short let go of its callback with its row, and of the fan its caller
+                // keeps with it: the issue reads the fan no more.
+                if cut {
+                    return Ok(issued);
+                }
             }
         }
+        self.attach_after_issue(fan, tag);
         drop(unbegun);
         get_outcome(issued, unheld, unsent)
     }
@@ -11342,7 +11375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`SessionEngine::liveliness_get_on_wire`]'s issue of the legs: the snapshot's row begun at
     /// its first leg with one leg of its own, the asker's, written to `get`, which ends in the hold
     /// that finds no face left (`Self::end_asker_in`), or after the issue where it returned before
-    /// that hold (`Self::end_asker`).
+    /// that hold or the snapshot has a fan (`Self::end_asker`).
     #[cfg(feature = "liveliness-get")]
     fn ask_snapshot_legs(
         &self,
@@ -11350,7 +11383,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         wire: &WireKey,
         timeout_ms: u32,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
         get: &mut Option<PendingGetHandle>,
     ) -> Result<usize, Declined> {
         // One leg for each face whose link is up; a session with no link up reaches nobody, and
@@ -11358,7 +11391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.live().is_none() {
             return Err(Declined::Closed);
         }
-        let Ok(tag) = self.tag_of(fan) else {
+        let Ok(tag) = Self::tag_of(fan) else {
             return Ok(0);
         };
         // `0` is the platform default and never no deadline, as pico's `z_liveliness_get`
@@ -11372,13 +11405,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A snapshot the tables refused to begin, its callback with it, dropped once no lock is
         // held.
         let mut unbegun: Option<ReplyRow> = None;
+        // The snapshot's one callback until its row holds it; one that reached nobody drops it as
+        // the issue returns, with no lock held.
+        let mut callback = Some(callback);
         // The faces whose links are up, each asked once, as a query's are.
         let mut asked = None;
         loop {
             let turn = self.live_on_link(|core, tx| {
                 let Some(face) = core.transport.next_up_face(true, asked) else {
-                    // The walk's last hold: the asker's own leg ends in it.
-                    self.end_asker_in(core, &mut *get);
+                    // The walk's last hold: the asker's own leg ends in it, but for a snapshot
+                    // with a fan, which the issue reads once more (`Self::attach_after_issue`).
+                    if tag.is_none() {
+                        self.end_asker_in(core, &mut *get);
+                    }
                     return LegTurn::Done;
                 };
                 asked = Some(face);
@@ -11412,7 +11451,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     Some(snapshot) => snapshot,
                     None => {
                         let deadline_ms = leg_deadline_ms(core.clock.now_us(), timeout_ms);
-                        let row = ReplyRow::for_get(leg(), GetShown::new(true, tag));
+                        // A snapshot whose asker ended moved its callback into its row already.
+                        let Some(callback) = callback.take() else {
+                            return LegTurn::Done;
+                        };
+                        let row = ReplyRow::for_get(callback, GetShown::new(true, tag));
                         let begun = tables_mut(registry).begin_get(
                             GetKind::Snapshot,
                             ReplyAcceptance::Any,
@@ -11486,6 +11529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Ok(issued);
             }
         }
+        self.attach_after_issue(fan, tag);
         drop(unbegun);
         Ok(issued)
     }
@@ -11530,8 +11574,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let get = match *ask.get {
             Some(get) => get,
             None => {
+                // The get's one callback goes into its row; a get whose asker ended moved it there
+                // already, and takes no leg.
+                let Some(callback) = ask.callback.take() else {
+                    return LegHeld::Gone;
+                };
                 let deadline_ms = ask.deadline_ms;
-                let row = ReplyRow::for_get((ask.mint)(), GetShown::new(ask.expose, ask.fan));
+                let row = ReplyRow::for_get(callback, GetShown::new(ask.expose, ask.fan));
                 let begun = tables_mut(registry).begin_get(
                     GetKind::Query,
                     ReplyAcceptance::for_query(ask.keyexpr, ask.accept),
@@ -13315,10 +13364,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         let mut asked = None;
-        let issued = self.ask_get_legs(keyexpr, wire, opts, fan, leg, &mut asked);
+        let issued = self.ask_get_legs(keyexpr, wire, opts, fan, callback, &mut asked);
         self.end_asker(asked);
         self.hand_out_asked_ends();
         issued
@@ -13331,10 +13380,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         wire: &WireKey,
         timeout_ms: u32,
         fan: Option<&CancellableFan>,
-        leg: &mut dyn FnMut() -> ReplyCallback,
+        callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         let mut asked = None;
-        let issued = self.ask_snapshot_legs(keyexpr, wire, timeout_ms, fan, leg, &mut asked);
+        let issued = self.ask_snapshot_legs(keyexpr, wire, timeout_ms, fan, callback, &mut asked);
         self.end_asker(asked);
         self.hand_out_asked_ends();
         issued

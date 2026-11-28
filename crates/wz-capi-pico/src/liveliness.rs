@@ -638,7 +638,7 @@ pub unsafe extern "C" fn z_liveliness_get(
             Err(code) => return code,
         };
 
-        // The place, the cancellation, each leg's ownership and the order they drop in are the
+        // The place, the cancellation, the callback's ownership and the order they drop in are the
         // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
         // issued, as upstream does (`src/net/liveliness.c:341` registers it before
         // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
@@ -650,8 +650,8 @@ pub unsafe extern "C" fn z_liveliness_get(
             ke,
             Some(gate),
             token.map(wz_capi_port::cancellation::TokenRef::shared),
-            |asked, fan, leg| {
-                engine.liveliness_get_on_wire(asked, &WireKey::literal(), timeout_ms, fan, leg)
+            |asked, fan, callback| {
+                engine.liveliness_get_on_wire(asked, &WireKey::literal(), timeout_ms, fan, callback)
             },
         )
     })
