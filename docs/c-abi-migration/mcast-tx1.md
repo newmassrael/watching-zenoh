@@ -1870,6 +1870,73 @@ writes one JOIN inside the read instead of at the next step.
 
 Nothing was built or run.
 
+### 20.20 A member's first JOIN ahead of anything it sends, its ask included
+
+**Defect.** The other half of 20.19: the joining member's side. A join asks the group for its
+members' keyexprs once (`Core::ask_groups_for_keyexprs`, from the round's bookkeeping and from
+the read's poll of the groups), through the group's stage, which writes at once. A member drops a
+frame of a session whose JOIN it has not heard (`MulticastDispatcher`'s unknown peer), and one
+that still holds an earlier join of the same session reads the new join's numbers as stale until
+its JOIN re-seeds them; zenoh-pico sends its JOIN as it opens the group
+(`vendor/zenoh-pico/src/transport/multicast/transport.c` @ `z_result_t _z_multicast_open_peer(`),
+before it pulls its peers' resources (`_z_interest_pull_resource_from_peers`). Read in the code, two ways put the ask out of that
+order. Where the read steps the group's session itself, a join made again owes its row the
+session, which the row's next read builds and opens; the poll that made the join asked at once,
+on a link not yet open, so the ask was lost and spent. And where the read's reading of the clock
+precedes the build's, the first step skips its beacon, so an ask, or anything else sent before
+the next step, left ahead of the join's first JOIN. Where the faces are tasks of one set the
+join's task opens and beacons before the poll asks, so neither way is reached there, and the rule
+below holds it all the same.
+
+**Step.**
+
+- a76a7a9db3 `fix(session-mcu)`: the rule is the stage's, the one place every frame of the
+  group passes: no frame of a `GroupTxStage` leaves before a JOIN of the group left through it
+  (`GroupTxStage::announced`). `Inner::lead`, at the head of `push_encoded` and of every reply,
+  sends the JOIN at once (`join_at_once`, the seam `join_ahead` uses) ahead of the stage's first
+  frame; where it cannot leave now (a full socket, a link not held open) the frame leaves neither
+  and is a drop, counted on its conduit (`Congested`) or among the replies, since no member could
+  take it. `GroupTxAnswers::write_join` hands its `send` the JOIN and hears whether it left; the
+  first that left marks the stage. The holder's beacon is the stage's JOIN in both forms: the
+  read's `GroupRun::step` already wrote it through `write_join`, and the MCU pump with a stage
+  attached now does too in place of encoding its own from `advertised` (a pump with no stage
+  encodes its own as before). In `wz-capi-coop`, `GroupFace::owes_keyexpr_ask` answers only once
+  the join's stage is announced, so the one ask is made after the join's first JOIN and never
+  spent on a link not yet up, and a quiet read's run counts the ask owed by the same rule
+  (`GroupFace::in_run`).
+  Tests: `nothing_leaves_a_stage_ahead_of_its_first_join` (wz-session-mcu: a message and a reply
+  sent first take the JOIN out ahead of them, the JOIN advertising the number the message took;
+  on a full socket and on a closed link neither leaves and each is a drop; CONTROL the socket
+  with room; one JOIN only, ahead of the first frame), `a_beacon_of_the_holder_is_the_stages_first_join`
+  (wz-session-mcu: a beacon that left marks the stage, one that did not does not), and
+  `group::mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join` (wz-capi-coop:
+  a member whose link is cut joins again; the first datagram of its new join is a JOIN, and its
+  ask reaches the other member, which answers it; an order and an answer, not a time). The stage
+  tests whose stage sent before any beacon now read the stage's JOIN first
+  (`a_message_leaves_as_it_is_sent_and_the_join_reads_past_it`,
+  `the_pumps_beacon_advertises_the_numbers_the_stage_handed_over`, the reply, hold, rejoin,
+  datagram-budget and batch-window tests).
+
+**Expected.** Client cases join no group: unchanged to the byte, receive Ir of the pico-compare
+subprofile unchanged. A group build gains one flag on its stage, a test of it at the head of a
+send and a reply, and `announced`; the task-form group's beacon calls `write_join` in place of
+`batch_flush` and `advertised`, beside the stageless encode it keeps. A receive pays one flag
+read per reply it answers.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  tables-on-use,group,app-transport,threads tests::group::mapped`, without `tables-on-use`, and
+  without `threads` (the read that steps the group's session itself without a quiet run).
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  group,app-transport,threads tests::group` (the beacon counts and the cut-lane JOIN numbers).
+- Clippy of both crates with those sets.
+
+Nothing was built or run.
+
 ### Register: the MCU group loops take their transport by value
 
 Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
