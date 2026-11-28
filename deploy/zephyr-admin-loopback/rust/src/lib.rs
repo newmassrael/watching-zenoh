@@ -8,7 +8,7 @@
 //! The node under test is `wz_session_mcu::slot_admin::AcceptingAdminNode` over the stack of
 //! `fixed_tls`'s shape: `IpStack<ZephyrUdpSocket, ZephyrTcpDial, TlsDial<..>>`, its sessions taken
 //! from `IpStack::tls_acceptor(TlsListener<ZephyrTcpListener>)`, its admin queryable registered
-//! with `Verbs(StoreNode<Commanders>)` as the in-band verbs. It has no allocator.
+//! with `InBandVerbs<StoreNode<Commanders>>` as the in-band verbs. It has no allocator.
 //!
 //! One thread plays both ends on the loopback interface, because the channel keeps one arena with
 //! no lock. The peer is the fixed-memory CLIENT node of `wz_session_mcu::slot_node`, dialling the
@@ -58,7 +58,7 @@ use wz_session_core::zid_hex::write_zenoh_hex;
 use wz_session_core::WhatAmI;
 use wz_session_mcu::admin_fixed::{
     host_admin_queryable_fixed_with_open, AdminHost, AdminSinks, FixedNodeIdentity,
-    FixedNodeStatus, Verbs,
+    FixedNodeStatus, InBandVerbs,
 };
 use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz_session_mcu::app_layer::{GetRequest, NoReplies, SessionEvents, SlotDispatch};
@@ -217,11 +217,11 @@ impl<T> Once<T> {
 /// list is a `static` of the zid the client's key named at start, so it is written once, and the
 /// permit that reads it is the node's own `Commanders`.
 static LISTED: Once<[DirectoryZid; 1]> = Once::new();
-static OPEN: Once<Verbs<StoreNode<Commanders>>> = Once::new();
+static OPEN: Once<InBandVerbs<StoreNode<Commanders>>> = Once::new();
 
 /// The registrations the admin node's observer holds: the config-write subscriber and the admin
 /// queryable, which binds the in-band verbs.
-type Sinks = AdminSinks<1024, SESSIONS, Verbs<StoreNode<Commanders>>>;
+type Sinks = AdminSinks<1024, SESSIONS, InBandVerbs<StoreNode<Commanders>>>;
 
 /// The admin node, in its arena, and the runtime's loop that runs its sessions.
 type Node = AcceptingAdminNode<
@@ -726,7 +726,7 @@ fn is_answered_close(verdict: &Verdict) -> bool {
 fn install_observer(
     zid_hex: &str,
     locators: &[&str],
-    open: &'static Verbs<StoreNode<Commanders>>,
+    open: &'static InBandVerbs<StoreNode<Commanders>>,
     limits: SessionLimits,
 ) -> Result<&'static ObserverCell<Sinks>, &'static core::ffi::CStr> {
     let identity = FixedNodeIdentity::new(zid_hex, "peer", "wz-zephyr-admin-loopback", locators)
@@ -786,7 +786,7 @@ fn start_server(
         ..Commanders::NONE
     };
     let open = OPEN
-        .set(Verbs(StoreNode::new(&SERVER.peers, commanders)))
+        .set(InBandVerbs::new(StoreNode::new(&SERVER.peers, commanders)))
         .map_err(|_| c"wz: FAIL - the verbs were bound twice")?;
 
     let mut zid_text: FixedText<33> = FixedText::new();

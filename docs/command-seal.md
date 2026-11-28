@@ -248,10 +248,11 @@ A query that carries no attachment keeps today's subject, the channel's commande
 carries an attachment on a node given no verifier, or built without `sealed-commands`, is
 refused as `NotVerified`. The window lives with the node: on the heap profile a
 `SealedCommands<E, S>` in the node's `LifecycleQueries` (`with_seal`), on the fixed profile a
-`FixedSeal<E, N>` (its `N` granted commanders given to `new`) in a static behind the runtime's critical section, handed to the verbs'
-queryable with `VerbLegs::verify_sealed_with` and started with the node's zid and an echo once
-the node knows its zid (`FixedSeal::start`). An admin node's `Verbs` and a node that binds only
-the open verb verify none.
+`FixedSeal<E, N>` (its `N` granted commanders given to `new`, counted by `distinct_commanders`) in a static behind the runtime's critical section, handed to the verbs
+with `InBandVerbs::verify_sealed_with` and started with the node's zid and an echo once the node
+knows its zid (`FixedSeal::start`). `InBandVerbs` is the one in-band entry of the verbs, whether an
+admin node's queryable hosts it or a client registers it as a queryable of its own (decision D25),
+so both verify; a node that binds only the open verb verifies none.
 
 ## How the object travels
 

@@ -89,9 +89,9 @@ static NO_OPENING: NoOpening = NoOpening;
 /// none holds none of their code).
 ///
 /// A node that binds only the open verb is any [`NodeOpening`] (`NoOpening` binds none), and a
-/// node that binds all four is a `Verbs` around a `StoreNode` over the store of its connect manager
-/// (`lifecycle-verbs`). Either answers the capability query in the verbs it has and each verb it
-/// has in the documents the heap profile's queries use.
+/// node that binds all four is an `InBandVerbs` around a `StoreNode` over the store of its connect
+/// manager (`lifecycle-verbs`). Either answers the capability query in the verbs it has and each
+/// verb it has in the documents the heap profile's queries use.
 pub trait InBand: Sync + 'static {
     /// Whether the node binds any in-band verb. `false` only for [`NoOpening`].
     const BOUND: bool = true;
@@ -126,15 +126,93 @@ impl<O: NodeOpening + Sync + 'static> InBand for O {
     }
 }
 
-/// A node that binds all four verbs in band: the legs of `open`, `close`, `reset` and `status`,
-/// each decided by `lifecycle_node::lifecycle_verdict` over the node it wraps. The node of a
-/// fixed-memory image is `Verbs(StoreNode::new(&STORE, permits))`; the wrapper is what says that
-/// the node binds the verbs in band and not only out of band (decision D7).
+/// The one in-band entry point of a node that binds the lifecycle verbs (decision D25 of
+/// `docs/session-lifecycle-intent.md`): the node the verbs are decided over, the verifier of the
+/// sealed commands a query may carry, and, where the verbs answer on a queryable of their own
+/// (`client-verbs`), the name that queryable is registered under and the arena it replies from.
+///
+/// Complete mediation: every query that reaches the verbs and carries an attachment is read by the
+/// verifier before the monitor judges it (decision D17). Verbs given no verifier, and every build
+/// without `sealed-commands`, refuse such a query by name ([`SealRefused::NotVerified`]) and never
+/// judge it as the commander of the link it came over. A query with no attachment is judged for
+/// whom the link's key proved ([`QueryView::requester`], decision D12).
+///
+/// The admin node's queryable hosts it as its [`InBand`], and it answers under the node that
+/// queryable's identity names. A client of the slot profile (`crate::slot_node`) registers it as a
+/// queryable of its own, `@/<zid>/<whatami>/session/**`, under the name it is given once the node
+/// knows its zid (`name`), before that queryable is registered.
+///
+/// `N` is the node, held by value. A reference to the verbs of any node is a reference to the
+/// default, `InBandVerbs<dyn LifecycleNode + Sync>`, which is what a client's queryable holds.
+/// `const`, so an image declares it in a `static`.
 #[cfg(feature = "lifecycle-verbs")]
-pub struct Verbs<N>(pub N);
+pub struct InBandVerbs<N: ?Sized = dyn wz_session_core::lifecycle_node::LifecycleNode + Sync> {
+    seal: Cell<Option<&'static (dyn SealVerifier + Sync)>>,
+    #[cfg(feature = "client-verbs")]
+    alone: StandAlone,
+    node: N,
+}
+
+// SAFETY: the profile's rule: one thread runs the program. The verifier and the name are each
+// written once, before the queryable that reads them is registered, and never after; the arena is
+// behind its own lock; the node is `Sync` itself.
+#[cfg(feature = "lifecycle-verbs")]
+unsafe impl<N: ?Sized + Sync> Sync for InBandVerbs<N> {}
 
 #[cfg(feature = "lifecycle-verbs")]
-impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for Verbs<N> {
+impl<N> InBandVerbs<N> {
+    /// The verbs `node` binds, with no verifier yet and, on a queryable of their own, unnamed.
+    pub const fn new(node: N) -> Self {
+        Self {
+            seal: Cell::new(None),
+            #[cfg(feature = "client-verbs")]
+            alone: StandAlone::new(),
+            node,
+        }
+    }
+}
+
+#[cfg(feature = "lifecycle-verbs")]
+impl<N: ?Sized> InBandVerbs<N> {
+    /// The node the verbs are decided over. `const`, so an image can name the node of a `static`
+    /// of the verbs in another `static`.
+    pub const fn node(&self) -> &N {
+        &self.node
+    }
+
+    /// Verify the sealed commands a query may carry with `verifier` (decision D17): such a query
+    /// is judged for the commander whose key signed it, whatever link it came over. Once, before
+    /// the queryable is registered; `false` when a verifier was given before, which stays. Until
+    /// then every query that carries an attachment is refused by name.
+    pub fn verify_sealed_with(&self, verifier: &'static (dyn SealVerifier + Sync)) -> bool {
+        if self.seal.get().is_some() {
+            return false;
+        }
+        self.seal.set(Some(verifier));
+        true
+    }
+}
+
+#[cfg(feature = "lifecycle-verbs")]
+impl<N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized> InBandVerbs<N> {
+    /// Answer the verbs' legs of `query` in `arena`, as the node `zid_hex` that presents itself as
+    /// `whatami`: every entry point of the verbs comes through here, so none reads an attachment
+    /// without the verifier.
+    fn serve_in<const BODY: usize>(
+        &self,
+        arena: &mut AdminReplyArena<BODY>,
+        query: &dyn QueryView,
+        out: &mut dyn ReplyOut,
+        zid_hex: &str,
+        whatami: &str,
+    ) {
+        let seal = self.seal.get().map(|seal| seal as &dyn SealVerifier);
+        serve_verbs(arena, query, out, zid_hex, whatami, &self.node, seal);
+    }
+}
+
+#[cfg(feature = "lifecycle-verbs")]
+impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand for InBandVerbs<N> {
     fn serve<const BODY: usize>(
         &self,
         arena: &mut AdminReplyArena<BODY>,
@@ -143,8 +221,7 @@ impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand 
         zid_hex: &str,
         whatami: &str,
     ) {
-        // An admin node verifies no sealed command (decision D17): one it is sent is refused.
-        serve_verbs(arena, query, out, zid_hex, whatami, &self.0, None);
+        self.serve_in(arena, query, out, zid_hex, whatami);
     }
 }
 
@@ -779,29 +856,32 @@ const VERBS_TAIL: &str = "session/verbs";
 /// Bytes of the document one lifecycle verb is answered with on a client node: a status of a
 /// peer with its machines is the longest, and the admin node of the kit answers the same
 /// documents from an arena of this size (`deploy/zephyr-admin-node`, `AdminHost<1024>`). A
-/// document past it is refused, counted ([`VerbLegs::refusals`]) and answered as a typed error.
+/// document past it is refused, counted ([`InBandVerbs::refusals`]) and answered as a typed error.
 #[cfg(feature = "client-verbs")]
 pub const VERB_REPLY_BYTES: usize = 1024;
 
-/// The in-band lifecycle verbs of a node that is not an admin node: a client of the slot
-/// profile (`crate::slot_node`), whose queryables answer documents and cells, binds the four
-/// verbs on one queryable more, `@/<zid>/<whatami>/session/**`, decided by the same function and
-/// in the same documents as the admin node's ([`Verbs`]).
-///
-/// The commander of every verb is whom the key of the link the query arrived on proved
-/// ([`QueryView::requester`], decision D12): the router's when the query came through one, the
-/// asking node's own only on a secure session it holds with this node. A grant names a zid, so it
-/// takes effect for the link that proves that zid, and for no node behind it.
-///
-/// `const`, so the image declares it in a `static` beside the node it wraps; the name is set once,
-/// when the node knows its zid ([`Self::name`]), before the queryable is registered.
+/// What the verbs hold when they answer on a queryable of their own: its arena, and who the node
+/// is, written once.
 #[cfg(feature = "client-verbs")]
-pub struct VerbLegs {
-    node: &'static (dyn wz_session_core::lifecycle_node::LifecycleNode + Sync),
+struct StandAlone {
     host: AdminHost<VERB_REPLY_BYTES>,
     name: core::cell::UnsafeCell<VerbName>,
     named: Cell<bool>,
-    seal: Cell<Option<&'static (dyn SealVerifier + Sync)>>,
+}
+
+#[cfg(feature = "client-verbs")]
+impl StandAlone {
+    const fn new() -> Self {
+        Self {
+            host: AdminHost::new(),
+            name: core::cell::UnsafeCell::new(VerbName {
+                zid_hex: FixedText::new(),
+                whatami: "",
+                pattern: FixedText::new(),
+            }),
+            named: Cell::new(false),
+        }
+    }
 }
 
 /// Who the node is, as the verbs' keys name it, and the key the queryable is registered under.
@@ -811,12 +891,6 @@ struct VerbName {
     whatami: &'static str,
     pattern: FixedText<{ caps::MAX_KEYEXPR_BYTES }>,
 }
-
-// SAFETY: the profile's rule: one thread runs the program. The name is written once, by `name`,
-// before the queryable that reads it is registered, and never after; the arena is behind its own
-// lock.
-#[cfg(feature = "client-verbs")]
-unsafe impl Sync for VerbLegs {}
 
 /// Why the verbs could not be named.
 #[cfg(feature = "client-verbs")]
@@ -828,37 +902,17 @@ pub enum VerbNameRefused {
     Twice,
 }
 
+/// The verbs on a queryable of their own: a client of the slot profile (`crate::slot_node`), whose
+/// queryables answer documents and cells, binds them on one queryable more,
+/// `@/<zid>/<whatami>/session/**`, decided by the same function and in the same documents as the
+/// admin node's.
+///
+/// The commander of every verb is whom the key of the link the query arrived on proved
+/// ([`QueryView::requester`], decision D12): the router's when the query came through one, the
+/// asking node's own only on a secure session it holds with this node. A grant names a zid, so it
+/// takes effect for the link that proves that zid, and for no node behind it.
 #[cfg(feature = "client-verbs")]
-impl VerbLegs {
-    /// The verbs `node` binds, unnamed.
-    pub const fn new(
-        node: &'static (dyn wz_session_core::lifecycle_node::LifecycleNode + Sync),
-    ) -> Self {
-        Self {
-            node,
-            host: AdminHost::new(),
-            name: core::cell::UnsafeCell::new(VerbName {
-                zid_hex: FixedText::new(),
-                whatami: "",
-                pattern: FixedText::new(),
-            }),
-            named: Cell::new(false),
-            seal: Cell::new(None),
-        }
-    }
-
-    /// Verify the sealed commands a query may carry with `verifier` (decision D17): such a query
-    /// is judged for the commander whose key signed it, whatever link it came over. Once, before
-    /// the queryable is registered; `false` when a verifier was given before, which stays. Until
-    /// then every query that carries an attachment is refused by name.
-    pub fn verify_sealed_with(&self, verifier: &'static (dyn SealVerifier + Sync)) -> bool {
-        if self.seal.get().is_some() {
-            return false;
-        }
-        self.seal.set(Some(verifier));
-        true
-    }
-
+impl<N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized> InBandVerbs<N> {
     /// Name the node the verbs are of, `@/<zid_hex>/<whatami>`, and hand back the key the
     /// queryable is registered and declared under, `@/<zid_hex>/<whatami>/session/**`. Once: the
     /// key is lent for the life of the program.
@@ -867,7 +921,7 @@ impl VerbLegs {
         zid_hex: &str,
         whatami: &'static str,
     ) -> Result<&'static str, VerbNameRefused> {
-        if self.named.get() {
+        if self.alone.named.get() {
             return Err(VerbNameRefused::Twice);
         }
         let mut zid: FixedText<ZID_TEXT_BYTES> = FixedText::new();
@@ -879,58 +933,136 @@ impl VerbLegs {
         }
         // SAFETY: `named` is false, so nothing has read the name or been lent the key; one thread
         // runs the program.
-        let name = unsafe { &mut *self.name.get() };
+        let name = unsafe { &mut *self.alone.name.get() };
         *name = VerbName {
             zid_hex: zid,
             whatami,
             pattern,
         };
-        self.named.set(true);
+        self.alone.named.set(true);
         // SAFETY: the name is never written again (`named` is now true), so the key lives, unmoved
         // and unchanged, for as long as the `static` does.
-        Ok(unsafe { &*self.name.get() }.pattern.prefix())
+        Ok(unsafe { &*self.alone.name.get() }.pattern.prefix())
     }
 
     /// The key the queryable is registered and declared under, once named.
     pub fn key(&'static self) -> Option<&'static str> {
         // SAFETY: named, so never written again.
-        self.named
+        self.alone
+            .named
             .get()
-            .then(|| unsafe { &*self.name.get() }.pattern.prefix())
+            .then(|| unsafe { &*self.alone.name.get() }.pattern.prefix())
     }
 
     /// The node's zid and role, once named.
     fn named(&self) -> Option<(&str, &'static str)> {
-        if !self.named.get() {
+        if !self.alone.named.get() {
             return None;
         }
         // SAFETY: named, so never written again.
-        let name = unsafe { &*self.name.get() };
+        let name = unsafe { &*self.alone.name.get() };
         Some((name.zid_hex.prefix(), name.whatami))
     }
 
     /// What the arena refused since it was made: documents past [`VERB_REPLY_BYTES`], keys too
     /// long, replies the session's stage refused.
     pub fn refusals(&self) -> AdminReplyRefusals {
-        self.host.refusals()
+        self.alone.host.refusals()
     }
 
     /// Answer one query that reached the verbs' queryable: the capability document and the verb
-    /// the key names, for the commander the link proved.
+    /// the key names, for the commander the link or a sealed command proved. Nothing before the
+    /// verbs are named.
     pub fn answer(&self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
         let Some((zid_hex, whatami)) = self.named() else {
             return;
         };
         wz_runtime_coop::cs::with(|cs| {
-            let Ok(mut arena) = self.host.arena.borrow(cs).try_borrow_mut() else {
-                let busy = self.host.busy.borrow(cs);
+            let Ok(mut arena) = self.alone.host.arena.borrow(cs).try_borrow_mut() else {
+                let busy = self.alone.host.busy.borrow(cs);
                 busy.set(busy.get().saturating_add(1));
                 return;
             };
-            let seal = self.seal.get().map(|seal| seal as &dyn SealVerifier);
-            serve_verbs(&mut arena, query, out, zid_hex, whatami, self.node, seal);
+            self.serve_in(&mut arena, query, out, zid_hex, whatami);
         });
     }
+}
+
+/// How many commanders `lists` name, each counted once whatever lists name it: the slots of a
+/// [`FixedSeal`] whose commanders are the lists of an image's declaration, one per verb (decision
+/// D19). `const`, so an image sizes its verifier when it is built.
+#[cfg(feature = "sealed-commands")]
+pub const fn distinct_commanders(lists: &[&[wz_session_core::lifecycle_node::Zid]]) -> usize {
+    let mut count = 0usize;
+    let mut rest = lists;
+    while let [list, later @ ..] = rest {
+        let mut row = *list;
+        while let [zid, after @ ..] = row {
+            // Counted at its last naming, so once.
+            if !named_in(zid, after, later) {
+                count = count.wrapping_add(1);
+            }
+            row = after;
+        }
+        rest = later;
+    }
+    count
+}
+
+/// The commanders `lists` name, each once: the commanders a [`FixedSeal`] keeps a slot for.
+/// `N` is their count, [`distinct_commanders`]; a smaller one leaves the rest out, a larger one
+/// leaves zids of zeros, which no key names.
+#[cfg(feature = "sealed-commands")]
+pub const fn distinct_commander_list<const N: usize>(
+    lists: &[&[wz_session_core::lifecycle_node::Zid]],
+) -> [wz_session_core::lifecycle_node::Zid; N] {
+    let mut out = [[0u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]; N];
+    let mut free: &mut [wz_session_core::lifecycle_node::Zid] = &mut out;
+    let mut rest = lists;
+    while let [list, later @ ..] = rest {
+        let mut row = *list;
+        while let [zid, after @ ..] = row {
+            if !named_in(zid, after, later) {
+                // The zid goes into the first row left, so no write names an index.
+                free = match free {
+                    [slot, more @ ..] => {
+                        *slot = *zid;
+                        more
+                    }
+                    none @ [] => none,
+                };
+            }
+            row = after;
+        }
+        rest = later;
+    }
+    out
+}
+
+/// Whether `zid` is in `zids` or in any of `lists`.
+#[cfg(feature = "sealed-commands")]
+const fn named_in(
+    zid: &wz_session_core::lifecycle_node::Zid,
+    zids: &[wz_session_core::lifecycle_node::Zid],
+    lists: &[&[wz_session_core::lifecycle_node::Zid]],
+) -> bool {
+    // An array's `==` is not `const`; a zid is sixteen bytes, so it is one number.
+    let wanted = u128::from_le_bytes(*zid);
+    let mut row = zids;
+    while let [first, after @ ..] = row {
+        if u128::from_le_bytes(*first) == wanted {
+            return true;
+        }
+        row = after;
+    }
+    let mut rest = lists;
+    while let [list, later @ ..] = rest {
+        if named_in(zid, *list, &[]) {
+            return true;
+        }
+        rest = later;
+    }
+    false
 }
 
 /// The verifier of the sealed commands a fixed-memory node is sent (decision D17): its ES256 (the
@@ -1251,9 +1383,12 @@ mod sealed_tests {
         bytes[..len].to_vec()
     }
 
-    /// Ask the close of [`PEER`] over a link that proved [`ROUTER`], carrying `attachment`: the
-    /// document answered.
-    fn ask(node: &Node, verifier: Option<&dyn SealVerifier>, attachment: Option<&[u8]>) -> String {
+    /// Ask the close of [`PEER`] over a link that proved [`ROUTER`], carrying `attachment`, of
+    /// `serve`: the document answered.
+    fn answered(
+        attachment: Option<&[u8]>,
+        serve: impl FnOnce(&mut AdminReplyArena<1024>, &dyn QueryView, &mut Bodies),
+    ) -> String {
         let key = std::format!("@/{ME}/peer/session/close/{PEER}");
         let view = BorrowedQuery {
             keyexpr: &key,
@@ -1273,8 +1408,22 @@ mod sealed_tests {
         };
         let mut arena: AdminReplyArena<1024> = AdminReplyArena::new();
         let mut out = Bodies::default();
-        serve_verbs(&mut arena, &proven, &mut out, ME, "peer", node, verifier);
+        serve(&mut arena, &proven, &mut out);
         out.0.into_iter().next().unwrap_or_default()
+    }
+
+    /// Ask the close of [`PEER`] of `node`, read with `verifier`: the document answered.
+    fn ask(node: &Node, verifier: Option<&dyn SealVerifier>, attachment: Option<&[u8]>) -> String {
+        answered(attachment, |arena, query, out| {
+            serve_verbs(arena, query, out, ME, "peer", node, verifier);
+        })
+    }
+
+    /// Ask the close of [`PEER`] of the one entry type: the document answered.
+    fn ask_verbs(verbs: &InBandVerbs<Node>, attachment: Option<&[u8]>) -> String {
+        answered(attachment, |arena, query, out| {
+            verbs.serve_in(arena, query, out, ME, "peer");
+        })
     }
 
     /// The router's own close is refused; the listed commander's sealed close is challenged for
@@ -1346,6 +1495,50 @@ mod sealed_tests {
         );
     }
 
+    /// Decision D25: the one entry type reads an attachment with the verifier it was given, and
+    /// refuses by name one it cannot verify (a signature a byte of which was changed) and every
+    /// one while it was given none; it is given a verifier once. Red if the entry type answered an
+    /// attachment without its verifier, or judged one that failed as the link's commander.
+    #[test]
+    fn the_one_entry_type_refuses_an_attachment_its_verifier_cannot_verify() {
+        use std::boxed::Box;
+        let verbs = InBandVerbs::new(Node {
+            listed: LISTED.commander(),
+            closes: Cell::new(0),
+        });
+        let sealed = close(2, Some(BOOT));
+        assert_eq!(
+            ask_verbs(&verbs, Some(&sealed)),
+            SealRefused::NotVerified.document(),
+            "verbs given no verifier verify nothing"
+        );
+        let seal: &'static FixedSeal<DigestEs256, 1> =
+            Box::leak(Box::new(FixedSeal::new(DigestEs256, [LISTED.commander()])));
+        assert!(seal.start(zid(ME), BOOT));
+        assert!(verbs.verify_sealed_with(seal));
+        assert!(!verbs.verify_sealed_with(seal), "a verifier is given once");
+
+        let mut tampered = sealed.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert_eq!(
+            ask_verbs(&verbs, Some(&tampered)),
+            SealRefused::BadSignature.document()
+        );
+        let garbage = ask_verbs(&verbs, Some(&b"not a sealed command"[..]));
+        assert!(
+            garbage.starts_with("{\"verdict\":\"refused\",\"reason\":\"the "),
+            "{garbage}"
+        );
+        assert_eq!(verbs.node().closes.get(), 0);
+        assert_eq!(
+            ask_verbs(&verbs, Some(&sealed)),
+            "{\"verdict\":\"closing\",\"links\":1}",
+            "CONTROL: the same command untouched is the commander's grant"
+        );
+        assert_eq!(verbs.node().closes.get(), 1);
+    }
+
     trait Document {
         fn document(self) -> String;
     }
@@ -1356,5 +1549,176 @@ mod sealed_tests {
             self.write_json(&mut text);
             String::from(text.prefix())
         }
+    }
+}
+
+/// Decision D25 at the admin queryable's door ([`InBand`]), in every build that binds the verbs,
+/// with or without `sealed-commands`: verbs given no verifier refuse a query that carries an
+/// attachment by name and order nothing, even over a link the grant names. Red if the one entry
+/// type answered an attachment without a verifier.
+#[cfg(all(test, feature = "lifecycle-verbs", feature = "alloc"))]
+mod one_entry_tests {
+    extern crate std;
+    use super::*;
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use std::string::String;
+    use std::vec::Vec;
+    use wz_session_core::lifecycle_monitor::{Grant, Monitor, NoRecord, Policy};
+    use wz_session_core::lifecycle_node::{Generation, LifecycleNode, Verb, Zid};
+    use wz_session_core::lifecycle_wire::{
+        CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks,
+    };
+    use wz_session_core::query_sink::{BorrowedQuery, ProvenQuery, ReplyError};
+    use wz_session_core::sample::{EncodingHint, QosLevel};
+
+    const ME: &str = "a1b2";
+    /// The zid the link proved, which the grant names.
+    const ROUTER: Zid = [0x1f; 16];
+
+    /// Grants `close` to [`ROUTER`], and counts the closes it orders.
+    struct Granted {
+        closes: AtomicU32,
+    }
+
+    impl Policy for Granted {
+        fn each_grant(&self, verb: Verb, visit: &mut dyn FnMut(Grant<'_>) -> bool) {
+            if verb == Verb::Close {
+                visit(Grant {
+                    commander: &ROUTER,
+                    key: None,
+                });
+            }
+        }
+    }
+
+    impl LifecycleNode for Granted {
+        fn monitor(&self) -> Monitor<'_> {
+            Monitor::new(self, &NoRecord)
+        }
+        fn open(&self, _peer: &Zid, _mode: OpenMode) -> OpenOutcome {
+            OpenOutcome::OpenerGone
+        }
+        fn withdraw(&self, _peer: &Zid) {}
+        fn order_close(&self, _peer: &Zid) -> CloseOrder {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            CloseOrder {
+                newly_ordered: 1,
+                already_ordered: 0,
+            }
+        }
+        fn take_generation(&self, _peer: &Zid, _generation: u64) -> Generation {
+            Generation::Taken
+        }
+        fn links(&self, _peer: &Zid) -> SessionLinks {
+            SessionLinks::default()
+        }
+        fn read_machines(&self, _peer: &Zid, read: &mut dyn FnMut(&[MachineReport<'_>])) {
+            read(&[]);
+        }
+    }
+
+    /// The bodies of the replies staged.
+    #[derive(Default)]
+    struct Bodies(Vec<String>);
+
+    impl ReplyOut for Bodies {
+        fn reply(&mut self, _payload: &[u8]) {}
+        fn reply_del(&mut self) {}
+        fn reply_keyed_encoded(
+            &mut self,
+            _keyexpr: &str,
+            payload: &[u8],
+            _encoding: Option<&EncodingHint>,
+        ) -> Result<(), ReplyError> {
+            self.0
+                .push(String::from_utf8(payload.to_vec()).expect("a document is text"));
+            Ok(())
+        }
+        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+    }
+
+    /// Ask the close of a peer over a link that proved [`ROUTER`], carrying `attachment`, through
+    /// the door the admin queryable serves the verbs by: the document answered.
+    fn close(verbs: &InBandVerbs<Granted>, attachment: Option<&[u8]>) -> String {
+        let key = std::format!("@/{ME}/peer/session/close/c3d4");
+        let view = BorrowedQuery {
+            keyexpr: &key,
+            parameters: None,
+            attachment,
+            source_info: None,
+            payload: None,
+            encoding: None,
+            rid: 1,
+            is_local: false,
+            qos: QosLevel::DEFAULT,
+        };
+        let proven = ProvenQuery {
+            inner: &view,
+            peer: Some(ROUTER),
+            encoding: None,
+        };
+        let mut arena: AdminReplyArena<1024> = AdminReplyArena::new();
+        let mut out = Bodies::default();
+        <InBandVerbs<Granted> as InBand>::serve(verbs, &mut arena, &proven, &mut out, ME, "peer");
+        out.0.into_iter().next().unwrap_or_default()
+    }
+
+    #[test]
+    fn verbs_given_no_verifier_refuse_an_attachment_at_the_admin_queryable_s_door() {
+        let verbs = InBandVerbs::new(Granted {
+            closes: AtomicU32::new(0),
+        });
+        let mut refused: FixedText<256> = FixedText::new();
+        SealRefused::NotVerified.write_json(&mut refused);
+        assert_eq!(
+            close(&verbs, Some(&b"any attachment at all"[..])),
+            refused.prefix()
+        );
+        assert_eq!(verbs.node().closes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            close(&verbs, None),
+            "{\"verdict\":\"closing\",\"links\":1}",
+            "CONTROL: the same link without the attachment is its grant"
+        );
+        assert_eq!(verbs.node().closes.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Decision D19: a verifier keeps a slot for each commander an image's lists name, once.
+#[cfg(all(test, feature = "sealed-commands"))]
+mod distinct_commander_tests {
+    use super::{distinct_commander_list, distinct_commanders};
+    use wz_session_core::lifecycle_node::Zid;
+
+    const A: Zid = [0xa1; 16];
+    const B: Zid = [0xb2; 16];
+    const C: Zid = [0xc3; 16];
+
+    /// A zid every list names, or one list names twice, is one slot; a zid no list names is none.
+    /// Red if a commander named for two verbs took two slots, or one named once took none.
+    #[test]
+    fn each_commander_the_lists_name_is_one_slot() {
+        const LISTS: [&[Zid]; 4] = [&[A, B], &[B], &[], &[C, A]];
+        const COUNT: usize = distinct_commanders(&LISTS);
+        assert_eq!(COUNT, 3);
+        let slots: [Zid; COUNT] = distinct_commander_list(&LISTS);
+        for zid in [A, B, C] {
+            assert_eq!(slots.iter().filter(|slot| **slot == zid).count(), 1);
+        }
+
+        let none: [&[Zid]; 0] = [];
+        assert_eq!(distinct_commanders(&none), 0);
+        let thrice: &[Zid] = &[A, A, A];
+        assert_eq!(distinct_commanders(&[thrice]), 1);
+        assert_eq!(distinct_commander_list::<1>(&[thrice]), [A]);
+
+        // A list shorter than the commanders leaves the rest out and holds only named zids.
+        let short: [Zid; 1] = distinct_commander_list(&LISTS);
+        assert!([A, B, C].contains(&short[0]));
     }
 }

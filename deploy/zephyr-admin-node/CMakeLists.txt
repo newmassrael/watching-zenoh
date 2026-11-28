@@ -101,8 +101,10 @@ if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)
                           "the secure channel: it needs CONFIG_WZ_TLS (overlays/qemu_admin_fixed_tls.conf).")
     endif()
     wz_secure_channel()
-    # The listening half of the stream calls (`bind` is named above).
-    list(APPEND backend_undefined listen accept)
+    # The listening half of the stream calls (`bind` is named above), and the channel library's
+    # ES256 and random generator, which verify the sealed commands the verbs are sent and draw the
+    # echo of each start (decisions D17 and D25).
+    list(APPEND backend_undefined listen accept wz_tls_es256_verify wz_tls_random)
     list(APPEND backend_env
       WZ_COMMANDERS_OPEN=${CONFIG_WZ_COMMANDERS_OPEN}
       WZ_COMMANDERS_CLOSE=${CONFIG_WZ_COMMANDERS_CLOSE}

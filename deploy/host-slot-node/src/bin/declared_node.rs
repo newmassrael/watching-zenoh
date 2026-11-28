@@ -105,10 +105,10 @@ use declared::{QUERIED, QUERIED_ABOUT_SELF};
 use wz_session_core::lifecycle_monitor::Decided;
 #[cfg(feature = "verbs")]
 use wz_session_core::lifecycle_wire::DecisionLine;
-#[cfg(all(feature = "verbs", feature = "tls"))]
-use wz_session_mcu::admin_fixed::FixedSeal;
 #[cfg(feature = "verbs")]
-use wz_session_mcu::admin_fixed::VerbLegs;
+use wz_session_mcu::admin_fixed::InBandVerbs;
+#[cfg(all(feature = "verbs", feature = "tls"))]
+use wz_session_mcu::admin_fixed::{distinct_commander_list, distinct_commanders, FixedSeal};
 #[cfg(feature = "verbs")]
 use wz_session_mcu::connect_manager::{Commanders, StoreNode};
 #[cfg(feature = "verbs")]
@@ -464,9 +464,10 @@ static TLS_ARENA: Arena<{ tls::arena_bytes(SECURE_SESSIONS) }> = Arena::new();
 
 /// The lifecycle verbs, over the store the node's connect manager holds its nodes in, permitted to
 /// the zids the declaration names for each verb (decision D12) and to nobody else: a verb no
-/// commander is named for is commanded by nobody.
+/// commander is named for is commanded by nobody. Their queryable is named with the node's zid
+/// when it starts.
 #[cfg(feature = "verbs")]
-static VERB_NODE: StoreNode<Commanders> = StoreNode::new(
+static VERB_LEGS: InBandVerbs<StoreNode<Commanders>> = InBandVerbs::new(StoreNode::new(
     &NODE.peers,
     Commanders {
         open: &COMMANDERS_OPEN,
@@ -474,11 +475,11 @@ static VERB_NODE: StoreNode<Commanders> = StoreNode::new(
         reset: &COMMANDERS_RESET,
         status: &COMMANDERS_STATUS,
     },
-);
+));
 
-/// The verbs' queryable, named with the node's zid when it starts.
+/// The node the verbs are decided over, which keeps the record of their decisions.
 #[cfg(feature = "verbs")]
-static VERB_LEGS: VerbLegs = VerbLegs::new(&VERB_NODE);
+static VERB_NODE: &StoreNode<Commanders> = VERB_LEGS.node();
 
 /// The lists of commanders, one per verb, as the declaration names them.
 #[cfg(all(feature = "verbs", feature = "tls"))]
@@ -494,73 +495,10 @@ const COMMANDER_LISTS: [&[[u8; 16]]; 4] = [
 #[cfg(all(feature = "verbs", feature = "tls"))]
 const SEALED_COMMANDERS: usize = distinct_commanders(&COMMANDER_LISTS);
 
-/// The commanders whose last counter the node keeps, each once, in the order the lists first name
-/// them: the window's slots, made with the policy when the image is built (decision D19).
+/// The commanders whose last counter the node keeps, each once: the window's slots, made with the
+/// policy when the image is built (decision D19).
 #[cfg(all(feature = "verbs", feature = "tls"))]
 const SEALED: [[u8; 16]; SEALED_COMMANDERS] = distinct_commander_list(&COMMANDER_LISTS);
-
-/// The zids `lists` name, each once, in the order they are first named. `N` is their count,
-/// [`distinct_commanders`]; a smaller one leaves the rest out, a larger one leaves zeros.
-#[cfg(all(feature = "verbs", feature = "tls"))]
-const fn distinct_commander_list<const N: usize>(lists: &[&[[u8; 16]]]) -> [[u8; 16]; N] {
-    let mut out = [[0u8; 16]; N];
-    let mut count = 0;
-    let mut list = 0;
-    while list < lists.len() {
-        let mut at = 0;
-        while at < lists[list].len() {
-            if !named_before(lists, list, at) && count < N {
-                out[count] = lists[list][at];
-                count += 1;
-            }
-            at += 1;
-        }
-        list += 1;
-    }
-    out
-}
-
-/// How many zids `lists` name, each counted once whatever lists name it.
-#[cfg(all(feature = "verbs", feature = "tls"))]
-const fn distinct_commanders(lists: &[&[[u8; 16]]]) -> usize {
-    let mut count = 0;
-    let mut list = 0;
-    while list < lists.len() {
-        let mut at = 0;
-        while at < lists[list].len() {
-            if !named_before(lists, list, at) {
-                count += 1;
-            }
-            at += 1;
-        }
-        list += 1;
-    }
-    count
-}
-
-/// Whether the zid at `at` of list `list` is named earlier: in a list before it, or before it in
-/// its own.
-#[cfg(all(feature = "verbs", feature = "tls"))]
-const fn named_before(lists: &[&[[u8; 16]]], list: usize, at: usize) -> bool {
-    let zid = u128::from_le_bytes(lists[list][at]);
-    let mut earlier = 0;
-    while earlier <= list {
-        let end = if earlier == list {
-            at
-        } else {
-            lists[earlier].len()
-        };
-        let mut row = 0;
-        while row < end {
-            if u128::from_le_bytes(lists[earlier][row]) == zid {
-                return true;
-            }
-            row += 1;
-        }
-        earlier += 1;
-    }
-    false
-}
 
 /// The verifier of the sealed commands the verbs may be asked with (decision D17): ES256 by the
 /// secure channel's library, started with the node's zid and the echo of this start.
