@@ -466,6 +466,10 @@
       "target": "ratchet",
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-outbound-key-canon": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-query-replies-with-final": {
       "target": "ratchet",
       "ratio_at_most": null
@@ -735,6 +739,10 @@
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-multicast-send-hold": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-outbound-key-canon": {
       "target": "ratchet",
       "ratio_at_most": null
     },
