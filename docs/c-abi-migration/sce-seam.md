@@ -492,3 +492,40 @@ ledger decides, by the rule of section 1.1.
 |---|---|---|---|
 | S0 | `bae9be3a81` | this note: the register of the seam (section 3), its target (section 4), the steps (section 6) | none (a design) |
 | S1 | `5b2d0e59a7` | `scripts/lib/size_ledger_gate.py --explain`: every wz source file is read in the checkout by its path (`RustSources.checkout_file`) and named generated (under `out/`), SCE runtime (under `vendor/sce/`) or hand-written (`source_origin`); each area's wz side and the whole library say their bytes by origin, bytes of no source file apart (`origin_bytes`), printed against the previous report (`previous_origins`); each wz source file's row says its origin; report schema 6. Nothing is graded by it and no area moves | four selftest arms: the checkout path of a file and of one outside it; the origin of a file by its path's segments (`out/`, `vendor/sce/`, `output/`, `vendor/scel/`, the cargo home, the standard library); the split of each area and of the library adding up to the bytes; the printed split against a previous report, a part given as no number and a report with no split. The baseline (the split of the four cases) is the main session's `--explain` run, recorded in `docs/win-budget/size.md` |
+
+## 10. The open's request: the link machine's turn printed as code
+
+Asked by step O4 of `query-heap.md` section 6.5, for the SCE session to review; nothing here is
+measured by this note, and nothing changes in wz until SCE lands a form and a pin move brings it
+(section 5).
+
+**What the open spends interpreting.** W's open read by function (`query-heap.md` section 6.4,
+`host-20261128T034036` on `916c720d8f`, exclusive, an open): the link's life run by the SCE engine
+is 9,772 of 58,134, the second stage after the region's plan. Its largest bodies are the row walk's
+and the turn's: `enter_states_from_rows` 1,347, `Turn::run` 1,173, `select_transition_from_rows`
+1,053, `Turn::take_event` 997, `exit_active` 718, `EngineHost`'s store 605 and queue 465,
+`exit_states_from_rows` 458, `UnicastLink::input` 441, `entry_path` 422. The handshake is a linear
+path (dial, InitSyn out, InitAck in, OpenSyn out, OpenAck in, up), one input at a time, each walked
+through the document's tables: the selection from candidate rows, the exit and entry sets read off
+rows, the event queued and taken again.
+
+**What is asked.** The form `docs/sce-proposals/compiled-reactive-turn.md` proposes for a machine
+of the reactive class (SCE ADR 0148): its turn printed as its own transition body, a `match` over
+the state and the event whose arms run the transition's content and store the next state, no tables
+and no interpreter, the generator choosing it per document where it is the smaller form (that
+note's section 6), with an exhaustive differential test against the table form. That proposal is
+argued by size (its cell M9 of `docs/win-budget/text.md`); this request adds the instruction count
+of the open as its second measure, which ADR 0135's measurement of the retired step function
+(ADR 0129) did not read: an open's interpreted rows above are what such a body removes, about
+4,000 to 6,000 an open by this lane's estimate (the walk's, the selection's and the queue's bodies
+less the arms' own work), and the link machine's other turns (a close, a lease's end) with them.
+
+**Measured by, and done when.** `scripts/pico-compare.sh opprofile open`: the open's
+`*_from_rows`, `Turn::run` and `Turn::take_event` rows gone from the link machine's path and the
+open at about W 53,000 or under; the size ledger's sessions area not above its reading before (the
+proposal's own bound); the `link_life` and `dial_in_flight` tests and S2's model of the walk
+unchanged. Done when the link machine's turn in the shipped preset runs no row walk.
+
+**How it meets S2.** S2 moves the link's walk into `unicast_link.scxml`, which makes the document
+the machine more of the open; printed as code, that move costs the open no interpretation, so the two
+are one direction and either may land first. Neither needs the other's pin.

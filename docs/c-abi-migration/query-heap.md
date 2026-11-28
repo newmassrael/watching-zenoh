@@ -467,7 +467,10 @@ that does not own it), T4 after its read, then T2 and T3 (8.14.6 Q4 and Q3), T5;
 | commit | step | what it did | what its tests hold |
 |---|---|---|---|
 | `a70a823190` | the design | this section: the relay run's turn read by function, why a get makes a whole turn, the turn as an event loop, steps T1 to T5; the open by stage and steps O0 to O5 | none (a note) |
-| `d0e52df349` | T1 | `Registry::gets_mut` reaches a face's gets through `held_mut`, and `Registry::face_mut` (its one caller) went: holding, ending or forgetting a leg moves no `faces_written`, so a get owes neither the bookkeeping, nor a read of the matching listeners, nor a new send epoch. `CoopEngine::read_quiet` lowers the run's deadline to `Ledger::next_due_us` at each pass, under the lock it already takes, so a get asked during the run bounds its next wait | `tests::get::a_run_of_answered_gets_runs_no_bookkeeping` (program reads; red if a leg's hold counts as a write: one service a get); `tests::listen::a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get` (the read task; red if the get ends the quiet read: one face turn a get); `tests::listen::a_get_asked_during_a_quiet_read_ends_at_its_deadline` (a wait bound of 10 s, a get of 300 ms, one put after it; red if the run keeps the deadline its entry read) |
+| `d0e52df349` | T1 | `Registry::gets_mut` reaches a face's gets through `held_mut`, and `Registry::face_mut` (its one caller) went: holding, ending or forgetting a leg moves no `faces_written`, so a get owes neither the bookkeeping, nor a read of the matching listeners, nor a new send epoch. `CoopEngine::read_quiet` lowers the run's deadline to `Ledger::next_due_us` at each pass, under the lock it already takes, so a get asked during the run bounds its next wait | written first on the host's links and timed by the wall clock; rewritten by `9ebf11b0a5` below, which holds them now |
+| `81387d03e9` | the world's tests | det-world-1128 (`1e575ee79a`) merged: `tests::get` and `tests::listen` run in the simulated world, and what the read task does on a thread of its own is `tests::listen_host`'s; T1's three tests left their host forms in the merge | none of its own |
+| `9ebf11b0a5` | T1's tests | each T1 test rewritten where its subject is judged by events: the get's in the world, the read task's in `listen_host` by what the task counts of itself (`Takes`), with no margin of time. The premise that the world runs the read task is false: the world steps a session on the test's thread (`Sim::hand`, `Sim::reads_until`), its waits take no time and move no clock, so a quiet read, which ends at a deadline its wait spends, would never end there; `tests::listen_host`'s module note says the same, and its tests are the read task's | `tests::get::a_run_of_answered_gets_runs_no_bookkeeping` (each seed, the clock still; red if a leg's hold counts as a write: one service a get); `tests::listen_host::a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get` (red if the get ends the quiet read: one face turn a get); `tests::listen_host::a_get_asked_during_a_quiet_read_bounds_its_next_wait_by_its_deadline` (the bound of the wait the run begins after the step of a put that follows the get, `Takes::quiet_wait_bound_ms`, is at most the get's 300 ms, the session's bound 10 s; red if the run keeps the deadline its entry read) |
+| `0619212e0e` | T4 | a reply owes no drain: `DirectSink`'s ResponseFinal arm leaves `after_pushes` as it found it, and `FaceDispatch` (the round's form) does the same for a Response and a Final, so the read's step of a frame that ends a get takes the session's lock once less and runs no `Registry::settle` for it. `Registry::settle` counts its runs in a test build | `tests::get::a_run_of_answered_gets_settles_no_face` (each seed; red if a reply sets `after_pushes` in either form: one settle a get) |
 
 Expected of T1 on `scripts/pico-compare.sh opprofile get` (through the relay): wait + executor from
 2,645 to about 1,300 a get, the querier's line from 13,363 to about 12,050 against P 11,830 (1.02).
@@ -476,9 +479,23 @@ lock the pass already holds, against a stream that never left the run; no step o
 The text: `face_mut` gone and its one `writing` call with it, one `min` added to the run: tens of
 bytes, down or level.
 
-**What T4 is to read first.** `Registry::settle`, which a drain runs, reconciles the face's
-subscribers with what the application registered (`wz_interest_answer`) and flushes what was staged:
-the query replies, the declarations' replies and the gets' prunes (`SlotObserverOf::flush_pending_replies`,
-`wz-session-core/src/slot_observer.rs`). A ResponseFinal ends a leg of a query (`Registry::end_get_leg`),
-which stages none of those unless ending a leg stages a prune; that is the read before `after_pushes`
-leaves the Final's arm (`engine/direct.rs`, `DirectSink::event`).
+**What T4 read.** `Registry::settle`, which a drain runs, reconciles the face's subscribers with
+what the application registered (`wz_interest_answer`) and flushes what was staged for the face's
+peer: the query replies, the declarations' replies and the gets' prunes
+(`SlotObserverOf::flush_pending_replies`, `wz-session-core/src/slot_observer.rs`). A ResponseFinal
+ends a leg (`Registry::end_get_leg`): the face's `GetLegs` and the get's row in the session's
+tables, both the session's own asks, through `split_unwritten`; the engine's `Gets` stage no prune
+(`RequesterTables for Gets`: `has_finalized` false, `drain_prunes` empty). So a Final stages
+nothing a drain flushes, and in the direct form a Response already owed none (its arm hands the reply
+out and returns to `deliver`). A subscriber the application declares, from a reply's callback or
+anywhere, is settled by its declaration (`Core::settle_faces`) through the face places its operation
+holds, and a read's step holds no send place; only a try that finds a face's place held
+(`wire.try_session`, the form of one send place) leaves the settle to the face's next record that
+drains, which a Final no longer is. That residue is O-T4: such a settle is to be owed to the face's
+place as a debt of its parts (`FaceSite::owe`, paid by whoever holds it under the session's lock),
+not carried by whatever record comes next, which today a keep-alive is not either.
+
+Expected of T4 on `scripts/pico-compare.sh opprofile get` (through the relay): `drain_pushes` and
+its take of the session's lock leave the get, 100 to 190 a get. The subprofile's receive does not
+move: a Push still sets `after_pushes`, and a stream of samples carries no reply. The text: one
+store gone from each of three arms, bytes down or level.
