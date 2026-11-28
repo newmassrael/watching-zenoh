@@ -472,6 +472,8 @@ that does not own it), T4 after its read, then T2 and T3 (8.14.6 Q4 and Q3), T5;
 | `9ebf11b0a5` | T1's tests | each T1 test rewritten where its subject is judged by events: the get's in the world, the read task's in `listen_host` by what the task counts of itself (`Takes`), with no margin of time. The deadline test's host form here still waited for a look after a whole wait bound of 10 s, and was moved into the world by `d7d4078857` | `tests::get::a_run_of_answered_gets_runs_no_bookkeeping` (each seed, the clock still; red if a leg's hold counts as a write: one service a get); `tests::listen_host::a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get` (red if the get ends the quiet read: one face turn a get); the deadline test, superseded by `d7d4078857` |
 | `0619212e0e` | T4 | a reply owes no drain: `DirectSink`'s ResponseFinal arm leaves `after_pushes` as it found it, and `FaceDispatch` (the round's form) does the same for a Response and a Final, so the read's step of a frame that ends a get takes the session's lock once less and runs no `Registry::settle` for it. `Registry::settle` counts its runs in a test build | `tests::get::a_run_of_answered_gets_settles_no_face` (each seed; red if a reply sets `after_pushes` in either form: one settle a get) |
 | `d7d4078857` | T1's deadline test in the world | the world may spend each wait that turned it and found it at rest (`Sim::spend_idle_waits`: the clock moves by the wait's bound, as a host's wait nothing ends; a wait with no bound spends nothing) and run a hook inside the first such wait once its moment holds (`Sim::beside_idle_wait`), the one interleaving a second thread reaches by its schedule; `CoopEngine::read_as_task` makes the read task's read on the test's thread, so the quiet read runs in the world and reaches its deadline on the world's clock. The host form in `listen_host` went | `tests::sim::a_world_that_spends_idle_waits_moves_its_clock_by_their_bound` (red if a wait spends where it found something or before the world spends, or a hook runs before its moment); `tests::listen::a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline` (each seed: the get asked and a put made inside the first wait of a quiet read, the run ends within 300 ms and 1 ms of the world's clock after the ask, the get then ends by Timeout; red if the run keeps the deadline its entry read, which spends the 10 s bound) |
+| `b48a84b654` | the red of the deadline test read by its end | each return of `CoopEngine::read_quiet` notes why its run ended (`QuietEnd`, in `Takes::quiet_end` of a test build, nothing in a shipped one); the deadline test asserts that the run the get was asked in ended at its deadline, where it asserted only that some run of its reads did, which a run before the hook's could satisfy. Under seed `0x5eed0002` the old CONTROL failed; this lane could not run it, so the next run names the end that seed's run took, read before the engine or the test is changed. The get's imports and the hook's slot type are gated with their users (the round form) and the slot is named (`AskedGet`) | `tests::listen::a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline` (each seed; red names the `QuietEnd` of the run the get was asked in) |
+| `a146326470` | T5 | one wake for the session (`Core::wake`, which was the clock's): made at the open for a clock the program moves, else at the read task's start (`CoopEngine::wake_reads`, and `read_as_task` in a test), and watched by the ledger, whose `owe_leg_due` wakes it only where the leg lowered the due, so a run of gets asked within one deadline wakes the read once. The whole read names it beside its links (`wake_beside`, for any clock), and the quiet run keeps it in its set and goes on past a wait it ended, to the pass that reads the clock and the due again, where it ended the run before. The world's stack makes wakes (`SimWaits::wake`, drained when a wait finds them, as a host's are), and a wait a hook ran in that brought nothing about spends its bound | `ledger::tests::a_held_leg_wakes_the_read_only_when_it_lowers_the_due_time` (red if a lowering wakes nothing, or a later deadline wakes); `tests::sim::a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait`; `tests::listen::a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadline` (each seed, nothing put: red if the get wakes no read, whose wait spends 10 s, or if the wake ends the run); `clock_moves_tests::the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look` (POSIX, `time-base`) |
 
 Expected of T1 on `scripts/pico-compare.sh opprofile get` (through the relay): wait + executor from
 2,645 to about 1,300 a get, the querier's line from 13,363 to about 12,050 against P 11,830 (1.02).
@@ -503,16 +505,14 @@ store gone from each of three arms, bytes down or level.
 
 **What is left of the turn, as read in the code.**
 
-- **T5** (a deadline armed from another thread wakes the read). The mechanism: one wake for the
-  session (`LinkWaits::wake`, an eventfd on POSIX), made at the read task's first start where
-  the open made none for a clock the program moves, held in `Core` where the clock's wake is
-  now, and named beside the links by both the whole read's wait (`Core::idle_wait`) and the quiet
-  read's kept set; `Ledger::owe_leg_due` answers whether it lowered the earliest due, and the
-  asker under the session's lock wakes the read only then. A get asked after another ended keeps
-  the earlier due standing until a service settles it, so a run of gets wakes nothing, and the
-  wake's cost is one eventfd and one small allocation at the read task's start, none at the open.
-  Its test is the world's: the hook of `Sim::beside_idle_wait` asks the get and puts nothing, and
-  the run ends within the get's deadline. Not landed in this lane's budget.
+- **T5** landed (`a146326470`, above). The ledger holds the waker (`Ledger::watch`) rather than
+  answering the asker whether it lowered the due: the fact that a lower due must reach the read
+  is the ledger's, and every asker (a link's leg, a group's, the session's own, a liveliness
+  snapshot) holds its leg through it. Expected: no figure of the get through the relay moves (its
+  gets are answered within one deadline, so the due stands and nothing wakes); the text grows by
+  the start's `wake_reads` and one compare and wake in `owe_leg_due`, in builds with `threads`
+  and `query` only; a stream of samples in the run meets one more compare only for an entry that
+  is not a face's own, which a stream does not ready.
 - **T2** (8.14.6 Q4). The owed question can be read without the lock only from words that lie
   outside the lock (`Core` is reached through a mutex), so each writer of the ledger, of the face
   table's moves, of the registry's written count, of the tickers and of a retraction owed must
@@ -525,3 +525,6 @@ store gone from each of three arms, bytes down or level.
   (`locator_text.rs`, `read_dial_host`); one owner converts it to the dial's typed endpoint, and
   that owner is the reader's lane. O4's request is `sce-seam.md` section 10. O0 to O2 wait for an
   opprofile open on the readiness harness, the P column of the run read here not being a figure.
+  The harness measures the open now; O0 is a read of that run's callgrind files by function and
+  call arc, which lie on the measuring host and are read where the run is (this lane reaches no
+  host), and O1 and O2 are written from O0's read, not from the estimates of 6.5.
