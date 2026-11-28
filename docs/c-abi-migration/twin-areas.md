@@ -1,0 +1,303 @@
+# The API twin's driver area body by body, and the peer and twin designs' estimates by area (twin-areas)
+
+Status: a reading and a design, 2026-11-28, on main `3a90edd788`, with step TD1 landed beside it
+(section 6). Nothing here was built, run or measured by this lane: every current figure is a
+reading named in section 1, every expected figure an estimate that says its basis. It extends
+`docs/c-abi-architecture.md` (sections 1 to 5), `docs/c-abi-migration/peer-proportion.md`,
+`peer-rows.md`, `feat-mcast.md`, `base-driver.md` and `arch-l0-driver.md`, and changes
+none of them.
+
+The closure table of 2026-11-28 (`docs/c-abi-migration/closure.md` on its branch) holds two gaps
+this note closes: the API twin's driver area (`pico-api-coop-nostd`, 5.544 against zenoh-pico,
+144,627 B against 26,087) had no body-by-body design, the existing driver designs being written
+for the client case; and the peer and twin designs priced each step whole, so the per-area rows
+of those cases read "not estimated by area" and their whole-case ratios could not be traced to
+the areas. Section 3 reads the driver area by job and body, section 4 designs its steps, section 7
+splits every counted step of both cases by area.
+
+## 1. Readings
+
+| what | source | how read |
+|---|---|---|
+| the twin's driver area by owner, file and body | the size ledger's explain report of `pico-api-coop-nostd` (`size_ledger_gate.py --explain`, `size-ledger/explain-pico-api-coop-nostd.json` under the cost gate's target), zenoh-pico pin `6a881c21dad1`, run on 2026-11-28 | the driver area's `owners` (bytes by the owner of each source line), `files`, `symbols` (bytes of each body in the area) and `generics`; the zenoh-pico side's `owners` (its files) and `symbols` |
+| each feature's bytes by area | the per-feature report of the same case (`size_ledger_gate.py --per-feature`, schema 2) of the same day, the chain from `pico-client-coop-nostd` to the twin's thirty features | each step's `wz_added` and `pico_added` by area |
+| one body's bytes in every area | the explain report's `symbols` of every area, one body name summed across them | the share of a step's bodies each area holds (section 7.1) |
+| the ledger rows | `deploy/size_ledger.json`, 2026-11-27 | the current figure of each area |
+
+The two reports are of one tree: the per-feature chain ends on a driver area of 141,842 B, the
+explain report's figure to the byte. That tree predates `feat-mcast.md`'s F4 (it still links
+`HeldSession::build` and `MulticastSessionPlace::leave`, which F4 removed) and is 2,785 B under
+the ledger's row of 2026-11-27 (144,627). Body figures below are that tree's; ratios are on the
+ledger's row, as the closure table reads them.
+
+Bytes are each side's in the area as the ledger places them (each byte by the owner of its source
+line, an inlined line in its own owner's area): a body named below counts only what of it lies in
+the driver area. The driver owners on the wz side are `wz_runtime_coop`, `wz_runtime_posix`,
+`wz_host_sync`, `wz_session_mcu`, `wz_node_time` and four modules of `wz_session_core`
+(`link`, `driver_loop`, `byte_cells`, `entropy`); on zenoh-pico's, `src/runtime`,
+`src/link`, `src/system` and their headers.
+
+## 2. The driver area by feature
+
+The chain's steps, driver area only (wz adds, zenoh-pico adds, excess):
+
+| step | wz | zenoh-pico | excess | owning design |
+|---|---:|---:|---:|---|
+| the client base (`os-host,link-udp`) | 22,810 | 16,049 | 6,761 | `base-driver.md`, `arch-l0-driver.md`, driver-diet |
+| `scout` | 12,584 | 4 | 12,580 | `feat-conn-scout.md`; TD2 here |
+| `peer` | 14,666 | 507 | 14,159 | `peer-proportion.md`, `peer-rows.md` |
+| `multicast-transport` | 43,798 | 4,637 | 39,161 | `feat-mcast.md`, `mcast-tx1.md`; TD1, TD3 here |
+| `query`, `queryable`, `liveliness`, `liveliness-get` | 9,324 | 75 | 9,249 | `feat-query.md`; their lock sites TD4 |
+| `advanced` (with `unstable-api`) | 5,040 | 389 | 4,651 | `feat-adv.md`; its lock sites TD4 |
+| `connectivity` | 6,153 | 22 | 6,131 | `feat-conn-scout.md`; its lock sites TD4 |
+| `multi-thread` | 12,192 | 4,404 | 7,788 | TD4, TD5 here |
+| the release profile's behaviours (sixteen capabilities, below) | 15,275 | 0 | 15,275 | contract of the profile: each a switch, off in the zenoh-pico preset |
+| **total** | **141,842** | **26,087** | **115,755** | |
+
+The behaviours, driver bytes each: `udp-listen` 7,268, `advanced-node-clock` 2,456,
+`tx-stream-owed` 1,827, `dial-in-flight` 957, `tx-held-wait` 724, `accept-cookie` 596,
+`dial-address-reader` 452, `link-admission` 359, `advanced-source-retention` 274, `tx-probe`
+129, `multicast-locator-keys` 94, `handshake-regions` 82, `tx-expiry-run` 34,
+`tx-fragment-credit` 26, `query-replies-with-final` 9, `config-limits` -12. The twin's profile
+(`configs/profiles/host-peer.conf`) keeps each on as the release library does; the
+like-for-like comparison of the owner's ruling of 2026-11-27 is on the zenoh-pico preset, which
+turns them off.
+
+## 3. The driver area by job, body by body
+
+Owner view (B in the area), with the bodies that hold the most of each job (body view, driver bytes
+only), against the zenoh-pico files of the same job.
+
+| job | wz owners, B | largest bodies, driver B | zenoh-pico | wz B | pico B | verdict | step |
+|---|---|---|---|---:|---:|---|---|
+| J1 the host lock and threads | `wz_host_sync` 25,311, `::unix` 960, `::in_place` 814, the rest 80 | the read thread's start (`CoopEngine::start_reader`'s closure 2,206, `run_body` 1,081), `SessionDrive::close` 1,048, `z_declare_link_events_listener` 951, `z_declare_transport_events_listener` 789, `CoopEngine::deliver`'s closure 706, `LinkRooms::for_held` 656, `CancellationToken::cancel` 616, `tell_raw` 610, `zext_session_step` 590; 152 bodies in all, 54 of the engine and 88 of the doors | `src/system/unix/system.c` (`_z_mutex_*`, `_z_condvar_*`, `_z_task_*`, clock, sleep, random), `src/system/common/platform.c` | 27,165 | 3,412 | shape: inline copy (a lock's take and release, one exchange each, inlined into every body that holds the typed lock, and each exit path of a body its own release); work: the read thread's record and start | TD4, TD5 |
+| J2 the group's transmit stage and the MCU group loop | `wz_session_mcu::group_drive::stage` 19,984 and its sub-owners 964, `::group_drive` 4,846 | `Core::join_group` 7,940 (of 18,325 in all areas), `GroupTxStage::take_front` 4,031, `GroupPump::step` 3,326, `GroupTxStage::push_deferred` 2,189, `StageQueue::wait_for_room` 1,355, `Lanes::queue` 1,291, `MulticastSessionPlace::leave` 1,160, `multicast_tx::push_frame` 1,019, `HeldSession::build` 766, `GroupTxStage::stage` 646, `offer` (two copies) 1,020 | none in this area: its transmit is `src/transport/common/tx.c`, the transport area | 25,794 | 0 | shape: a second transmit pipeline beside the links' writer (`feat-mcast.md` row E) and the MCU image's group loop held in the engine (row D); attribution: transmit work a crate the ledger places in the driver area | F4 (landed after the reading), F5, F7 |
+| J3 the group's sockets | `wz_runtime_posix::multicast` 8,966 and its sub-owners 969, `::group` 324, `wz_runtime_coop::group_transport` 369 | `bind_joined` 2,606, `Plan::resolve` 2,084, `bind_sender` 1,975, `HostGroupReceive::await_input` 1,042, `Plan::fill_unspecified` 977, `HostGroupReceive::receive` 813, `Plan::pin_link_egress` 625 | `src/link/transport/udp/udp_multicast_posix.c` 3,188, `src/link/multicast/udp.c` 891, `udp_multicast.h` 10 | 10,628 | 4,089 | shape: the plan resolved twice a join (each socket its own `Plan::resolve` and its own reading of the link's default interface); work: the IPv6 arm and the `#bind=`, `#ttl=`, `#dscp=` keys (D1, a switch) | TD3 |
+| J4 the interface table | `wz_runtime_posix::interfaces` 4,518 and its sub-owners 137 | `InterfaceTable::read` 1,188, `interface_indices_of_address` 857, `unicast_addresses_of_interface` 727, `unicast_addresses_of_multicast_interfaces` 406 | (inside `__get_ip_from_iface`, J3's file) | 4,655 | 0 | shape: moved by value (every question copies the host's list into a table of owned rows, a `String` a row, to read it once; the scout's question already walks the list where it lies) | TD2 |
+| J5 the scout's socket | `wz_runtime_posix::scouting` 1,650 | `scout::window_hellos` 2,926 (of 11,905 in all areas) | (in `src/link`, J9) | 1,650 | 0 | the scout step's own | `feat-conn-scout.md` |
+| J6 the faces: the read, the supervisor, each link's session | `wz_runtime_coop::faces` 12,413, `::transport::state` 4,691, `::session_drive` 1,757, `wz_session_core::driver_loop` 1,424, `::link` 1,322, `::face_send` 374, `::sync` 262, the rest 204 | `CoopEngine::drive_link` 2,403, `link_wait` 2,104, `place_link_session` 1,779, `accept_links` 1,472, `face_turn` 973, `LinkSupervisor::read_node` 912, `step_pump` 787, `Core::end_links` 692, `walk_lent_payload` 510, `read_control_in_place` 436 | its read and lease tasks are in the transport area (`src/transport/unicast/read.c`, `lease.c`) | 22,447 | 0 | shape: overlapping layers (`arch-l0-driver.md` section 2: the life, the link and the face each kept); work: each face a session of its own (contract, `peer-proportion.md` section 6) | `arch-l0-driver.md` 6b, `peer-rows.md` R2, R4, F5 |
+| J7 the runtime: executor, timers, clock | `wz_runtime_coop::executor` 4,200 and its sub-owners 200, `::time` 411, `::const_layout` 395, `::runtime_impl` 202, `::timer` 107, the rest 181 | `Taking::take` 1,247, `RuntimeTables::runtime` 1,212, `ExecutorState::run_among` 1,209, `claim_among` 528, `drop_among` 341, `TaskStore::try_new` 303 | `src/runtime/background_executor.c` 3,160, `include/zenoh-pico/runtime/executor.h` 2,537, `src/runtime/executor.c` 1,073, the headers 320 | 5,696 | 7,090 | shape: over-generalization (a table of many cells whose open adds a cell a group, in a form whose read steps every group itself and spawns nothing) | **TD1 (landed)** |
+| J8 kept values, link cells, critical sections | `wz_runtime_coop::kept` 4,091, `::cs` 3,675, `::link_cells` 2,371, `wz_session_core::byte_cells` 2,082, the rest 29 | `Shared::last_placed` 1,155, `CountKind::try_with_local` (the UDP port's reads) 1,012, `heap_link_buffers` 690, `CountKind::with_local` (the port's book) 537 | none (`z_malloc`, `free`) | 12,248 | 0 | work: the no-heap contract (the cells a session lends); shape: four types' drop paths (`base-driver.md` S3, read as no copy to fold) | the client's lanes; T-LINK |
+| J9 the links: UDP, TCP, the listeners, the dial, the endpoint text | `wz_runtime_coop::udp_link` 4,886, `::ip_stack` 4,782, `::link_storage` 3,949, `::stream_link` 3,088, `::locator_text` 2,516, `::dial` 961, `wz_runtime_posix::net` 5,621, `::stream` 1,676, sub-owners and the rest 1,357 | `IpLinks`' open 2,338, `IpUdpListener::accept` 1,575, `Dial::answer_on` 1,351, `StreamDriver::tx_slot_send` 1,347, `StreamDriver::recv_with` 1,262, `dial::dial_step` 1,150, `UdpDriver<PortPeer>::recv_with` 1,064, `dial::begin` 910, `LinkPlace::stream` 725, `StreamDriver::write_owed` 716 | `src/link/endpoint.c` 3,154, `tcp_posix.c` 1,562, `udp_posix.c` 1,497, `link.c` 1,468, `unicast/udp.c` 789, `unicast/tcp.c` 771, the configs, addresses and `network.c` 2,255 | 28,836 | 11,496 | work: `udp-listen`'s port (7,268), `tx-stream-owed`, `dial-in-flight`, `dial-address-reader` (switches); shape: the client's (`base-driver.md` section 1) | T-LINK (`docs/win-budget/size.md` 9); `base-driver.md` S2, S5, S6 |
+| J10 the node clock | `wz_node_time` 2,115 | `ze_declare_advanced_publisher` 733, `NodeHlc::for_node_by` 711, `PicoSessionHandle::new` 510 | none | 2,115 | 0 | work: `advanced-node-clock` (a switch) | contract of the profile |
+| J11 the platform's entropy, clock and waits | `wz_runtime_posix` 561, `wz_session_core::entropy` 39 | `IdleWait::wait` 363, `PosixWaits::wait_ready` 265 | (in J1's `system.c`) | 600 | 0 | same work | - |
+| **total** | | | | **141,842** | **26,087** | | |
+
+Three jobs carry 66,887 B, 58 % of the excess: the lock (J1, +23,753), the group's transmit (J2,
++25,794) and the links (J9, +17,340). J7 is under zenoh-pico's already (its background executor is the
+larger), and TD1 takes most of what remains of it.
+
+## 4. Steps of the driver area
+
+Estimates are bytes of the twin's driver area. "Receive" is the instruction count a delivered
+message costs on `pico-client-coop-nostd` (`docs/win-budget/ir-receive.md`): the owner's
+ruling holds it, and a step that moves it up is not landed.
+
+| step | job | change | estimate, B | receive | lane, state |
+|---|---|---|---:|---|---|
+| **TD1** | J7 | the runtime of every form whose read steps its faces and its groups itself (`not(wz_round)`) is `RuntimeForm::Taskless`, a build that joins groups too: since `feat-mcast.md`'s F4 the read builds and steps each group's session in its row of the read slots' table (`GroupPump`), and no group is a task there; the cells the open added for groups (`RuntimeForm::Opening`), the walks of many cells and the store that takes memory while the open lasts are the round form's alone | -3,500 to -4,500 (`Taking::take`, `run_among`, `claim_among`, `drop_among`, `TaskStore::try_new::<false>`, most of `RuntimeTables::runtime`); language -100 to -300; two allocations of the open fewer (the added cells' table and its `Taking` box) | none: the read never passes over the runtime's cells in this form | this lane, **landed** (section 6) |
+| TD2 | J4 | each question of the host's interfaces answered by a walk of `getifaddrs`' list where the system holds it, as the scout's question already is (`walk_multicast_interface_addresses`), the rule one function of the walked entries for the host's list and for a table alike; `InterfaceTable` stays the form a test or a caller that keeps rows reads, and the release build makes none | -1,500 to -2,500; language -300 to -800 (the rows' `String`s and the table's growth and drop); the allocations of a join's plan, one a row, gone | none: an open and a join only | this lane, next; it takes the host's half of `lang-rt.md` L7 (names read as bytes), which `peer-rest-1128` carries on an older form of the file |
+| TD3 | J3 | one plan a group: the group's join resolves its locator's keys and the link's default interface once (`Plan::resolve`, `with_link_default_iface`) and makes both sockets from that plan, where `bind_joined` and `bind_sender` each resolve their own | -1,500 to -3,000 | none: a join only | this lane, after TD2 (the plan's questions are TD2's walks); `group-link-writer-1128` touches the same file |
+| TD4 | J1 | the typed lock's take and release at the doors out of line: a door enters the session through one non-generic body that takes the session's lock and one that lets it go (`docs/c-abi-architecture.md` P7, one session lock at the façade), where 88 door bodies each inline the exchange and a release on each exit path; the engine's sites on the read keep their exchange in line (`base-driver.md` section 2: the receive's 2,586 kept on purpose) | -6,000 to -10,000, read by line before it is promised: the owner view gives 25,311 B to `wz_host_sync` over 152 bodies and does not split them by site | none: no door is on the read; the read's sites are not touched | this lane with `arch-l4-facade.md` (F4 to F10 move the doors onto L3) |
+| TD5 | J1 | the read thread started by one non-generic body over the engine's handle: `spawn_fn::<F>` moves the read task's body into the thread record field by field in each `start_reader` copy (`start_reader`'s closure 2,206, `run_body` 1,081) | -1,000 to -2,000, read by line first | none: once at the read's start | this lane |
+| F4 (landed after the reading) | J2 | one shell for a group (`feat-mcast.md` section 7) | driver share about -2,760 of its -8,000 to -15,000 | a group's: one sink fewer | `feat-mcast.md` |
+| F5 | J2 | `Core::join_group` built in place | driver share about -3,650 | none | `feat-mcast.md` |
+| F7 | J2 | the group's send through the links' writer | driver share about -4,370 | none | `mcast-tx1.md` section 9 |
+| F6, R2, R4, R5, R6 (`peer-proportion.md`, `peer-rows.md`) | J6, J9 | as their designs | driver shares about -3,500 together (section 7.3) | as their designs | their lanes |
+| the client's (driver-diet, `base-driver.md` 3, `arch-l0-driver.md` 4) | J6, J9 | as their designs, on the bodies the twin shares | -2,600 to -3,900 | as their designs | their lanes |
+
+**Expected.** The other lanes' driver shares (section 7.3, -14,445 at their mids) and the
+client's (-3,268) and this note's TD1 to TD5 (-17,750) put the area at about 109,200 B, **4.18**
+(3.81 to 4.55) against 26,087. What is left, and why:
+
+- **The release profile's behaviours, 15,275 B**: contract of the profile (section 2); the
+  zenoh-pico preset turns them off, which reads the area at about 93,900, 3.60.
+- **The group's transmit stage that D2 keeps, and the rest of J2 after F4, F5 and F7, about
+  12,000**: `feat-mcast.md` section 4.1 rules a send that never blocks the session on a full
+  socket (D2) contract; the stage's bytes beyond it are F7's, measured after it lands.
+- **The read's lock sites and the threads, about 14,000 of J1 after TD4 and TD5**: contract with
+  `threads` (the read beside the program's calls, each value's lock), `peer-rows.md` section 8.3.
+- **The faces' sessions and the links, about 40,000 of J6, J8 and J9** after the lanes'
+  steps: the per-face sessions (contract of the architecture), the no-heap cells (contract) and the
+  link layer's form, which lane T-LINK owns and no lane has broken into body-level steps at the
+  twin's scale. That is the largest remaining gap of the area, and the next reading this lane
+  asks for is T-LINK's at the twin's scale (the UDP port, the listeners, the dial with
+  `dial-in-flight` on).
+
+## 5. The steps' order
+
+TD1 first: one function of the engine's runtime form, no file another open lane holds a change
+of, and the step `feat-mcast.md` section 7 left unclaimed ("the executor's bodies row D lists
+are not what this step takes out"). TD2 next, then TD3 over its walks; TD4 with
+`arch-l4-facade.md`'s F4 to F10, as the doors' entry into L3 is the body the lock's take moves
+into; TD5 after a line reading of `start_reader`.
+
+## 6. TD1, as landed
+
+`RuntimeTables::form` (`crates/wz-capi-coop/src/engine.rs`) chose `RuntimeForm::Opening` for
+every build with `group`, the read form included. In that form the read builds a group's session
+in its row of the read slots' table (`GroupFace::join` and `GroupPump::new` of
+`crates/wz-capi-coop/src/engine/group.rs`, both `not(wz_round)`), reads only the runtime's clock
+(`GroupPump`'s `runtime.clock()`) and spawns nothing; `Core::run_tasks` is the round form's.
+So the twin linked the opening table (`ExecutorState::opening_in`, `Taking`, the walks of many
+cells) for a table nothing is placed in, and its open allocated the added cells' table.
+
+- The form is `Taskless` wherever the read steps its faces (`not(wz_round)`), with or without
+  groups; `Opening` stays the round form's with groups, `Reserved` and `ForOne` its forms
+  without.
+- The seal of the opening table after the open (`core.local.runtime().seal()`) is the round
+  form's: a table of no cell has nothing to seal.
+- A config past the build's `MAX_TASKS` groups is refused as before (`Core::join_groups`): the
+  arena's plan holds a set of tables and a receive buffer for at most that many
+  (`crate::arena`'s `least(groups, caps::MAX_TASKS)`), whatever the runtime's form.
+
+Tests (`crates/wz-capi-coop/src/tests/direct_runtime.rs`, now compiled in every read form,
+`not(wz_round)`):
+
+- `a_session_that_joins_groups_whose_read_steps_them_opens_a_runtime_of_no_cell` (`group`): the
+  form for any count of groups is `Taskless`, and the runtime the tables of a config that names
+  two groups are for refuses a spawn, counted, and runs nothing. Red if `form` returns `Opening`
+  for the read form again (the line `if cfg!(not(wz_round))` moved below the `group` arm).
+- The two tests of the file before it now run in `group` builds too, so a listening build with
+  groups is held to a runtime of no cell as well.
+
+## 7. The peer and twin designs' estimates by area
+
+### 7.1 How a step is split
+
+A design names the bodies its step changes. Each such body's bytes are read in every area of the
+explain report (section 1), and the step's estimate is split in the proportion its named bodies
+hold in each area; a step the ledger's rules place in one area whole (a codec step, a language
+step, a door step) is that area's. The shares used:
+
+| step | named bodies (all areas, B) | share by area |
+|---|---|---|
+| on-use storage over `runtime-plan` | `peer-proportion.md` G2's owners (18,723) | sessions 78 %, language 17 %, driver 5 % |
+| W1 `accept-cookie` off | the feature's per-feature row (11,180) | transport 41 %, sessions 33 %, codec 18 %, driver 5 %, language 3 % |
+| W2 `link-admission` off | the feature's per-feature row (4,828) | transport 66 %, sessions 23 %, driver 7 %, language 4 % |
+| W6, R6 the held operations | `HeldOperation`'s 25 bodies (22,905) | sessions 80 %, language 7 %, doors 5 %, driver 5 %, transport 3 % |
+| F1 | the executor's bodies and `RuntimeTables::runtime` | driver 94 %, sessions 6 % |
+| F4 (peer) the accepting turn | `Turn::run` (1,336) | transport |
+| F5 (peer), R2 | `face_turn` (6,950) | sessions 70 %, driver 14 %, language 11 %, transport 5 % |
+| R1 | `fragment_in_place` (2,962) | transport 67 %, sessions 24 %, driver 9 % |
+| R3, F3 (peer-proportion) | `RegistryOf<ManyHolders>::new`, `lend_set`, `pool_rows` (7,780) | sessions 77 to 80 %, language 20 to 23 % |
+| R4 | `place_link_session` (4,811) | sessions 45 %, driver 37 %, transport 17 %, language 1 % |
+| R5 | `TellGroups`, `publish_to_groups_on`, `put_plain_groups_leg`, `read_groups`, `step_groups`, `step_group` (10,618) | sessions 74 %, language 9 %, driver 6 %, doors 5 %, transport 4 %, codec 2 % |
+| R7 | `write_wire` (9,260) | transport 54 %, codec 43 %, sessions 2 %, driver 1 % |
+| F6 (peer-proportion) | `UdpDriver<PortPeer<..>>`'s 33 bodies (3,699) | driver 82 %, sessions 12 %, language 6 % |
+| `feat-mcast.md` F2b | the codec's heap encoders | codec |
+| `feat-mcast.md` F3 | the sink chain (the design's own words: sessions, transport) | sessions 67 %, transport 33 % |
+| `feat-mcast.md` F4 | the MCU loop's bodies and `GroupPump::step` (24,589) | sessions 47 %, driver 24 %, transport 19 %, codec 7 %, language 2 %, doors 1 % |
+| `feat-mcast.md` F5 | `Core::join_group` (18,325) | sessions 51 %, driver 43 %, language 3 %, doors 2 %, transport 1 % |
+| `feat-mcast.md` F7 | the stage's 54 bodies and the framer's 21 (44,827) | driver 38 %, transport 37 %, codec 12 %, sessions 8 %, language 5 % |
+| `feat-mcast.md` F8b | the stage's containers | language |
+| `codec-scale.md` 6, `lang-rt.md` 6, `arch-l4-facade.md` 4 | their areas | codec; language; doors |
+
+A step's split is the share its named bodies hold today, not a reading of the step built: a step
+that moves code between areas (an inlined helper going out of line) moves the split with it. Each
+split is read again on the explain report after the step lands.
+
+### 7.2 `pico-peer-coop`: `peer-rows.md` 8.2's steps by area
+
+The steps counted, each at its range and mid, split by area (B):
+
+| step | estimate (mid) | sessions | doors | transport | driver | keyexpr | codec | language |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| on-use storage over runtime-plan (heap-native N3c) | 12,000 to 16,000 (14,000) | 10,920 |  |  | 700 |  |  | 2,380 |
+| W1 accept-cookie off | 7,000 to 9,000 (8,000) | 2,640 |  | 3,280 | 400 |  | 1,440 | 240 |
+| W6 face-send-places off | 3,000 to 5,000 (4,000) | 3,200 | 200 | 120 | 200 |  |  | 280 |
+| F1 (landed) | 2,500 to 2,700 (2,650) | 159 |  |  | 2,491 |  |  |  |
+| F4 accepting turn (landed) | 1,500 to 2,500 (2,000) |  |  | 2,000 |  |  |  |  |
+| W2 link-admission off | 1,500 to 2,300 (1,900) | 437 |  | 1,254 | 133 |  |  | 76 |
+| F5 read of many faces | 0 to 3,000 (1,500) | 1,050 |  | 75 | 210 |  |  | 165 |
+| R1 | 800 to 1,500 (1,150) | 276 |  | 770 | 104 |  |  |  |
+| R2 | 500 to 1,500 (1,000) | 700 |  | 50 | 140 |  |  | 110 |
+| R3 | 3,000 to 6,000 (4,500) | 3,600 |  |  |  |  |  | 900 |
+| R4 | 1,500 to 3,500 (2,500) | 1,125 |  | 425 | 925 |  |  | 25 |
+
+| area | wz today | zenoh-pico | ratio today | steps, mid | wz after | ratio after |
+|---|---:|---:|---:|---:|---:|---:|
+| sessions | 99,761 | 30,392 | 3.282 | 24,107 | 75,654 | 2.489 |
+| doors | 48,736 | 19,616 | 2.485 | 200 | 48,536 | 2.474 |
+| transport | 29,584 | 16,863 | 1.754 | 7,974 | 21,610 | 1.282 |
+| driver | 50,060 | 16,560 | 3.023 | 5,303 | 44,757 | 2.703 |
+| keyexpr | 8,147 | 13,490 | 0.604 | 0 | 8,147 | 0.604 |
+| codec | 35,504 | 35,547 | 0.999 | 1,440 | 34,064 | 0.958 |
+| language | 36,126 | 46,674 | 0.774 | 4,176 | 31,950 | 0.685 |
+| **total** | **307,918** | **179,142** | **1.719** | **43,200** | **264,718** | **1.478** (1.423 to 1.533) |
+
+The whole is the closure table's 1.478 to the third decimal: the split moves no byte. Read by
+area, the steps leave the peer's sessions at 2.49, its doors at 2.47 (no counted step is a door
+step: the peer's doors are the client's, `arch-l4-facade.md` and `base-doors.md`), its driver
+at 2.70 and its transport at 1.28. TD2 (section 4) adds -1,500 to -2,500 to the peer's driver and
+-300 to -800 to its language (the scout's interface questions), which reads the case at 1.463
+and its driver at 2.58.
+
+### 7.3 `pico-api-coop-nostd`: the counted steps by area
+
+The steps the closure table counts for the twin (`peer-rows.md` 8.2's three groups, and
+`codec-scale.md` 6, `lang-rt.md` 6 and `arch-l4-facade.md` 4), with `feat-mcast.md`'s F4 at its
+section 7 range (-8,000 to -15,000), which section 7 of that note puts under its section 3 range
+because the latter counted F5's open and the executor's bodies:
+
+| step | estimate (mid) | sessions | doors | transport | driver | keyexpr | codec | language |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| pp F3 the plan lend | 4,000 to 7,000 (5,500) | 4,235 |  |  |  |  |  | 1,265 |
+| pp F4 accepting turn (landed) | 1,500 to 2,500 (2,000) |  |  | 2,000 |  |  |  |  |
+| pp F6 one UDP driver (landed) | 1,500 to 2,500 (2,000) | 240 |  |  | 1,640 |  |  | 120 |
+| R6 held set as data | 4,500 to 6,000 (5,250) | 4,198 | 263 | 158 | 263 |  |  | 368 |
+| mcast F2b | 2,500 to 5,000 (3,750) |  |  |  |  |  | 3,750 |  |
+| mcast F3 | 3,000 to 6,000 (4,500) | 3,015 |  | 1,485 |  |  |  |  |
+| mcast F4 (landed; section 7 range) | 8,000 to 15,000 (11,500) | 5,405 | 115 | 2,185 | 2,760 |  | 805 | 230 |
+| mcast F5 | 5,000 to 12,000 (8,500) | 4,335 | 170 | 85 | 3,655 |  |  | 255 |
+| mcast F7 | 8,000 to 15,000 (11,500) | 920 |  | 4,255 | 4,370 |  | 1,380 | 575 |
+| mcast F8b | 1,500 to 2,500 (2,000) |  |  |  |  |  |  | 2,000 |
+| R1 | 500 to 1,200 (850) | 204 |  | 569 | 77 |  |  |  |
+| R2 | 500 to 1,500 (1,000) | 700 |  | 50 | 140 |  |  | 110 |
+| R3 | 5,000 to 10,000 (7,500) | 6,000 |  |  |  |  |  | 1,500 |
+| R4 | 2,000 to 4,000 (3,000) | 1,350 |  | 510 | 1,110 |  |  | 30 |
+| R5 | 4,000 to 8,000 (6,000) | 4,440 | 300 | 240 | 360 |  | 120 | 540 |
+| R7 | 5,000 to 9,000 (7,000) | 140 |  | 3,780 | 70 |  | 3,010 |  |
+| codec-scale 6 | 27,000 to 40,000 (33,525) |  |  |  |  |  | 33,525 |  |
+| lang-rt 6 | 13,600 to 19,500 (16,550) |  |  |  |  |  |  | 16,550 |
+| arch-l4-facade 4 | 5,750 to 11,500 (8,625) |  | 8,625 |  |  |  |  |  |
+
+| area | wz today | zenoh-pico | ratio today | steps, mid | wz after | ratio after |
+|---|---:|---:|---:|---:|---:|---:|
+| sessions | 298,980 | 55,128 | 5.423 | 35,182 | 263,798 | 4.785 |
+| doors | 180,147 | 61,195 | 2.944 | 9,473 | 170,674 | 2.789 |
+| transport | 64,341 | 27,246 | 2.361 | 15,317 | 49,024 | 1.799 |
+| driver | 144,627 | 26,087 | 5.544 | 14,445 | 130,182 | 4.990 |
+| keyexpr | 9,253 | 14,439 | 0.641 | 0 | 9,253 | 0.641 |
+| codec | 71,938 | 36,707 | 1.960 | 42,590 | 29,348 | 0.800 |
+| language | 72,672 | 59,485 | 1.222 | 23,543 | 49,129 | 0.826 |
+| **total** | **841,958** | **280,287** | **3.004** | **140,550** | **701,408** | **2.502** (2.368 to 2.637) |
+
+The closure table reads 2.472 for the same steps; the difference, +0.030, is F4's range read
+from `feat-mcast.md` section 7 rather than section 3 (8,500 B at the mids). With this note's
+driver steps and the client's driver steps on the twin's shared bodies (section 4: -16,103 to
+-25,933 driver, -400 to -1,100 language), the twin reads **2.425** (2.272 to 2.578), its driver
+**4.18**.
+
+By area after every counted step: codec 0.80 and language 0.83 win; keyexpr is held (0.64);
+transport 1.80, doors 2.79, driver 4.18 and sessions 4.79 stay above 1. The sessions area is the
+largest remaining gap of the twin in bytes (263,798 against 55,128): the feature planes' contract
+and form, which `feat-query.md`, `feat-adv.md` and `feat-conn-scout.md` price whole and this
+note does not split (their steps are not among those the closure table counts); the next split
+this table asks for is theirs.
+
+## 8. Verification (the main session's)
+
+This lane built and ran nothing. For TD1:
+
+- `cargo test -p wz-capi-coop direct_runtime` in a build with `group` and without `threads`
+  (the read form), and in the default build: the file's three tests (two without `group`);
+  the group tests (`tests::group`, `group` with `app-transport` and `threads`), which open
+  groups on the read form's runtime, unchanged, `a_group_past_the_task_cells_is_refused_for_want_of_a_task`
+  among them;
+- clippy of `wz-capi-coop` with `group` and without, and with `threads` (the round form keeps
+  `Opening` and its seal);
+- the explain report of `pico-api-coop-nostd` before and after: the driver row and the
+  `wz_runtime_coop::executor` owner line (4,200 on this reading); the step is read again if the
+  area does not fall by at least 3,000;
+- the per-feature report again, so the sections 2 and 7 figures are read from main's tree.
