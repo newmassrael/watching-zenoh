@@ -1,6 +1,6 @@
 # Formal models of wz: the promises are written here, and SCE's judge checks them once wz pins it
 
-Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
+Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -32,6 +32,7 @@ promises those levels will be held to.
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
 | `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
+| `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -86,7 +87,7 @@ documents, which waits until the move keeps their size.
 |---|---|---|---|---|
 | `SecondLinks` | `ZidRule` | two crossing links are judged by the zids | both links refused (`OneWhenSettled`) | broken |
 | `SecondLinks` | `EstablishedHolds` | an established row keeps its place | both links carrying (`AtMostOne`) | broken |
-| `FaceCollisions` | `Park` | a kept link waits for the face it replaces to leave | two faces to the node (`OneFace`) | broken |
+| `FaceCollisions` | `Park` | a kept link waits for the face it replaces to leave | two faces to the node (`OneFace`), and the replaced face's departure taking the node's link out of the graph while the kept face stands (`GraphKept`), one configuration each | broken |
 | `FaceCollisions` | `ThirdRefused` | a link to a node whose face is closing is refused | a kept link parked behind no face (`NoneLost`) | kept |
 
 Not modelled there: links that went the same way and a superseded row's own refusal at the
@@ -206,6 +207,21 @@ listeners and the advanced publisher and subscriber; the close of a publisher's 
 session, which is their undeclaration here; a publisher and a subscriber of the same session,
 whose delivery is within the session and is one the promise allows.
 
+### The connection events of the pico C ABI (2026-11-28)
+
+`conn-events/` holds the model of the owner's ruling on CN4 (`docs/c-abi-migration/feat-conn-scout.md`,
+section 8), written and run by hand by the formal track: the promise holds at the bounds its
+configurations name, and taking out each of `TwoSlots`, `SeqOrder`, `OneDeliverer`,
+`InsertInLock` breaks `InOrder`, `HoldUntilDelivered` breaks `SlotBound`, `ReplayInLock` and
+`SnapshotAtTake` break `AtMostOnce`. The model also states an inductive invariant, `IndInv`, which
+Apalache 0.63.0 checked by hand for base, step and implies (`SlotBound`, `InOrder`, `AtMostOnce`,
+`AnnouncedByNumber`) at three sizes, so those four hold there for every length of execution, and
+taking out any one of those seven parts breaks the step; the manifest declares those runs
+(`inductive`), which the judge hands to Apalache. It is a directory of its own because the judge
+reads the modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are read
+relative to its directory) and refuses a module there that its manifest does not declare, so the
+gate runs the judge once on each manifest under `docs/formal`.
+
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 
 - At wz's pin (`vendor/sce` at 2d736122d01, SCE's main on 2026-11-27) the judge is
@@ -221,6 +237,9 @@ whose delivery is within the session and is one the promise allows.
   branch `adr0144-formal-judge` (92dee02bf86), item 446 of SCE's landing queue, and not yet on
   SCE's main.
 - What SCE has to land for wz: that branch on its main. Levels 1 and 2 need nothing more.
+- Landed: SCE's main carries `sce-codegen formal` from 3fbffb5110d (models, proofs, traces,
+  isolation, properties, quantities, install). The formal track names the revision on or after it
+  that wz pins; section 6 is the gate wz applies with that pin move.
 
 ## 4. Order of work
 
@@ -250,3 +269,95 @@ whose delivery is within the session and is one the promise allows.
   code at this revision. A change of the code that moves a lock moves the model's ground, and no
   check says so until level 5 reads runs of the code.
 - That the promise is what a querier and a queryable rely on. A person reads it.
+
+## 6. The gate, ready to apply with the pin move
+
+Nothing of this runs before `vendor/sce` moves to the revision the formal track names green. The
+pin move is its own commit, by its own procedure, the submodule pointer checked; the steps below go
+in the same integration.
+
+1. **Tools.** `sce-codegen formal install --tool tlc` and `--tool apalache` (each installs the Java
+   runtime it runs on): TLC for every run, Apalache for its standard module `Apalache`, which
+   both modules of `conn-events/` extend and the judge hands TLC from the pinned Apalache, and for
+   the inductive runs of `conn-events/models.json`, which it checks itself.
+   They are kept under `~/.cache/sce-formal` (TLC also where `TLA2TOOLS` names), admitted by the
+   digests of `vendor/sce/sce-build/src/formal/toolchain.json`. A build host carries them through a
+   `[tools]` row of `bx.toml` whose `version_file` is that file, as `arm-gnu-toolchain`'s row
+   reads its script.
+2. **The first record, once, by the integration.** For each manifest:
+   `sce-codegen formal models --manifest docs/formal/models.json --record` and
+   `sce-codegen formal models --manifest docs/formal/conn-events/models.json --record`, the binary
+   reached as every other consumer reaches it (`sce_codegen_ensure` and `sce_codegen_binary` of
+   `scripts/lib/sce-codegen-oracle.sh`). Read the diff: only `states` may move. The counts written
+   by hand (`PicoApiService`, `FragmentPacing`, the three of `conn-events`) must come back unchanged
+   or their difference be read before it is committed. `--record` runs past the problems of the
+   declaration (`models.rs`, `run`: they stop only a run without it), so it writes the counts even
+   where the declaration is refused. Section 7's last two rows are fixed in the declaration and
+   their runs are read by hand, not run: this first record is their first run, and the layer is
+   applied once it answers as declared; `conn-events/models.json` is refused nothing.
+3. **The layer, in `scripts/run-ci.sh`**, beside Layer B2, its id free today (`FM`):
+
+   ```bash
+   layer_fm_formal_models() {
+       sce_codegen_ensure "Layer FM"
+       case $? in
+           0) ;;
+           2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+           *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
+       esac
+       local bin manifest rc failed=0
+       bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+       for manifest in docs/formal/models.json docs/formal/*/models.json; do
+           "$bin" formal models --manifest "$manifest"
+           rc=$?
+           case $rc in
+               0) ;;
+               15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                       echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                       failed=1
+                   else
+                       echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install)"
+                   fi ;;
+               *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+           esac
+       done
+       return "$failed"
+   }
+   ```
+
+   registered as `run_layer FM layer_fm_formal_models || overall=1` after `run_layer B2`, and in
+   every list of the layers the plan and the census read (`--layer` help, `[checks.ci]` of
+   `bx.toml`, `scripts/lib/runci_plan.py`). Exit 1 is a verdict; 15 is "could not run", never a
+   pass.
+4. **The hosted job.** `codegen-verify` in `.github/workflows/ci.yml` (Layers B, B2 and Bc), which
+   already builds the pinned `sce-codegen`: a step that restores `~/.cache/sce-formal` keyed by the
+   hash of `toolchain.json` and runs `formal install` on a miss, then
+   `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
+   is measured on the first hosted run (the largest run here is `PicoApiService.cfg`, 974,934
+   states), and `conn-events/` adds 23 Apalache checks (three obligations for each of three holding
+   inductive runs, base and step for each of seven violating ones); past it the runs are spread with
+   `--shard k/N` over a matrix.
+5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
+   no proofs manifest.
+
+## 7. What the judge at 3fbffb5110d refuses of these manifests today
+
+Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revision, not run.
+`conn-events/models.json`: nothing, its inductive runs read against `declared` in
+`sce-build/src/formal/inductive.rs` at the same revision. `models.json`:
+
+| Model | Refused | Fix |
+|---|---|---|
+| `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters` | a holding run records no distinct states (nine runs) | the first `--record` (section 6, step 2) |
+| `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing` | a model that states no progress must say why | `no_progress` declared with the reason, 2026-11-28 |
+| `FragmentPacing` | its holding run recorded no states | 57,162, the count of the hand run (section 2) |
+| `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | fixed: the holding run and the run without `RefuseFull` (whose promise run checks `Refines`) take no constraint. With `Remember`, `Latest` and `NeverEvict` in, a peer's endings rise, so it has at most one a generation and the states are finite by the model's constants; `Short` stays in the three runs that take one of those out, which check an invariant only |
+| `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | fixed: `FaceCollisions_without_park_graph.cfg` takes `Park` out and checks `GraphKept`. The graph is keyed by the node's zid, so a kept link admitted beside the face it replaces loses the node's link when that face departs: the trace `Fresh(l1)`, `Rival(l2, l1, TRUE)`, `Depart(l1)` ends with `faces = {l2}` and `graph = FALSE`. That is why `Park` exists; the promise is broken by the same trace's second step, two faces held |
+
+Every module of `docs/formal` is in the manifest, every configuration is declared, and no module
+takes anything on trust. Neither fix changes an action of a model: the `ResetGenerations` one moves
+where the constraint is, its finiteness read from the actions; the `FaceCollisions` one adds a
+configuration whose trace is read by hand. Neither is run: the first record (section 6, step 2)
+runs both, and a `GraphKept` run that holds, or a `ResetGenerations.cfg` that does not end, is a
+finding to read before the record is committed. With them, and the nine counts recorded, the judge
+refuses nothing of `models.json`, so section 6's layer runs both manifests without `--record`.

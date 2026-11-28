@@ -240,28 +240,88 @@ impl<T, const N: usize> FirstUse<T, N> {
 
 impl<T, const N: usize> Drop for FirstUse<T, N> {
     fn drop(&mut self) {
-        self.drop_from(0);
-        if self.rows.is_some() {
-            // SAFETY: `take_column` took these rows for the column's count, which never changes, by
-            // `take_rows` of the same three, or took none (rows of no bytes), for which the layout is
-            // of no bytes and nothing is given back.
-            unsafe { give_rows_of::<T>(self.base(), self.count()) };
+        // SAFETY: the first `len` rows hold values, and nothing reads them after; the rows were
+        // taken by `take_column` for the column's count, which never changes, or not at all
+        // (`None`), and the place handed is the column's base, aligned for `T` for rows of no
+        // bytes too.
+        unsafe {
+            drop_column(
+                self.rows.map(|_| self.base().cast::<u8>()),
+                0,
+                self.len(),
+                self.count(),
+                RowFacts::of::<T>(),
+            );
         }
     }
 }
 
-/// Give back the rows of a column of `count` rows of `T` whose first is `rows`: nothing where the
-/// rows are of no bytes, which took none.
+/// What the one drop of a column ([`drop_column`]) needs of its rows' type: one constant for each
+/// type ([`RowFacts::of`]), so a column's drop hands the body one address for all three.
+struct RowFacts {
+    /// The bytes of a row, which are also the stride between two.
+    size: usize,
+    /// The alignment the rows were taken with.
+    align: usize,
+    /// The drop of one row; `None` for a type with no drop, whose rows are given back unread.
+    drop: Option<unsafe fn(*mut u8)>,
+}
+
+impl RowFacts {
+    /// The facts of rows of `T`.
+    const fn of<T>() -> &'static Self {
+        const {
+            &Self {
+                size: core::mem::size_of::<T>(),
+                align: core::mem::align_of::<T>(),
+                drop: if core::mem::needs_drop::<T>() {
+                    Some(drop_row::<T> as unsafe fn(*mut u8))
+                } else {
+                    None
+                },
+            }
+        }
+    }
+}
+
+/// Drop the values in rows `from..to` of a column and give its rows back; nothing where it took
+/// none (`rows` is `None`). One body for every row type, out of line, as `take_column` takes the
+/// rows: the drop of a column, of its iterator, and the drop glue of a table of columns each make
+/// one call where they inlined a walk and a give-back of their own.
 ///
 /// # Safety
-/// `rows` is a column's first row, taken for `count` rows of `T`, given back once.
-unsafe fn give_rows_of<T>(rows: NonNull<T>, count: usize) {
-    let size = core::mem::size_of::<T>();
-    if size == 0 || count == 0 {
+/// `rows` is the column's first row, aligned for the type `row` describes (rows of no bytes
+/// too), and taken by `take_column` for `count` rows of it, or `None`; rows `from..to` hold
+/// values, which nothing reads after; the rows are given back once and read by nothing after.
+#[inline(never)]
+unsafe fn drop_column(
+    rows: Option<NonNull<u8>>,
+    from: usize,
+    to: usize,
+    count: usize,
+    row: &RowFacts,
+) {
+    let Some(rows) = rows else {
         return;
+    };
+    if let Some(drop_one) = row.drop {
+        // SAFETY: the caller's contract: rows `from..to` lie within the column's `count` rows, so
+        // the first of them is within its allocation, or is the aligned base where rows are of no
+        // bytes; each holds a value `drop_one` drops, `size` bytes apart.
+        unsafe {
+            drop_rows(
+                rows.as_ptr().add(from.wrapping_mul(row.size)),
+                to.wrapping_sub(from),
+                row.size,
+                drop_one,
+            );
+        }
     }
-    // SAFETY: the caller's contract: `take_rows` answered `rows` for these three.
-    unsafe { give_rows(rows.cast::<u8>(), size, core::mem::align_of::<T>(), count) };
+    // Rows of no bytes, or none, took no memory.
+    if row.size != 0 && count != 0 {
+        // SAFETY: the caller's contract: `take_rows` answered `rows` for these three.
+        unsafe { give_rows(rows, row.size, row.align, count) };
+    }
 }
 
 impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
@@ -461,20 +521,18 @@ impl<T> ExactSizeIterator for FirstUseIntoIter<T> {}
 
 impl<T> Drop for FirstUseIntoIter<T> {
     fn drop(&mut self) {
-        let Some(rows) = self.rows else {
-            return;
-        };
-        let (from, left) = (self.next, self.end.wrapping_sub(self.next));
-        self.next = self.end;
-        // SAFETY: the rows `from..end` hold values no call handed out; each is dropped here once.
+        // SAFETY: the rows `next..end` hold values no call handed out, which nothing reads after;
+        // the rows are the column's base, taken for its count (or none), moved here from it, and
+        // given back once.
         unsafe {
-            core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                rows.as_ptr().add(from),
-                left,
-            ));
+            drop_column(
+                self.rows.map(NonNull::cast::<u8>),
+                self.next,
+                self.end,
+                self.count,
+                RowFacts::of::<T>(),
+            );
         }
-        // SAFETY: the column's rows, taken for its count, moved here from it and given back once.
-        unsafe { give_rows_of::<T>(rows, self.count) };
     }
 }
 
@@ -1032,6 +1090,8 @@ impl KeyMaker<HeapKey> for BudgetKeys {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
     use super::*;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::SessionLimits;
@@ -1042,6 +1102,25 @@ mod tests {
     impl Drop for Counted<'_> {
         fn drop(&mut self) {
             self.0.set(self.0.get().saturating_add(1));
+        }
+    }
+
+    /// The drops of [`Spaced`] values, and those of them that found their place misaligned: read by
+    /// `one_body_drops_every_columns_values_where_they_lie` alone.
+    static SPACED_DROPS: AtomicUsize = AtomicUsize::new(0);
+    static SPACED_MISALIGNED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A value of no bytes that asks for an alignment of eight and counts its drops, and those
+    /// made at a place not aligned for it.
+    #[repr(align(8))]
+    struct Spaced;
+
+    impl Drop for Spaced {
+        fn drop(&mut self) {
+            if core::ptr::from_mut(self) as usize % core::mem::align_of::<Self>() != 0 {
+                SPACED_MISALIGNED.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+            SPACED_DROPS.fetch_add(1, AtomicOrdering::Relaxed);
         }
     }
 
@@ -1151,6 +1230,40 @@ mod tests {
         let never = FirstUse::<Counted<'_>, 4>::counted(4);
         drop(never.into_iter());
         assert_eq!(drops.get(), 6, "a column that took nothing drops nothing");
+    }
+
+    /// The one drop of a column (`drop_column`) drops each value of a type of no bytes once, at a
+    /// place aligned for it, whether the column or its iterator drops it, and the facts of a type
+    /// with no drop give it no walk. Turned red by a drop handed the rows' mark (a dangling byte)
+    /// as their place, by a walk that skips a value or repeats one, or by facts that walk the rows
+    /// of a type with no drop.
+    #[test]
+    fn one_body_drops_every_columns_values_where_they_lie() {
+        assert!(RowFacts::of::<u64>().drop.is_none(), "no drop, no walk");
+        assert!(RowFacts::of::<Counted<'_>>().drop.is_some());
+        assert_eq!(RowFacts::of::<Spaced>().size, 0);
+        assert_eq!(RowFacts::of::<Spaced>().align, 8);
+
+        let mut column = FirstUse::<Spaced, 4>::counted(4);
+        for _ in 0..3 {
+            assert!(column.push(Spaced).is_ok());
+        }
+        drop(column);
+        assert_eq!(SPACED_DROPS.load(AtomicOrdering::Relaxed), 3);
+
+        let mut column = FirstUse::<Spaced, 4>::counted(4);
+        for _ in 0..3 {
+            assert!(column.push(Spaced).is_ok());
+        }
+        let mut values = column.into_iter();
+        drop(values.next());
+        drop(values);
+        assert_eq!(SPACED_DROPS.load(AtomicOrdering::Relaxed), 6);
+        assert_eq!(
+            SPACED_MISALIGNED.load(AtomicOrdering::Relaxed),
+            0,
+            "every value of no bytes is dropped at a place aligned for it"
+        );
     }
 
     /// The one body that takes rows refuses an allocation past the address space, and one of no

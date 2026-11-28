@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The pure arithmetic of the Windows host: the performance counter's ticks as the microseconds
-//! the cooperative runtime's clock counts, and a `FILETIME` as the time since the Unix epoch the
+//! The pure arithmetic of the Windows host: a `FILETIME` as the time since the Unix epoch the
 //! session core's wall clock reads.
 //!
 //! Plain integers the Win32 calls return, with no Win32 in sight, so a Linux build compiles and
@@ -13,24 +12,6 @@
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 /// 100 ns `FILETIME` intervals in a second.
 const FILETIME_PER_SECOND: u64 = 10_000_000;
-
-/// The microseconds `ticks` performance-counter ticks make at `frequency` ticks a second. Whole
-/// seconds and the remainder are converted apart, so a counter that has run for years does not
-/// overflow the product a single multiplication would form. A counter that reads below zero, or
-/// a host whose counter has no frequency, reads as time stood still rather than as a jump, which
-/// the monotonic contract allows.
-pub(crate) fn ticks_to_us(ticks: i64, frequency: i64) -> u64 {
-    let (Ok(ticks), Ok(frequency)) = (u64::try_from(ticks), u64::try_from(frequency)) else {
-        return 0;
-    };
-    if frequency == 0 {
-        return 0;
-    }
-    let secs = ticks / frequency;
-    let rest = ticks % frequency;
-    secs.saturating_mul(1_000_000)
-        .saturating_add(rest.saturating_mul(1_000_000) / frequency)
-}
 
 /// The seconds and nanoseconds since the Unix epoch of a `FILETIME` read as one 64-bit count of
 /// 100 ns intervals since 1601: `None` for an instant before 1970, which a timestamp cannot carry
@@ -51,33 +32,6 @@ pub(crate) fn filetime_intervals(low: u32, high: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ticks_convert_to_microseconds_at_the_counters_frequency() {
-        // The 10 MHz counter of current Windows: ten ticks a microsecond.
-        assert_eq!(ticks_to_us(10, 10_000_000), 1);
-        assert_eq!(ticks_to_us(25_000_000, 10_000_000), 2_500_000);
-        // A frequency that does not divide a second evenly keeps the remainder's share.
-        assert_eq!(ticks_to_us(3, 3_000_000), 1);
-        assert_eq!(ticks_to_us(4_500_000, 3_000_000), 1_500_000);
-    }
-
-    #[test]
-    fn a_counter_that_has_run_for_years_does_not_overflow() {
-        // Ten years of a 10 MHz counter: the single product would be about 3.2e21, past u64.
-        let ten_years = 10 * 365 * 24 * 3600 * 10_000_000_i64;
-        assert_eq!(
-            ticks_to_us(ten_years, 10_000_000),
-            10 * 365 * 24 * 3600 * 1_000_000
-        );
-    }
-
-    #[test]
-    fn a_counter_without_a_frequency_or_below_zero_stands_still() {
-        assert_eq!(ticks_to_us(1_000, 0), 0);
-        assert_eq!(ticks_to_us(-1, 10_000_000), 0);
-        assert_eq!(ticks_to_us(1_000, -1), 0);
-    }
 
     #[test]
     fn a_filetime_reads_as_the_time_since_the_unix_epoch() {

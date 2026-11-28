@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5296690ee81dadd3761bbd63102408397ac78e7dd56e8093dbc40f32e8c984e7
+// source-hash: 1cf01da21f136ceee872b4cdff88f724f03d8b8a9220f253ca0ba676c83dd637
 // source: session_fsm_unicast.scxml
 
 
@@ -1505,6 +1505,8 @@ compile_error!("feature `routing-namespace` requires `keyexpr-prefix`, which thi
 compile_error!("feature `rx-in-place` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "rx-shared-bytes", not(feature = "alloc")))]
 compile_error!("feature `rx-shared-bytes` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sealed-commands", not(feature = "query-attachment")))]
+compile_error!("feature `sealed-commands` requires `query-attachment`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extauth", not(feature = "alloc")))]
 compile_error!("feature `session-extauth` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extcompression", not(feature = "codec-frame")))]

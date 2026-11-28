@@ -118,9 +118,12 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "ext-body-rules",
+    "outbound-key-canon",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
+    "multicast-send-hold",
     "advanced-source-retention",
     "advanced-node-clock",
     "udp-listen",
@@ -714,6 +717,27 @@ dial-address-reader = ["wz-capi-core?/dial-address-reader", "wz-capi-coop?/dial-
 # same name, through the cooperative engine's; the tokio engine's runtime reads them whatever is
 # named, so it selects neither.
 handshake-regions = ["wz-capi-core?/handshake-regions", "wz-capi-coop?/handshake-regions"]
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
+# (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
+# held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
+# a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
+# preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
+# The session core's feature of the same name, through the cooperative engine's; the tokio
+# engine's runtime takes the session core with its defaults, so it applies them whatever is named.
+ext-body-rules = ["wz-capi-core?/ext-body-rules", "wz-capi-coop?/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
+# or sends is refused when it is not in canon form (`Z_EINVAL`), and one a door declares or asks
+# when a zenoh-pico peer's canonizer aborts on it (`Z_ERR_INVALID`), before anything is declared,
+# as the session refuses it per face. On in a build that names nothing and off in the zenoh-pico
+# preset, which declares and sends the text a key holds. The session core's feature of the same
+# name, which the doors read (`keyexpr_canon::OUTBOUND_KEY_GATE`), so the doors' refusal and the
+# session's are one switch; the tokio engine's runtime takes the session core with its defaults,
+# so a build of that engine keeps the gate whatever is named.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-capi-core?/outbound-key-canon",
+    "wz-capi-coop?/outbound-key-canon",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -738,6 +762,16 @@ multicast-locator-keys = [
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",
+]
+# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in its slot and
+# the send returns, the next send offering it first and waiting for the socket within its own wait.
+# On in a build that names nothing and off in the zenoh-pico preset: there a send waits on the
+# socket until it takes the datagram, as zenoh-pico's group send blocks on its socket, and the
+# group's driver keeps no held slot. The tokio engine's group writes from a task of its own
+# whatever is named.
+multicast-send-hold = [
+    "wz-capi-core?/multicast-send-hold",
+    "wz-capi-coop?/multicast-send-hold",
 ]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
@@ -862,10 +896,10 @@ rx-busy-poll = ["engine-tokio", "wz-capi-core/rx-busy-poll"]
 # fails.
 transport-link-unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-posix?/unixpipe"]
 
-# R311y406 — off-default `quic/` ACCEPT transport, forwarding wz-runtime-tokio's
-# `transport-link-quic`. Unlike unixpipe, quic IS a zenoh-pico-native link (though
-# stock zenoh-pico's quic is client-dial only); wz-capi-pico adds the LISTEN side
-# with a server cert threaded from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
+# Off-default `quic/` transport, forwarding wz-runtime-tokio's
+# `transport-link-quic`. Like unixpipe, quic is no zenoh-pico link: zenoh-pico has
+# no quic scheme to dial or accept, so both sides are wz's. The listener takes its
+# server cert from the native `Z_CONFIG_TLS_LISTEN_{CERTIFICATE,
 # PRIVATE_KEY}_KEY` config values (zenoh feeds ONE tls block to both tls + quic).
 # With it, `z_open(listen="quic/..")` + those cert keys binds a mesh quic listener
 # (the --peer/--router/--router-hat demo twin, R311y405/y406); without it the
@@ -1167,12 +1201,14 @@ libc = "0.2"
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
 # `System_Memory` is the process heap the library's own memory comes from in a build
-# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`).
+# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
+# the process's random number generator `random_fill` draws from (`ProcessPrng`).
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",

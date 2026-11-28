@@ -942,7 +942,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             return refuse(Z_EINVAL);
         };
         let replay_key = format!("{key}{suffix}");
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&replay_key).is_err() {
+        if crate::keyexpr::pico_safe_key(&replay_key).is_err() {
             return refuse(Z_ERR_INVALID);
         }
         let options = *options;

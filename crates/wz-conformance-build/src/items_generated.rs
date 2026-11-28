@@ -101,11 +101,14 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("interceptors", &["core", "c"]),
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
+    ("multicast-send-hold", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("handshake-regions", &["core", "pico"]),
+    ("ext-body-rules", &["core", "pico"]),
+    ("outbound-key-canon", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
@@ -296,17 +299,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
     ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
-    (
-        "MAX_CONNECTIVITY_REPLAY_EVENTS",
-        "WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS",
-        8,
-    ),
-    ("MAX_FACE_WATCH_ROWS", "WZ_LIMIT_MAX_FACE_WATCH_ROWS", 16),
-    (
-        "MAX_CONNECTIVITY_TOLD_ROWS",
-        "WZ_LIMIT_MAX_CONNECTIVITY_TOLD_ROWS",
-        8,
-    ),
     ("MAX_SCOUT_INTERFACES", "WZ_LIMIT_MAX_SCOUT_INTERFACES", 10),
     ("MAX_STATIC_CONNECT", "WZ_LIMIT_MAX_STATIC_CONNECT", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),

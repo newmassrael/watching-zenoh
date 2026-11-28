@@ -80,6 +80,10 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # `inventory_kinds` for the inventory predicate. This crate is test-only and
 # reaches no footprint / MCU / no_std lane, so the dependency costs nothing there.
 wz-capture = { path = "../wz-capture" }
+# The pico C library's lookup (`wz_capi_pico_cdylib` in `src/lib.rs`) reads which engine a
+# library was built for from its facts note, through the note format's own reader, so the harness
+# keeps no second copy of the format. Test-only crate, so this reaches no footprint lane.
+wz-abi-stamp = { path = "../wz-abi-stamp" }
 # R311y886 (open-debt item 357) — at LIB scope for the same reason wz-capture is:
 # `wire_tap` synthesises the pcap envelope in `src/lib.rs`, and its checksums are
 # part of that envelope. They used to be zero, which over IPv4 is

@@ -25,6 +25,10 @@
 //!   for the JOIN, and the batch's own count for data), and a sent network
 //!   message where it enters the transport
 //!   (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`).
+//!   A group that sends through its transmit state (`transport_tx::GroupTx`) counts
+//!   both itself, as a unicast session counts its own: each write where it is
+//!   handed to the link, each network message where it is pushed, into the
+//!   registry partition its transport lends it. This recorder hears neither then.
 //!
 //! # Why a trait taking `&self`
 //!

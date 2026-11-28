@@ -380,14 +380,11 @@ fn compose_snapshots(
 /// `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of it, and then what was written is no
 /// resolution, which the caller drops.
 ///
-/// Not inlined where `z_open` and the device requirements' judgement share this one body; a
-/// build without those requirements has `z_open`'s open request its one caller, which holds it
-/// inline. The limits are written in place where the caller holds them, not returned and moved
-/// through each layer.
+/// Read by the open's reading ([`read_open`]), which holds it inline. The limits are written in
+/// place where the caller holds them, not returned and moved through each layer.
 ///
 /// [`Stated::OPENING`]: crate::config_limits::Stated::OPENING
 /// [`ZEXT_CONFIG_LIMITS_KEY`]: crate::config_limits::ZEXT_CONFIG_LIMITS_KEY
-#[cfg_attr(feature = "device-requires", inline(never))]
 pub(crate) fn resolve_open(
     cfg: &ConfigState,
     stated: &mut crate::config_limits::Stated,
@@ -1313,12 +1310,9 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 #[cfg(feature = "engine-tokio")]
 pub(crate) type EngineHandle = alloc::sync::Weak<Engine>;
 /// The cooperative engine is reached through its row of the process's table, which its session's
-/// close vacates: a handle kept past the close reaches nothing. Only a queryable's query and a
-/// connectivity watch keep one there (`advanced` and `admin-space` bring `queryable`).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "queryable", feature = "connectivity")
-))]
+/// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
+/// there (`advanced` and `admin-space` bring `queryable`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "queryable"))]
 pub(crate) type EngineHandle = wz_capi_coop::EngineHandle<Engine>;
 
 /// The engine behind a session handle as the session holds it, for the length of one call: a door
@@ -1425,6 +1419,171 @@ pub(crate) fn transport_refused(cfg: &ConfigState) -> Option<ZResult> {
         .map(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)
 }
 
+/// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
+/// refused. The locators are the config's own texts, read where it holds them.
+pub(crate) struct OpenReading<'cfg> {
+    /// The locators and the role, as the open reads them ([`open_config`]).
+    pub(crate) open: OpenConfig<'cfg>,
+    /// The id the session opens on ([`session_zid`]).
+    zid: Option<SessionZid>,
+    /// The TLS material the config's keys name, resolved to PEM bytes ([`resolve_tls_config`]).
+    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    tls: CapiTlsConfig,
+    /// The policies the session runs under ([`resolve_open`]).
+    policy: SessionPolicy,
+    /// The key ids every node shares that the config states, admitted for the key-wire form.
+    #[cfg(feature = "shared-key-ids")]
+    key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
+}
+
+/// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
+/// answers the code ([`Self::code`]); the door that describes the open
+/// (`zext_config_device_requires`) names the step in its reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenRefused {
+    /// A mode pico has no role for ([`open_config`]).
+    Mode(ZResult),
+    /// A stated id pico's reader cannot take ([`session_zid`]).
+    Zid(ZResult),
+    /// The program's transport the config is handed carries a locator it names no link of, or it
+    /// names none and would scout on the system's sockets (`crate::app_transport::refused_open`).
+    #[cfg(feature = "app-transport")]
+    NotCarried(ZResult),
+    /// The document asks for the program's transport and the config is handed none
+    /// ([`transport_refused`]).
+    #[cfg(feature = "app-transport")]
+    NoTransport(ZResult),
+    /// A TLS key whose material cannot be read or decoded ([`resolve_tls_config`]).
+    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    TlsMaterial(ZResult),
+    /// A policy or a limit the build refuses ([`resolve_open`]).
+    Resolution(ZResult),
+    /// Key ids or a key-wire form the build refuses (`crate::key_ids::admit_at_open`).
+    KeyIds(ZResult),
+    /// No locator in a build that does not scout: pico's `_Z_ERR_SCOUT_NO_RESULTS`.
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+    NoLocator,
+    /// A listener or the peer mode in a client build.
+    #[cfg(not(feature = "peer"))]
+    Role,
+    /// A group in a build without the multicast transport, refused as pico's build without it
+    /// refuses the locator.
+    #[cfg(not(feature = "multicast-transport"))]
+    Group,
+    /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`).
+    #[cfg(not(feature = "engine-tokio"))]
+    Endpoint(ZResult),
+}
+
+impl OpenRefused {
+    /// The code `z_open` answers the refusal with.
+    pub(crate) fn code(self) -> ZResult {
+        match self {
+            Self::Mode(code) | Self::Zid(code) | Self::Resolution(code) | Self::KeyIds(code) => {
+                code
+            }
+            #[cfg(feature = "app-transport")]
+            Self::NotCarried(code) | Self::NoTransport(code) => code,
+            #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+            Self::TlsMaterial(code) => code,
+            #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+            Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+            #[cfg(not(feature = "peer"))]
+            Self::Role => crate::result::Z_ERR_INVALID,
+            #[cfg(not(feature = "multicast-transport"))]
+            Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            #[cfg(not(feature = "engine-tokio"))]
+            Self::Endpoint(code) => code,
+        }
+    }
+}
+
+/// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
+/// `z_open` judges it, with nothing acted on (no pool reserved, no scout, no place taken, no link
+/// opened), and what the open acts on once the config is admitted. The limits are written over
+/// `stated` where the caller holds them ([`resolve_open`]). `z_open` and the door that describes
+/// the open (`zext_config_device_requires`) read a config by this one body, so the door refuses
+/// what `z_open` refuses, with its code, in its order. Not inlined where both call it; a build
+/// without the door has `z_open`'s request its one caller, which holds it inline.
+#[cfg_attr(feature = "device-requires", inline(never))]
+pub(crate) fn read_open<'cfg>(
+    cfg: &'cfg ConfigState,
+    stated: &mut crate::config_limits::Stated,
+) -> Result<OpenReading<'cfg>, OpenRefused> {
+    let open = open_config(cfg).map_err(OpenRefused::Mode)?;
+    let zid = session_zid(&open).map_err(OpenRefused::Zid)?;
+    // A config that carries the program's transport opens every link on it, so a locator the
+    // transport does not carry, and an open that would scout on the system's sockets, are
+    // refused before anything else is read.
+    #[cfg(feature = "app-transport")]
+    if cfg.transport.is_some() {
+        if let Some(code) = crate::app_transport::refused_open(open.connect, open.listen) {
+            return Err(OpenRefused::NotCarried(code));
+        }
+    }
+    #[cfg(feature = "app-transport")]
+    if let Some(code) = transport_refused(cfg) {
+        return Err(OpenRefused::NoTransport(code));
+    }
+    // R311y406 / R311y534 — the TLS material, RESOLVED here (path or inline
+    // base64 -> PEM bytes) because the key numbers are this ABI's knowledge.
+    // A malformed value fails the open rather than degrading to a plaintext
+    // or trust-free session: a caller that asked for TLS and silently got
+    // something else is the one outcome worse than a failed z_open.
+    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+    let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
+    let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // The key-wire form, judged for the engine the session opens on, and the key ids every
+    // node shares that the config states (`crate::key_ids`).
+    #[cfg(feature = "shared-key-ids")]
+    let key_ids =
+        crate::key_ids::admit_at_open(cfg, &policy, &stated.limits).map_err(OpenRefused::KeyIds)?;
+    #[cfg(not(feature = "shared-key-ids"))]
+    crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
+    // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
+    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
+    // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+    if open.connect.is_none() && open.listen.is_none() {
+        return Err(OpenRefused::NoLocator);
+    }
+    // A build without the `peer` feature is a client build: it opens to the endpoint it is
+    // given, and a listener or `mode=peer` is a role it does not have. (zenoh-pico's own
+    // `Z_FEATURE_UNICAST_PEER` gates less: a build without it still takes a lone listener,
+    // refusing only the combined listen and connect and a second connect locator. This
+    // feature is the stronger cut, for a device that only ever dials out.)
+    #[cfg(not(feature = "peer"))]
+    if open.listen.is_some() || open.dial_whatami != WhatAmI::Client {
+        return Err(OpenRefused::Role);
+    }
+    // The locator pico opens its one transport on is that transport when it names a group, which
+    // a build without the multicast transport has no link for; otherwise each unicast endpoint the
+    // cooperative engine is handed is judged where the config holds it, the listener first, as
+    // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
+    // the group is the session's one transport.
+    #[cfg(any(not(feature = "multicast-transport"), not(feature = "engine-tokio")))]
+    let group = group_endpoint(open.listen, open.connect);
+    #[cfg(not(feature = "multicast-transport"))]
+    if group.is_some() {
+        return Err(OpenRefused::Group);
+    }
+    #[cfg(not(feature = "engine-tokio"))]
+    if group.is_none() {
+        for endpoint in open.listen.into_iter().chain(open.connect) {
+            crate::endpoint::checked_endpoint(endpoint).map_err(OpenRefused::Endpoint)?;
+        }
+    }
+    Ok(OpenReading {
+        open,
+        zid,
+        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        tls,
+        policy,
+        #[cfg(feature = "shared-key-ids")]
+        key_ids,
+    })
+}
+
 /// What [`z_open`] reads off the config `cfg` and its options, the texts the engine is handed
 /// made from `cfg`'s where they lie, or the code `z_open` answers when it refuses them. Never
 /// inlined, for the stack: the resolved snapshots and a scout for a locator lie in this frame,
@@ -1452,49 +1611,20 @@ unsafe fn open_request(
     // And its admin space does not start unless asked to.
     #[cfg(feature = "admin-space")]
     let start_admin_space = !options.is_null() && (*options).auto_start_admin_space;
-    let open = open_config(cfg)?;
-    // The id the session opens on, refused here if the config names one pico's reader cannot
-    // take (see [`session_zid`]).
-    let zid = session_zid(&open)?;
-    let OpenConfig {
-        connect,
-        listen,
-        dial_whatami,
-        zid: _,
-    } = open;
-    // A config that carries the program's transport opens every link on it, so a locator the
-    // transport does not carry, and an open that would scout on the system's sockets, are
-    // refused here, before anything is opened.
+    // Every refusal of the config is the reading's, in its order, taken before anything is acted
+    // on; what follows acts on what it read (the pools, the scout, the session's place).
+    let mut stated = crate::config_limits::Stated::OPENING;
+    let OpenReading {
+        open,
+        zid,
+        #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
+        tls,
+        policy,
+        #[cfg(feature = "shared-key-ids")]
+        key_ids,
+    } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
-    #[cfg(feature = "app-transport")]
-    if app_transport.is_some() {
-        if let Some(code) = crate::app_transport::refused_open(connect, listen) {
-            return Err(code);
-        }
-    }
-    #[cfg(feature = "app-transport")]
-    if let Some(code) = transport_refused(cfg) {
-        return Err(code);
-    }
-    // R311y406 / R311y534 — the TLS material, RESOLVED here (path or inline
-    // base64 -> PEM bytes) because the key numbers are this ABI's knowledge.
-    // A malformed value fails the open rather than degrading to a plaintext
-    // or trust-free session: a caller that asked for TLS and silently got
-    // something else is the one outcome worse than a failed z_open.
-    #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
-    let tls = resolve_tls_config(cfg)?;
-    // The connect locators: the configured one, or with neither locator configured the
-    // first scouted node's (`vendor/zenoh-pico/src/net/session.c` @
-    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), whose build without
-    // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`. A session that is re-dialled after it
-    // lost its link dials the locators found here again. pico re-runs the whole open,
-    // scouting included (`_z_client_reopen_task_fn` calls `_z_open`), so a router that
-    // comes back on another locator is found there and not here. The scout runs under the
-    // snapshot of the open it finds a node for, and a config whose policies or limits the
-    // build refuses opens nothing and scouts for nothing.
-    let mut stated = crate::config_limits::Stated::OPENING;
-    let policy = resolve_open(cfg, &mut stated)?;
     // The first open reserves the process pools it has not found reserved and fixes them, so
     // nothing of the process is reserved after an open; a later open that states more of a held
     // value than they hold is refused here, before it takes anything.
@@ -1504,12 +1634,6 @@ unsafe fn open_request(
             return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
         }
     }
-    // The key-wire form, judged for the engine the session opens on, and the key ids every
-    // node shares that the config states (`crate::key_ids`).
-    #[cfg(feature = "shared-key-ids")]
-    let key_ids = crate::key_ids::admit_at_open(cfg, &policy, &stated.limits)?;
-    #[cfg(not(feature = "shared-key-ids"))]
-    crate::key_ids::admit_at_open(cfg, &policy)?;
     #[cfg(not(feature = "engine-tokio"))]
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "shared-key-ids")]
@@ -1518,52 +1642,42 @@ unsafe fn open_request(
     // The node's own address the config's document states, which heads a zid the session derives
     // (`zid-derivation = address-ports`).
     let owned_address = cfg.policies.document_owned_address();
+    // The connect locators: the configured one, or with neither locator configured the
+    // first scouted node's (`vendor/zenoh-pico/src/net/session.c` @
+    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`); a build without scouting
+    // was refused such a config by the reading. A session that is re-dialled after it
+    // lost its link dials the locators found here again. pico re-runs the whole open,
+    // scouting included (`_z_client_reopen_task_fn` calls `_z_open`), so a router that
+    // comes back on another locator is found there and not here. The scout runs under the
+    // snapshot of the open it finds a node for, and a config the reading refused scouts for
+    // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = match (connect, listen) {
+    let scouted: ScoutedLocators = match (open.connect, open.listen) {
         (None, None) => crate::scout::locators_by_scout(cfg, &policy, &stated.limits)?,
         _ => Vec::new(),
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let scouted = {
-        if connect.is_none() && listen.is_none() {
-            return Err(crate::result::Z_ERR_SCOUT_NO_RESULTS);
-        }
-        ScoutedLocators::default()
-    };
+    let scouted = ScoutedLocators::default();
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
-    // A build without the `peer` feature is a client build: it opens to the endpoint it is
-    // given, and a listener or `mode=peer` is a role it does not have. (zenoh-pico's own
-    // `Z_FEATURE_UNICAST_PEER` gates less: a build without it still takes a lone listener,
-    // refusing only the combined listen and connect and a second connect locator. This
-    // feature is the stronger cut, for a device that only ever dials out.)
-    #[cfg(not(feature = "peer"))]
-    if listen.is_some() || dial_whatami != WhatAmI::Client {
-        return Err(crate::result::Z_ERR_INVALID);
+    // The scout's answer is judged as the reading judged the stated endpoints, as pico's link of
+    // the scheme reads each: the engine's open writes them into its rows from there
+    // (`open_on_coop`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        any(feature = "scout", feature = "scout-mcu")
+    ))]
+    for endpoint in &scouted {
+        crate::endpoint::checked_endpoint(endpoint)?;
     }
-    // The unicast endpoints the cooperative engine is handed, judged where the config holds them,
-    // or the scout's answer, as pico's link of the scheme reads each: the engine's open writes
-    // them into its rows from there (`open_on_coop`). A group's listen locator, and what is
-    // dialled beside the group, are not unicast endpoints: the group is the session's one
-    // transport.
-    #[cfg(not(feature = "engine-tokio"))]
-    {
-        if group_endpoint(listen, connect).is_none() {
-            let unicast = listen
-                .into_iter()
-                .chain(connect)
-                .chain(scouted.iter().map(String::as_str));
-            for endpoint in unicast {
-                crate::endpoint::checked_endpoint(endpoint)?;
-            }
-        }
-    }
+    // Read off the config before the cooperative engine's request takes the config over.
+    let dial_whatami = open.dial_whatami;
     // The tokio engine holds the texts it dials and listens on as its own.
     #[cfg(feature = "engine-tokio")]
-    let listen = listen.map(String::from);
+    let listen = open.listen.map(String::from);
     #[cfg(feature = "engine-tokio")]
-    let connect: Vec<String> = match connect {
+    let connect: Vec<String> = match open.connect {
         Some(connect) => vec![String::from(connect)],
         None => scouted,
     };
@@ -1611,10 +1725,10 @@ unsafe fn open_request(
     })
 }
 
-/// What a config tells pico's open, read once for [`z_open`] and for the door that describes the
-/// open (`zext_config_device_requires`), so the two cannot read a config differently: the
-/// locator it dials, the one it listens on, and the role it dials as. The texts are the config's
-/// own, read where it holds them.
+/// What a config tells pico's open, read once by the open's reading ([`read_open`]), which
+/// [`z_open`] and the door that describes the open (`zext_config_device_requires`) share, so the
+/// two cannot read a config differently: the locator it dials, the one it listens on, and the
+/// role it dials as. The texts are the config's own, read where it holds them.
 pub(crate) struct OpenConfig<'cfg> {
     pub(crate) connect: Option<&'cfg str>,
     pub(crate) listen: Option<&'cfg str>,
@@ -1890,6 +2004,84 @@ mod open_config_tests {
     }
 }
 
+#[cfg(test)]
+mod read_open_tests {
+    use super::{read_open, OpenRefused};
+    use crate::config::{
+        ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
+    };
+    use crate::config_limits::Stated;
+    use crate::result::{Z_ERR_CONFIG_INVALID_MODE, Z_ERR_INVALID};
+
+    /// What the open's reading answers for a config holding `entries`.
+    fn read(entries: &[(u8, &str)]) -> Result<(), OpenRefused> {
+        let mut cfg = ConfigState::default();
+        for (key, value) in entries {
+            cfg.insert(*key, value);
+        }
+        let mut stated = Stated::OPENING;
+        read_open(&cfg, &mut stated).map(|_| ())
+    }
+
+    /// The reading refuses a config at the first of its steps that refuses it, in `z_open`'s
+    /// order: a mode pico has no role for before an id its reader cannot take, and that id before
+    /// anything read after it. Turned red by a reading that judges the id before the mode.
+    #[test]
+    fn the_first_step_that_refuses_a_config_refuses_it() {
+        let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        let zid = (Z_CONFIG_SESSION_ZID_KEY, "not-a-uuid");
+        assert_eq!(
+            read(&[(Z_CONFIG_MODE_KEY, "router"), zid]),
+            Err(OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE))
+        );
+        assert_eq!(read(&[dial, zid]), Err(OpenRefused::Zid(Z_ERR_INVALID)));
+        assert_eq!(read(&[dial]), Ok(()));
+    }
+
+    /// Each refusal is answered by `z_open` with its step's code, the steps a build has no
+    /// capability for among them: no locator where the build does not scout, a listener or the
+    /// peer mode in a client build, a group without the multicast transport. Turned red by a step
+    /// answered with another's code, or by a step the build cannot take that the reading admits.
+    #[test]
+    fn a_refusal_is_answered_with_its_steps_code() {
+        assert_eq!(
+            OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE).code(),
+            Z_ERR_CONFIG_INVALID_MODE
+        );
+        assert_eq!(OpenRefused::Zid(Z_ERR_INVALID).code(), Z_ERR_INVALID);
+        #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+        {
+            assert_eq!(read(&[]), Err(OpenRefused::NoLocator));
+            assert_eq!(
+                OpenRefused::NoLocator.code(),
+                crate::result::Z_ERR_SCOUT_NO_RESULTS
+            );
+        }
+        #[cfg(not(feature = "peer"))]
+        {
+            assert_eq!(
+                read(&[
+                    (Z_CONFIG_MODE_KEY, "peer"),
+                    (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")
+                ]),
+                Err(OpenRefused::Role)
+            );
+            assert_eq!(OpenRefused::Role.code(), Z_ERR_INVALID);
+        }
+        #[cfg(not(feature = "multicast-transport"))]
+        {
+            assert_eq!(
+                read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447#iface=lo")]),
+                Err(OpenRefused::Group)
+            );
+            assert_eq!(
+                OpenRefused::Group.code(),
+                crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+            );
+        }
+    }
+}
+
 /// The locators of the node a scout found for a config that names none. A cooperative build
 /// without a scout finds none, so its open carries no list to let go on each of its exits.
 #[cfg(any(feature = "scout", feature = "scout-mcu", feature = "engine-tokio"))]
@@ -2030,7 +2222,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     // connect locator beside a listened group opens nothing: pico adds a
     // peer to a unicast transport only (`vendor/zenoh-pico/src/transport/manager.c` @
     // `z_result_t _z_new_peer(`, whose other transports fall through). A build without
-    // the multicast transport has no link for it, and refuses it as pico's does.
+    // the multicast transport has no link for it, and the open's reading (`read_open`) refused it
+    // as pico's does.
     let group =
         group_endpoint(listen.as_deref(), connect.first().map(String::as_str)).map(String::from);
     // The text pico writes of the group's endpoint, which each member's link starts at, written
@@ -2038,9 +2231,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     #[cfg(feature = "connectivity")]
     let group_text = group.as_deref().map(crate::connectivity::GroupText::of);
     #[cfg(not(feature = "multicast-transport"))]
-    if group.is_some() {
-        return crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
-    }
+    debug_assert!(group.is_none());
     #[cfg(feature = "multicast-transport")]
     let (listen, connect, groups) = match group {
         Some(endpoint) => (
@@ -2574,7 +2765,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // The locator pico opens its one transport on, when it names a group, is joined as that
     // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
     // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
-    // transport refuses it.
+    // transport was refused one by the open's reading (`read_open`).
     let group = group_endpoint(listen, stated);
     let joins_a_group = group.is_some();
     // The text pico writes of the group's endpoint, which each member's link starts at, written
@@ -2582,9 +2773,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     #[cfg(feature = "connectivity")]
     let group_text = group.map(crate::connectivity::GroupText::of);
     #[cfg(not(feature = "multicast-transport"))]
-    if joins_a_group {
-        return crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
-    }
+    debug_assert!(!joins_a_group);
     let dial_whatami = request.dial_whatami;
     let policy = request.policy;
     let limits = request.limits;

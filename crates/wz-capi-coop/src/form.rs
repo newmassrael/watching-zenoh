@@ -173,9 +173,11 @@ unsafe impl ConfinedOwner for UnderCoreLock {}
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.
 pub(crate) type FormLock = <CoopForm as LockForm>::SessionLock;
 
-/// How the session's runtime holds what it lends a link's session: the form's lock kind.
+/// How the session's runtime holds what it lends a link's session: the form's lock kind, each part
+/// of a link made of the tables the open lent and of nothing else: the open lends them before any
+/// link opens.
 #[cfg(not(wz_on_use))]
-pub(crate) type SessionLock = FormLock;
+pub(crate) type SessionLock = wz_runtime_coop::sync::LinksLent<FormLock>;
 /// The form's lock kind, each part of a link made on the heap as the link opens: a session whose
 /// tables take their memory on use lends its links no table of cells.
 #[cfg(wz_on_use)]

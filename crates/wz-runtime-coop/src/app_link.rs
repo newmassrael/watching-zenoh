@@ -58,6 +58,7 @@
 //! it held nearly always, and the read task, which takes it again at once, keeps it.
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::ffi::c_int;
@@ -71,7 +72,9 @@ use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 
-use crate::group_transport::{GroupBuffer, GroupRx, GroupSend, GroupSource, GroupTransport};
+use crate::group_transport::{
+    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
+};
 use crate::ip_stack::{heap_link, HeapLink};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
@@ -1071,9 +1074,18 @@ impl DatagramSocket for AppDatagramSocket {
 }
 
 /// A group the program joins over its transport: this engine's [`GroupTransport`]. Leaving the
-/// group is closing the link.
+/// group is closing the link, once both its halves let go of it: the half that sends and the half
+/// that receives hold the link apart, so a send made while a datagram the receive lent is read (a
+/// reply its reader answers) reaches the program.
 pub struct AppGroupTransport {
-    held: Option<Held>,
+    held: Option<Rc<Held>>,
+    /// The half that receives, until it is taken out ([`GroupTransport::split_receive`]).
+    receive: Option<AppGroupReceive>,
+}
+
+/// The half of an [`AppGroupTransport`] that receives.
+struct AppGroupReceive {
+    held: Option<Rc<Held>>,
     /// What each datagram the program hands in is copied into, and kept until the next receive so
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
     /// as the group's batch, or one of the transport's own, room for the widest datagram, both
@@ -1085,7 +1097,7 @@ pub struct AppGroupTransport {
     lent_from: Option<SocketAddr>,
     /// Whether the next receive lends `rx` again ([`GroupTransport::keep`]).
     kept: bool,
-    /// Datagrams longer than a lent buffer, dropped: see [`Self::oversized`].
+    /// Datagrams longer than a lent buffer, dropped: see [`AppGroupTransport::oversized`].
     oversized: u64,
 }
 
@@ -1113,28 +1125,89 @@ impl AppGroupTransport {
         rx: GroupBuffer,
     ) -> Result<Self, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
+        let held = Rc::new(open_link(
+            transport,
+            waits,
+            AppLinkKind::Group,
+            locator,
+            bound,
+        )?);
         Ok(Self {
-            held: Some(open_link(
-                transport,
-                waits,
-                AppLinkKind::Group,
-                locator,
-                bound,
-            )?),
-            rx,
-            len: 0,
-            lent_from: None,
-            kept: false,
-            oversized: 0,
+            held: Some(Rc::clone(&held)),
+            receive: Some(AppGroupReceive {
+                held: Some(held),
+                rx,
+                len: 0,
+                lent_from: None,
+                kept: false,
+                oversized: 0,
+            }),
         })
     }
 
     /// How many datagrams the program handed in that were longer than the buffer the session
     /// lent, each dropped whole rather than read cut: a member that sends batches longer than
     /// this node's group batch. A buffer of the transport's own holds the widest datagram, and
-    /// drops none.
+    /// drops none. Counted by the receive while it is the transport's.
     pub fn oversized(&self) -> u64 {
-        self.oversized
+        self.receive.as_ref().map_or(0, |receive| receive.oversized)
+    }
+}
+
+impl AppGroupReceive {
+    /// Lend the next datagram to `f`: the one kept, or the program's next, copied into `rx`
+    /// first, so the link is not held while `f` runs.
+    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        // A datagram kept is lent again before the program's next one is read.
+        if core::mem::take(&mut self.kept) {
+            if let Some(source) = self.lent_from {
+                f(
+                    self.rx.as_slice().get(..self.len).unwrap_or_default(),
+                    source,
+                );
+                return true;
+            }
+        }
+        let Some(held) = &self.held else {
+            return false;
+        };
+        loop {
+            let rx = &mut self.rx;
+            let read = held.transport.with(|table| {
+                table.read_datagram(held.handle, None, |datagram| {
+                    let buf = rx.as_mut_slice();
+                    // A datagram the buffer cannot hold whole is not read cut.
+                    let copied = (datagram.len() <= buf.len()).then(|| datagram.copy_to(buf));
+                    // The table holds a group's datagrams only with their source.
+                    let source = datagram.source().map_or(
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+                        socket_of,
+                    );
+                    (copied, source)
+                })
+            });
+            held.tell_drained();
+            match read {
+                DatagramRead::Datagram((Some(len), source)) => {
+                    self.len = len;
+                    self.lent_from = Some(source);
+                    f(self.rx.as_slice().get(..len).unwrap_or_default(), source);
+                    return true;
+                }
+                // Dropped and counted, and the next datagram is read in its place.
+                DatagramRead::Datagram((None, _)) => {
+                    self.oversized = self.oversized.saturating_add(1);
+                }
+                DatagramRead::Empty | DatagramRead::End => return false,
+            }
+        }
+    }
+
+    /// Receive nothing more, and let go of the link.
+    fn leave(&mut self) {
+        self.held = None;
+        self.lent_from = None;
+        self.kept = false;
     }
 }
 
@@ -1156,8 +1229,9 @@ impl GroupTransport for AppGroupTransport {
     fn close(&mut self) {
         // Dropping the link closes it on the program, which is the leave.
         self.held = None;
-        self.lent_from = None;
-        self.kept = false;
+        if let Some(receive) = self.receive.as_mut() {
+            receive.leave();
+        }
     }
 
     fn service(&self) {}
@@ -1214,52 +1288,13 @@ impl GroupTransport for AppGroupTransport {
     // The link's handle, by which the table answers its input from outside the group's loop; a
     // group that was left gives none.
     fn input_wait(&self) -> Option<WaitOn> {
-        Some(WaitOn::AppLink(self.held.as_ref()?.handle))
+        GroupReceive::input_wait(self.receive.as_ref()?)
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        // A datagram kept is lent again before the program's next one is read.
-        if core::mem::take(&mut self.kept) {
-            if let Some(source) = self.lent_from {
-                f(
-                    self.rx.as_slice().get(..self.len).unwrap_or_default(),
-                    source,
-                );
-                return true;
-            }
-        }
-        let Some(held) = &self.held else {
-            return false;
-        };
-        loop {
-            let rx = &mut self.rx;
-            let read = held.transport.with(|table| {
-                table.read_datagram(held.handle, None, |datagram| {
-                    let buf = rx.as_mut_slice();
-                    // A datagram the buffer cannot hold whole is not read cut.
-                    let copied = (datagram.len() <= buf.len()).then(|| datagram.copy_to(buf));
-                    // The table holds a group's datagrams only with their source.
-                    let source = datagram.source().map_or(
-                        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-                        socket_of,
-                    );
-                    (copied, source)
-                })
-            });
-            held.tell_drained();
-            match read {
-                DatagramRead::Datagram((Some(len), source)) => {
-                    self.len = len;
-                    self.lent_from = Some(source);
-                    f(self.rx.as_slice().get(..len).unwrap_or_default(), source);
-                    return true;
-                }
-                // Dropped and counted, and the next datagram is read in its place.
-                DatagramRead::Datagram((None, _)) => {
-                    self.oversized = self.oversized.saturating_add(1);
-                }
-                DatagramRead::Empty | DatagramRead::End => return false,
-            }
+        match self.receive.as_mut() {
+            Some(receive) => receive.receive(f),
+            None => false,
         }
     }
 
@@ -1269,18 +1304,60 @@ impl GroupTransport for AppGroupTransport {
     }
 
     fn keep(&mut self) {
+        if let Some(receive) = self.receive.as_mut() {
+            GroupReceive::keep(receive);
+        }
+    }
+
+    fn lends_until_next_receive(&self) -> bool {
+        self.receive
+            .as_ref()
+            .is_some_and(GroupReceive::lends_until_next_receive)
+    }
+
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        GroupReceive::give_back_rx(self.receive.as_mut()?)
+    }
+
+    fn split_receive(&mut self) -> Option<Box<dyn GroupReceive>> {
+        let receive: Box<dyn GroupReceive> = Box::new(self.receive.take()?);
+        Some(receive)
+    }
+}
+
+impl GroupReceive for AppGroupReceive {
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        self.receive(f)
+    }
+
+    // The datagram the table handed over is the half's until the next receive.
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
+    fn keep(&mut self) {
         self.kept = self.lent_from.is_some();
     }
 
     // A lent buffer is the session's, which holds what it reads there until it asks for the next
-    // datagram; a buffer of the transport's own is lent for the call, as the trait provides.
+    // datagram; a buffer of the half's own is lent for the call, as the trait provides.
     fn lends_until_next_receive(&self) -> bool {
         self.rx.is_lent()
+    }
+
+    // The link's handle, by which the table answers its input from outside the group's loop; a
+    // group that was left gives none.
+    fn input_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.as_ref()?.handle))
     }
 
     // Asked once the group is left, when no receive copies into the buffer again.
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         self.rx.give_back()
+    }
+
+    fn close(&mut self) {
+        self.leave();
     }
 }
 
@@ -2102,6 +2179,51 @@ mod tests {
         assert!(
             !group.recv_with(&mut |_, _| {}),
             "a group that was left lends nothing it kept"
+        );
+    }
+
+    /// The two halves of a group hold its link apart: a datagram sent while the receive half lends
+    /// one (a reply its reader answers) reaches the program, the half split out reads what the
+    /// transport no longer does, and the link is closed once both halves left it. The CONTROL is
+    /// the transport's own receive after the split, which finds nothing. Turned red by a receive
+    /// that holds the link while it lends, a split that leaves the transport receiving, or a leave
+    /// of one half that closes the link under the other.
+    #[test]
+    fn a_datagram_sent_inside_the_split_receive_reaches_the_program() {
+        let (script, transport) = transport();
+        let mut group = AppGroupTransport::join(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            "udp/239.7.7.7:7447#iface=lan7",
+        )
+        .expect("joined");
+        let handle = group.held.as_ref().unwrap().handle;
+        let mut half = group.split_receive().expect("the receive half");
+        assert!(group.split_receive().is_none(), "taken out once");
+        transport
+            .received(handle, b"ask", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        let mut answered = None;
+        assert!(half.recv_with(&mut |bytes, _| {
+            assert_eq!(bytes, b"ask");
+            answered = Some(group.try_send_to_group(b"reply"));
+        }));
+        assert_eq!(answered, Some(GroupSend::Sent));
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"reply");
+        assert!(
+            !group.recv_with(&mut |_, _| {}),
+            "CONTROL: the split transport reads nothing"
+        );
+        group.close();
+        assert!(
+            script.closes.lock().unwrap().is_empty(),
+            "the receive half still holds the link"
+        );
+        half.close();
+        assert_eq!(
+            script.closes.lock().unwrap().as_slice(),
+            [handle],
+            "the leave"
         );
     }
 

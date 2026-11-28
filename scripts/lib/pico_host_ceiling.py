@@ -11,13 +11,21 @@ Two lanes measure a library of the pico ABI against zenoh-pico built as the same
 ratio of their texts under a row of that table: `capability_cost_gate.py` (Layer C1cs), the Linux
 cdylib of each pico case, and `pico_windows_package.py --size-judge` (the Platform workflow's
 Windows package job), the DLL a release ships, for each width of Windows. A row means the same in
-both: a lock at WIN, or a ratchet set from a stated reading under the open-debt item the case is
-registered with, moving only down. So the rule of a row is written once, here, and each lane names
-its own cases and how it reads them; neither lane's builds are this module's.
+both. A case held to WIN (`TARGET_WIN`) is locked at WIN, or a ratchet set from a stated reading
+under the open-debt item the case is registered with, moving only down. A case with no win target
+(`TARGET_RATCHET`: the release DLL whole and `pico-default`, which carry work zenoh-pico does not)
+is a ratchet set from a stated reading and nothing more: it refuses growth, owes no debt and is
+never locked. A door over the like-for-like library (`TARGET_BUDGET`) has no win target either: it
+is held to a budget of its own the owner approves, the bytes it adds over that library, by a
+ratchet at its reading until it is within the budget, then by a lock at the budget
+(docs/upstream-parity.md D9 rule 10). So the rule of a row is written once, here, and each lane
+names its own cases, the target of each, and how it reads them; neither lane's builds are this
+module's.
 
-The population is the union of the lanes' cases: `capability_cost_gate.ceiling_cases` gives it, and
-`table_findings` holds the table to it (a case without a row, or a row for no case, fails), which
-Layer C1cs and that gate's selftest run on every tree.
+The population is the union of the lanes' cases, each with its target: `capability_cost_gate.ceiling_cases`
+gives it, and `table_findings` holds the table to it (a case without a row, a row for no case, or a
+row that states another target than its lane declares, fails), which Layer C1cs and that gate's
+selftest run on every tree.
 """
 
 from __future__ import annotations
@@ -55,7 +63,35 @@ RATIO_PLACES = 10_000
 DEBT_ID = re.compile(r"debt-[a-z0-9][a-z0-9-]*")
 DEBT_PLACEHOLDER = "debt-TBD"
 READING_KEYS = ("date", "wz_text", "pico_text", "pico_pin", "toolchain")
-ROW_KEYS = frozenset(("verdict", "ratio_at_most", "debt", "reading"))
+# What a reading of a door states besides: the bytes of text the door adds over the like-for-like
+# library without it, both built in the same run. A reading made without that library omits it.
+DOOR_BYTES = "door_bytes"
+# What a case is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28). The win target is
+# zenoh-pico's own preset bundle compared like for like. A library that does work zenoh-pico does
+# not (the release DLL whole, and `pico-default`, which carries every door) has none, and its row
+# only refuses growth. A door over the like-for-like library has none either: it is held to a size
+# budget of its own, the bytes it may add over that library, proposed with the reasons of what its
+# work costs and approved by the owner. Until a door reaches its budget its row is a ratchet at its
+# reading, since a row that failed from its first reading could not see growth; once it reaches it,
+# the row is locked at the budget. The lane that grades a case declares its target and the row
+# states it, so no case leaves the win target by an edit of its row. A row held to WIN states no
+# `target`; every other row states its own.
+TARGET_WIN = "win"
+TARGET_RATCHET = "ratchet"
+TARGET_BUDGET = "budget"
+NO_WIN_TARGETS = (TARGET_RATCHET, TARGET_BUDGET)
+# The verdict of a row locked, by its target: a WIN against zenoh-pico, or a door within its budget.
+LOCKED = {TARGET_WIN: "win", TARGET_BUDGET: "budget"}
+# What a reading over the bound of a row is told, by the row's target.
+OVER_BOUND = {
+    TARGET_WIN: "A ratchet only moves down",
+    TARGET_RATCHET: ("The case has no win target and its row refuses growth "
+                     "(docs/upstream-parity.md D9 rule 10)"),
+    TARGET_BUDGET: ("The case is one door, held to a budget of its own; until it reaches the budget "
+                    "its row holds its reading and refuses growth (docs/upstream-parity.md D9 "
+                    "rule 10)"),
+}
+ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading"))
 CEILING_NO_BUDGET = ("no budget or row move clears it: take the bytes back, or the owner "
                      "decides (docs/upstream-parity.md D9)")
 
@@ -76,21 +112,50 @@ def ceil_ratio(wz_text: int, pico_text: int) -> float:
     return math.ceil(Fraction(wz_text * RATIO_PLACES, pico_text)) / RATIO_PLACES
 
 
-def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date: str) -> dict:
-    return {"date": date, "wz_text": wz_text, "pico_text": pico_text, "pico_pin": pin,
-            "toolchain": toolchain}
+def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date: str,
+                    door_bytes: int | None = None) -> dict:
+    """A reading; `door_bytes` is what a door adds over the library without it, when the run built
+    that library too."""
+    reading = {"date": date, "wz_text": wz_text, "pico_text": pico_text, "pico_pin": pin,
+               "toolchain": toolchain}
+    if door_bytes is not None:
+        reading[DOOR_BYTES] = door_bytes
+    return reading
 
 
-def ceiling_row(reading: dict, debt: str | None) -> dict:
-    """The row a reading sets: locked when it is a WIN (D1), a ratchet at its ratio otherwise,
-    under the debt item the case is registered with (a placeholder while it has none)."""
+def row_target(row: dict) -> str:
+    """The target a well-formed row states: `TARGET_WIN` when it states none."""
+    return row.get("target", TARGET_WIN)
+
+
+def within_budget(budget: object, reading: dict) -> bool:
+    """Whether a door's reading is within an approved budget: the budget is a byte count and the
+    reading states the door's bytes, at most it."""
+    door = reading.get(DOOR_BYTES)
+    return type(budget) is int and type(door) is int and door <= budget
+
+
+def ceiling_row(reading: dict, debt: str | None, target: str = TARGET_WIN,
+                budget: int | None = None) -> dict:
+    """The row a reading sets. For a case held to WIN: locked when the reading is a WIN (D1), a
+    ratchet at its ratio otherwise, under the debt item the case is registered with (a placeholder
+    while it has none). For a door: locked at `budget` when the reading is within it, a ratchet at
+    its ratio beside the budget otherwise (null while none is approved). For the other cases with no
+    win target: a ratchet at its ratio whatever it reads. A case with no win target owes no debt."""
+    ratio = ceil_ratio(reading["wz_text"], reading["pico_text"])
+    if target == TARGET_BUDGET:
+        if within_budget(budget, reading):
+            return {"target": target, "verdict": LOCKED[target], "budget": budget, "reading": reading}
+        return {"target": target, "budget": budget, "ratio_at_most": ratio, "reading": reading}
+    if target != TARGET_WIN:
+        return {"target": target, "ratio_at_most": ratio, "reading": reading}
     row: dict = {}
     if verdict_size(reading["wz_text"], reading["pico_text"]) == "WIN":
-        row["verdict"] = "win"
+        row["verdict"] = LOCKED[target]
         if debt and DEBT_ID.fullmatch(debt):
             row["debt"] = debt
     else:
-        row["ratio_at_most"] = ceil_ratio(reading["wz_text"], reading["pico_text"])
+        row["ratio_at_most"] = ratio
         row["debt"] = debt if debt and DEBT_ID.fullmatch(debt) else DEBT_PLACEHOLDER
     row["reading"] = reading
     return row
@@ -100,9 +165,12 @@ def format_row(case_id: str, row: dict) -> str:
     return f"{json.dumps(case_id)}: {json.dumps(row)}"
 
 
-def reading_findings(case_id: str, reading: object) -> list[str]:
-    if not isinstance(reading, dict) or set(reading) != set(READING_KEYS):
-        return [f"{case_id}: its reading must state exactly {', '.join(READING_KEYS)}"]
+def reading_findings(case_id: str, reading: object, door: bool = False) -> list[str]:
+    """What makes `reading` no reading; `door` admits the door's bytes beside its keys."""
+    allowed = set(READING_KEYS) | ({DOOR_BYTES} if door else set())
+    if not isinstance(reading, dict) or not set(READING_KEYS) <= set(reading) <= allowed:
+        return [f"{case_id}: its reading must state exactly {', '.join(READING_KEYS)}"
+                + (f", and may state {DOOR_BYTES}" if door else "")]
     out: list[str] = []
     for key in ("wz_text", "pico_text"):
         if type(reading[key]) is not int or reading[key] <= 0:
@@ -110,21 +178,103 @@ def reading_findings(case_id: str, reading: object) -> list[str]:
     for key in ("date", "pico_pin", "toolchain"):
         if not isinstance(reading[key], str) or not reading[key]:
             out.append(f"{case_id}: its reading's {key} is empty")
+    if DOOR_BYTES in reading and type(reading[DOOR_BYTES]) is not int:
+        out.append(f"{case_id}: its reading's {DOOR_BYTES} is not a byte count")
     return out
 
 
-def row_findings(case_id: str, row: object) -> list[str]:
-    """What makes a row of the table no row of the ceiling. A row whose `ratio_at_most` is null
-    is well formed here (the unfilled form) and refused by `grade_ceiling`."""
+def ratchet_findings(case_id: str, row: dict, door: bool = False) -> list[str]:
+    """What makes the bound of a ratchet row no bound set from a stated reading: a `ratio_at_most`
+    that is no positive number, a reading malformed, or a bound other than the reading's ratio
+    rounded up. A null `ratio_at_most` (the unfilled form) is well formed with no reading."""
+    at_most = row["ratio_at_most"]
+    if at_most is None:
+        if row.get("reading") is not None:
+            return [f"{case_id}: an unfilled row (`ratio_at_most` null) states no reading"]
+        return []
+    if isinstance(at_most, bool) or not isinstance(at_most, (int, float)) or at_most <= 0:
+        return [f"{case_id}: its ratio_at_most is not a positive number"]
+    found = reading_findings(case_id, row.get("reading"), door)
+    if found:
+        return found
+    reading = row["reading"]
+    if at_most != ceil_ratio(reading["wz_text"], reading["pico_text"]):
+        return [f"{case_id}: its ratio_at_most {at_most} is not its reading's ratio rounded up "
+                f"to four places ({ceil_ratio(reading['wz_text'], reading['pico_text'])}): the "
+                f"ratchet is set from a stated reading and from nothing else"]
+    return []
+
+
+def budget_findings(case_id: str, row: dict) -> list[str]:
+    """What makes a door's row no row of its budget: no `budget` stated (a byte count the owner
+    approved, or null while none is), a lock on anything but a reading within an approved budget,
+    a ratchet malformed, or a ratchet set from a reading already within its budget."""
+    if "budget" not in row:
+        return [f"{case_id}: a door's row states its budget: the bytes the owner approved for the "
+                f"door over the library without it, or null while none is"]
+    budget = row["budget"]
+    if budget is not None and (type(budget) is not int or budget <= 0):
+        return [f"{case_id}: its budget {budget!r} is not a positive byte count"]
+    locked = "verdict" in row
+    if locked == ("ratio_at_most" in row):
+        return [f"{case_id}: its row must state either `verdict` (locked at its budget) or "
+                f"`ratio_at_most` (a ratchet until it reaches it), and states "
+                f"{'both' if locked else 'neither'}"]
+    if locked:
+        out = []
+        if row["verdict"] != LOCKED[TARGET_BUDGET]:
+            out.append(f"{case_id}: a door's locked row's verdict is \"{LOCKED[TARGET_BUDGET]}\", "
+                       f"not {row['verdict']!r}")
+        if budget is None:
+            out.append(f"{case_id}: a door is locked at a budget the owner approved, and its row "
+                       f"states none")
+        found = reading_findings(case_id, row.get("reading"), door=True)
+        if found:
+            return out + found
+        if budget is not None and not within_budget(budget, row["reading"]):
+            out.append(f"{case_id}: the row is locked at its budget of {budget} bytes on a reading "
+                       f"that states no door's bytes within it")
+        return out
+    found = ratchet_findings(case_id, row, door=True)
+    if found or row["ratio_at_most"] is None:
+        return found
+    if within_budget(budget, row["reading"]):
+        return [f"{case_id}: a ratchet row set from a reading within its budget; lock it: "
+                f"{format_row(case_id, ceiling_row(row['reading'], None, TARGET_BUDGET, budget))}"]
+    return []
+
+
+def row_findings(case_id: str, row: object, target: str = TARGET_WIN) -> list[str]:
+    """What makes a row of the table no row of the ceiling for a case its lane holds to `target`.
+    A row whose `ratio_at_most` is null is well formed here (the unfilled form) and refused by
+    `grade_ceiling`."""
     if not isinstance(row, dict):
         return [f"{case_id}: its row is not an object"]
     out = [f"{case_id}: its row has the unknown key {key!r}" for key in sorted(set(row) - ROW_KEYS)]
+    if "target" in row and row["target"] not in NO_WIN_TARGETS:
+        return out + [f"{case_id}: its row states the target {row['target']!r}: a row held to WIN "
+                      f"states none, and another states one of {', '.join(NO_WIN_TARGETS)}"]
+    if row_target(row) != target:
+        return out + [f"{case_id}: its row is held to {row_target(row)} and its lane holds the case to "
+                      f"{target}: what a case is held to is the owner's ruling, written in the lane "
+                      f"that grades it, never in its row (docs/upstream-parity.md D9 rule 10)"]
+    if target != TARGET_WIN:
+        stray = ("debt",) if target == TARGET_BUDGET else ("verdict", "debt", "budget")
+        out += [f"{case_id}: a row held to {target} states no {key}: the case has no win target, so "
+                f"no lock at WIN, no debt and no budget but a door's" for key in stray if key in row]
+        if target == TARGET_BUDGET:
+            return out + budget_findings(case_id, row)
+        if "ratio_at_most" not in row:
+            return out + [f"{case_id}: a row held to {target} states its ratio_at_most"]
+        return out + ratchet_findings(case_id, row)
+    if "budget" in row:
+        out.append(f"{case_id}: a row held to WIN states no budget: only a door has one")
     locked = "verdict" in row
     if locked == ("ratio_at_most" in row):
         return out + [f"{case_id}: its row must state either `verdict` (locked) or "
                       f"`ratio_at_most` (ratchet), and states {'both' if locked else 'neither'}"]
     if locked:
-        if row["verdict"] != "win":
+        if row["verdict"] != LOCKED[TARGET_WIN]:
             out.append(f"{case_id}: a locked row's verdict is \"win\" and nothing else (D1: only "
                        f"WIN counts), not {row['verdict']!r}")
         found = reading_findings(case_id, row.get("reading"))
@@ -137,30 +287,21 @@ def row_findings(case_id: str, row: object) -> list[str]:
         return out
     if not isinstance(row.get("debt"), str):
         out.append(f"{case_id}: a ratchet row states the debt item it is registered under")
-    at_most = row["ratio_at_most"]
-    if at_most is None:
-        if row.get("reading") is not None:
-            out.append(f"{case_id}: an unfilled row (`ratio_at_most` null) states no reading")
+    found = ratchet_findings(case_id, row)
+    out += found
+    if found or row["ratio_at_most"] is None:
         return out
-    if isinstance(at_most, bool) or not isinstance(at_most, (int, float)) or at_most <= 0:
-        return out + [f"{case_id}: its ratio_at_most is not a positive number"]
-    found = reading_findings(case_id, row.get("reading"))
-    if found:
-        return out + found
     reading = row["reading"]
-    if at_most != ceil_ratio(reading["wz_text"], reading["pico_text"]):
-        out.append(f"{case_id}: its ratio_at_most {at_most} is not its reading's ratio rounded up "
-                   f"to four places ({ceil_ratio(reading['wz_text'], reading['pico_text'])}): the "
-                   f"ratchet is set from a stated reading and from nothing else")
     if verdict_size(reading["wz_text"], reading["pico_text"]) == "WIN":
         out.append(f"{case_id}: a ratchet row set from a WIN; lock it: "
                    f"{format_row(case_id, ceiling_row(reading, row.get('debt')))}")
     return out
 
 
-def table_findings(table: dict | None, case_ids: list[str]) -> list[str]:
-    """What keeps the table from holding each of `case_ids` with one well-formed row. Static: it
-    needs no build, so a run of some cases still grades the whole table."""
+def table_findings(table: dict | None, cases: dict[str, str]) -> list[str]:
+    """What keeps the table from holding each case of `cases` (the case -> the target its lane
+    holds it to) with one well-formed row. Static: it needs no build, so a run of some cases still
+    grades the whole table."""
     where = HOST_CEILING.relative_to(ROOT)
     if table is None:
         return [f"{where} is missing: every pico case is held under zenoh-pico by its row there"]
@@ -170,57 +311,97 @@ def table_findings(table: dict | None, case_ids: list[str]) -> list[str]:
     if not isinstance(rows, dict):
         return [f"{where} has no `cases` object"]
     out: list[str] = []
-    for case_id in case_ids:
+    for case_id in cases:
         if case_id not in rows:
             out.append(f"{case_id}: no row in {where}: a pico case is held under zenoh-pico from "
                        f"the commit that adds it, so the population cannot grow past the ceiling; "
                        f"the lane that measures it prints its row")
     for case_id, row in rows.items():
-        if case_id not in case_ids:
+        if case_id not in cases:
             out.append(f"{case_id}: a row in {where} for no case of the lanes that measure one")
         else:
-            out += row_findings(case_id, row)
+            out += row_findings(case_id, row, cases[case_id])
     return out
+
+
+def grade_budget(case_id: str, row: dict, reading: dict, said: str) -> tuple[list[str], list[str]]:
+    """A door's reading against the budget of its well-formed row: locked, it holds the budget; a
+    ratchet whose reading reached the budget is locked from now on; otherwise the distance is
+    printed. Empty findings and notes when the row has no budget approved yet."""
+    budget = row["budget"]
+    door = reading.get(DOOR_BYTES)
+    if "verdict" in row:
+        if door is None:
+            return [f"{said}. The door is locked at its budget of {budget} bytes, and this run read "
+                    f"no library without it, so what the door adds is not known"], []
+        if door > budget:
+            return [f"{said}; the door adds {door} bytes over the library without it, {door - budget} "
+                    f"over its budget of {budget} (locked since {row['reading']['date']}); "
+                    f"{CEILING_NO_BUDGET}"], []
+        return [], [f"{case_id}: the door adds {door} bytes, within its budget of {budget}"]
+    if budget is None:
+        return [], [f"{case_id}: no budget is approved for the door yet; its row holds its reading"]
+    if door is None:
+        return [], [f"{case_id}: this run read no library without the door, so its distance to its "
+                    f"budget of {budget} bytes is not known"]
+    if door <= budget:
+        return [f"{said}; the door adds {door} bytes, within its budget of {budget}. A door that "
+                f"reached its budget is locked at it from now on: replace its row with "
+                f"{format_row(case_id, ceiling_row(reading, None, TARGET_BUDGET, budget))}"], []
+    return [], [f"{case_id}: the door adds {door} bytes over the library without it, {door - budget} "
+                f"over its budget of {budget}"]
 
 
 def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
                   table: pathlib.Path = HOST_CEILING,
                   win_closes_debt: bool = True) -> tuple[list[str], list[str]]:
-    """The findings and the notes for one case's reading against its well-formed row. Pure, so
-    the selftest can drive it. `remeasure` is the command of the lane that measures the case,
-    which an unfilled row names as the one that prints the row again. `table` is the file the
-    row is in, which an unfilled row's finding names. `win_closes_debt` says whether a reading
-    that reaches WIN closes the row's debt: a case's does, while an area of the size ledger
-    (`size_ledger_gate.py`) is one part of its case's debt and closes nothing alone."""
+    """The findings and the notes for one case's reading against its well-formed row, by the
+    target the row states. Pure, so the selftest can drive it. `remeasure` is the command of the
+    lane that measures the case, which an unfilled row names as the one that prints the row again.
+    `table` is the file the row is in, which an unfilled row's finding names. `win_closes_debt`
+    says whether a reading that reaches WIN closes the row's debt: a case's does, while an area of
+    the size ledger (`size_ledger_gate.py`) is one part of its case's debt and closes nothing alone.
+    A door's row is graded on its budget first: within it, the row is to be locked whatever the
+    ratio, since the ratio moves with the library under the door too."""
     wz_text, pico_text = reading["wz_text"], reading["pico_text"]
     ratio = wz_text / pico_text
     verdict = verdict_size(wz_text, pico_text)
+    target = row_target(row)
     said = (f"{case_id}: wz text {wz_text} against zenoh-pico {pico_text} as the same build, "
             f"ratio {ratio:.4f}, {verdict}")
-    if "verdict" in row:
+    budget_found: list[str] = []
+    budget_notes: list[str] = []
+    if target == TARGET_BUDGET:
+        budget_found, budget_notes = grade_budget(case_id, row, reading, said)
+        if "verdict" in row or budget_found:
+            return budget_found, budget_notes
+    elif "verdict" in row:
         if verdict != "WIN":
             return [f"{said}. The case is locked at WIN (since {row['reading']['date']}); "
                     f"{CEILING_NO_BUDGET}"], []
         return [], []
     debt = row.get("debt")
+    budget = row.get("budget")
     at_most = row["ratio_at_most"]
     if at_most is None:
+        owed = (f", with `debt` the store inventory entry (`debt-<id>`) the case is registered "
+                f"under (D5)" if target == TARGET_WIN else "")
         return [f"{said}. Its row in {table.relative_to(ROOT)} states no ratio_at_most, so "
                 f"the case is held to nothing. Fill it from the host that grades it: paste "
-                f"{format_row(case_id, ceiling_row(reading, debt))} over the row, with `debt` the "
-                f"store inventory entry (`debt-<id>`) the case is registered under (D5)"
+                f"{format_row(case_id, ceiling_row(reading, debt, target, budget))} over the row{owed}"
                 + (f"; {remeasure} prints the same row" if remeasure else "")], []
     findings: list[str] = []
-    notes: list[str] = []
-    if not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
-        findings.append(f"{case_id}: its row names no registered debt ({debt!r}): a case that is no "
-                        f"WIN is an open-debt item, paid largest ratio first (D5), and its row "
-                        f"says which (`debt-<id>`, an entry of the store's inventory)")
-    if verdict == "WIN":
-        closing = f" and close {debt}" if win_closes_debt else ""
-        findings.append(f"{said}. A case that reached WIN is locked at WIN from now on: replace its "
-                        f"row with {format_row(case_id, ceiling_row(reading, debt))}{closing}")
-        return findings, notes
+    notes: list[str] = list(budget_notes)
+    if target == TARGET_WIN:
+        if not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
+            findings.append(f"{case_id}: its row names no registered debt ({debt!r}): a case that is "
+                            f"no WIN is an open-debt item, paid largest ratio first (D5), and its "
+                            f"row says which (`debt-<id>`, an entry of the store's inventory)")
+        if verdict == "WIN":
+            closing = f" and close {debt}" if win_closes_debt else ""
+            findings.append(f"{said}. A case that reached WIN is locked at WIN from now on: replace "
+                            f"its row with {format_row(case_id, ceiling_row(reading, debt))}{closing}")
+            return findings, notes
     limit = at_most * (1 + RATIO_TOLERANCE)
     if ratio > limit:
         then = row["reading"]
@@ -228,8 +409,9 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
                 f"; the row was read with {then['toolchain']}, this run with {reading['toolchain']}")
         findings.append(f"{said}, over its ratchet {at_most} (with the {RATIO_TOLERANCE:.1%} "
                         f"tolerance, {limit:.4f}; set {then['date']} from {then['wz_text']} against "
-                        f"{then['pico_text']}){host}. A ratchet only moves down: {CEILING_NO_BUDGET}")
+                        f"{then['pico_text']}){host}. {OVER_BOUND[target]}: {CEILING_NO_BUDGET}")
     elif ratio * (1 + RATIO_TOLERANCE) < at_most:
         notes.append(f"{case_id}: ratio {ratio:.4f} is under its ratchet {at_most} by more than the "
-                     f"tolerance; commit the tighter row: {format_row(case_id, ceiling_row(reading, debt))}")
+                     f"tolerance; commit the tighter row: "
+                     f"{format_row(case_id, ceiling_row(reading, debt, target, budget))}")
     return findings, notes

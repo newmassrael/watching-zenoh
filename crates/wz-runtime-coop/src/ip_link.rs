@@ -27,7 +27,7 @@ use crate::link_storage::{RxOf, TxOf};
 use crate::session_drive::{
     InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink, SharedPump, WaitOn,
 };
-use crate::stream_link::StreamSocket;
+use crate::stream_link::{StreamLink, StreamSocket};
 #[cfg(feature = "udp-listen")]
 use crate::udp_link::LinkSocket;
 use crate::udp_link::{DatagramSocket, UdpDriver};
@@ -217,6 +217,9 @@ where
     }
 }
 
+// Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
+// was read) reaches these at each message received, where a call would be paid per message; the
+// copy the table a face reads the link behind holds is not on that walk.
 impl<U, S, T, N, W> SessionDatagramLink for IpLink<U, S, T, N, W>
 where
     U: DatagramSocket + 'static,
@@ -302,6 +305,10 @@ where
 
 /// The sends of the link, answered by the variant it is: the methods any variant states for
 /// itself, as [`crate::ip_stack::IpDriver`] answers them, the rest the trait's own.
+// Each entry is out of line: a session sends through the link from many places (every lease it
+// lets go of gives its slot back here) and reads its ends, its bounds and its close where it sets
+// it up or ends it, none of them on the walk of its input, and each carries a call instead of the
+// test and both variants. Left inline are the entries whose answer is the variant's alone.
 impl<U, S, T, N, W> BoxedLinkDriver for IpLink<U, S, T, N, W>
 where
     U: DatagramSocket + 'static,
@@ -310,23 +317,36 @@ where
     N: CountKind,
     W: InputWaiter,
 {
+    // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
+    // variant's: the slot entries are reached as this type's, and no table of a variant is built
+    // for the send. Each variant checks the answer as its own send would.
+    #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        on_variant!(self, link => link.send_blocking(bytes, reliability))
+        let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
+        match self {
+            IpLink::Udp(link) => link.check_copied(sent),
+            IpLink::Tcp(link) => link.copied(sent),
+            IpLink::Tls(link) => link.copied(sent),
+        }
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
+    #[inline(never)]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         on_variant!(self, link => link.wait_for_room(priority, wait))
     }
 
+    #[inline(never)]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_variant!(self, link => link.tx_slot_acquire(want, priority))
     }
 
+    #[inline(never)]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
         on_variant!(self, link => link.tx_slot_storage(slot))
     }
 
+    #[inline(never)]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -338,16 +358,19 @@ where
         on_variant!(self, link => link.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    #[inline(never)]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_variant!(self, link => link.tx_slot_abort(slot))
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn tx_slot_spare(&self) -> bool {
         on_variant!(self, link => link.tx_slot_spare())
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
     fn tx_slot_claimable(&self) -> bool {
         on_variant!(self, link => link.tx_slot_claimable())
     }
@@ -356,18 +379,22 @@ where
         on_variant!(self, link => link.open_blocking())
     }
 
+    #[inline(never)]
     fn close_blocking(&self) {
         on_variant!(self, link => link.close_blocking())
     }
 
+    #[inline(never)]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_variant!(self, link => link.link_ends())
     }
 
+    #[inline(never)]
     fn link_subject(&self) -> Option<&LinkSubject> {
         on_variant!(self, link => link.link_subject())
     }
 
+    #[inline(never)]
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         on_variant!(self, link => link.peer_credential_zid())
     }
@@ -376,10 +403,12 @@ where
         on_variant!(self, link => link.batch_length_prefixed())
     }
 
+    #[inline(never)]
     fn link_mtu(&self) -> usize {
         on_variant!(self, link => link.link_mtu())
     }
 
+    #[inline(never)]
     fn link_rx_capacity(&self) -> usize {
         on_variant!(self, link => link.link_rx_capacity())
     }
@@ -419,8 +448,8 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> LinkSet<E
 }
 
 /// The links of a stack nothing adds to: read and sent through as the stack's own type, so each
-/// call on a link is the tag test and its variant's body, inlined where it is made, and no table
-/// is reached.
+/// read of a link is the tag test and its variant's body where it is made, each send a direct call
+/// of the link's entry, whose tag test calls its variant's body, and no table is reached.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClosedSet;
 

@@ -120,6 +120,8 @@ wz-session-mcu = { path = "../wz-session-mcu", default-features = false, feature
     "dial",
     "transport-keepalive",
     "reassembly",
+    # A group's batch window is the session core's, which every build of the engine compiles.
+    "transport-batching",
 ] }
 
 # The host's own multicast sockets, without `std`: the interface table, a scouting window's sockets
@@ -146,8 +148,11 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "ext-body-rules",
+    "outbound-key-canon",
     "multicast-locator-keys",
     "query-replies-with-final",
+    "multicast-send-hold",
     "accept-cookie",
     "face-send-places",
     "engine-rows",
@@ -334,6 +339,15 @@ dial-address-reader = ["wz-runtime-coop/dial-address-reader"]
 # session does not know, skipped as zenoh-pico's decoder skips it, and no bound is announced, so
 # a face meets its peer as it would an `Auto` node's.
 handshake-regions = ["wz-session-core/handshake-regions"]
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
+# the session core's feature of the same name: the reserved encoding refused, a timestamp stack
+# read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields
+# leave over refused. Without it a chain is read as zenoh-pico's reader reads it.
+ext-body-rules = ["wz-session-core/ext-body-rules"]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
+# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
+# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
+outbound-key-canon = ["wz-session-core/outbound-key-canon"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.
@@ -343,6 +357,13 @@ multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
 # after them, as zenoh-pico's `_z_send_reply` sends each.
 query-replies-with-final = ["wz-session-core/query-replies-with-final"]
+# `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
+# the group's driver and the send returns, the next send offering it first and waiting for the
+# socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
+# group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
+# datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. It
+# changes nothing in a build that joins no group.
+multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -431,7 +452,12 @@ local-queryable = ["query", "queryable"]
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
 # engine does not already have.
-connectivity = ["engine-rows", "wz-runtime-coop/connectivity"]
+connectivity = [
+    "engine-rows",
+    "wz-runtime-coop/connectivity",
+    "wz-session-core/face-departures",
+    "wz-session-mcu/face-departures",
+]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the
@@ -592,9 +618,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-queryable",
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
-# over this engine never does, and keys that keep an object of their own (`key-anchors`), as the
-# advanced plane's do.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors"] }
+# over this engine never does, keys that keep an object of their own (`key-anchors`), as the
+# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 
 [lints]
 workspace = true

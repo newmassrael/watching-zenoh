@@ -76,7 +76,8 @@ TREE_LINE = re.compile(r"^( *)n(\d+): (\d+) (.*)$")
 
 
 def frame_function(label: str) -> str | None:
-    """The function of a tree line's label: "0x4C2DB8F: f (file.c:12)" is f; a below-threshold line
+    """The function of a tree line's label: "0x4C2DB8F: f (face.rs:12)" and one with no line
+    table, "0x4C2DB8F: f (in /usr/lib/libc.so.6)", are f; a below-threshold line
     ("in 3 places, all below massif's threshold (1.00%)") has none."""
     if label.startswith("in ") and "below massif's threshold" in label:
         return None
@@ -318,13 +319,13 @@ mem_heap_extra_B=40
 mem_stacks_B=0
 heap_tree=peak
 n3: 1000 (heap allocation functions) malloc/new/new[], --alloc-fns, etc.
- n2: 700 0x1000: __rdl_alloc (alloc.rs:10)
-  n2: 600 0x1100: <alloc::raw_vec::RawVec<T,A>>::grow_one (raw_vec.rs:20)
-   n0: 400 0x1200: wz_session_core::tables::SessionTables::add (tables.rs:30)
+ n2: 700 0x1000: __rdl_alloc (in /usr/local/bin/router)
+  n2: 600 0x1100: <alloc::raw_vec::RawVec<T,A>>::grow_one (in /usr/local/bin/router)
+   n0: 400 0x1200: wz_session_core::session_tables::SessionTables::add (session_tables.rs:30)
    n0: 200 0x1300: <wz_runtime_tokio::face::Face as core::clone::Clone>::clone (face.rs:40)
   n0: 100 in 2 places, all below massif's threshold (0.10%)
  n0: 200 0x2000: tokio::runtime::task::raw::RawTask::new (raw.rs:50)
- n0: 100 0x3000: alloc::alloc::exchange_malloc (alloc.rs:60)
+ n0: 100 0x3000: alloc::alloc::exchange_malloc (in /usr/local/bin/router)
 #-----------
 snapshot=2
 #-----------
@@ -334,7 +335,7 @@ mem_heap_extra_B=30
 mem_stacks_B=0
 heap_tree=detailed
 n1: 800 (heap allocation functions) malloc/new/new[], --alloc-fns, etc.
- n0: 800 0x1200: wz_session_core::tables::SessionTables::add (tables.rs:30)
+ n0: 800 0x1200: wz_session_core::session_tables::SessionTables::add (session_tables.rs:30)
 """
 
 
@@ -368,24 +369,26 @@ def cmd_selftest() -> int:
     expect("the root's children", len(peak.tree.children), 3)
     by_site = sites(peak.tree)
     expect("a byte goes past the global allocator and RawVec to the code that asked",
-           by_site.get("wz_session_core::tables::SessionTables::add"), 400)
+           by_site.get("wz_session_core::session_tables::SessionTables::add"), 400)
     expect("a method of <Type as Trait> is a site", by_site.get("<wz_runtime_tokio::face::Face as core::clone::Clone>::clone"), 200)
     expect("a third-party crate is a site", by_site.get("tokio::runtime::task::raw::RawTask::new"), 200)
     expect("a plumbing leaf with no caller in the tree keeps its bytes", by_site.get("alloc::alloc::exchange_malloc"), 100)
     expect("below the threshold, named by the plumbing above it",
            by_site.get(f"{BELOW} under __rdl_alloc"), 100)
     expect("every byte of the peak is given to a site", sum(by_site.values()), 1000)
-    expect("module of a path", module_of("wz_session_core::tables::SessionTables::add"), "wz_session_core::tables")
+    expect("module of a path", module_of("wz_session_core::session_tables::SessionTables::add"),
+           "wz_session_core::session_tables")
     expect("module of <Type as Trait>", module_of("<wz_runtime_tokio::face::Face as core::clone::Clone>::clone"),
            "wz_runtime_tokio::face")
     expect("crate of a path", module_of("tokio::runtime::task::raw::RawTask::new", 1), "tokio")
     expect("a C function is its own module", module_of("_z_malloc"), "_z_malloc")
     expect("by crate", summed(by_site, 1).get("wz_session_core"), 400)
-    expect("frame of a label", frame_function("0x1200: f::g (a.rs:3)"), "f::g")
+    expect("frame of a label", frame_function("0x1200: f::g (face.rs:3)"), "f::g")
+    expect("frame of a label with no line table", frame_function("0x1000: f (in /usr/local/bin/router)"), "f")
     expect("frame of a label with no file", frame_function("0x1200: ???"), "???")
     expect("a below-threshold label has no frame", frame_function("in 1 place, below massif's threshold (0.10%)"), None)
     refused("a tree line with no parent", lambda: parse_massif(
-        "snapshot=0\nheap_tree=peak\nn1: 10 (heap allocation functions) x\n   n0: 10 0x1: f (a.rs:1)\n", "s"))
+        "snapshot=0\nheap_tree=peak\nn1: 10 (heap allocation functions) x\n   n0: 10 0x1: f (face.rs:1)\n", "s"))
     refused("no snapshot with a tree", lambda: peak_of(parse_massif("snapshot=0\nheap_tree=empty\n", "s"), "s"))
     print(f"  heap-sites selftest: {ok}/{ok + bad} pass")
     return 0 if bad == 0 else 1

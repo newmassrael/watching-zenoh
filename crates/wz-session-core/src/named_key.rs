@@ -49,7 +49,9 @@ pub struct NamedKey<'a> {
     text: KeyText<'a>,
     wire: WireKey<'a>,
     /// Whether the text passed the wire's pre-emit gate where the session's tables kept it
-    /// (`Self::check_outbound`): set by those tables alone, from the judgement of the row.
+    /// (`Self::check_outbound`): set by those tables alone, from the judgement of the row. Only a
+    /// build with the gate judges a key.
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     proven: bool,
 }
 
@@ -70,6 +72,7 @@ impl<'a> NamedKey<'a> {
             Some(text) => Some(Self {
                 text,
                 wire: WireKey::Literal(text),
+                #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
                 proven: false,
             }),
             None => None,
@@ -83,6 +86,7 @@ impl<'a> NamedKey<'a> {
         Some(Self {
             text: KeyText::new(text)?,
             wire: WireKey::mapped(prefix.id, KeyText::new(rest)),
+            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
             proven: false,
         })
     }
@@ -107,6 +111,7 @@ impl<'a> NamedKey<'a> {
         Some(Self {
             text: KeyText::new(text)?,
             wire: WireKey::Id(MappedId::new(head.id())?),
+            #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
             proven: false,
         })
     }
@@ -123,6 +128,7 @@ impl<'a> NamedKey<'a> {
 
     /// This key, its text proven to pass the wire's pre-emit gate: for the session's tables, which
     /// judged it once where they kept it ([`crate::session_tables::SessionTables::named`]).
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     pub(crate) const fn proven(self) -> Self {
         Self {
             proven: true,
@@ -131,6 +137,7 @@ impl<'a> NamedKey<'a> {
     }
 
     /// Whether the text was proven to pass the wire's pre-emit gate where it was kept.
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     pub const fn is_proven(self) -> bool {
         self.proven
     }
@@ -139,12 +146,15 @@ impl<'a> NamedKey<'a> {
     /// ([`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]), judged again only for a key
     /// not proven where it was kept: every send of a declaration reads it, so a key the tables
     /// judged when they kept it is not walked again at each link it is announced or replayed on.
+    /// A build without the gate (`outbound-key-canon`) admits every key, as zenoh-pico sends the
+    /// key its program holds.
     #[cfg(feature = "storage-profile")]
     pub fn check_outbound(self) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
-        if self.proven {
-            return Ok(());
+        #[cfg(feature = "outbound-key-canon")]
+        if !self.proven {
+            return crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(self.text());
         }
-        crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(self.text())
+        Ok(())
     }
 }
 
@@ -201,7 +211,7 @@ mod tests {
     /// text of the family pico aborts on; a key the tables proved is admitted with no walk, and is
     /// the same key as the unproven one. Turned red by a key proven where it was made
     /// (`NamedKey::literal`), or by the gate trusting an unproven key.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     #[test]
     fn only_a_key_the_tables_proved_skips_the_wire_gate() {
         let refused = NamedKey::literal("**/c/*").unwrap();
@@ -217,5 +227,17 @@ mod tests {
             proven, plain,
             "what is known of the text is not part of the key"
         );
+    }
+
+    /// Without the outbound key gate every key passes as it is held: the family a zenoh-pico
+    /// peer's canonizer aborts on, and a text not in canon form, as well as a plain key. Turned red
+    /// by `check_outbound` judging a key in a build without the gate.
+    #[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
+    #[test]
+    fn without_the_outbound_gate_every_key_passes() {
+        for text in ["**/c/*", "demo//a", "home/temp"] {
+            let key = NamedKey::literal(text).unwrap();
+            assert_eq!(key.check_outbound(), Ok(()), "{text}");
+        }
     }
 }

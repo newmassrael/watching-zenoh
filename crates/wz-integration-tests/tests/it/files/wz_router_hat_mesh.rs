@@ -62,7 +62,7 @@
 //!    the issuer's `Request(Query)` to the queryable's `client_qabls` entry and
 //!    returns the `Reply` + `ResponseFinal` back down the querier's face —
 //!    `route_request` / `forward_response` composed over the wire for the first time.
-//!    A barrier on R's `learned a queryable` orders the queryable ahead of the
+//!    A barrier on R's `holds N queryable(s)` line orders the queryable ahead of the
 //!    one-shot query.
 //!
 //! 6. `wz_router_hat_federates_a_query_across_two_routers` — the 2-router QUERY-plane
@@ -73,7 +73,7 @@
 //!    E2E). Like #4's data plane, each router is sole master of its own domain, so the
 //!    HRW master-election is a NO-OP here (unit-proven separately, not exercised by
 //!    this topology). The barrier gates the issuer's spawn on R1 — the issuer's router
-//!    — logging `learned a queryable`, so the one-shot query cannot outrun the 2-hop
+//!    — saying it holds a queryable, so the one-shot query cannot outrun the 2-hop
 //!    cross-mesh advertise.
 //!
 //! Requires the binary built with `--features router-hat-router` (the run-mode
@@ -619,23 +619,20 @@ fn wz_router_hat_routes_a_client_query_to_a_client_queryable() {
     // BARRIER (not a race): wait until R has actually INGESTED the queryable's
     // DeclareQueryable before spawning the issuer, so the issuer's one-shot query
     // cannot arrive before R knows the queryable. `spawn_session` above only gated
-    // on the queryable's own TCP dial; this gates on R's routing state. R polls the
-    // witness on its 250 ms app tick, so allow generous slack.
-    wait_for_substring(
-        &mut r_reader,
-        "router-hat: learned a queryable",
-        Duration::from_secs(10),
-    )
-    .unwrap_or_else(|c| {
-        let _ = qbl_guard.child_mut().kill();
-        let _ = qbl_guard.child_mut().wait();
-        let _ = r_guard.child_mut().kill();
-        let _ = r_guard.child_mut().wait();
-        panic!(
-            "router never logged it learned the queryable within 10s — the \
+    // on the queryable's own TCP dial; this gates on R's routing state, which R says
+    // from the write that installs the queryable.
+    wait_for_substring(&mut r_reader, "router: holds ", Duration::from_secs(10)).unwrap_or_else(
+        |c| {
+            let _ = qbl_guard.child_mut().kill();
+            let _ = qbl_guard.child_mut().wait();
+            let _ = r_guard.child_mut().kill();
+            let _ = r_guard.child_mut().wait();
+            panic!(
+                "router never logged it learned the queryable within 10s — the \
              queryable's DeclareQueryable did not reach R\n--- router stderr ---\n{c}"
-        )
-    });
+            )
+        },
+    );
     // The query issuer behind R (distinct zid): its one-shot query fires on
     // Established and now provably routes THROUGH R to a queryable R already knows.
     let (mut iss_guard, mut iss_reader) = spawn_session(
@@ -744,8 +741,8 @@ fn wz_router_hat_federates_a_query_across_two_routers() {
     // left uncommitted because a one-shot query races the 2-hop cross-mesh advertise.
     //
     // The BARRIER that makes it deterministic (not a race): gate the issuer's spawn
-    // on R1 — the ISSUER's router — logging `learned a queryable`. R1 emits that only
-    // once its `queryables_seen()` rises, and for R1 that count is fed by
+    // on R1 — the ISSUER's router — saying it `holds N queryable(s)`. R1 says that only
+    // when a write moves its `queryables_seen()`, and for R1 that count is fed by
     // `router_qabls` (the mesh-learned tier), so the log fires precisely when R1 has
     // ingested R2's cross-mesh queryable advertise. Gating on R1 (the 2-hop learner)
     // rather than R2 (the 1-hop client host) is the load-bearing choice: the issuer
@@ -797,26 +794,23 @@ fn wz_router_hat_federates_a_query_across_two_routers() {
     // BARRIER: wait until R1 (the ISSUER's router) has ingested the queryable's
     // advertise THROUGH the router mesh from R2 before spawning the issuer, so the
     // issuer's one-shot query cannot outrun the 2-hop cross-mesh propagation. R1
-    // polls the witness on its app tick, so allow generous slack (2 hops + a tick).
-    wait_for_substring(
-        &mut r1_reader,
-        "router-hat: learned a queryable",
-        Duration::from_secs(15),
-    )
-    .unwrap_or_else(|c| {
-        let _ = qbl_guard.child_mut().kill();
-        let _ = qbl_guard.child_mut().wait();
-        let _ = r1_guard.child_mut().kill();
-        let _ = r1_guard.child_mut().wait();
-        let _ = r2_guard.child_mut().kill();
-        let _ = r2_guard.child_mut().wait();
-        panic!(
-            "router-hat-1 never logged it learned the queryable within 15s — the \
+    // says it from the write that installs the queryable, so the wait spans 2 hops.
+    wait_for_substring(&mut r1_reader, "router: holds ", Duration::from_secs(15)).unwrap_or_else(
+        |c| {
+            let _ = qbl_guard.child_mut().kill();
+            let _ = qbl_guard.child_mut().wait();
+            let _ = r1_guard.child_mut().kill();
+            let _ = r1_guard.child_mut().wait();
+            let _ = r2_guard.child_mut().kill();
+            let _ = r2_guard.child_mut().wait();
+            panic!(
+                "router-hat-1 never logged it learned the queryable within 15s — the \
              queryable's cross-mesh advertise did not federate R2 -> [router mesh] \
              -> R1 (so R1 would not route the issuer's query toward R2)\n--- \
              router-hat-1 stderr ---\n{c}"
-        )
-    });
+            )
+        },
+    );
 
     // The query issuer behind R1 (distinct zid): its one-shot query fires on
     // Established and now provably routes issuer -> R1 -> [router mesh] -> R2 to a

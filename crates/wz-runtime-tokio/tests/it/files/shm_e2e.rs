@@ -33,7 +33,8 @@
 //! ## Non-flakiness
 //! Test 1 is a handful of in-order loopback TCP datagrams + a same-process
 //! /dev/shm mmap; the publisher holds the segment until the subscriber's counter
-//! increments, bounded by a ~3s probe budget. Test 2 touches no socket.
+//! increments, under a stall guard (`STALL`) that names a hang and judges
+//! nothing. Test 2 touches no socket.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -55,6 +56,9 @@ use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
+/// How long a wait for a delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const KEYEXPR: &str = "demo/shm";
 
 /// Test 1 — two wz nodes handshake over loopback TCP, BOTH offering SHM, reach
@@ -175,18 +179,21 @@ async fn shm_negotiates_and_delivers_put_zero_copy_over_real_tcp() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish_shm(KEYEXPR, &shm_payload, PublishOptions::put())
             .expect("publish_shm builds the descriptor + routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
         // shm_payload stays in scope here -> the segment lives across the probe.
     };
 

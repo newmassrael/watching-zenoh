@@ -3,22 +3,27 @@
 
 //! The answering end of a query: the router asks, the session's queryable answers outside the
 //! session's lock, and the Final follows the replies.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router is
+//! the world's stand-in, and what a test finds absent it finds once the session rests
+//! (`Sim::rest`), where nothing more is coming.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::entity_tables::open_under;
+use super::sim::{each_seed, Sim, SimEngine};
+use super::{CatchAll, Command};
 use crate::EngineHold;
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, given what the session holds
 /// queries through.
 fn declare(
-    engine: &Engine,
+    engine: &SimEngine,
     keyexpr: &str,
     answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) {
@@ -40,23 +45,26 @@ fn declare(
 /// the callback ran under it.
 #[test]
 fn a_query_is_answered_and_its_final_follows_the_reply() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let reentered = engine.clone();
-    declare(&engine, "demo/q/**", move |_, query, out| {
-        // A step from inside the callback: the session's lock is free.
-        let _ = SessionDrive::read(&*reentered, false);
-        out.reply_keyed(query.keyexpr(), b"one")
-            .expect("a reply on the query's own key");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let reentered = engine.clone();
+        declare(&engine, "demo/q/**", move |_, query, out| {
+            // A step from inside the callback: the session's lock is free.
+            let _ = SessionDrive::read(&*reentered, false);
+            out.reply_keyed(query.keyexpr(), b"one")
+                .expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(7, "demo/q/a"));
+        sim.steps_until(&engine, 0, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
     });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    router.send(Command::Query(7, "demo/q/a"));
-    until(&engine, "the reply and the final", || {
-        router.seen(|s| s.answers.len()) >= 2
-    });
-    assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
 }
 
 /// A turn of an answer holds its link's replies once and lets them go after its Final, so the
@@ -73,32 +81,35 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
 ))]
 #[test]
 fn an_answers_replies_are_held_to_leave_with_its_final() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    declare(&engine, "demo/h/**", move |_, query, out| {
-        out.reply_keyed(query.keyexpr(), b"one")
-            .expect("a reply on the query's own key");
-        out.reply_keyed(query.keyexpr(), b"two")
-            .expect("a reply on the query's own key");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        declare(&engine, "demo/h/**", move |_, query, out| {
+            out.reply_keyed(query.keyexpr(), b"one")
+                .expect("a reply on the query's own key");
+            out.reply_keyed(query.keyexpr(), b"two")
+                .expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        let held = engine.answers_held();
+        router.send(Command::Query(5, "demo/h/a"));
+        sim.steps_until(&engine, 0, "the replies and the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"],
+            "CONTROL: the replies, then the Final"
+        );
+        assert_eq!(
+            engine.answers_held() - held,
+            1,
+            "one hold for the turn, raised by its first reply and let go after its Final"
+        );
     });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    let held = engine.answers_held();
-    router.send(Command::Query(5, "demo/h/a"));
-    until(&engine, "the replies and the final", || {
-        router.seen(|s| s.answers.len()) >= 3
-    });
-    assert_eq!(
-        router.seen(|s| s.answers.clone()),
-        vec!["reply", "reply", "final"],
-        "CONTROL: the replies, then the Final"
-    );
-    assert_eq!(
-        engine.answers_held() - held,
-        1,
-        "one hold for the turn, raised by its first reply and let go after its Final"
-    );
 }
 
 /// A query asked in one frame between two Pushes is answered as one asked alone is: its reply,
@@ -109,34 +120,34 @@ fn an_answers_replies_are_held_to_leave_with_its_final() {
 #[cfg(feature = "std")]
 #[test]
 fn a_query_between_pushes_is_answered_then_finalled_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    declare(&engine, "demo/between/**", move |_, query, out| {
-        out.reply_keyed(query.keyexpr(), b"one")
-            .expect("a reply on the query's own key");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        declare(&engine, "demo/between/**", move |_, query, out| {
+            out.reply_keyed(query.keyexpr(), b"one")
+                .expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        let (alone, ..) = engine.push_dispatches();
+        let within = engine.drains_within_frames();
+        router.send(Command::QueryBetweenPushes(
+            "demo/pushed",
+            11,
+            "demo/between/a",
+        ));
+        sim.steps_until(&engine, 0, "both Pushes, the reply and the final", || {
+            engine.push_dispatches().0 >= alone + 2 && router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+        assert!(
+            engine.drains_within_frames() > within,
+            "the Request came in the frame of the Push before it"
+        );
     });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    let (alone, ..) = engine.push_dispatches();
-    let within = engine.drains_within_frames();
-    router.send(Command::QueryBetweenPushes(
-        "demo/pushed",
-        11,
-        "demo/between/a",
-    ));
-    until(&engine, "both Pushes, the reply and the final", || {
-        engine.push_dispatches().0 >= alone + 2 && router.seen(|s| s.answers.len()) >= 2
-    });
-    let quiet = std::time::Instant::now() + Duration::from_millis(400);
-    while std::time::Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
-    assert!(
-        engine.drains_within_frames() > within,
-        "the Request came in the frame of the Push before it"
-    );
 }
 
 /// A query the callback keeps holds its Final until the C program lets go of it, and a reply made
@@ -144,42 +155,42 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
 /// reaches the router however long the session is stepped.
 #[test]
 fn a_kept_query_holds_its_final_until_it_is_dropped() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
-    let slot = kept.clone();
-    declare(&engine, "demo/k/**", move |holder, query, _out| {
-        *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
-    });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    router.send(Command::Query(9, "demo/k/a"));
-    until(&engine, "the callback to keep the query", || {
-        kept.lock().unwrap().is_some()
-    });
-    let quiet = std::time::Instant::now() + Duration::from_millis(400);
-    while std::time::Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        router.seen(|s| s.answers.is_empty()),
-        "CONTROL: a kept query's Final waits for it"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/k/**", move |holder, query, _out| {
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(9, "demo/k/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "CONTROL: a kept query's Final waits for it"
+        );
 
-    let held = kept.lock().unwrap().take().expect("the kept query");
-    engine.reply_held(held, "demo/k/a", &mut |out| {
-        out.reply_keyed("demo/k/a", b"later")
-            .expect("a reply on the query's own key");
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.reply_held(held, "demo/k/a", &mut |out| {
+            out.reply_keyed("demo/k/a", b"later")
+                .expect("a reply on the query's own key");
+        });
+        sim.steps_until(&engine, 0, "the late reply", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        engine.release_held(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
     });
-    until(&engine, "the late reply", || {
-        router.seen(|s| s.answers.len()) >= 1
-    });
-    engine.release_held(held);
-    until(&engine, "the final", || {
-        router.seen(|s| s.answers.len()) >= 2
-    });
-    assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
 }
 
 /// Held to two Finals, a session that keeps two queries refuses the third: its callback never
@@ -189,69 +200,69 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
 /// router.
 #[test]
 fn a_query_past_the_finals_held_is_refused_without_a_final() {
-    let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(2)));
-    let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
-    let kept: Arc<Mutex<Vec<HeldQueryId>>> = Arc::default();
-    let slot = kept.clone();
-    declare(&engine, "demo/f/**", move |holder, query, _out| {
-        let held = holder.keep_query(query).expect("room to keep the query");
-        slot.lock()
-            .unwrap()
-            .push(held.expect("the query this callback answers"));
-    });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    let held = || kept.lock().unwrap().len();
-    router.send(Command::Query(1, "demo/f/a"));
-    router.send(Command::Query(2, "demo/f/b"));
-    until(&engine, "the callbacks to keep two queries", || held() == 2);
-    router.send(Command::Query(3, "demo/f/c"));
-    until(&engine, "the third query to be refused", || {
-        engine.queries_refused() >= 1
-    });
-    let quiet = std::time::Instant::now() + Duration::from_millis(400);
-    while std::time::Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(held(), 2, "the third query's callback never runs");
-    assert_eq!(
-        engine.queries_refused(),
-        1,
-        "the third query is counted once"
-    );
-    assert!(
-        router.seen(|s| s.answers.is_empty()),
-        "nothing answers a refused query, and the kept ones wait"
-    );
+    each_seed(|seed| {
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(2)));
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let kept: Arc<Mutex<Vec<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/f/**", move |holder, query, _out| {
+            let held = holder.keep_query(query).expect("room to keep the query");
+            slot.lock()
+                .unwrap()
+                .push(held.expect("the query this callback answers"));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        let held = || kept.lock().unwrap().len();
+        router.send(Command::Query(1, "demo/f/a"));
+        router.send(Command::Query(2, "demo/f/b"));
+        sim.steps_until(&engine, 0, "the callbacks to keep two queries", || {
+            held() == 2
+        });
+        router.send(Command::Query(3, "demo/f/c"));
+        sim.steps_until(&engine, 0, "the third query to be refused", || {
+            engine.queries_refused() >= 1
+        });
+        sim.rest(&engine);
+        assert_eq!(held(), 2, "the third query's callback never runs");
+        assert_eq!(
+            engine.queries_refused(),
+            1,
+            "the third query is counted once"
+        );
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "nothing answers a refused query, and the kept ones wait"
+        );
 
-    let first = kept.lock().unwrap().remove(0);
-    engine.release_held(first);
-    until(&engine, "the first kept query's final", || {
-        router.seen(|s| s.answers.len()) >= 1
-    });
-    router.send(Command::Query(4, "demo/f/d"));
-    until(&engine, "the freed row to hold the next query", || {
-        held() == 2
-    });
+        let first = kept.lock().unwrap().remove(0);
+        engine.release_held(first);
+        sim.steps_until(&engine, 0, "the first kept query's final", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        router.send(Command::Query(4, "demo/f/d"));
+        sim.steps_until(&engine, 0, "the freed row to hold the next query", || {
+            held() == 2
+        });
 
-    let rest: Vec<HeldQueryId> = kept.lock().unwrap().drain(..).collect();
-    for held in rest {
-        engine.release_held(held);
-    }
-    until(&engine, "the kept queries' finals", || {
-        router.seen(|s| s.answers.len()) >= 3
+        let rest: Vec<HeldQueryId> = kept.lock().unwrap().drain(..).collect();
+        for held in rest {
+            engine.release_held(held);
+        }
+        sim.steps_until(&engine, 0, "the kept queries' finals", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["final", "final", "final"],
+            "three Finals for the three queries held, none for the refused one"
+        );
     });
-    let quiet = std::time::Instant::now() + Duration::from_millis(400);
-    while std::time::Instant::now() < quiet {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert_eq!(
-        router.seen(|s| s.answers.clone()),
-        vec!["final", "final", "final"],
-        "three Finals for the three queries held, none for the refused one"
-    );
 }
 
 /// A query's replies go out as its callback makes them, more of them than the build's
@@ -261,52 +272,55 @@ fn a_query_past_the_finals_held_is_refused_without_a_final() {
 /// under the bound, each reaching the router.
 #[test]
 fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
-    use wz_session_core::query_sink::ReplyError;
+    each_seed(|seed| {
+        use wz_session_core::query_sink::ReplyError;
 
-    let limits =
-        super::entity_tables::lowered(|l| l.select_max_reply_payload_bytes(Quota::at_most(16)));
-    let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
-    let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
-    let refused: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
-    let (refusal, slot) = (refused.clone(), kept.clone());
-    declare(&engine, "demo/r/**", move |holder, query, out| {
-        for _ in 0..many {
-            out.reply_keyed(query.keyexpr(), b"small")
-                .expect("a reply under the bound");
-        }
-        *refusal.lock().unwrap() = Some(out.reply_keyed(query.keyexpr(), &[0u8; 17]));
-        *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_reply_payload_bytes(Quota::at_most(16)));
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
+        let refused: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let (refusal, slot) = (refused.clone(), kept.clone());
+        declare(&engine, "demo/r/**", move |holder, query, out| {
+            for _ in 0..many {
+                out.reply_keyed(query.keyexpr(), b"small")
+                    .expect("a reply under the bound");
+            }
+            *refusal.lock().unwrap() = Some(out.reply_keyed(query.keyexpr(), &[0u8; 17]));
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(1, "demo/r/a"));
+        sim.steps_until(&engine, 0, "every reply under the bound", || {
+            router.seen(|s| s.answers.len()) >= many
+        });
+        assert_eq!(
+            *refused.lock().unwrap(),
+            Some(Err(ReplyError::PayloadTooLarge)),
+            "a payload past the bound is refused to the callback"
+        );
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.reply_held(held, "demo/r/a", &mut |out| {
+            out.reply_keyed("demo/r/a", b"later")
+                .expect("a reply on the query's own key");
+        });
+        engine.release_held(held);
+        sim.steps_until(&engine, 0, "the late reply and the final", || {
+            router.seen(|s| s.answers.len()) >= many + 2
+        });
+        let mut expected = vec!["reply"; many + 1];
+        expected.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            expected,
+            "every reply under the bound, none past it, then the final"
+        );
     });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    router.send(Command::Query(1, "demo/r/a"));
-    until(&engine, "every reply under the bound", || {
-        router.seen(|s| s.answers.len()) >= many
-    });
-    assert_eq!(
-        *refused.lock().unwrap(),
-        Some(Err(ReplyError::PayloadTooLarge)),
-        "a payload past the bound is refused to the callback"
-    );
-    let held = kept.lock().unwrap().take().expect("the kept query");
-    engine.reply_held(held, "demo/r/a", &mut |out| {
-        out.reply_keyed("demo/r/a", b"later")
-            .expect("a reply on the query's own key");
-    });
-    engine.release_held(held);
-    until(&engine, "the late reply and the final", || {
-        router.seen(|s| s.answers.len()) >= many + 2
-    });
-    let mut expected = vec!["reply"; many + 1];
-    expected.push("final");
-    assert_eq!(
-        router.seen(|s| s.answers.clone()),
-        expected,
-        "every reply under the bound, none past it, then the final"
-    );
 }
 
 /// A kept query holds nothing of its session but its id: the session's last handle lets the
@@ -317,42 +331,45 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
 /// engine, and so its arena, alive.
 #[test]
 fn a_query_kept_past_its_session_holds_none_of_it() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
-    let slot = kept.clone();
-    declare(&engine, "demo/p/**", move |holder, query, _out| {
-        *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
-    });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    router.send(Command::Query(5, "demo/p/a"));
-    until(&engine, "the callback to keep the query", || {
-        kept.lock().unwrap().is_some()
-    });
-    let held = kept.lock().unwrap().take().expect("the kept query");
-    assert!(
-        !SessionEngine::is_closed(&*engine),
-        "CONTROL: the session stands while its handle is held"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/p/**", move |holder, query, _out| {
+            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(5, "demo/p/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        assert!(
+            !SessionEngine::is_closed(&*engine),
+            "CONTROL: the session stands while its handle is held"
+        );
 
-    let gone = EngineHold::downgrade(&engine);
-    SessionDrive::close(&*engine);
-    assert!(
-        gone.upgrade().is_none(),
-        "closed, the session is reached by nothing"
-    );
-    let mut answered = false;
-    engine.reply_held(held, "demo/p/a", &mut |_out| answered = true);
-    assert!(!answered, "a query of a closed session answers nothing");
-    assert_eq!(
-        EngineHold::holders(&engine),
-        1,
-        "the kept query keeps nothing of the engine alive"
-    );
-    engine.release_held(held);
-    drop(engine);
+        let gone = EngineHold::downgrade(&engine);
+        SessionDrive::close(&*engine);
+        assert!(
+            gone.upgrade().is_none(),
+            "closed, the session is reached by nothing"
+        );
+        let mut answered = false;
+        engine.reply_held(held, "demo/p/a", &mut |_out| answered = true);
+        assert!(!answered, "a query of a closed session answers nothing");
+        assert_eq!(
+            EngineHold::holders(&engine),
+            1,
+            "the kept query keeps nothing of the engine alive"
+        );
+        engine.release_held(held);
+        drop(engine);
+    });
 }
 
 /// Keeping a query, answering it later and letting it go take no memory of the heap: the hold is a
@@ -364,45 +381,48 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
 /// heap, or boxes what it holds.
 #[test]
 fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
-    use super::redial_heap::counted;
+    each_seed(|seed| {
+        use super::redial_heap::counted;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let kept: Arc<Mutex<Option<(HeldQueryId, u64)>>> = Arc::default();
-    let slot = kept.clone();
-    declare(&engine, "demo/z/**", move |holder, query, _out| {
-        let mut held = None;
-        let allocations = counted(|| {
-            held = holder.keep_query(query).expect("room to keep the query");
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<(HeldQueryId, u64)>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/z/**", move |holder, query, _out| {
+            let mut held = None;
+            let allocations = counted(|| {
+                held = holder.keep_query(query).expect("room to keep the query");
+            });
+            *slot.lock().unwrap() = held.map(|held| (held, allocations));
         });
-        *slot.lock().unwrap() = held.map(|held| (held, allocations));
-    });
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
-    });
-    router.send(Command::Query(11, "demo/z/a"));
-    until(&engine, "the callback to keep the query", || {
-        kept.lock().unwrap().is_some()
-    });
-    let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
-    let answering = counted(|| {
-        engine.reply_held(held, "demo/z/a", &mut |out| {
-            out.reply_keyed("demo/z/a", b"late")
-                .expect("a reply on the query's own key");
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
         });
+        router.send(Command::Query(11, "demo/z/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
+        let answering = counted(|| {
+            engine.reply_held(held, "demo/z/a", &mut |out| {
+                out.reply_keyed("demo/z/a", b"late")
+                    .expect("a reply on the query's own key");
+            });
+        });
+        let letting_go = counted(|| engine.release_held(held));
+        sim.steps_until(&engine, 0, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final"],
+            "CONTROL: the kept query was answered and let go"
+        );
+        assert_eq!(
+            (keeping, answering, letting_go),
+            (0, 0, 0),
+            "a kept query takes no memory of the heap"
+        );
     });
-    let letting_go = counted(|| engine.release_held(held));
-    until(&engine, "the reply and the final", || {
-        router.seen(|s| s.answers.len()) >= 2
-    });
-    assert_eq!(
-        router.seen(|s| s.answers.clone()),
-        vec!["reply", "final"],
-        "CONTROL: the kept query was answered and let go"
-    );
-    assert_eq!(
-        (keeping, answering, letting_go),
-        (0, 0, 0),
-        "a kept query takes no memory of the heap"
-    );
 }

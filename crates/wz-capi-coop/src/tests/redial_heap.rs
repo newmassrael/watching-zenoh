@@ -6,13 +6,17 @@
 //! is lost dials its endpoints again with no memory of the heap: the text of each endpoint is a
 //! row its open wrote, a dial names its row, and the refusal of a dial keeps the endpoint in a
 //! row's length. The allocations counted are the calling thread's, the thread a cooperative
-//! session's open and reads run on; the router stand-in's own are another thread's.
+//! session's open and reads run on.
+//!
+//! The sessions that stand on a face run in the simulated world (`tests::sim`) under each seed of
+//! its list: the stand-in and the network run on the test's thread, and what they allocate is the
+//! world's and left out of the count (`uncounted`). The opens refused before they stand on one run
+//! over the host's links, whose arena reservations are their subject.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::tests::{host_links, PosixLinks};
 use crate::LinkCount;
@@ -24,10 +28,11 @@ use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::policy::SessionPolicy;
 
-use super::{client_config, config, CatchAll, Command, Router, LOOPBACK};
+use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
+use super::{client_config, CatchAll, Command, LOOPBACK};
 use crate::arena::AllocatorMemory;
 use crate::open_source::{Counted, EndpointTextList, OpenEndpoints, OpenInput, OpenSource};
-use crate::{CoopConfig, CoopEngine, OpenError, OpenKeyIds, RowClaim};
+use crate::{CoopConfig, CoopEngine, EngineHold, OpenError, OpenKeyIds, RowClaim};
 
 thread_local! {
     /// Whether the thread's allocations are being counted.
@@ -91,10 +96,20 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
-/// The host's links, whose dials, once `refusing` is set, are each refused at once, and counted.
+/// What `f` returns, with what it allocates on this thread left out of the count of a
+/// [`counted`] around it: the work of the simulated world (`tests::sim`), which stands in for a
+/// network and a peer, is not the work of the session a test counts.
+pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let was = COUNTING.with(|on| on.replace(false));
+    let out = f();
+    COUNTING.with(|on| on.set(was));
+    out
+}
+
+/// The host's links, whose every dial is refused at once, and counted: the links of an open whose
+/// dials all fail, which reserves and gives back what the host's links take of its arena.
 struct Refusals {
     inner: PosixLinks,
-    refusing: Arc<AtomicBool>,
     dials: Arc<AtomicUsize>,
 }
 
@@ -118,16 +133,48 @@ impl SessionLinks<LinkCount> for Refusals {
         self.inner.lend_buffers(tables);
     }
 
+    // So do the cells the session lays out for the links' drivers, which are of the tables it
+    // lent and of nothing else: a link of the host's opened in none would be refused.
+    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+    fn link_cell_bytes(&self) -> usize {
+        self.inner.link_cell_bytes()
+    }
+
+    fn lend_cells(&mut self, cells: <LinkCount as CountKind>::Cells) {
+        self.inner.lend_cells(cells);
+    }
+
     fn open_initiator(
         &self,
-        to: Locator,
+        _to: Locator,
     ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-        if !self.refusing.load(Ordering::SeqCst) {
-            return self.inner.open_initiator(to);
-        }
         self.dials.fetch_add(1, Ordering::SeqCst);
         Err(LinkOpenError::Refused)
     }
+}
+
+/// A session of the world dialling its stand-in again `redial_ms` 0 after a loss, over links
+/// whose dials meet what `dials` plans, and the stand-in.
+fn redialling(sim: &Sim, dials: &Dials) -> (StandIn, EngineHold<DialEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_dialling(
+        CoopConfig {
+            redial_ms: Some(0),
+            ..sim.config()
+        },
+        dials,
+    );
+    (router, engine)
+}
+
+/// The stand-in `router` goes away and every dial from now on is refused at once: what a session
+/// whose link is lost and whose endpoint answers no more meets.
+fn lose(router: StandIn, dials: &Dials) {
+    // Held for no time: refused as the dial is made, as a host refuses a port nothing listens on.
+    dials.plan(DialPlan::HeldThenRefused(0));
+    router.send(Command::Close);
+    drop(router);
 }
 
 /// A session whose link was lost, and whose every dial of its endpoint is refused, dials it again
@@ -135,62 +182,41 @@ impl SessionLinks<LinkCount> for Refusals {
 /// allocations are: the reads dialled again.
 #[test]
 fn a_session_that_dials_its_lost_link_again_allocates_nothing() {
-    let router = Router::start(CatchAll::None);
-    let refusing = Arc::new(AtomicBool::new(false));
-    let dials = Arc::new(AtomicUsize::new(0));
-    let links = Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        refusing: refusing.clone(),
-        dials: dials.clone(),
-    };
-    let engine = CoopEngine::open(
-        links,
-        PosixClock,
-        PosixEntropy,
-        CoopConfig {
-            redial_ms: Some(0),
-            ..config(&router)
-        },
-    )
-    .expect("the session opens");
-
-    refusing.store(true, Ordering::SeqCst);
-    router.send(Command::Close);
-    drop(router);
-    // The loss is told and the first rounds are dialled before anything is counted: what the
-    // loss itself lets go of and tells is not a dial.
-    let until = Instant::now() + Duration::from_secs(5);
-    while dials.load(Ordering::SeqCst) < 3 {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dials = Dials::new();
+        let (router, engine) = redialling(&sim, &dials);
+        lose(router, &dials);
+        // The loss is told and the first rounds are dialled before anything is counted: what the
+        // loss itself lets go of and tells is not a dial.
+        sim.reads_until(&engine, "the lost link to be dialled again", || {
+            dials.count() >= 3
+        });
+        let before = dials.count();
+        let allocations = counted(|| {
+            for _ in 0..20 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        });
         assert!(
-            Instant::now() < until,
-            "the lost link was not dialled again"
+            dials.count() > before,
+            "CONTROL: the reads dialled the endpoint again"
         );
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    let before = dials.load(Ordering::SeqCst);
-    let allocations = counted(|| {
-        for _ in 0..20 {
-            let _ = SessionDrive::read(&*engine, false);
-        }
+        assert_eq!(
+            allocations, 0,
+            "a dial again of a lost link takes no memory of the heap"
+        );
+        // Each refusal ends a walk over the endpoints, and the life of a link that was up waits
+        // `redial_ms` to walk them again; a life that ended the session would dial no more.
+        assert!(
+            matches!(
+                engine.dial_phase(),
+                Some(LinkPhase::Backoff { .. } | LinkPhase::Dialing { .. })
+            ),
+            "the face's life walks its endpoints again: {:?}",
+            engine.dial_phase()
+        );
     });
-    assert!(
-        dials.load(Ordering::SeqCst) > before,
-        "CONTROL: the reads dialled the endpoint again"
-    );
-    assert_eq!(
-        allocations, 0,
-        "a dial again of a lost link takes no memory of the heap"
-    );
-    // Each refusal ends a walk over the endpoints, and the life of a link that was up waits
-    // `redial_ms` to walk them again; a life that ended the session would dial no more.
-    assert!(
-        matches!(
-            engine.dial_phase(),
-            Some(LinkPhase::Backoff { .. } | LinkPhase::Dialing { .. })
-        ),
-        "the face's life walks its endpoints again: {:?}",
-        engine.dial_phase()
-    );
 }
 
 /// What watches the faces of a session whose loss is counted ([`a_loss_counted`]).
@@ -203,39 +229,25 @@ enum Watching {
 }
 
 /// The allocations of the reads that take a session's face as lost and tell it, with `watching`
-/// watching the faces, and how many departures the watcher was told. Every dial after the loss is
-/// refused at once, so what is counted is the loss and its telling.
+/// watching the faces, and how many departures the watcher was told, in a world of `seed`. Every
+/// dial after the loss is refused at once, so what is counted is the loss and its telling.
 #[cfg(feature = "connectivity")]
-fn a_loss_counted(watching: Watching) -> (u64, usize) {
+fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
-        FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot,
+        FaceEventKind, FaceEventSink, FaceRowSink, FaceSnapshot, NumberedRow,
     };
 
-    let router = Router::start(CatchAll::None);
-    let refusing = Arc::new(AtomicBool::new(false));
-    let links = Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        refusing: refusing.clone(),
-        dials: Arc::new(AtomicUsize::new(0)),
-    };
-    let engine = CoopEngine::open(
-        links,
-        PosixClock,
-        PosixEntropy,
-        CoopConfig {
-            redial_ms: Some(0),
-            ..config(&router)
-        },
-    )
-    .expect("the session opens");
+    let sim = Sim::new(seed);
+    let dials = Dials::new();
+    let (router, engine) = redialling(&sim, &dials);
     let downs = Arc::new(AtomicUsize::new(0));
     let into = downs.clone();
     let watched = match watching {
         Watching::Nothing => Ok(0),
         Watching::Rows => SessionEngine::watch_face_rows(
             &*engine,
-            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &FaceLinkRow| {
+            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
                 if kind == FaceEventKind::Down {
                     into.fetch_add(1, Ordering::SeqCst);
                 }
@@ -258,19 +270,12 @@ fn a_loss_counted(watching: Watching) -> (u64, usize) {
         "the session stands on a face"
     );
 
-    refusing.store(true, Ordering::SeqCst);
-    router.send(Command::Close);
-    drop(router);
-    let until = Instant::now() + Duration::from_secs(5);
+    lose(router, &dials);
     let allocations = counted(|| {
-        while SessionEngine::face_link_at(&*engine, 0).is_some() && Instant::now() < until {
-            let _ = SessionDrive::read(&*engine, false);
-        }
+        sim.reads_until(&engine, "the face to be lost", || {
+            SessionEngine::face_link_at(&*engine, 0).is_none()
+        });
     });
-    assert!(
-        SessionEngine::face_link_at(&*engine, 0).is_none(),
-        "the face was not lost"
-    );
     (allocations, downs.load(Ordering::SeqCst))
 }
 
@@ -286,124 +291,112 @@ fn a_loss_counted(watching: Watching) -> (u64, usize) {
 #[cfg(feature = "connectivity")]
 #[test]
 fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
-    assert_eq!(
-        a_loss_counted(Watching::Nothing),
-        (0, 0),
-        "the loss itself takes no memory of the heap"
-    );
-    assert_eq!(
-        a_loss_counted(Watching::Rows),
-        (0, 1),
-        "the loss is told once to the watcher of the rows, with nothing allocated"
-    );
-    let (snapshots, told) = a_loss_counted(Watching::Snapshots);
-    assert_eq!(
-        told, 1,
-        "CONTROL: the watcher of snapshots is told the loss once"
-    );
-    assert!(
-        snapshots > 0,
-        "CONTROL: a snapshot of the face lost takes memory of the heap"
-    );
-}
-
-/// A session watched only after its open, whose faces turn over past the rows its queue holds
-/// between two deliveries, tells its watcher the rows it kept and, once, how many it lost, with no
-/// memory of the heap: the rows lie in the plane placed at the open, and a row past them is
-/// counted on the last row kept rather than grown into. The watch takes a row of the plane's table
-/// of watchers and nothing of the heap. Turned red by a watch that allocates its entry or the
-/// queue's rows, by a queue that grows past its room (an allocation, and every row told), or by a
-/// loss told with no row or with two.
-#[cfg(feature = "connectivity")]
-#[test]
-fn rows_past_the_room_of_a_session_watched_after_its_open_are_told_lost_with_nothing_allocated() {
-    use wz_capi_port::SessionEngine;
-    use wz_session_core::caps;
-    use wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, RowEnds};
-
-    let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        config(&router),
-    )
-    .expect("the session opens");
-    let plane = engine.face_plane();
-    let room = plane.room();
-    assert!(
-        (1..=caps::MAX_FACE_WATCH_ROWS).contains(&room),
-        "the queue holds at least one row and no more than the build's: {room}"
-    );
-
-    let told = Arc::new(AtomicUsize::new(0));
-    let losses = Arc::new(AtomicUsize::new(0));
-    let lost = Arc::new(AtomicUsize::new(0));
-    let sink = {
-        let (told, losses, lost) = (told.clone(), losses.clone(), lost.clone());
-        FaceRowSink::of_arc(Arc::new(move |_kind: FaceEventKind, row: &FaceLinkRow| {
-            told.fetch_add(1, Ordering::SeqCst);
-            if row.lost_after > 0 {
-                losses.fetch_add(1, Ordering::SeqCst);
-                lost.fetch_add(row.lost_after, Ordering::SeqCst);
-            }
-        }))
-    };
-    let watching = counted(|| {
+    each_seed(|seed| {
+        assert_eq!(
+            a_loss_counted(seed, Watching::Nothing),
+            (0, 0),
+            "the loss itself takes no memory of the heap"
+        );
+        assert_eq!(
+            a_loss_counted(seed, Watching::Rows),
+            (0, 1),
+            "the loss is told once to the watcher of the rows, with nothing allocated"
+        );
+        let (snapshots, told) = a_loss_counted(seed, Watching::Snapshots);
+        assert_eq!(
+            told, 1,
+            "CONTROL: the watcher of snapshots is told the loss once"
+        );
         assert!(
-            SessionEngine::watch_face_rows(&*engine, sink).is_ok(),
-            "an open session watches its faces"
+            snapshots > 0,
+            "CONTROL: a snapshot of the face lost takes memory of the heap"
         );
     });
-    assert_eq!(
-        watching, 0,
-        "the watch takes a row of the plane's table of watchers and nothing of the heap"
-    );
+}
 
-    let row = |first: u8| FaceLinkRow {
-        zid: [first; 16],
-        whatami: 1,
-        is_qos: false,
-        is_multicast: false,
-        is_shm: false,
-        link: 0,
-        links: 1,
-        ends: RowEnds::Lent {
-            kind: wz_session_core::link::LinkKind::Tcp,
-            src: LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 1))),
-            dst: LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 2))),
-        },
-        kind: None,
-        mtu: 0,
-        group_endpoint: None,
-        lost_after: 0,
+/// A session watched only after its open holds a face's change in the face's place and tells its
+/// watcher with no memory of the heap: the watch takes a row of the plane's table of watchers, a
+/// change is stamped in the place that holds it, and a hand-out tells it from there. Turned red by
+/// a watch that allocates its entry, or by a change held or told through anything but its place.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_allocated() {
+    use wz_capi_port::SessionEngine;
+    use wz_session_core::face::{
+        FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, NumberedRow, RowEnds,
     };
-    let past = 3;
-    let rows: Vec<FaceLinkRow> = (0..room + past).map(|_| row(1)).collect();
-    let allocations = counted(|| {
-        for made in rows {
-            plane.happened(FaceEventKind::Up, made);
-        }
-        while plane.hand_out_next() {}
-    });
-    assert_eq!(
-        allocations, 0,
-        "rows past the queue's room take no memory of the heap"
-    );
-    assert_eq!(told.load(Ordering::SeqCst), room, "the rows kept are told");
-    assert_eq!(
-        (losses.load(Ordering::SeqCst), lost.load(Ordering::SeqCst)),
-        (1, past),
-        "the rows lost are told once, with the last row kept"
-    );
+    use wz_session_core::face_plane::{Untold, UntoldChange};
 
-    plane.happened(FaceEventKind::Down, row(0));
-    assert!(plane.hand_out_next());
-    assert_eq!(
-        (told.load(Ordering::SeqCst), losses.load(Ordering::SeqCst)),
-        (room + 1, 1),
-        "a row queued once there is room again tells no loss"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let plane = engine.face_plane();
+
+        let told = Arc::new(AtomicUsize::new(0));
+        let sink = {
+            let told = told.clone();
+            FaceRowSink::of_arc(Arc::new(move |_kind: FaceEventKind, _row: &NumberedRow| {
+                told.fetch_add(1, Ordering::SeqCst);
+            }))
+        };
+        let watching = counted(|| {
+            assert!(
+                SessionEngine::watch_face_rows(&*engine, sink).is_ok(),
+                "an open session watches its faces"
+            );
+        });
+        assert_eq!(
+            watching, 0,
+            "the watch takes a row of the plane's table of watchers and nothing of the heap"
+        );
+
+        let row = FaceLinkRow {
+            zid: [1; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            link: 0,
+            links: 1,
+            ends: RowEnds::Lent {
+                kind: wz_session_core::link::LinkKind::Tcp,
+                src: LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 1))),
+                dst: LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 2))),
+            },
+            kind: None,
+            mtu: 0,
+            group_endpoint: None,
+        };
+        let went = row.clone();
+        let mut place = Untold::new();
+        let allocations = counted(|| {
+            plane.came(&mut place);
+            plane.went(&mut place, went);
+            // Each change told by its stamp, as the plane's hand-out numbers it.
+            while let Some(at) = place.first() {
+                let Some(change) = place.take_first() else {
+                    break;
+                };
+                let (kind, row) = match change {
+                    UntoldChange::Came(of) => {
+                        (FaceEventKind::Up, of.unwrap_or_else(|| row.clone()))
+                    }
+                    UntoldChange::Went(of) => (FaceEventKind::Down, of),
+                };
+                plane.tell(kind, &NumberedRow { at, row });
+            }
+        });
+        assert_eq!(
+            allocations, 0,
+            "a change held and told takes no memory of the heap"
+        );
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            2,
+            "the arrival and the departure"
+        );
+    });
 }
 
 /// A session built without the connectivity plane tells no face, so a watch of the faces' rows is
@@ -414,51 +407,21 @@ fn rows_past_the_room_of_a_session_watched_after_its_open_are_told_lost_with_not
 #[test]
 fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
     use wz_capi_port::{Refusal, SessionEngine};
-    use wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceRowSink};
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
-    let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        config(&router),
-    )
-    .expect("the session opens");
-    let watcher = Arc::new(|_: FaceEventKind, _: &FaceLinkRow| {});
-    let held = Arc::downgrade(&watcher);
-    let sink = FaceRowSink::of_arc(watcher);
-    let mut answer = None;
-    let watching = counted(|| answer = Some(SessionEngine::watch_face_rows(&*engine, sink)));
-    assert_eq!(answer, Some(Err(Refusal::NotBuilt)));
-    assert_eq!(watching, 0, "a refused watch takes nothing of the heap");
-    assert!(held.upgrade().is_none(), "the refused sink is let go of");
-}
-
-/// A session reserves two rows for each face it may hold, its going and its coming back, its
-/// groups' members among them, and never more than the build's rows. Turned red by a session that
-/// reserves the build's rows whatever it holds, or one past them for a session of many faces.
-#[cfg(feature = "connectivity")]
-#[test]
-fn a_session_reserves_the_rows_its_faces_turn_over_in_up_to_the_builds() {
-    use crate::engine::face_event_rows;
-    use wz_session_core::caps;
-
-    let most = caps::MAX_FACE_WATCH_ROWS;
-    assert_eq!(
-        face_event_rows(0, 0),
-        most.min(2),
-        "the dial role's face, going and coming back"
-    );
-    assert_eq!(
-        face_event_rows(0, 1),
-        most.min(2 * (1 + caps::MAX_GROUP_MEMBERS)),
-        "each member of a group is a face"
-    );
-    assert_eq!(
-        face_event_rows(usize::MAX, 1),
-        most,
-        "no more than the build's rows"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let watcher = Arc::new(|_: FaceEventKind, _: &NumberedRow| {});
+        let held = Arc::downgrade(&watcher);
+        let sink = FaceRowSink::of_arc(watcher);
+        let mut answer = None;
+        let watching = counted(|| answer = Some(SessionEngine::watch_face_rows(&*engine, sink)));
+        assert_eq!(answer, Some(Err(Refusal::NotBuilt)));
+        assert_eq!(watching, 0, "a refused watch takes nothing of the heap");
+        assert!(held.upgrade().is_none(), "the refused sink is let go of");
+    });
 }
 
 /// A source whose config counts its endpoints and whose texts are `'static`: what an ABI that
@@ -491,7 +454,6 @@ const THREE: &[&str] = &["tcp/127.0.0.1:1", "tcp/127.0.0.1:2", "tcp/127.0.0.1:3"
 fn refusing() -> Refusals {
     Refusals {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        refusing: Arc::new(AtomicBool::new(true)),
         dials: Arc::new(AtomicUsize::new(0)),
     }
 }
@@ -586,7 +548,6 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     let dials = Arc::new(AtomicUsize::new(0));
     let links = Refusals {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        refusing: Arc::new(AtomicBool::new(true)),
         dials: dials.clone(),
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");

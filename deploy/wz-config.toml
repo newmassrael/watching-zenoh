@@ -1936,6 +1936,22 @@ abis = ["core", "pico"]
 implies = []
 help = "The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent."
 
+# A group's send socket that holds the datagram it had no room for (the group driver of
+# wz-session-mcu's feature of the same name). On in a build that names nothing and off in the
+# zenoh-pico preset: zenoh-pico's group send writes each datagram on its blocking socket and returns
+# once the socket took it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_send_n_msg_inner(`). A behaviour of a group's sends, not a
+# door, so it implies nothing and the host profiles keep it as they keep the send's. Not the zenoh-c
+# ABI's: its groups are the tokio engine's, whose group writes from a task of its own.
+[[capability]]
+id = "multicast-send-hold"
+kconfig = "WZ_CAP_MULTICAST_SEND_HOLD"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
+
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
@@ -2017,6 +2033,41 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
+
+[[capability]]
+id = "ext-body-rules"
+kconfig = "WZ_CAP_EXT_BODY_RULES"
+# On in a build that names nothing and off in the zenoh-pico preset (contract switch C33): zenoh-pico
+# reads an entry of the reserved encoding as one with no body
+# (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
+# has no reader of a timestamp stack, copies a zid, a suffix and a schema as it reads them, and
+# leaves unread the bytes a body's fields do not read. It changes what a peer's message is refused
+# for and is off in that preset all the same, the preset's contract being zenoh-pico's. A
+# behaviour of the session core's receive (its feature of the same name, through wz-capi-coop's),
+# not a door; the tokio engine's runtime applies the rules whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted."
+
+[[capability]]
+id = "outbound-key-canon"
+kconfig = "WZ_CAP_OUTBOUND_KEY_CANON"
+# On in a build that names nothing and off in the zenoh-pico preset (contract switch C32):
+# zenoh-pico sends the text its key holds
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
+# and checks canon form only where its view is made
+# (`vendor/zenoh-pico/src/api/api.c` @ `if (_z_keyexpr_is_canon(name, len) != Z_KEYEXPR_CANON_SUCCESS) {`).
+# Wire-visible both ways: off, a key not in canon form reaches the peers, and a canon key a
+# zenoh-pico peer's canonizer aborts on is sent to it. One switch over the session core's per-face
+# gate (its feature of the same name, through wz-capi-coop's) and the doors' up-front refusal,
+# which reads the core's; the tokio engine's runtime keeps the gate whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it."
 
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
@@ -4440,79 +4491,6 @@ MAX_PEER_KEYEXPR_ALIASES, one peer's.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
-
-[[limit]]
-id = "MAX_CONNECTIVITY_REPLAY_EVENTS"
-kconfig = "WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS"
-kind = "bound"
-driven = "remote"
-default = 8
-storage = "capacity"
-scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The transport or link events a connectivity listener declared with history
-holds while its history is replayed, each told after it in order. A put
-followed by a delete of the same transport cancel out, and a delete then a
-put of it (a reconnect) are both told. When every row is held, the rest of
-the replay's window is told by comparing the transports that stand with
-those the listener was told, which may lose one reconnect.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the events a listener holds during its history: zenoh-pico queues them on the heap with no constant, and zenoh tells the history and the events under one lock, holding none."
-
-[[limit]]
-id = "MAX_FACE_WATCH_ROWS"
-kconfig = "WZ_LIMIT_MAX_FACE_WATCH_ROWS"
-kind = "bound"
-driven = "remote"
-default = 16
-storage = "capacity"
-scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The rows of transports and links that came or went a session holds for the
-program's watchers of its faces between two deliveries, reserved when the
-session opens; a session that holds fewer faces reserves fewer. A row that
-finds every row held is not kept and nothing is allocated for it: the
-watchers are told, once, how many rows were lost after the last row kept.
-It must be at least 1.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the face events waiting for a watcher: zenoh-pico calls its connectivity listeners from the task that saw the transport come or go, and zenoh tells them under one lock, so neither holds them in a queue."
-
-[[limit]]
-id = "MAX_CONNECTIVITY_TOLD_ROWS"
-kconfig = "WZ_LIMIT_MAX_CONNECTIVITY_TOLD_ROWS"
-kind = "bound"
-driven = "remote"
-default = 8
-storage = "capacity"
-scope = "session"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The transports and links a session's connectivity plane keeps as it told
-its listeners they came, reserved with the plane. When the queue of face
-events loses rows, the listeners are told what the lost rows changed by
-comparing these with the transports and links that stand: one that left is
-told left, one that came is told came. A row past them is told and not
-kept: it is told came again at each loss, and its departure is not told
-when a loss carries it.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds the transports a listener was told: zenoh-pico calls its connectivity listeners from the task that saw the transport come or go, so it loses no event and keeps none, and zenoh tells them under one lock."
 
 [[limit]]
 id = "MAX_SCOUT_INTERFACES"

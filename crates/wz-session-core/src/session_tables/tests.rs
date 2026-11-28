@@ -1535,11 +1535,12 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     assert!(any.admits(&reply("c/d", ReplyKind::Put)));
 }
 
+/// A get's request id is its handle's: one look finds it, and a row held again is named by another
+/// id, so an answer to the get the row held before reaches no later get.
 #[test]
-fn a_request_id_skips_the_ones_still_pending() {
+fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     let mut tables = Tables::new();
-    tables.next_request = u32::MAX;
-    let last = tables
+    let first = tables
         .begin_get(
             GetKind::Query,
             ReplyAcceptance::Any,
@@ -1549,7 +1550,13 @@ fn a_request_id_skips_the_ones_still_pending() {
             1,
         )
         .unwrap();
-    let wrapped = tables
+    assert_eq!(first.request, request_of(first.handle));
+    assert_ne!(first.request, 0, "no get is asked under id 0");
+    match tables.retire_get(first.handle) {
+        Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 1),
+        _ => panic!("a get no call runs on is handed back at once"),
+    }
+    let again = tables
         .begin_get(
             GetKind::Query,
             ReplyAcceptance::Any,
@@ -1559,19 +1566,21 @@ fn a_request_id_skips_the_ones_still_pending() {
             2,
         )
         .unwrap();
-    assert_eq!((last.request, wrapped.request), (u32::MAX, 0));
-    tables.next_request = u32::MAX;
-    let next = tables
-        .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
-            3,
-        )
-        .unwrap();
-    assert_eq!(next.request, 1);
+    assert_eq!(
+        again.handle.place(),
+        first.handle.place(),
+        "the freed row is held again"
+    );
+    assert_ne!(again.request, first.request, "under another id");
+    assert!(
+        tables.pending_get(first.request).is_none(),
+        "the earlier id names no get"
+    );
+    assert_eq!(
+        tables.pending_get(again.request).map(|(handle, _)| handle),
+        Some(again.handle)
+    );
+    assert!(tables.pending_get(0).is_none(), "id 0 names no get");
 }
 
 #[test]
@@ -1878,12 +1887,60 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(!ended::<CClosure<u32>>(call));
 }
 
-/// A get whose gate is longer than a fixed row keeps is refused before it spends a request id, and
-/// its callback is handed back.
+/// A peer's Response is handed to the query its id names, found in one look, and an id of another
+/// generation of the same row names none. Turned red by a `pending_query` that walks past the
+/// generation, or answers none for a standing query.
 #[test]
-fn a_get_whose_gate_is_too_long_is_refused_and_spends_no_request_id() {
+fn a_responses_id_names_its_query() {
+    let mut tables = Tables::new();
+    let query = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            1,
+        )
+        .unwrap();
+    assert_eq!(tables.pending_query(query.request), Some(query.handle));
+    let stale = query.request ^ (1 << 16);
+    assert_eq!(tables.pending_query(stale), None, "another generation");
+    assert_eq!(tables.pending_query(0), None);
+}
+
+/// A liveliness snapshot is answered by tokens and its Final, so a Response whose id names its row
+/// is handed to no get. The CONTROL is the snapshot found by its id as a get. Turned red by a
+/// `pending_query` that reads no kind.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_responses_id_never_names_a_snapshot() {
+    let mut tables = Tables::new();
+    let snapshot = tables
+        .begin_get(
+            GetKind::Snapshot,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            u64::MAX,
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        tables
+            .pending_get(snapshot.request)
+            .map(|(handle, _)| handle),
+        Some(snapshot.handle),
+        "CONTROL: the snapshot's id names its row"
+    );
+    assert_eq!(tables.pending_query(snapshot.request), None);
+}
+
+/// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
+/// callback is handed back.
+#[test]
+fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     let mut tables = SessionTables::<Calls, Static>::new();
-    let before = tables.next_request;
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
@@ -1897,7 +1954,12 @@ fn a_get_whose_gate_is_too_long_is_refused_and_spends_no_request_id() {
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert_eq!(refused.callback, 6);
-    assert_eq!(tables.next_request, before, "no request id was spent");
+    assert!(
+        tables
+            .kept_pending_gets()
+            .is_some_and(|gets| gets.is_empty()),
+        "no row was taken"
+    );
 }
 
 /// One block of an arena's memory, aligned as an arena's spans start.
@@ -3027,7 +3089,7 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
 /// is no row's and is not proven. Turned red by a row that keeps its key proven without the
 /// gate's judgement, or by `named` leaving the row's judgement off the key it names.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
 #[test]
 fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let mut tables = Tables::new();
@@ -3050,6 +3112,23 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
         "each send judges it and refuses it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
+}
+
+/// Without the outbound key gate a row keeps no judgement of its key, and the key the tables name
+/// for each send passes as it is held, the family a zenoh-pico peer's canonizer aborts on included.
+/// Turned red by a send that judges a row's key in a build without the gate.
+#[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
+#[test]
+fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
+    let mut tables = Tables::new();
+    let form = KeyForm {
+        prefix: None,
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let declared = tables.declare_token("**/c/*", form).unwrap();
+    let key = tables.tokens().get(declared.handle).unwrap().key();
+    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
 }
 
 #[test]

@@ -4,37 +4,39 @@
 //! The arena a session's open reserves: its size is its plan's, every row of the plan is lent from
 //! it with nothing over, and an open whose arena cannot be reserved, or whose limits are over the
 //! build's, dials nothing.
+//!
+//! Each test that opens a session runs in the simulated world (`tests::sim`) under each seed of
+//! its list, and the plan an open is held to is the one an open over the world's links on the
+//! world's clock lays out (`plan_over`): the plan is the engine's over any links and any clock,
+//! so the rows it holds an open to are the same. What an open over the host's links on the host's
+//! clock reserves is measured in `tests::arena_host`, and what the links the engine opens on a host
+//! do with the buffers and slots the arena lends them is held in `tests::arena_links`: the world's
+//! links bring buffers of their own.
 
-use crate::EngineHold;
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-use crate::tests::host_links;
-use wz_capi_port::{SessionEngine, WireKey};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
 // The arena's spans and the lent tables' sizes are read where an open reserves an arena.
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{BoundedVec, Lent};
 use wz_session_core::caps;
 use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
 use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
-use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::transport_tx::{BatchLendCounts, FrameLendCounts};
 
 use super::entity_tables::{lowered, open_under};
-use super::{
-    client_config, config, open, open_with, until, CatchAll, Command, Engine, Router, LOOPBACK,
-};
+use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
+use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
 use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
 #[cfg(wz_round)]
 use crate::round::RoundRowCounts;
-use crate::{CoopConfig, OpenError, OpenKeyIds};
+use crate::{ClockSource, CoopConfig, CoopEngine, CoopLinks, EngineHold, OpenError};
+
+/// An address on the world's network nobody is bound at: an open that dialled it is told by the
+/// datagrams the network counts sent to it.
+const NOBODY_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
 
 /// A memory with none to give, whatever it is asked.
 struct NoMemory;
@@ -49,57 +51,25 @@ impl ArenaMemory for NoMemory {
     }
 }
 
-/// A socket an open dials, which says whether anything reached it: a session that dials a `udp/`
-/// endpoint sends its InitSyn there first.
-struct Probe {
-    socket: UdpSocket,
-}
-
-impl Probe {
-    fn bind() -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
-        socket
-            .set_read_timeout(Some(Duration::from_millis(300)))
-            .expect("a read timeout");
-        Self { socket }
-    }
-
-    fn endpoint(&self) -> String {
-        let port = self.socket.local_addr().expect("bound").port();
-        format!("udp/127.0.0.1:{port}")
-    }
-
-    /// Whether a datagram has reached the socket.
-    fn reached(&self) -> bool {
-        let mut datagram = [0u8; 2048];
-        self.socket.recv_from(&mut datagram).is_ok()
-    }
-}
-
-/// A client that dials `probe` once, under `limits`, and gives the handshake 300 ms.
-fn dialling(probe: &Probe, limits: SessionLimits) -> CoopConfig {
-    CoopConfig {
-        endpoints: vec![probe.endpoint()],
-        open_timeout_ms: 300,
-        limits,
-        ..client_config()
-    }
-}
-
-/// Open a session dialling `probe` under `limits`, its arena reserved from `memory`.
+/// Open a session of `sim` dialling its stand-in under `limits`, its arena reserved from
+/// `memory`.
 fn open_dialling(
-    probe: &Probe,
+    sim: &Sim,
     limits: SessionLimits,
     memory: &'static dyn ArenaMemory,
-) -> Result<EngineHold<Engine>, OpenError> {
-    Engine::open_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        dialling(probe, limits),
+) -> Result<EngineHold<SimEngine>, OpenError> {
+    let config = CoopConfig {
+        limits,
+        ..sim.config()
+    };
+    sim.try_open_made_in(
+        sim.entropy(),
+        move || config,
         SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        memory,
+        crate::arena::OpenStorage {
+            memory,
+            plan: crate::arena::PlanFrom::Config(&crate::arena::HeldPlaces::NONE),
+        },
     )
 }
 
@@ -204,12 +174,14 @@ fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
 
 /// An open reserves the arena its plan lays out for the config and the limits it was handed.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_reserves_the_arena_its_plan_lays_out() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let plan = host_plan(&super::config(&router)).expect("the build's limits lay an arena out");
-    assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+    });
 }
 
 /// An open asked to hold the ABI's handle reserves the plan the open lays out with the handle's
@@ -220,137 +192,132 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
 /// (`tests::an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena`).
 #[cfg(not(wz_on_use))]
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
-    use crate::arena::{HeldPlaces, OpenStorage};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
 
     let layout = core::alloc::Layout::from_size_align(40, 8).expect("a layout");
     let held = HeldPlaces::handle(layout);
-    let router = Router::start(CatchAll::None);
-    let holding = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        || config(&router),
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::Config(Box::leak(Box::new(held))),
-        },
-    )
-    .expect("the session opens");
-    let with_place = held_plan(&config(&router), &held)
-        .expect("the handle fits the plan")
-        .reserved_bytes()
-        .expect("within the address space");
-    let without = host_plan(&config(&router))
-        .expect("the build's limits lay an arena out")
-        .reserved_bytes()
-        .expect("within the address space");
-    assert_eq!(holding.arena_bytes(), with_place);
-    assert!(
-        with_place > without,
-        "the handle's place is a row of the plan"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let holding = sim
+            .try_open_made_in(
+                sim.entropy(),
+                || sim.config(),
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan: PlanFrom::Config(Box::leak(Box::new(held))),
+                },
+            )
+            .expect("the session opens");
+        let with_place = plan_over::<SimLinks, SetClock>(&sim.config(), &held)
+            .expect("the handle fits the plan")
+            .reserved_bytes()
+            .expect("within the address space");
+        let without = sim_plan(&sim.config())
+            .expect("the build's limits lay an arena out")
+            .reserved_bytes()
+            .expect("within the address space");
+        assert_eq!(holding.arena_bytes(), with_place);
+        assert!(
+            with_place > without,
+            "the handle's place is a row of the plan"
+        );
+    });
 }
 
-/// The arena an open of `config` over the host's links the tests open with reserves, as the
-/// engine plans it: its links' cells and their gates' included, and no place of the ABI's.
-fn host_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    held_plan(config, &crate::arena::HeldPlaces::NONE)
-}
-
-/// The runtime tables a session `config` opens, as the engine's form sizes them: a form whose
-/// links run as tasks sizes their cells by the clock's task, the one-link read reserves none.
-#[cfg(all(wz_round, not(wz_on_use)))]
-fn runtime_tables(config: &CoopConfig) -> crate::engine::RuntimeTables {
-    crate::engine::RuntimeTables::of::<PosixClock>(config)
-}
-
-/// The runtime tables a session `config` opens, as the engine's form sizes them: a form whose
-/// links run as tasks sizes their cells by the clock's task, the one-link read reserves none.
-#[cfg(all(not(wz_round), not(wz_on_use)))]
-fn runtime_tables(config: &CoopConfig) -> crate::engine::RuntimeTables {
-    crate::engine::RuntimeTables::of(config)
-}
-
-/// `host_plan` with the ABI's places `held` laid out after every other row.
-fn held_plan(
+/// The arena an open of `config` over links of `L` on the clock `C` reserves, as the engine
+/// plans it (`CoopEngine::open_holds`): its links' cells and their gates', the rooms of `L`'s
+/// waits, the runtime's span, the engine's place and its planes, and the ABI's places `held` after
+/// every other row. The plan is the engine's over any links and any clock, so the world's links on
+/// its clock (`sim_plan`) and the host's on the host's (`tests::arena_host`) are each this one
+/// reckoning; the links' cells are read off their type, as a region laid out when the build is
+/// compiled reads them.
+pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     config: &CoopConfig,
     held: &crate::arena::HeldPlaces,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
     plan.count(config, &config.limits)?;
+    #[cfg(all(wz_round, not(wz_on_use)))]
+    let tables = crate::engine::RuntimeTables::of::<C>(config);
+    #[cfg(all(not(wz_round), not(wz_on_use)))]
+    let tables = crate::engine::RuntimeTables::of(config);
     #[cfg(not(wz_on_use))]
-    let links = host_links(super::LOOPBACK, PosixTcpDial);
-    #[cfg(not(wz_on_use))]
-    let runtime = runtime_tables(config)
-        .placed_bytes::<PosixClock>()
-        .ok_or(ArenaRefused::TooLarge)?;
+    let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
             #[cfg(not(wz_on_use))]
-            cells: crate::engine::link_cells::<PosixClock, _>(&links),
+            cells: crate::engine::cells_of::<C, crate::engine::SinkOf<L>>(
+                <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            ),
             #[cfg(not(wz_on_use))]
-            rooms: crate::engine::link_rooms_bytes::<crate::tests::PosixLinks>(),
+            rooms: crate::engine::link_rooms_bytes::<L>(),
             held,
             #[cfg(not(wz_on_use))]
             runtime,
-            engine: wz_runtime_coop::kept::Shared::<Engine>::layout().size(),
+            engine: wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().size(),
             planes: crate::engine::SessionPlanes::OF_BUILD,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
-            admission: core::mem::size_of::<crate::engine::Admission<PosixClock>>(),
+            admission: core::mem::size_of::<crate::engine::Admission<C>>(),
             #[cfg(all(not(wz_round), not(wz_on_use)))]
-            direct_face: Engine::DIRECT_FACE_BYTES,
+            direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
         },
     )?;
     Ok(plan)
 }
 
+/// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
+fn sim_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
+    plan_over::<SimLinks, SetClock>(config, &crate::arena::HeldPlaces::NONE)
+}
+
 /// An open whose memory has none to give is refused with the bytes it asked for, before anything
 /// is dialled: its arena's (with its region's in the region's form), and on use its state's
-/// block. The CONTROL is the same open with memory, which dials the probe (and fails, as nothing
-/// answers it).
+/// block. The CONTROL is the same open with memory, which dials the stand-in, and the network
+/// counts what it sent there.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
-    let probe = Probe::bind();
-    let plan = host_plan(&dialling(&probe, SessionLimits::defaults()))
-        .expect("the build's limits lay an arena out");
-    let bytes = plan.reserved_bytes().expect("within the address space");
-    // A session of the region's form asks for its region and its arena as one block, the arena
-    // after the region on a span's alignment; one whose tables take their memory on use reserves
-    // no arena, and the one block it asks the memory for is its state.
-    #[cfg(wz_on_use)]
-    let bytes = {
-        assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
-        core::mem::size_of::<crate::engine::OwnState>()
-    };
-    #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
-    let bytes = bytes
-        + wz_session_core::bounded::Arena::span(core::mem::size_of::<crate::region::StateRegion>())
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        let bytes = plan.reserved_bytes().expect("within the address space");
+        // A session of the region's form asks for its region and its arena as one block, the arena
+        // after the region on a span's alignment; one whose tables take their memory on use
+        // reserves no arena, and the one block it asks the memory for is its state.
+        #[cfg(wz_on_use)]
+        let bytes = {
+            assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
+            core::mem::size_of::<crate::engine::OwnState>()
+        };
+        #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
+        let bytes = bytes
+            + wz_session_core::bounded::Arena::span(
+                core::mem::size_of::<crate::region::StateRegion>(),
+            )
             .expect("a region within the address space");
-    let refused = open_dialling(&probe, SessionLimits::defaults(), &NoMemory).err();
-    assert_eq!(
-        refused,
-        Some(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
-    );
-    assert!(!probe.reached(), "nothing was dialled");
+        let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
+        );
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "nothing was dialled");
 
-    let unanswered = open_dialling(&probe, SessionLimits::defaults(), &AllocatorMemory).err();
-    assert!(
-        matches!(unanswered, Some(OpenError::Unreachable(_))),
-        "{unanswered:?}"
-    );
-    assert!(probe.reached(), "CONTROL: the probe sees a dial");
+        let _opened = open_dialling(&sim, SessionLimits::defaults(), &AllocatorMemory)
+            .expect("CONTROL: the same open with memory opens");
+        assert!(
+            sim.addressed_to(STAND_IN_AT) > 0,
+            "CONTROL: the network counts the dial"
+        );
+    });
 }
 
 /// A session limit the open is handed over the build's value refuses the open, naming the limit
 /// and both values, before anything is dialled: a stage after the build only lowers it.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_whose_limit_is_over_the_builds_value_dials_nothing() {
     let over = caps::MAX_SUBSCRIPTIONS + 1;
     let mut limits = SessionLimits::defaults();
@@ -361,19 +328,22 @@ fn an_open_whose_limit_is_over_the_builds_value_dials_nothing() {
         // A build that sizes the table by the limit has no such value in its domain.
         return;
     }
-    let probe = Probe::bind();
-    let refused = open_dialling(&probe, limits, &AllocatorMemory).err();
-    assert_eq!(
-        refused,
-        Some(OpenError::Arena(ArenaRefused::Limit {
-            limit: ArenaLimit::MaxSubscriptions,
-            why: UnlentRows::OverCeiling {
-                value: over,
-                ceiling: caps::MAX_SUBSCRIPTIONS,
-            },
-        }))
-    );
-    assert!(!probe.reached(), "nothing was dialled");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let refused = open_dialling(&sim, limits, &AllocatorMemory).err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::MaxSubscriptions,
+                why: UnlentRows::OverCeiling {
+                    value: over,
+                    ceiling: caps::MAX_SUBSCRIPTIONS,
+                },
+            }))
+        );
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "nothing was dialled");
+    });
 }
 
 /// A value under the build's lowers the row of its table, and the build's value is the row of a
@@ -788,7 +758,7 @@ fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
 #[cfg(feature = "listen")]
 #[test]
 fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one() {
-    let listening = host_plan(&CoopConfig {
+    let listening = sim_plan(&CoopConfig {
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
         max_faces: 2,
         ..client_config()
@@ -944,7 +914,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 
 /// A group the config names, `udp/239.7.7.7:7447` on `lan7`, sending batches of `batch_size`.
 #[cfg(feature = "group")]
-fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
+pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     GroupJoin {
@@ -1234,11 +1204,11 @@ fn the_plan_lays_out_the_faces_rooms_and_their_places() {
         limits.rows().all(|laid| laid.part() != "link rooms"),
         "the limits alone do not know the rooms' size"
     );
-    let open = host_plan(&config).expect("the build's limits lay an arena out");
+    let open = sim_plan(&config).expect("the build's limits lay an arena out");
     #[cfg(not(wz_on_use))]
     {
         let rooms = row(&open, "link rooms");
-        let bytes = crate::engine::link_rooms_bytes::<crate::tests::PosixLinks>();
+        let bytes = crate::engine::link_rooms_bytes::<SimLinks>();
         assert!(bytes > 0, "CONTROL: the rooms take bytes");
         assert_eq!((rooms.count, rooms.entry_bytes), (1, bytes));
     }
@@ -1955,7 +1925,7 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
 
     /// One fragment of the chain of `reliable` at `sn`, the last of it where `more` is `0`,
     /// rejoined by the session's Router.
-    fn ingest(engine: &Engine, reliable: bool, sn: u64, more: u8) -> IngestOutcome {
+    fn ingest(engine: &SimEngine, reliable: bool, sn: u64, more: u8) -> IngestOutcome {
         engine.with_chain_router(|reassembly, now_ms| {
             reassembly.ingest(
                 Fragment {
@@ -1974,43 +1944,46 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
         })
     }
     /// The chains the session's staging refused a buffer to.
-    fn refused(engine: &Engine) -> u64 {
+    fn refused(engine: &SimEngine) -> u64 {
         engine.with_chain_router(|reassembly, _| reassembly.staging().refused())
     }
 
-    // A router stand-in serves one session, so each session below dials one of its own.
-    let router = Router::start(CatchAll::None);
-    let one = open_under(
-        &router,
-        lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
-    );
-    assert_eq!(ingest(&one, true, 1, 1), IngestOutcome::Begun);
-    assert_eq!(
-        ingest(&one, false, 1, 1),
-        IngestOutcome::Refused(RefuseReason::PoolExhausted),
-        "the one buffer is the open chain's"
-    );
-    assert_eq!(refused(&one), 1, "the refused chain is counted");
-    assert_eq!(ingest(&one, true, 2, 0), IngestOutcome::Reassembled);
-    assert_eq!(
-        ingest(&one, false, 2, 1),
-        IngestOutcome::Begun,
-        "the buffer given back serves the next chain"
-    );
-    assert_eq!(refused(&one), 1, "a chain served counts nothing");
-    drop(one);
-    drop(router);
-    if caps::REASSEMBLY_CHAINS >= 2 {
-        let router = Router::start(CatchAll::None);
-        let built = open(&router);
-        assert_eq!(ingest(&built, true, 1, 1), IngestOutcome::Begun);
-        assert_eq!(
-            ingest(&built, false, 1, 1),
-            IngestOutcome::Begun,
-            "CONTROL: at the build's count the second chain has a buffer"
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // A router stand-in serves one session, so each session below dials one of its own.
+        let router = sim.stand_in(CatchAll::None);
+        let one = open_under(
+            &sim,
+            lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
         );
-        assert_eq!(refused(&built), 0);
-    }
+        assert_eq!(ingest(&one, true, 1, 1), IngestOutcome::Begun);
+        assert_eq!(
+            ingest(&one, false, 1, 1),
+            IngestOutcome::Refused(RefuseReason::PoolExhausted),
+            "the one buffer is the open chain's"
+        );
+        assert_eq!(refused(&one), 1, "the refused chain is counted");
+        assert_eq!(ingest(&one, true, 2, 0), IngestOutcome::Reassembled);
+        assert_eq!(
+            ingest(&one, false, 2, 1),
+            IngestOutcome::Begun,
+            "the buffer given back serves the next chain"
+        );
+        assert_eq!(refused(&one), 1, "a chain served counts nothing");
+        drop(one);
+        drop(router);
+        if caps::REASSEMBLY_CHAINS >= 2 {
+            let _router = sim.stand_in(CatchAll::None);
+            let built = sim.open(sim.config());
+            assert_eq!(ingest(&built, true, 1, 1), IngestOutcome::Begun);
+            assert_eq!(
+                ingest(&built, false, 1, 1),
+                IngestOutcome::Begun,
+                "CONTROL: at the build's count the second chain has a buffer"
+            );
+            assert_eq!(refused(&built), 0);
+        }
+    });
 }
 
 /// Each get the session holds pending, a query's or a liveliness snapshot's, is a row of the
@@ -2299,154 +2272,6 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     assert_eq!(tables.in_use(), 0);
 }
 
-/// A link over the buffers its session's arena lent reads a datagram where the arena holds its
-/// receive buffer, and nowhere else.
-#[cfg(not(wz_on_use))]
-#[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
-    use std::time::Instant;
-    use wz_runtime_coop::session_drive::SessionDatagramLink;
-    use wz_runtime_coop::udp_link::{DatagramSocket, UdpDriver};
-    use wz_runtime_posix::net::PosixUdpSocket;
-
-    let config = CoopConfig {
-        max_faces: 0,
-        ..client_config()
-    };
-    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
-    let tables = plan.transport().links_from(&mut lend);
-    lend.finish().expect("the plan lays the links out");
-    let (rx, tx) = tables.claim().expect("the link's buffers");
-    let peer = UdpSocket::bind("127.0.0.1:0").expect("a free port");
-    let socket = PosixUdpSocket::bind("127.0.0.1:0".parse().expect("an address"))
-        .expect("a socket of the link");
-    let at = socket.local();
-    let link = UdpDriver::initiator_in(socket, peer.local_addr().expect("bound"), rx, tx);
-    peer.send_to(b"a batch", at).expect("sent to the link");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut read = None;
-    while read.is_none() {
-        assert!(Instant::now() < deadline, "the datagram never arrived");
-        link.service();
-        link.recv_with(&mut |bytes| read = Some((bytes.as_ptr(), bytes.to_vec())));
-    }
-    let (held_at, bytes) = read.expect("read above");
-    assert_eq!(bytes, b"a batch");
-    assert!(
-        session.holds(held_at),
-        "the link read the datagram where the arena holds its buffer"
-    );
-    drop(link);
-    assert_eq!(
-        tables.in_use(),
-        0,
-        "the buffers are back once the link goes"
-    );
-}
-
-/// A put leaves in a slot its link took from the session's arena: whether the session stages it
-/// in a batch frame or sends it as a frame of its own, the frame is written into the slot and
-/// none is built on the heap. The counts are read before and after the put, so the slot frame is
-/// the put's.
-#[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_put_is_encoded_into_a_slot_the_arena_lent() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    until(&engine, "the link to be up", || engine.faces_up() == 1);
-    let slots =
-        |(batch, whole): (BatchLendCounts, FrameLendCounts)| batch.slot_frames + whole.slot_frames;
-    let before = engine.lend_counts().expect("the link is up");
-    engine
-        .publish_on_wire_all(
-            "demo/lent",
-            &WireKey::literal(),
-            b"v",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    until(&engine, "the router to receive the put", || {
-        router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/lent"))
-    });
-    let after = engine.lend_counts().expect("the link is up");
-    assert!(slots(after) > slots(before), "{before:?} then {after:?}");
-    let (batch, whole) = after;
-    assert_eq!(
-        (batch.heap_no_slot, batch.heap_short_slot, whole.heap_frames),
-        (0, 0, 0),
-        "no frame was built on the heap: {after:?}"
-    );
-}
-
-/// A link is lent one transmit slot: a run of puts leaves frame after frame from it, each frame
-/// sent before the next takes the slot, none built on the heap and none refused for want of a
-/// slot, and every put reaches the router.
-#[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn one_slot_a_link_carries_a_run_of_puts() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    until(&engine, "the link to be up", || engine.faces_up() == 1);
-    let before = engine.lend_counts().expect("the link is up");
-    for n in 0..16u8 {
-        engine
-            .publish_on_wire_all(
-                "demo/one-slot",
-                &WireKey::literal(),
-                &[n],
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the link carries");
-    }
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| {
-            s.samples
-                .iter()
-                .filter(|(k, _)| k == "demo/one-slot")
-                .count()
-                == 16
-        })
-    });
-    let (batch, whole) = engine.lend_counts().expect("the link is up");
-    assert!(
-        batch.slot_frames + whole.slot_frames > before.0.slot_frames + before.1.slot_frames,
-        "the puts left from the slot: {batch:?} {whole:?}"
-    );
-    assert_eq!(
-        (batch.heap_no_slot, batch.heap_short_slot, whole.heap_frames),
-        (0, 0, 0),
-        "no frame was built on the heap for want of a second slot: {batch:?} {whole:?}"
-    );
-}
-
-/// A session whose arena holds one link dials again, after its link is lost, over the buffers the
-/// lost link held: the lost link lets them go before the next is opened.
-#[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_redial_takes_the_buffers_the_lost_link_held() {
-    let router = Router::start(CatchAll::None);
-    let port = router.port;
-    let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
-        open_timeout_ms: 300,
-        max_faces: 0,
-        ..config(&router)
-    });
-    until(&engine, "the first link", || engine.faces_up() == 1);
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || engine.faces_up() == 0);
-    let router = Router::start_on(port, CatchAll::None);
-    until(&engine, "a link over the buffers the lost one held", || {
-        engine.faces_up() == 1
-    });
-    drop(router);
-}
-
 /// A link's actions and the two halves they hold (the link's own state and the session's kernel)
 /// lie in the link's one cell of the session's table of actions: the dial role's link holds one,
 /// and the link dialled again after the first is lost holds one, the lost link's given back first
@@ -2457,33 +2282,35 @@ fn a_redial_takes_the_buffers_the_lost_link_held() {
 /// A session whose tables take their memory on use lends its links no table (`tests::on_use`).
 #[cfg(not(wz_on_use))]
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
-    let router = Router::start(CatchAll::None);
-    let port = router.port;
-    let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
-        open_timeout_ms: 300,
-        max_faces: 0,
-        ..config(&router)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            max_faces: 0,
+            ..sim.config()
+        });
+        sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
+        assert_eq!(
+            engine.link_actions_in_use(),
+            Some(1),
+            "the dial role's link holds its actions and their halves in one cell"
+        );
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let _router = sim.stand_in(CatchAll::None);
+        // The lost link's task may let go of its actions a step after the link dialled again is
+        // up.
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the lost link's cell to go back and the link dialled again to hold one",
+            || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
+        );
     });
-    until(&engine, "the first link", || engine.faces_up() == 1);
-    assert_eq!(
-        engine.link_actions_in_use(),
-        Some(1),
-        "the dial role's link holds its actions and their halves in one cell"
-    );
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || engine.faces_up() == 0);
-    let router = Router::start_on(port, CatchAll::None);
-    // The lost link's task may let go of its actions a step after the link dialled again is up.
-    until(
-        &engine,
-        "the lost link's cell to go back and the link dialled again to hold one",
-        || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
-    );
-    drop(router);
 }
 
 /// A link nothing holds back (a read that hands each record out as it is read, no `wz_round`) is
@@ -2493,46 +2320,52 @@ fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
 /// (`LinkMaking::gate` through `CellRc::in_cells_of`), which puts a second table in front of
 /// every call on the link.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_link_nothing_holds_back_takes_no_cell_of_the_gates() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        max_faces: 0,
-        ..config(&router)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            max_faces: 0,
+            ..sim.config()
+        });
+        sim.reads_until(&engine, "the dial role's link", || engine.faces_up() == 1);
+        let gates = engine.link_gates_in_use();
+        #[cfg(not(wz_round))]
+        assert_eq!(gates.unwrap_or(0), 0, "the link is its own gate");
+        #[cfg(wz_round)]
+        assert!(
+            matches!(gates, None | Some(1)),
+            "the dial role's link holds its gates in one cell: {gates:?}"
+        );
     });
-    until(&engine, "the dial role's link", || engine.faces_up() == 1);
-    let gates = engine.link_gates_in_use();
-    #[cfg(not(wz_round))]
-    assert_eq!(gates.unwrap_or(0), 0, "the link is its own gate");
-    #[cfg(wz_round)]
-    assert!(
-        matches!(gates, None | Some(1)),
-        "the dial role's link holds its gates in one cell: {gates:?}"
-    );
-    drop(router);
 }
 
 /// A session whose config admits no face besides the dial role's attaches none, as its arena holds
 /// the buffers of one link; the CONTROL is the plan of the same config.
 #[cfg(feature = "listen")]
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_face_past_max_faces_is_not_attached() {
-    let router = Router::start(CatchAll::None);
-    let second = Router::start_as(0xc4, CatchAll::None);
-    let one = CoopConfig {
-        max_faces: 0,
-        ..config(&router)
-    };
-    let plan = ArenaPlan::of(&one, &SessionLimits::defaults()).expect("lays an arena out");
-    assert_eq!(link_receive_buffers(&plan), 1);
-    let engine = open_with(one);
-    until(&engine, "the dial role's link", || engine.faces_up() == 1);
-    assert!(matches!(
-        engine.attach_face(&second.endpoint()),
-        Err(OpenError::Unreachable(_))
-    ));
-    assert_eq!(engine.faces_up(), 1);
+    /// Where the second node accepts, beside the stand-in the session dials.
+    const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, 0xc4, CatchAll::None);
+        let one = CoopConfig {
+            max_faces: 0,
+            ..sim.config()
+        };
+        let plan = ArenaPlan::of(&one, &SessionLimits::defaults()).expect("lays an arena out");
+        assert_eq!(link_receive_buffers(&plan), 1);
+        let engine = sim.open(one);
+        sim.reads_until(&engine, "the dial role's link", || engine.faces_up() == 1);
+        assert!(matches!(
+            engine.attach_face(&format!("udp/{SECOND_AT}")),
+            Err(OpenError::Unreachable(_))
+        ));
+        assert_eq!(engine.faces_up(), 1);
+    });
 }
 
 /// The pico preset of the limits zenoh-pico bounds by no constant, as the generated Kconfig states
@@ -2560,7 +2393,7 @@ fn pico_preset() -> Vec<(&'static str, usize)> {
 /// these tests run in allows (`lowered`). A preset of a capacity the build fixes and no snapshot
 /// holds (a config's table, a scouting window's) sizes storage outside a session and is the build's
 /// to apply, so it is passed over here; any other preset names a limit of the session.
-fn pico_preset_limits() -> SessionLimits {
+pub(super) fn pico_preset_limits() -> SessionLimits {
     lowered(|limits| {
         for (id, value) in pico_preset() {
             let Some(entry) = SESSION_LIMITS.iter().find(|entry| entry.id() == id) else {
@@ -2778,35 +2611,38 @@ fn the_pico_preset_stages_an_answer_to_every_entity_it_admits() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn the_pico_preset_holds_an_advanced_subscribers_two_liveliness_subscribers() {
-    use wz_capi_port::LivelinessSink;
+    use wz_capi_port::{LivelinessSink, SessionEngine, WireKey};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
     let presets = pico_preset();
     let preset = preset_of(&presets, "MAX_LIVELINESS_SUBSCRIPTIONS").expect("the preset states it");
     assert_eq!(preset, 2, "z_advanced_sub holds two at once");
     let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(preset)));
-    let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
-    let sink = || LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
-    let declare = |key: &str| {
-        engine.declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink())
-    };
-    assert!(
-        declare("demo/@adv/pub/**").is_ok(),
-        "the history's late-publisher detection"
-    );
-    assert!(
-        declare("demo/**/@adv/pub/**").is_ok(),
-        "the program's own publisher detection"
-    );
-    until(&engine, "the router to see both Interests", || {
-        router.seen(|s| s.interests) >= 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let sink = || LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
+        let declare = |key: &str| {
+            engine.declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink())
+        };
+        assert!(
+            declare("demo/@adv/pub/**").is_ok(),
+            "the history's late-publisher detection"
+        );
+        assert!(
+            declare("demo/**/@adv/pub/**").is_ok(),
+            "the program's own publisher detection"
+        );
+        sim.reads_until(&engine, "the router to see both Interests", || {
+            router.seen(|s| s.interests) >= 2
+        });
+        assert_eq!(
+            declare("demo/third"),
+            Err(wz_capi_port::Refusal::TableFull),
+            "CONTROL: the third is refused"
+        );
     });
-    assert_eq!(
-        declare("demo/third"),
-        Err(wz_capi_port::Refusal::TableFull),
-        "CONTROL: the third is refused"
-    );
 }
 
 /// The parts of an arena held once for each face: the tables of what its peer writes and is owed,
@@ -3214,139 +3050,6 @@ fn the_arena_of_a_session_by_row_measured() {
         print(&format!("peer of {faces} faces at the {name}"), &peer);
     }
 }
-/// What a listener's open reserves when it is opened at the build's own limits and at the pico
-/// preset's, its links' cells included, as the engine plans it: the measure of the default each
-/// ABI opens under (the pico ABI at its preset, zenoh-c and the Rust API at the build's). Read
-/// with `--ignored --nocapture`.
-#[test]
-#[ignore = "a measurement: prints the arena a listener reserves at each default"]
-fn print_the_arena_a_listener_reserves_at_each_default() {
-    for (name, limits) in [
-        ("build defaults", SessionLimits::defaults()),
-        ("pico preset", pico_preset_limits()),
-    ] {
-        let config = listener_config(limits).expect("the limits admit their own faces");
-        let plan = host_plan(&config).expect("the limits lay an arena out");
-        std::println!(
-            "{name}: {} faces, {} pending: {} B",
-            config.max_faces,
-            config.accept_pending,
-            plan.reserved_bytes().unwrap_or(usize::MAX)
-        );
-        for row in plan.rows() {
-            std::println!(
-                "  {:<40} {:>6} x {:>7} = {:>9} B",
-                row.part(),
-                row.count,
-                row.entry_bytes,
-                row.bytes().unwrap_or(usize::MAX)
-            );
-        }
-    }
-
-    // What one more of each kind adds at the pico preset: its rows in the engine's tables, and in
-    // the tables it is counted in with other kinds (filters, interests). The ABI's own object for
-    // the entity, in its place of the arena, comes on top, as the key arena does for its key.
-    let preset = pico_preset_limits();
-    let at_preset = listener_bytes(preset).expect("the pico preset lays an arena out");
-    std::println!("one more of each kind at the pico preset ({at_preset} B):");
-    let mut each = Vec::new();
-    for id in ENTITY_LIMITS {
-        let Some(held) = held_count(&preset, id) else {
-            std::println!("  {id:<30} not read by this build");
-            continue;
-        };
-        match selecting(preset, id, held.saturating_add(1)).and_then(listener_bytes) {
-            Some(bytes) => {
-                let one = bytes.saturating_sub(at_preset);
-                each.push((id, held, one));
-                std::println!("  {id:<30} {held:>4} held: {one:>7} B each");
-            }
-            None => std::println!("  {id:<30} {held:>4} held: this build admits no more"),
-        }
-    }
-
-    // The preset raised to the counts it is to hold: what the plan lays out when the build's
-    // capacities admit it, and what the bytes of one of each above make of it in any build.
-    let projected = RAISED_PRESET.iter().fold(at_preset, |sum, &(id, value)| {
-        each.iter()
-            .find(|(kind, _, _)| *kind == id)
-            .map_or(sum, |&(_, held, one)| {
-                sum.saturating_add(value.saturating_sub(held).saturating_mul(one))
-            })
-    });
-    std::println!("pico preset raised to {RAISED_PRESET:?}:");
-    std::println!("  by the bytes of one of each: {projected} B");
-    let raised = RAISED_PRESET
-        .iter()
-        .try_fold(preset, |limits, &(id, value)| selecting(limits, id, value));
-    match raised.and_then(listener_bytes) {
-        Some(bytes) => std::println!("  as the plan lays it out: {bytes} B"),
-        None => {
-            std::println!("  as the plan lays it out: past this build's capacities (WZ_LIMIT_*)")
-        }
-    }
-}
-
-/// The counts of each kind the pico preset is to be raised to, by the limit that counts it.
-const RAISED_PRESET: [(&str, usize); 4] = [
-    ("MAX_PUBLISHERS", 100),
-    ("MAX_SUBSCRIPTIONS", 100),
-    ("MAX_QUERYABLES", 100),
-    ("MAX_DECLARED_KEYEXPRS", 200),
-];
-
-/// The limits that count the session's own declarations, a kind each.
-const ENTITY_LIMITS: [&str; 8] = [
-    "MAX_PUBLISHERS",
-    "MAX_SUBSCRIPTIONS",
-    "MAX_QUERYABLES",
-    "MAX_LOCAL_TOKENS",
-    "MAX_LIVELINESS_SUBSCRIPTIONS",
-    "MAX_QUERIERS",
-    "MAX_MATCHING_LISTENERS",
-    "MAX_DECLARED_KEYEXPRS",
-];
-
-/// A session that listens, with the faces and handshakes `limits` admit, `None` when the build's
-/// capacities admit fewer.
-fn listener_config(limits: SessionLimits) -> Option<CoopConfig> {
-    use crate::arena::{admitted_faces, admitted_handshakes};
-
-    Some(CoopConfig {
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: admitted_faces(&limits).ok()?,
-        accept_pending: admitted_handshakes(&limits).ok()?,
-        limits,
-        ..client_config()
-    })
-}
-
-/// The bytes the arena of a session that listens under `limits` reserves, `None` when the build
-/// lays none out for them.
-fn listener_bytes(limits: SessionLimits) -> Option<usize> {
-    host_plan(&listener_config(limits)?).ok()?.reserved_bytes()
-}
-
-/// How many of the kind the limit `id` counts `limits` holds, `None` for a limit the build does
-/// not read.
-fn held_count(limits: &SessionLimits, id: &str) -> Option<usize> {
-    let entry = SESSION_LIMITS.iter().find(|entry| entry.id() == id)?;
-    match entry.value_in(limits) {
-        LimitValue::Integer(held) => Some(held),
-        LimitValue::Unbounded => None,
-    }
-}
-
-/// `limits` with `value` selected for the limit `id`, `None` when the build reads no such limit or
-/// refuses the value.
-fn selecting(mut limits: SessionLimits, id: &str, value: usize) -> Option<SessionLimits> {
-    let entry = SESSION_LIMITS.iter().find(|entry| entry.id() == id)?;
-    entry
-        .select(&mut limits, LimitValue::Integer(value))?
-        .ok()?;
-    Some(limits)
-}
 
 /// The ABI's places of pending gets are as many as the rows of a table of pending gets, and those
 /// of pending liveliness gets as many as its liveliness gets', each kind under its own limit; a
@@ -3588,12 +3291,34 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved
-/// from by one test alone.
+/// from by one run of one test alone.
+#[derive(Default)]
 struct Recorded {
     reserves: AtomicUsize,
     reserved: AtomicUsize,
     releases: AtomicUsize,
     released: AtomicUsize,
+}
+
+impl Recorded {
+    /// A memory of its own for one run of a test, which outlives the session it is lent to.
+    fn leaked() -> &'static Self {
+        Box::leak(Box::<Self>::default())
+    }
+
+    /// The memory reserved once and given back once, every byte of it.
+    fn given_back_once(&self) {
+        // A session of the region's form reserves its region and its arena as one block.
+        assert_eq!(
+            self.reserves.load(Ordering::SeqCst),
+            1,
+            "one block, its region's and its arena's"
+        );
+        assert_eq!(self.releases.load(Ordering::SeqCst), 1, "given back once");
+        let reserved = self.reserved.load(Ordering::SeqCst);
+        assert!(reserved > 0, "the arena was reserved before the refusal");
+        assert_eq!(self.released.load(Ordering::SeqCst), reserved);
+    }
 }
 
 impl ArenaMemory for Recorded {
@@ -3612,69 +3337,43 @@ impl ArenaMemory for Recorded {
     }
 }
 
-static RECORDED: Recorded = Recorded {
-    reserves: AtomicUsize::new(0),
-    reserved: AtomicUsize::new(0),
-    releases: AtomicUsize::new(0),
-    released: AtomicUsize::new(0),
-};
-
 /// An open refused once its arena has lent every table (an endpoint's text longer than a row,
 /// which the source writes after the lend) lets go of what it was lent whole: its tables, then
 /// the arena, given back once and every byte of it. Turned red by a value of the lent tables that
 /// keeps the arena past a refusal, or gives it back twice.
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
-    use crate::arena::{HeldPlaces, OpenStorage};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
     use crate::{EndpointRefusal, Refusal};
 
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
-    let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        || CoopConfig {
-            endpoints: vec![long.clone()],
-            ..client_config()
-        },
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: &RECORDED,
-            plan: crate::arena::PlanFrom::Config(&HeldPlaces::NONE),
-        },
-    )
-    .err();
-    assert_eq!(
-        refused,
-        Some(OpenError::Unreachable(EndpointRefusal::new(
-            &long,
-            Refusal::TextTooLong
-        )))
-    );
-    // A session of the region's form reserves its region and its arena as one block.
-    assert_eq!(
-        RECORDED.reserves.load(Ordering::SeqCst),
-        1,
-        "one block, its region's and its arena's"
-    );
-    assert_eq!(
-        RECORDED.releases.load(Ordering::SeqCst),
-        1,
-        "given back once"
-    );
-    let reserved = RECORDED.reserved.load(Ordering::SeqCst);
-    assert!(reserved > 0, "the arena was reserved before the refusal");
-    assert_eq!(RECORDED.released.load(Ordering::SeqCst), reserved);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let recorded = Recorded::leaked();
+        let refused = sim
+            .try_open_made_in(
+                sim.entropy(),
+                || CoopConfig {
+                    endpoints: vec![long.clone()],
+                    ..client_config()
+                },
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: recorded,
+                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                },
+            )
+            .err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                &long,
+                Refusal::TextTooLong
+            )))
+        );
+        recorded.given_back_once();
+    });
 }
-
-/// What `an_open_refused_at_its_drawn_zid_gives_its_arena_back_once` reserves from.
-static RECORDED_AT_ZID: Recorded = Recorded {
-    reserves: AtomicUsize::new(0),
-    reserved: AtomicUsize::new(0),
-    releases: AtomicUsize::new(0),
-    released: AtomicUsize::new(0),
-};
 
 /// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid),
 /// once its arena lent every table, its texts were written and its entropy's cell was taken, lets
@@ -3683,7 +3382,7 @@ static RECORDED_AT_ZID: Recorded = Recorded {
 /// back twice.
 #[test]
 fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
-    use crate::arena::{HeldPlaces, OpenStorage};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::ZidDerivation;
 
@@ -3694,40 +3393,30 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
         }
     }
 
-    let mut policy = SessionPolicy::defaults();
-    policy
-        .select_zid_derivation(ZidDerivation::Random)
-        .expect("a host build allows every value of the zid derivation");
-    let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        Dry,
-        || CoopConfig {
-            zid: None,
-            ..client_config()
-        },
-        policy,
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: &RECORDED_AT_ZID,
-            plan: crate::arena::PlanFrom::Config(&HeldPlaces::NONE),
-        },
-    )
-    .err();
-    assert_eq!(refused, Some(OpenError::EntropyUnavailable));
-    assert_eq!(
-        RECORDED_AT_ZID.reserves.load(Ordering::SeqCst),
-        1,
-        "one block, its region's and its arena's"
-    );
-    assert_eq!(
-        RECORDED_AT_ZID.releases.load(Ordering::SeqCst),
-        1,
-        "given back once"
-    );
-    let reserved = RECORDED_AT_ZID.reserved.load(Ordering::SeqCst);
-    assert!(reserved > 0, "the arena was reserved before the refusal");
-    assert_eq!(RECORDED_AT_ZID.released.load(Ordering::SeqCst), reserved);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let recorded = Recorded::leaked();
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_zid_derivation(ZidDerivation::Random)
+            .expect("a host build allows every value of the zid derivation");
+        let refused = sim
+            .try_open_made_in(
+                Dry,
+                || CoopConfig {
+                    zid: None,
+                    ..client_config()
+                },
+                policy,
+                OpenStorage {
+                    memory: recorded,
+                    plan: PlanFrom::Config(&HeldPlaces::NONE),
+                },
+            )
+            .err();
+        assert_eq!(refused, Some(OpenError::EntropyUnavailable));
+        recorded.given_back_once();
+    });
 }
 
 /// A plan laid out when the build is compiled is the plan an open lays out at run time, row by
@@ -3914,8 +3603,9 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
 
     let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
     let config = preset_client(caps::MAX_STATIC_CONNECT);
-    let region = Engine::open_region(preset_rows(), held).expect("the engine's places lay out");
-    let at_open = held_plan(&config, &held).expect("the preset lays a client out");
+    let region = SimEngine::open_region(preset_rows(), held).expect("the engine's places lay out");
+    let at_open =
+        plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
     let mut taken = ArenaPlan::vacant();
     region
         .rows()
@@ -3948,11 +3638,11 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
 
     let over = core::alloc::Layout::from_size_align(8, ARENA_ALIGN * 2).expect("a layout");
     assert_eq!(
-        Engine::open_region(preset_rows(), HeldPlaces::handle(over)).err(),
+        SimEngine::open_region(preset_rows(), HeldPlaces::handle(over)).err(),
         Some(ArenaRefused::TooLarge)
     );
     assert!(
-        Engine::open_region(preset_rows(), HeldPlaces::NONE).is_ok(),
+        SimEngine::open_region(preset_rows(), HeldPlaces::NONE).is_ok(),
         "CONTROL: the region of no place of the ABI's lays out"
     );
 }
@@ -3962,56 +3652,58 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
 /// anything is dialled. Turned red by an open that reads the region apart from the config, or
 /// lends from a region it should refuse.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
     use crate::arena::{ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom, PlanShape};
 
-    let open_by = |config: CoopConfig, region: &'static OpenRegion| {
-        Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
-            || config,
-            SessionPolicy::defaults(),
-            OpenKeyIds::none(),
-            OpenStorage {
-                memory: &AllocatorMemory,
-                plan: PlanFrom::Region(region),
-            },
-        )
-    };
     let laid = |rows: ArenaRegion| -> &'static OpenRegion {
         Box::leak(Box::new(
-            Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
+            SimEngine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
         ))
     };
-    let router = Router::start(CatchAll::None);
-    let own = laid(
-        ArenaRegion::of(PlanShape::of(&config(&router)), config(&router).limits)
-            .expect("the build's limits lay an arena out"),
-    );
-    let engine = open_by(config(&router), own).expect("the session opens");
-    let plan = host_plan(&config(&router)).expect("the build's limits lay an arena out");
-    assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
-    let probe = Probe::bind();
-    let refused = open_by(
-        CoopConfig {
-            endpoints: vec![probe.endpoint()],
-            open_timeout_ms: 300,
-            limits: other_than_preset(),
-            ..preset_client(0)
-        },
-        laid(preset_rows()),
-    )
-    .err();
-    assert_eq!(
-        refused,
-        Some(OpenError::Arena(ArenaRefused::Limit {
-            limit: ArenaLimit::LimitsDifferFromBuild,
-            why: UnlentRows::NoCeiling,
-        }))
-    );
-    assert!(!probe.reached(), "a refused open dials nothing");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let open_by = |config: CoopConfig, region: &'static OpenRegion| {
+            sim.try_open_made_in(
+                sim.entropy(),
+                move || config,
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan: PlanFrom::Region(region),
+                },
+            )
+        };
+        let own = laid(
+            ArenaRegion::of(PlanShape::of(&sim.config()), sim.config().limits)
+                .expect("the build's limits lay an arena out"),
+        );
+        let engine = open_by(sim.config(), own).expect("the session opens");
+        let plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
+        let refused = open_by(
+            CoopConfig {
+                endpoints: vec![format!("udp/{NOBODY_AT}")],
+                open_timeout_ms: 300,
+                limits: other_than_preset(),
+                ..preset_client(0)
+            },
+            laid(preset_rows()),
+        )
+        .err();
+        assert_eq!(
+            refused,
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::LimitsDifferFromBuild,
+                why: UnlentRows::NoCeiling,
+            }))
+        );
+        assert_eq!(
+            sim.addressed_to(NOBODY_AT),
+            0,
+            "a refused open dials nothing"
+        );
+    });
 }
 
 /// A group whose members' keyexprs are each their own counts every member's aliases at its face's
@@ -4041,18 +3733,20 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
 /// build puts it.
 #[test]
 #[cfg(any(feature = "queryable", feature = "connectivity"))]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_sessions_planes_lie_in_its_own_arena() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let places = engine.plane_places();
-    assert!(!places.is_empty(), "the build has a plane");
-    for at in places {
-        #[cfg(wz_lent)]
-        assert!(engine.arena_holds(at), "the plane lies in the arena");
-        #[cfg(not(wz_lent))]
-        assert!(engine.state_holds(at), "the plane lies in the state");
-    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let places = engine.plane_places();
+        assert!(!places.is_empty(), "the build has a plane");
+        for at in places {
+            #[cfg(wz_lent)]
+            assert!(engine.arena_holds(at), "the plane lies in the arena");
+            #[cfg(not(wz_lent))]
+            assert!(engine.state_holds(at), "the plane lies in the state");
+        }
+    });
 }
 
 /// A session's engine lies in the session's own arena, and is reached through its row while the
@@ -4061,21 +3755,23 @@ fn a_sessions_planes_lie_in_its_own_arena() {
 /// held. A session whose tables take their memory on use holds its engine apart from its arena
 /// (`tests::on_use`), and is held here to its row alone.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_sessions_engine_lies_in_its_own_arena_and_is_reached_until_it_closes() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    #[cfg(not(wz_on_use))]
-    assert!(engine.arena_holds(EngineHold::as_ptr(&engine).cast()));
-    let handle = EngineHold::downgrade(&engine);
-    assert!(handle
-        .upgrade()
-        .is_some_and(|reached| EngineHold::ptr_eq(&reached, &engine)));
-    wz_capi_port::SessionDrive::close(&*engine);
-    assert!(
-        handle.upgrade().is_none(),
-        "closed, it is reached by no handle"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        #[cfg(not(wz_on_use))]
+        assert!(engine.arena_holds(EngineHold::as_ptr(&engine).cast()));
+        let handle = EngineHold::downgrade(&engine);
+        assert!(handle
+            .upgrade()
+            .is_some_and(|reached| EngineHold::ptr_eq(&reached, &engine)));
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(
+            handle.upgrade().is_none(),
+            "closed, it is reached by no handle"
+        );
+    });
 }
 
 /// A session its dial role's lost link ended, with no redial, reads closed through a handle by
@@ -4085,29 +3781,31 @@ fn a_sessions_engine_lies_in_its_own_arena_and_is_reached_until_it_closes() {
 /// leaves the row's mark current (no `ReachEngine::end`), a handle that reads an open session
 /// closed, or a close that lets go of nothing because a step said the session closed first.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let handle = EngineHold::downgrade(&engine);
-    assert!(handle.is_open(), "an open session's handle reads it open");
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the lost link to end the session", || {
-        wz_capi_port::SessionDrive::is_closed(&*engine)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let handle = EngineHold::downgrade(&engine);
+        assert!(handle.is_open(), "an open session's handle reads it open");
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the lost link to end the session", || {
+            wz_capi_port::SessionDrive::is_closed(&*engine)
+        });
+        assert!(!handle.is_open(), "ended by its step, it reads closed");
+        assert!(
+            handle.upgrade().is_some(),
+            "the row still holds the engine a step ended"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(
+            handle.upgrade().is_none(),
+            "the close vacates the row of a session a step ended"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(!handle.is_open(), "a second close changes nothing");
     });
-    assert!(!handle.is_open(), "ended by its step, it reads closed");
-    assert!(
-        handle.upgrade().is_some(),
-        "the row still holds the engine a step ended"
-    );
-    wz_capi_port::SessionDrive::close(&*engine);
-    assert!(
-        handle.upgrade().is_none(),
-        "the close vacates the row of a session a step ended"
-    );
-    wz_capi_port::SessionDrive::close(&*engine);
-    assert!(!handle.is_open(), "a second close changes nothing");
 }
 
 /// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains
@@ -4131,7 +3829,7 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
         max_faces: BESIDE_DIAL,
         ..client_config()
     };
-    let plan = host_plan(&config).expect("lays an arena out");
+    let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.peers().sets();
     if crate::arena::TAKES_FACES {
         assert!(
@@ -4157,7 +3855,7 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
             direct.count, sets,
             "a row for each place, a group's among them"
         );
-        assert_eq!(direct.entry_bytes, Engine::DIRECT_FACE_BYTES);
+        assert_eq!(direct.entry_bytes, SimEngine::DIRECT_FACE_BYTES);
         return;
     }
     // The table of one row lies in the engine's place, and on use each face is made at its

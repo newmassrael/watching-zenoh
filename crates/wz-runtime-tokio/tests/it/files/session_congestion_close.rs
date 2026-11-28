@@ -81,7 +81,11 @@ impl wz_runtime_tokio::LinkDriver for SilentLink {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// The runtime has one thread and its clock is paused (`start_paused`): the clock moves only once
+/// every task is idle, so the loop has parked when the test's first sleep returns, and the yields
+/// after the request move no clock at all, so nothing but the sender's request can bring the
+/// loop round to release the link; no deadline of its own comes due.
+#[tokio::test(start_paused = true)]
 async fn a_blocking_message_on_a_congested_link_ends_the_running_session_without_a_close_frame() {
     let written = Arc::new(AtomicUsize::new(0));
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(FullLink {
@@ -117,7 +121,8 @@ async fn a_blocking_message_on_a_congested_link_ends_the_running_session_without
         .await
     });
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Returns only once every task is idle: the loop has parked.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(
         actions.trace_snapshot().release_link,
         0,
@@ -133,12 +138,25 @@ async fn a_blocking_message_on_a_congested_link_ends_the_running_session_without
         .expect("sender task")
         .expect("the declare is refused by no gate of its own");
 
-    let outcome = tokio::time::timeout(Duration::from_millis(500), session)
+    // How many turns the test gives the woken loop to release the link: a guard on a
+    // count, never on a clock.
+    const WAKE_TURNS: usize = 64;
+    for _ in 0..WAKE_TURNS {
+        if actions.trace_snapshot().release_link > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        actions.trace_snapshot().release_link,
+        1,
+        "the running loop did not end the session: the congestion close was staged and \
+         never raised"
+    );
+    // A guard on the paused clock: a loop that never ends lets it run on to here.
+    let outcome = tokio::time::timeout(Duration::from_secs(60), session)
         .await
-        .expect(
-            "the running loop did not end the session: the congestion close was staged and \
-             never raised",
-        )
+        .expect("stalled waiting for the drive task to end")
         .expect("the drive task");
     assert!(
         matches!(outcome, DriverOutcome::Terminated),

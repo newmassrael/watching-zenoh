@@ -27,7 +27,7 @@
 //! handful of in-order, loss-free datagrams on 127.0.0.1 (QUIC retransmits any
 //! that are not). Both sides drive continuously (`None`) until the delivery is
 //! observed; the `select!` tears the drives down once it fires, bounded by a
-//! ~3s probe budget.
+//! stall guard (`STALL`) that is no verdict.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -48,6 +48,9 @@ use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
+/// How long a wait for the delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
 const ITER_CAP: usize = 4096;
 const KEYEXPR: &str = "demo/quic";
 
@@ -189,18 +192,21 @@ async fn wz_to_wz_over_quic_reaches_established_and_delivers_put() {
 
     let fired_probe = fired.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let delivered = publisher
             .publish(KEYEXPR, &payload, PublishOptions::put())
             .expect("quic publish builds and routes through the send seam");
         assert_eq!(delivered, 0, "no local subscriber on the publisher side");
-        for _ in 0..100 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+        let stall = tokio::time::Instant::now() + STALL;
+        while fired_probe.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < stall,
+                "stalled waiting for the subscriber to fire"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        panic!("subscriber did not fire within the ~3s budget");
     };
 
     tokio::select! {
@@ -985,21 +991,30 @@ async fn an_expiring_client_chain_closes_the_listener_that_asked_for_it() {
                     _ => panic!("expected a quic link"),
                 };
 
+                // The listener arms its watcher while it accepts, so the count is
+                // its decision whether this link closes when the chain expires.
+                assert_eq!(
+                    acc_link.expiry.armed(),
+                    usize::from(armed),
+                    "a listener arms one expiry watcher exactly when its locator asks"
+                );
                 if armed {
-                    let closed = tokio::time::timeout(
+                    // The one wall-clock wait is the leaf's own lifetime, which is the
+                    // subject; the bound past it only names a stall.
+                    tokio::time::timeout(
                         StdDuration::from_secs((lifetime as u64) + 12),
-                        acc_link.connection.closed(),
+                        acc_link.expiry.ended(),
                     )
-                    .await;
+                    .await
+                    .expect("stalled waiting for the armed watcher to end");
                     assert!(
-                        closed.is_ok(),
+                        acc_link.connection.close_reason().is_some(),
                         "an armed LISTENER must close the link once the client's chain expires"
                     );
                 } else {
-                    tokio::time::sleep(StdDuration::from_secs((lifetime as u64) + 2)).await;
                     assert!(
                         acc_link.connection.close_reason().is_none(),
-                        "an unarmed listener must survive the client's chain expiring (got {:?})",
+                        "an unarmed listener keeps its link (got {:?})",
                         acc_link.connection.close_reason()
                     );
                 }

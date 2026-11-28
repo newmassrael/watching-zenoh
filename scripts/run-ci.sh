@@ -2465,6 +2465,17 @@ layer_c0_test_discipline() {
     # moved to the simulated world is stale.
     _runci_leg deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --check
+    # The same rule for the Python selftests (docs/deterministic-tests.md section 10): a selftest
+    # reaches no wall clock, process, socket, thread of its own or unseeded randomness, through
+    # its own functions or the scripts/lib modules it imports, unless its row of
+    # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
+    _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
+    _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
+    # Every Python selftest run twice, the hash seed and the temporary directory changed between
+    # the runs (section 9): two runs that differ are a finding unless a row of
+    # docs/deterministic-tests/python-nondeterministic.tsv names the selftest. About six minutes.
+    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that
     # computes it and held to its row of deploy/completeness_ratchet.json. A figure worse than its
@@ -7716,7 +7727,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # third reads an interest keyexpr's mapping off the body header's `M` bit
     # instead of the decoded variant, which the generated decoder tags `Local`
     # unconditionally.
-    _runci_guarded_test "C1AX namespace 22" 22 \
+    # 22 -> 23: the session counts the pushes its namespace drops on ingress
+    # (`ActionTrace::namespace_dropped_pushes`), read by the bundle test
+    # `a_push_the_namespace_ingress_drops_is_counted_and_nothing_else`.
+    _runci_guarded_test "C1AX namespace 23" 23 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \

@@ -184,9 +184,9 @@ use crate::parse_error::InboundParseError;
 #[cfg(feature = "alloc")]
 use crate::metadata::{PushMetadata, QueryMetadata};
 
-// outbound zenoh-pico-safety gate for a keyexpr declaration; an entity's key is judged by its
-// `NamedKey` (`NamedKey::check_outbound`)
-#[cfg(feature = "declare-keyexpr")]
+// outbound zenoh-pico-safety gate for a keyexpr declaration, in a build with the gate; an entity's
+// key is judged by its `NamedKey` (`NamedKey::check_outbound`)
+#[cfg(all(feature = "declare-keyexpr", feature = "outbound-key-canon"))]
 use crate::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
 // handshake encoders consumed by the wire-emit action bodies
@@ -8043,13 +8043,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// this on the direct outcome (`drive_session_until_terminal`) AND on the
     /// reassembled completion (`report_outcome_reassembling`) — the two
     /// distinct owned-outcome mint points — BEFORE `on_event`, because the
-    /// observer fans the same `&outcome` into every consumer registry.
+    /// observer fans the same `&outcome` into every consumer registry. The pushes
+    /// it drops are counted in the trace (`ActionTrace::namespace_dropped_pushes`),
+    /// under the same lock, in a build that keeps one.
     #[cfg(feature = "routing-namespace")]
     pub fn apply_namespace_ingress(&self, outcome: &mut crate::driver_loop::DriverLoopOutcome) {
-        self.fact_namespace_ingress(|slot| {
-            if let Some(ing) = slot.as_mut() {
-                crate::namespace::strip_outcome(ing, outcome);
+        self.with_facts(|facts| {
+            let Some(ing) = facts.namespace_ingress.as_mut() else {
+                return;
+            };
+            let dropped_pushes = crate::namespace::strip_outcome(ing, outcome);
+            #[cfg(feature = "action-trace")]
+            {
+                let trace = &mut facts.trace;
+                trace.namespace_dropped_pushes = trace
+                    .namespace_dropped_pushes
+                    .saturating_add(u32::try_from(dropped_pushes).unwrap_or(u32::MAX));
             }
+            #[cfg(not(feature = "action-trace"))]
+            let _ = dropped_pushes;
         });
     }
 
@@ -12730,6 +12742,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The upper end of the id space is the type: a mapping id is an
         // `ExprId`, as zenoh's `DeclareKeyExpr.id` is and zenoh-pico's
         // `uint16_t _id` is, so no id a caller can name is too wide for the wire.
+        // The key's own judgement is the outbound key gate's, in a build that has it; without
+        // it the suffix is sent as it is held, as zenoh-pico sends it.
+        #[cfg(feature = "outbound-key-canon")]
         check_outbound_keyexpr_pico_safe(suffix)?;
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.

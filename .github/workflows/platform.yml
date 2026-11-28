@@ -1369,9 +1369,10 @@ jobs:
   # `windows-packages`, which runs the same action on the same rows): the one DLL, the examples and
   # the check program compiled against it and run, the sizes of the size gate's client printed
   # (`pico-client-coop-nostd-windows`), which only a Windows host can read, and the release DLL held
-  # under zenoh-pico built as the same build in the same job, by its width's row of
+  # against zenoh-pico built as the same build in the same job, by its width's row of
   # `deploy/pico_host_ceiling.json` (`pico-release-windows-x64`, `pico-release-windows-x86`;
-  # docs/upstream-parity.md D9). The rows `split` are the core and the additional library built
+  # docs/upstream-parity.md D9), a ratchet that only refuses growth and no condition of a release
+  # (D9 rule 10). The rows `split` are the core and the additional library built
   # apart from the same feature list (docs/capi-pico-additional-library.md), whose programs link both
   # import libraries; no release carries them. The examples and the check program are the same for
   # every row, so each passing them is every form doing what one program asks of it alike.
@@ -1431,7 +1432,8 @@ jobs:
         run: python scripts/lib/pico_windows_package.py --measure --arch "$WZ_PACKAGE_ARCH"
 
       # The release DLL's text against zenoh-pico's, both built on this runner in this job, held to the
-      # width's row of the ceiling (docs/upstream-parity.md D9). The plan derives the reference from the
+      # width's row of the ceiling (docs/upstream-parity.md D9), which only refuses growth: the
+      # release DLL carries wz's own doors and has no win target (D9 rule 10). The plan derives the reference from the
       # package's own manifest; the reference is built from an archive of the pinned submodule, as a
       # Windows host given the same plan by hand builds it, and linked by the pinned Rust toolchain's
       # lld-link, the linker the release DLL is linked with; the judge reads both DLLs and grades the
@@ -1466,7 +1468,9 @@ jobs:
           python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
-      # wz's own doors, which zenoh-pico has no switch of, on wz's side alone. The release profile
+      # wz's own doors, which zenoh-pico has no switch of, on wz's side alone. The library without its
+      # doors is held to WIN, and each door over it to a size budget of its own: a ratchet at its
+      # reading until what it adds is within the budget, then a lock at the budget (D9 rule 10). The release profile
       # without its doors (`configs/profiles/host-peer.conf`) and each door over it alone are built as
       # the release DLL is, in its target directory, and each is held to its row against the reading
       # the step above left, which is a same build of each while no door turns a switch of zenoh-pico's

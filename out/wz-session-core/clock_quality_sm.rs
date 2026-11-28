@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5a0130779973dd79fe5eaa1454a8812b4fe58e7a0d3f4f825517f0caa90852bf
+// source-hash: 3006dd7619392546abc44c8df3402eaa86a80c91ce856a8001d45d4dbb21a06b
 // source: clock_quality.scxml
 
 
@@ -773,6 +773,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
+compile_error!("feature `declaration-sync-watch` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declarations-synced-event", not(feature = "alloc")))]
 compile_error!("feature `declarations-synced-event` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declare-final", not(feature = "codec-declare")))]
@@ -837,6 +839,8 @@ compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which th
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-admission", not(feature = "alloc")))]
+compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -907,6 +911,8 @@ compile_error!("feature `routing-namespace` requires `keyexpr-prefix`, which thi
 compile_error!("feature `rx-in-place` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "rx-shared-bytes", not(feature = "alloc")))]
 compile_error!("feature `rx-shared-bytes` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "sealed-commands", not(feature = "query-attachment")))]
+compile_error!("feature `sealed-commands` requires `query-attachment`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extauth", not(feature = "alloc")))]
 compile_error!("feature `session-extauth` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-extcompression", not(feature = "codec-frame")))]
@@ -955,6 +961,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-response`, which t
 compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
 compile_error!("feature `south-subregions` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "south-subregions", not(feature = "handshake-regions")))]
+compile_error!("feature `south-subregions` requires `handshake-regions`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "switchboard", not(feature = "codec-push")))]
 compile_error!("feature `switchboard` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-compose", not(feature = "alloc")))]

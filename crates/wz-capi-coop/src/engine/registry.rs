@@ -368,8 +368,8 @@ impl FaceTables {
 /// (`LinkSupervisor::next_face_id`), so no face is known by it.
 const NO_FACE: FaceId = FaceId::MAX;
 
-/// The mark of a place a face that went keeps, its set emptied, while a replaying listener is
-/// still owed its departure (`told`): neither a face's nor free.
+/// The mark of a place a face that went keeps, its set emptied, while its watchers are not told
+/// its departure yet (`told`): neither a face's nor free.
 #[cfg(feature = "connectivity")]
 const KEPT: FaceId = FaceId::MAX - 1;
 
@@ -666,8 +666,8 @@ pub(super) struct Registry {
     /// memory for its set as it comes. A set no face holds is kept, emptied, for the next face.
     sets: ManuallyDrop<BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>>,
     /// The face that holds each place, by the place, [`NO_FACE`] for a place no face holds, and
-    /// `KEPT` for one a departed face's tomb keeps: the dial role's face holds the first for the
-    /// table's life. The place is the face's in every table of the session (its set's, its
+    /// `KEPT` for one a departed face keeps for its departure untold: the dial role's face holds
+    /// the first for the table's life. The place is the face's in every table of the session (its set's, its
     /// link's, its room's). Every walk over the faces and every lookup of one reads this and the
     /// held sets alone; the open lends a mark for each place the config admits past the dial
     /// role's, most of them free at any time, and every place past the sets built is free or kept.
@@ -1132,23 +1132,15 @@ impl Registry {
     }
 
     /// The tables of `face`, gone with the face as [`Self::remove_face`] takes them, its place
-    /// kept for the tomb a replaying listener is still owed the departure of: no face takes it
-    /// until [`Self::free_kept`]. Only a face taken besides the dial (`listen`) departs.
+    /// kept for its departure, which its watchers are not told yet: no face takes it until
+    /// [`Self::free_kept`]. Only a face taken besides the dial (`listen`) departs.
     #[cfg(all(feature = "connectivity", feature = "listen"))]
     pub(super) fn depart(&mut self, face: HeldFace) {
         self.let_go(face, KEPT);
     }
 
-    /// A free place kept for a tomb of a face whose place holds another (`told`): where it lies,
-    /// `None` when every place is held or kept.
-    #[cfg(feature = "connectivity")]
-    pub(super) fn keep_place(&mut self) -> Option<usize> {
-        let at = self.holders.free()?;
-        *self.holders.mark_mut(at)? = KEPT;
-        Some(at)
-    }
-
-    /// The place at `at` a tomb kept is free again; a place a face holds is left as it is.
+    /// The place at `at` a departed face kept is free again; a place a face holds is left as it
+    /// is.
     #[cfg(feature = "connectivity")]
     pub(super) fn free_kept(&mut self, at: usize) {
         if let Some(row) = self.holders.mark_mut(at).filter(|row| **row == KEPT) {
@@ -1198,7 +1190,7 @@ impl Registry {
     }
 
     /// The tables of every face but the dial role's, gone with their faces and left, emptied,
-    /// where they lie, and every place free but the dial role's, a tomb's among them.
+    /// where they lie, and every place free but the dial role's, a departed face's among them.
     pub(super) fn remove_accepted_faces(&mut self) {
         self.writing();
         let Self {
@@ -1208,8 +1200,6 @@ impl Registry {
             peer_aliases,
             ..
         } = self;
-        #[cfg(feature = "connectivity")]
-        let built = sets.len();
         // A session of its dial role's face alone has no row to write, and so no set to give back.
         for (set, holder) in sets
             .iter_mut()
@@ -1221,15 +1211,6 @@ impl Registry {
                 #[cfg(feature = "multicast-declarations")]
                 set.peer.subscribers.limit_aliases_to(*peer_aliases);
             }
-            *holder = NO_FACE;
-        }
-        // A place no set was built at holds no face, though a tomb may keep it (`keep_place`).
-        #[cfg(feature = "connectivity")]
-        for holder in holders
-            .past_dial_mut()
-            .iter_mut()
-            .skip(built.saturating_sub(1))
-        {
             *holder = NO_FACE;
         }
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
@@ -1898,7 +1879,12 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        let get = face.gets.legs.reply_to(reply)?;
+        // The face's key gate, then the get the id names in the tables: every leg to a peer
+        // carries its get's one id, so no face's table of legs is read for a reply.
+        if !face.gets.legs.receive_mut().admits_key(reply) {
+            return None;
+        }
+        let get = app.tables.pending_query(reply.rid())?;
         admit_to(&mut app.tables, get, reply)
     }
 
@@ -3618,42 +3604,6 @@ mod tests {
         );
     }
 
-    /// A tomb keeps the first free place whether or not a set lies there: kept where none was
-    /// built, it is freed with the accepted faces; a face that comes past it builds the set of the
-    /// kept place on the way to its own, and once the tomb is freed the next face takes that set,
-    /// rows and all. Turned red by a removal of the accepted faces that leaves a kept place past
-    /// the sets built, or by a face that takes a place past the sets built without building them.
-    #[cfg(all(feature = "connectivity", any(feature = "listen", feature = "group")))]
-    #[test]
-    fn a_place_kept_where_no_set_lies_is_freed_and_passed() {
-        let mut held = held(3);
-        assert_eq!(held.registry.keep_place(), Some(1), "the first free place");
-        assert_eq!(held.registry.sets.len(), 1, "a kept place builds no set");
-        held.registry.remove_accepted_faces();
-        assert_eq!(
-            marks(&held.registry),
-            &[DIAL_FACE, NO_FACE, NO_FACE],
-            "the kept place is free again"
-        );
-        assert_eq!(held.registry.keep_place(), Some(1));
-        let taken = held
-            .registry
-            .add_face(5)
-            .expect("a place is free past the kept one");
-        assert_eq!(taken.at(), 2);
-        assert_eq!(
-            held.registry.sets.len(),
-            3,
-            "the kept place's set is built on the way"
-        );
-        held.registry.free_kept(1);
-        held.registry
-            .add_face(6)
-            .expect("the kept place is free again");
-        assert_eq!(held.registry.held_at(6), Some(1));
-        holds_one_final(face(&mut held.registry, 6));
-    }
-
     /// A free place's mark names no face: a lookup of the id it reads
     /// finds no set while sets are free, and one removed by it removes none. Turned red by a
     /// lookup that matches a free set's row.
@@ -3684,9 +3634,9 @@ mod tests {
         );
     }
 
-    /// A place a tomb keeps is taken by no face that comes and named by no walk until it is freed,
-    /// and a face that departs keeps its place the same way. Turned red by a kept row read as
-    /// free (the face that comes takes the kept place) or as a face's (the walk names it).
+    /// A place a face that departs keeps is taken by no face that comes and named by no walk until
+    /// it is freed. Turned red by a kept row read as free (the face that comes takes the kept
+    /// place) or as a face's (the walk names it).
     #[cfg(all(feature = "connectivity", feature = "listen"))]
     #[test]
     fn a_kept_place_is_taken_by_no_face_until_it_is_freed() {
@@ -3696,27 +3646,25 @@ mod tests {
             .add_face(5)
             .expect("the open lent a set for the face");
         assert_eq!(five.at(), 1);
+        let six = held.registry.add_face(6).expect("a place is free");
+        assert_eq!(six.at(), 2);
         held.registry.depart(five);
-        assert_eq!(marks(&held.registry), &[DIAL_FACE, KEPT, NO_FACE, NO_FACE]);
-        assert_eq!(
-            held.registry.keep_place(),
-            Some(2),
-            "a tomb apart takes the first free place"
-        );
+        held.registry.depart(six);
+        assert_eq!(marks(&held.registry), &[DIAL_FACE, KEPT, KEPT, NO_FACE]);
         assert_eq!(
             face_ids(&held.registry),
             vec![DIAL_FACE],
             "no walk names a kept place"
         );
         assert_eq!(held.registry.held_at(KEPT), None);
-        let six = held.registry.add_face(6).expect("one place is free");
-        assert_eq!(six.at(), 3, "the kept places are passed over");
+        let eight = held.registry.add_face(8).expect("one place is free");
+        assert_eq!(eight.at(), 3, "the kept places are passed over");
         assert_eq!(held.registry.add_face(7), Err(FacesFull));
         held.registry.free_kept(1);
         held.registry.free_kept(3);
         assert_eq!(
             marks(&held.registry)[3],
-            6,
+            8,
             "a face's place is not freed as a kept one"
         );
         assert_eq!(
@@ -3728,7 +3676,7 @@ mod tests {
         assert_eq!(
             marks(&held.registry),
             &[DIAL_FACE, NO_FACE, NO_FACE, NO_FACE],
-            "a tomb's place goes with the faces'"
+            "a kept place goes with the faces'"
         );
     }
 
@@ -4195,8 +4143,6 @@ mod tests {
             registry.split(Some(1)).is_none(),
             "one set lies at the first place"
         );
-        #[cfg(feature = "connectivity")]
-        assert_eq!(registry.keep_place(), None, "no place is free to keep");
         declare_on(registry, DIAL_FACE, 1, "demo/dial/one");
         let dial = registry.held(DIAL_FACE);
         registry.remove_face(dial);

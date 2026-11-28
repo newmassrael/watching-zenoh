@@ -201,6 +201,18 @@ impl wz_capi_port::Tickers for SharedSession {
     }
 }
 
+/// The registry's faces as the record of its port's watches reads them: its own watch, and its
+/// faces with each joined group's members, as the port lists them.
+impl wz_capi_port::face_record::FaceFeed for SharedSession {
+    fn feed_faces(&self, sink: wz_session_core::face::FaceEventSink) {
+        SharedSession::watch_faces(self, sink);
+    }
+
+    fn standing_faces(&self) -> Vec<wz_session_core::face::FaceSnapshot> {
+        SessionEngine::face_snapshots(self)
+    }
+}
+
 impl SessionEngine for SharedSession {
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
@@ -286,19 +298,37 @@ impl SessionEngine for SharedSession {
         all
     }
 
-    fn told_ledger(&self) -> Option<&wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>> {
-        Some(&self.told)
-    }
-
+    // Every watch of the port is the record's, which watches the registry once: the registry tells
+    // a face from the task that changed it, outside its lock, so only the record orders what a
+    // history reads against what is told after it.
     fn watch_faces(&self, sink: wz_session_core::face::FaceEventSink) -> Result<u64, Refusal> {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        Ok(SharedSession::watch_faces(self, sink))
+        Ok(self.face_record.watch_faces(self, sink))
+    }
+
+    fn watch_face_rows(&self, sink: wz_session_core::face::FaceRowSink) -> Result<u64, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        Ok(self.face_record.watch_face_rows(self, sink))
     }
 
     fn unwatch_faces(&self, id: u64) -> bool {
-        SharedSession::unwatch_faces(self, id)
+        self.face_record.unwatch(id)
+    }
+
+    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
+        self.face_record.begin_history(self, register);
+    }
+
+    fn announced_face_link_at(&self, at: usize) -> Option<wz_session_core::face::FaceLinkRow> {
+        self.face_record.announced_face_link_at(at)
+    }
+
+    fn end_face_history(&self) {
+        self.face_record.end_history();
     }
 
     // The registry watches its faces' peers in a build with either capability that reads the
@@ -880,7 +910,6 @@ impl SharedSession {
         made: impl FnOnce(WireKey) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         if self.is_closed() {
-            drop(wire);
             return Err(Refusal::Closed);
         }
         made(wire)

@@ -215,12 +215,15 @@ mod form;
 /// One task's count where one thread steps the session, or where the build gives no value a lock
 /// of its own; one face's where several threads drive the session's faces, each face's link
 /// handles moved between threads with the face whole. The terms are the form's
-/// (`wz_value_locks`, the build script's), whose lock kind counts a link's parts so.
+/// (`wz_value_locks`, the build script's), whose lock kind counts a link's parts so. Each part
+/// made of the tables the open lent and of nothing else: the open lends them before any link
+/// opens, so no stack of the engine names the heap for a link's cell or buffers.
 #[cfg(all(feature = "threads", wz_value_locks, not(wz_on_use)))]
-pub type LinkCount = wz_runtime_coop::link_cells::OneFace;
-/// How the handles on the parts of one link of the engine's sessions are counted: one task's.
+pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
+/// How the handles on the parts of one link of the engine's sessions are counted: one task's,
+/// each part made of the tables the open lent.
 #[cfg(all(not(all(feature = "threads", wz_value_locks)), not(wz_on_use)))]
-pub type LinkCount = wz_runtime_coop::link_cells::OneTask;
+pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
@@ -277,7 +280,7 @@ pub use wz_runtime_coop::executor::SpawnRefusal;
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.
 pub use wz_runtime_coop::locator_text;
-pub use wz_runtime_coop::session_drive::LinkProto;
+pub use wz_runtime_coop::session_drive::{LinkProto, LocatorKind};
 /// The clock a session of this engine runs on, which every timer of the session reads: an ABI
 /// opens the engine with its host's, or with one of its own (a time base the program supplies).
 pub use wz_runtime_coop::ClockSource;

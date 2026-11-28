@@ -71,7 +71,7 @@
 //!      from zenohd (the y141 qabl interest-dump), deactivating the querier's
 //!      write-filter; the Query then routes querier -> wz -> [routers_net] ->
 //!      zenohd -> queryable and the Reply returns in reverse — every hop
-//!      cross-impl. Barrier-gated on wz's `learned a queryable` (an unscoped
+//!      cross-impl. Barrier-gated on wz's `holds N queryable(s)` (an unscoped
 //!      count, but effectively precise here — `demo/**` is the only queryable —
 //!      so wz's CURRENT qabl dump answers the querier non-empty; the 30-get burst
 //!      absorbs the reverse-route install slack; wz has NO qabl future-push).
@@ -98,7 +98,7 @@
 //!      zenohd routes the querier's Query toward wz; wz routes that INGRESS Query
 //!      to its client queryable and the Reply EGRESS back — query-INGRESS /
 //!      reply-EGRESS, the mirror of leg 4's query-EGRESS / reply-INGRESS.
-//!      Barrier-gated on `learned a queryable` (an unscoped count; here it fires
+//!      Barrier-gated on `holds N queryable(s)` (an unscoped count; here it fires
 //!      on wz's OWN client qabl, whose ingest synchronously dispatches the
 //!      cross-tier advertise — the `-n 30 -t 3000` burst absorbs any imprecision);
 //!      transit-pinned on `routed a query`.
@@ -588,7 +588,7 @@ fn wz_router_hat_and_zenohd_federate_pico_data_in_reverse() {
 /// y141 qabl interest-dump) before the querier's write-filter deactivates — the
 /// query-plane analog of leg 3's publisher handshake.
 ///
-/// Gated on wz's `learned a queryable` witness — wz has INGESTED zenohd's
+/// Gated on wz's `holds N queryable(s)` witness — wz has INGESTED zenohd's
 /// queryable off the routers_net. `queryables_seen()` is an unscoped count, but in
 /// this 2-node topology `demo/**` is the ONLY queryable that ever exists, so the
 /// barrier is effectively precise: by the time the querier spawns, wz's CURRENT
@@ -667,11 +667,7 @@ fn wz_router_hat_and_zenohd_federate_a_pico_query() {
 
     // Barrier: wz has INGESTED zenohd's queryable off the mesh, so it can answer a
     // querier's write-filter interest with a matching DeclareQueryable.
-    let learned = wait_for_substring(
-        &mut wz_reader,
-        "router-hat: learned a queryable",
-        Duration::from_secs(10),
-    );
+    let learned = wait_for_substring(&mut wz_reader, "router: holds ", Duration::from_secs(10));
 
     // z_querier: a pico CLIENT of WZ, querying demo/key as a 30-get burst. Its
     // write-filter interest is answered by wz (the y141/y146 qabl handshake), so
@@ -732,7 +728,7 @@ fn wz_router_hat_and_zenohd_federate_a_pico_query() {
     learned.unwrap_or_else(|c| {
         panic!(
             "wz-router-hat never INGESTED zenohd's queryable off the mesh within \
-             10s (no 'learned a queryable') — the queryable did not propagate \
+             10s (no 'holds N queryable(s)') — the queryable did not propagate \
              across the router backbone\n--- wz-router-hat stderr ---\n{c}"
         )
     });
@@ -914,7 +910,7 @@ fn wz_router_hat_pushes_a_future_subscriber_to_a_pico_publisher() {
 /// wz routing that INGRESS Query to its client queryable + the Reply EGRESS back —
 /// query-INGRESS/reply-EGRESS, the mirror of leg 4's query-EGRESS/reply-INGRESS.
 ///
-/// Gated on wz's `learned a queryable` witness — here it fires on wz ingesting its
+/// Gated on wz's `holds N queryable(s)` witness — here it fires on wz ingesting its
 /// OWN client queryable (`client_qabls`), which synchronously dispatches the
 /// cross-tier advertise toward zenohd. zenohd's route install is the residual
 /// dispatched-!=-installed gap the `z_querier -n 30 -t 3000` burst absorbs (the
@@ -972,11 +968,7 @@ fn wz_router_hat_and_zenohd_federate_a_pico_query_across_the_backbone() {
     // Barrier: wz has INGESTED its client queryable (and synchronously dispatched
     // the cross-tier advertise toward zenohd), so zenohd can answer a querier's
     // write-filter interest with a route toward wz.
-    let learned = wait_for_substring(
-        &mut wz_reader,
-        "router-hat: learned a queryable",
-        Duration::from_secs(10),
-    );
+    let learned = wait_for_substring(&mut wz_reader, "router: holds ", Duration::from_secs(10));
 
     // z_querier: a pico CLIENT of ZENOHD, querying demo/key as a 30-get burst. Its
     // write-filter is answered by ZENOHD (which learned wz's advertised qabl off
@@ -1037,7 +1029,7 @@ fn wz_router_hat_and_zenohd_federate_a_pico_query_across_the_backbone() {
     learned.unwrap_or_else(|c| {
         panic!(
             "wz-router-hat never INGESTED its client queryable within 10s (no \
-             'learned a queryable') — the queryable's DeclareQueryable did not \
+             'holds N queryable(s)') — the queryable's DeclareQueryable did not \
              reach wz\n--- wz-router-hat stderr ---\n{c}"
         )
     });

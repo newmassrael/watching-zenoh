@@ -568,7 +568,9 @@ fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
     // be rejected with Z_ERR_INVALID up front — NOT silently recorded as a dead
     // subscription that never matches yet reports Z_OK. The moved closure must
     // still be consumed on the error path (its C drop runs), per pico's
-    // z_move consume-on-all-paths contract.
+    // z_move consume-on-all-paths contract. A build without the outbound key gate
+    // declares the key as it is held, as zenoh-pico does, and its session sends it:
+    // the subscriber holds the closure until it is undeclared.
     let port = free_port();
     let dropped = Arc::new(AtomicUsize::new(0));
 
@@ -593,10 +595,15 @@ fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
             z_closure_sample_move(&mut closure),
             std::ptr::null(),
         );
+        let gated = wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE;
         assert_eq!(
-            rc, Z_ERR_INVALID,
+            rc,
+            if gated { Z_ERR_INVALID } else { Z_OK },
             "a pico-unsafe keyexpr must be rejected, not silently recorded"
         );
+        if !gated {
+            assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
+        }
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             1,

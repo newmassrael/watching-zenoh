@@ -164,6 +164,9 @@ pub(crate) struct ClientStore<V> {
     version: u64,
     /// The keys the changes moved ([`ChangeLog`]).
     log: ChangeLog,
+    /// How many ids every face holds together, moved by each method that adds or drops one, so that
+    /// [`declarations`](ClientStore::declarations) reads it instead of walking every face.
+    declarations: usize,
 }
 
 /// The client faces' subscribers.
@@ -185,6 +188,7 @@ impl<V> Default for ClientStore<V> {
             keys: KeyexprIndex::default(),
             version: 0,
             log: ChangeLog::default(),
+            declarations: 0,
         }
     }
 }
@@ -207,6 +211,11 @@ impl<V: Held> ClientStore<V> {
     /// [`changed_since`](Self::changed_since) says the keys that moved did not touch it.
     pub(crate) fn version(&self) -> u64 {
         self.version
+    }
+
+    /// How many declarations the store holds, counting each id of each face.
+    pub(crate) fn declarations(&self) -> usize {
+        self.declarations
     }
 
     /// Whether any client declares exactly `keyexpr`: the resource question every route cache asks
@@ -272,6 +281,8 @@ impl<V: Held> ClientStore<V> {
             if **old != *keyexpr {
                 self.record(Arc::clone(old));
             }
+        } else {
+            self.declarations += 1;
         }
         self.record(Arc::clone(&keyexpr));
         self.index_add(face, id, &keyexpr, value);
@@ -296,6 +307,7 @@ impl<V: Held> ClientStore<V> {
         if by_id.is_empty() {
             self.by_face.remove(&face);
         }
+        self.declarations -= 1;
         self.record(Arc::clone(&removed));
         self.index_remove(face, id, &removed);
         Some(removed)
@@ -316,6 +328,7 @@ impl<V: Held> ClientStore<V> {
     /// Withdraw every declaration of `face`, returning what it held by id.
     pub(crate) fn remove_face(&mut self, face: FaceId) -> Option<PersistentMap<u64, Arc<str>>> {
         let removed = self.by_face.remove(&face)?;
+        self.declarations -= removed.len();
         // One change for the whole face: the version moves once, and each distinct key it held is
         // logged under it.
         self.version = self.version.wrapping_add(1);
@@ -644,6 +657,41 @@ mod tests {
             !store.remove_id_leaving_key(face(1), 2),
             "an unknown id leaves nothing"
         );
+    }
+
+    #[test]
+    fn declarations_count_each_id_of_each_face_and_move_only_when_one_comes_or_goes() {
+        let mut store = ClientQablStore::new();
+        assert_eq!(store.declarations(), 0);
+        store.insert(face(1), 1, "demo/q", info(false, 0));
+        store.insert(face(1), 1, "demo/q", info(true, 0));
+        assert_eq!(store.declarations(), 1, "an id declared again is held once");
+        store.insert(face(1), 1, "demo/r", info(true, 0));
+        assert_eq!(
+            store.declarations(),
+            1,
+            "an id moved to another key is held once"
+        );
+        store.insert(face(1), 2, "demo/r", info(false, 0));
+        store.insert(face(2), 1, "demo/r", info(false, 0));
+        assert_eq!(
+            store.declarations(),
+            3,
+            "two ids of one face and one of another"
+        );
+        assert!(store.remove_id(face(2), 9).is_none());
+        assert!(store.remove_id(face(3), 1).is_none());
+        assert_eq!(store.declarations(), 3, "an id no face holds drops nothing");
+        assert!(store.remove_id(face(2), 1).is_some());
+        assert_eq!(store.declarations(), 2);
+        assert!(store.remove_face(face(1)).is_some());
+        assert_eq!(
+            store.declarations(),
+            0,
+            "the face took both its ids with it"
+        );
+        assert!(store.remove_face(face(1)).is_none());
+        assert_eq!(store.declarations(), 0);
     }
 
     #[test]
