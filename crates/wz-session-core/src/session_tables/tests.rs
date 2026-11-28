@@ -1014,6 +1014,46 @@ fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
 }
 
+/// A subscriber declared and one undeclared each move the subscribers' epoch once; a declaration
+/// the tables refuse and an undeclaration of a row already gone move nothing. Turned red by an
+/// epoch moved on a refusal, or one left where it was by a declaration or an undeclaration that
+/// changed the subscribers (the tables' answer handed back as made, `undeclare_subscriber`).
+#[test]
+fn only_a_change_of_the_subscribers_moves_their_epoch() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let start = epoch(&tables);
+    let first = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert_eq!(epoch(&tables), start.wrapping_add(1), "declared");
+    let refused = tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 2)
+    );
+    assert_eq!(
+        epoch(&tables),
+        start.wrapping_add(1),
+        "a refusal moves nothing"
+    );
+    let undeclared = tables
+        .undeclare_subscriber(first.handle)
+        .expect("the row stands");
+    assert_eq!(undeclared.taken, Some(1), "its callback is handed back");
+    assert_eq!(epoch(&tables), start.wrapping_add(2), "undeclared");
+    assert!(tables.undeclare_subscriber(first.handle).is_none());
+    assert_eq!(
+        epoch(&tables),
+        start.wrapping_add(2),
+        "a row already gone moves nothing"
+    );
+}
+
 #[cfg(feature = "keyexpr-wildcard-single")]
 #[test]
 fn a_sample_reaches_a_subscriber_whose_pattern_intersects_its_key() {

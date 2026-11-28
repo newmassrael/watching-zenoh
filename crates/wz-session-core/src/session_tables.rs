@@ -2202,17 +2202,19 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: &Keyexprs<P>, id: ExprId) -> FoundKey
 
 /// Remove the entity `handle` names from `table`, and its holds of the declarations it names.
 /// `read` reads off the row what its retraction names, told whether the row leaves its slot now
-/// (`false` while a call of it runs, which keeps it there, retired, until the call ends).
-// What the caller drops is taken out of the row here (`hand`), once for every caller, so the
-// whole row is moved no further than this. The retraction is read before the row's holds are let
-// go of: a declaration the row held last still names the key then.
-fn undeclare_entity<K, R: Entity, T, V, P: Storage, const N: usize>(
+/// (`false` while a call of it runs, which keeps it there, retired, until the call ends). `hand`
+/// is handed that reading and the row taken out, `None` for one a call keeps, and answers what
+/// the caller drops and what the retraction names.
+// Both parts of the answer are made here, of the reading and the row, once for every caller: the
+// answer is built once and the whole row moved no further than `hand`. The retraction is read
+// before the row's holds are let go of: a declaration the row held last still names the key then.
+fn undeclare_entity<K, R: Entity, T, V, W, P: Storage, const N: usize>(
     table: &mut SlotMap<K, R, N, P>,
     keyexprs: &mut Keyexprs<P>,
     handle: Handle<K>,
     read: impl FnOnce(&Keyexprs<P>, &R, bool) -> V,
-    hand: impl FnOnce(R) -> T,
-) -> Option<Undeclared<T, V>> {
+    hand: impl FnOnce(V, Option<R>) -> (Option<T>, W),
+) -> Option<Undeclared<T, W>> {
     let mut entry = table.entry(handle)?;
     let (id, (prefix, named), idle) = entry
         .get()
@@ -2222,13 +2224,14 @@ fn undeclare_entity<K, R: Entity, T, V, P: Storage, const N: usize>(
     if !(idle || entry.pin()) {
         return None;
     }
-    let retraction = read(&*keyexprs, entry.get()?, idle);
+    let reading = read(&*keyexprs, entry.get()?, idle);
     let removal = entry.remove()?;
     let keyexpr = prefix.and_then(|prefix| release_keyexpr(keyexprs, prefix));
     let named = named.and_then(|named| release_keyexpr(keyexprs, named));
+    let (taken, retraction) = hand(reading, removal.taken());
     Some(Undeclared {
         id,
-        taken: removal.taken().map(hand),
+        taken,
         keyexpr,
         named,
         retraction,
@@ -2248,7 +2251,7 @@ where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
 {
-    let undeclared = undeclare_entity(
+    undeclare_entity(
         table,
         keyexprs,
         handle,
@@ -2257,22 +2260,17 @@ where
             let names = retraction_names(keyexprs, key)?;
             Some((names, (!leaves).then(|| key.key.clone())))
         },
-        R::into_parts,
-    )?;
-    let (taken, key) = undeclared.taken.unzip();
-    let retraction = undeclared.retraction.and_then(|(names, kept)| {
-        Some(Retracting {
-            names,
-            key: kept.or(key)?,
-        })
-    });
-    Some(Undeclared {
-        id: undeclared.id,
-        taken,
-        keyexpr: undeclared.keyexpr,
-        named: undeclared.named,
-        retraction,
-    })
+        |read: Option<(RetractionKey, Option<P::Key>)>, row: Option<R>| {
+            let (taken, key) = row.map(R::into_parts).unzip();
+            let retraction = read.and_then(|(names, kept)| {
+                Some(Retracting {
+                    names,
+                    key: kept.or(key)?,
+                })
+            });
+            (taken, retraction)
+        },
+    )
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -2883,9 +2881,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 origin,
                 callback,
             },
-        )?;
-        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        Ok(declared)
+        );
+        // The answer is handed back as it was made, so it is built once, in the caller's place.
+        if declared.is_ok() {
+            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        }
+        declared
     }
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every
@@ -2901,9 +2902,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: SubscriberHandle,
     ) -> Option<RetractedUndeclared<F::Subscriber, P::Key>> {
-        let undeclared = undeclare_retracted(&mut self.subscribers, &mut self.keyexprs, handle)?;
-        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        Some(undeclared)
+        // The answer is handed back as it was made, so it is built once, in the caller's place.
+        let undeclared = undeclare_retracted(&mut self.subscribers, &mut self.keyexprs, handle);
+        if undeclared.is_some() {
+            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        }
+        undeclared
     }
 
     /// Declare a queryable on `key`, answering what `origin` admits, `complete` or not.
@@ -3030,7 +3034,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             &mut self.keyexprs,
             handle,
             |_, _, _| (),
-            LivelinessSubscriberRow::into_callback,
+            |(), row| (row.map(LivelinessSubscriberRow::into_callback), ()),
         )
     }
 
