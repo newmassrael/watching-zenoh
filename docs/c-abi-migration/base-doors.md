@@ -144,25 +144,87 @@ W2 is wire-visible both ways: zenoh-pico sends whatever text its key holds, and 
 of the gate keeps a zenoh-pico peer's canonizer from aborting on a key in canon form. A switch would
 take the canon refusal alone or both; that is the owner's to say.
 
-## 5. Step F1, built
+## 5. The steps landed
 
-`crates/wz-capi-pico/src/process_pool.rs`: `ClassCount`, `count_of`, the `counts` field of
-`Pools`, its write in `Pools::unlaid`, the out-of-line `Pools::counted` and the decrement in
-`Pools::give_back` are compiled where `report` and `held` read them (`any(test, feature =
-"object-pool")`, the predicate those two already carry). A library without the doors has a
-`counted` that hands the take back as it was, inlined, so `take`, `take_payload` and
-`give_back` write the pool's list and nothing else. What a take and a give-back answer is the same
-in every build: `counted` never changed a slot, only where it was counted.
+Nothing below was built or measured by this lane; each expected figure is an estimate from the
+code, and the main session's verification reads it.
 
-Expected: `Pools::counted` (160 B) leaves the case, and its call and the class arithmetic leave
-`take_slot`, `Block::with_room`, `process_pool::give_back` and `lay_stage` (the zeroing of
-twelve counts): about 250 to 300 B of `doors`. Each stage's `Pools` in the static
-`RESERVED` is 288 B smaller (`.bss`). No receive path is touched: a delivered sample is lent and
-takes no block; a take or a give-back runs fewer instructions, never more.
+| step | commits | what it does | what its tests hold |
+|---|---|---|---|
+| W1 | `56703b1746` (switch), `ac84efc330` (absence) | `config-limits` (`CONFIG_WZ_CAP_CONFIG_LIMITS`, `upstream_off = ["zenoh-pico"]`, contract-switches C9): the key is read only with the capability; without it `ConfigState::insert` records it unjudged and `read_open` composes nothing over `Stated::OPENING` (`session.rs` `resolve_open`). `state_over`, `trimmed`, `position_named`, `Stated::select` and `Held::select_at` compile only with it | `config.rs` and `session.rs` tests of both forms; `capability_cost_gate.py` forbids `config_limits::state_over` in `pico-client-coop-nostd`, its on-use twin and `pico-peer-coop`, and requires it of `pico-api-coop-nostd` (`host-peer` has the capability), the control that keeps the absence honest |
+| F1 | `7e2b824fb4`, `8569bc0ed9` (built), `641e5e8ca1` (absence) | the pools' class counts (`ClassCount`, `Pools::counted`, the size classes) compiled only where `object-pool` reports them | `process_pool` tests read the counts under `test`; the cost gate forbids `process_pool::Pools::counted` in both client cases, its control pending (`CONTROL_PENDING`: no case builds `object-pool` yet) |
+| F2 | `0584936b84` | a kept sample is written in its place: `SampleParts::write_kept` writes the parts where they lie and `SampleMarshal::write_over` writes the marshal once over them (`KeptSample::write_at` through `Slot::try_fill_in_place`); no unbound marshal, no by-value move of the parts into the slot. The reply's copy keeps the by-value `SampleParts::kept`, now a wrapper over the same body, and `unbound` is a reply's and the tests' alone | `a_kept_samples_source_identity_is_read_where_its_parts_keep_it` (red if the parts move after the marshal is written over them); `a_clone_refused_room_gives_its_place_back` (red if a refused clone keeps its slot, now that the slot is taken before the block); the clone tests already there |
+| F3 | `d2f414463a` | a string array entry is one heap block, its view then its bytes (`StringArrayEntry(NonNull<z_loaned_string_t>)`), where it was a box of the view and a box of the bytes; the `vec_box` allow and `bytes::try_boxed_bytes` go | `an_entrys_bytes_lie_right_after_its_view` (red if the bytes are copied apart from the view); the pointer-stability and clone tests already there |
 
-Verification for the main session: `cargo build -p wz-capi-pico-lib --no-default-features --features
-abi/os-host,abi/link-udp --profile capi-nostd --config .cargo/capi-nostd.toml`; `cargo clippy -p
-wz-capi-pico --no-default-features --features os-host,link-udp -- -D warnings` and the same with
-`object-pool`; `cargo test -p wz-capi-pico --lib process_pool` (the reports' tests still read the
-counts); the size ledger of the case (`doors` expected below 40,715 B, the total below 205,921 B)
-and the perf matrix's arm W.
+Expected: W1's and F1's absence checks move no byte (both were already off in the case); F2 takes
+the unbound marshal's write and the move of the parts (about 80 to 150 B of `doors`, and one copy
+of the parts' some 200 bytes off each clone's path); F3 takes one allocation, its refusal path and
+one drop from each entry (about 50 to 100 B), and halves the heap blocks a string array holds. No
+receive path is touched.
+
+Verification for the main session: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico
+--lib pubsub`, the same with `string_array` and `config`; `cargo clippy --manifest-path
+crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
+`--no-default-features --features os-host,link-udp` and with `--features query`;
+`capability_cost_gate.py --check`; `size_ledger_gate.py --measure pico-client-coop-nostd
+pico-api-coop-nostd`.
+
+## 6. W2 is not a switch of the doors alone
+
+The outbound gate the doors apply (`keyexpr.rs` `outbound_keyexpr`, `outbound_key`; the canon
+refusal in `pubsub.rs` `session_write`) is the up-front form of a gate the session core applies
+to every declaration it sends, per face: `NamedKey::check_outbound` (`wz-session-core`
+`named_key.rs`), called by `send_declare_subscriber`, `_queryable`, `_token` and the
+`prepare_declare_*` bodies, and `check_outbound_keyexpr_pico_safe` in `emit_declare_keyexpr`
+(`session_actions.rs`), which judges both halves (a key not in canon form, and the shape a
+zenoh-pico peer's canonizer aborts on). A session declares per face at its best, so a face's
+refusal is swallowed: the doors judge first exactly so a declaration the session would send to no
+face is refused with its code (`query.rs`, the queryable's door, says so). A switch over the
+doors alone would leave the session core refusing and the door answering `Z_OK` for a
+declaration no face announces: a contract lost, not zenoh-pico's behaviour, which sends the key
+as it is held.
+
+What stays true: a put is gated by the door alone (the session core does not judge a push's key),
+so its canon refusal could be switched by itself; but that is about 30 B and would leave puts and
+declarations judging keys differently. The switch the owner's principle asks for is one capability
+over both layers: a session-core feature that compiles out `check_outbound`, the gate in
+`emit_declare_keyexpr` and the `proven` judgement of `SessionTables`, forwarded by
+`wz-capi-coop` and `wz-capi-pico` (`outbound-key-canon`, contract-switches C32), with the
+doors' gate under the same `cfg`, off in the zenoh-pico preset and on in the release profile.
+It is wire-visible (a key not in canon form, or one a zenoh-pico peer aborts on, reaches the
+peers, as zenoh-pico sends it), and it needs `wz_config.py --emit` to regenerate the Kconfig and
+the conformance items, which this lane cannot run. It is the next step of this area, after the
+main session's go on the session core's half.
+
+## 7. Target layering: doors thin by construction
+
+The owner's direction (2026-11-28): a door converts the ABI's types and calls ONE operation of the
+layer that owns the work; the work is that layer's, shared by every door that needs it. Moving a
+body from `doors` to another area is not the goal: the case's total goes down only where a door
+holds work another door, or another layer, holds again. Read against that, the doors' groups of
+section 2 split three ways.
+
+| work | today | layer that owns it | what each door keeps | removes duplicated work? |
+|---|---|---|---|---|
+| declare an entity (publisher, subscriber, queryable, token, matching listener, declared key) | each door does: the session's handle, the outbound gate, `Slot::take_entity(kind)`, the declaration, the fill, the key lent (`z_declare_publisher` 1,569, `declare_subscriber_with` 1,313, `z_declare_keyexpr` 903, the queryable's and the token's doors) | one declaration body of the session layer, generic over the entity's kind only where the work depends on it (its table, its sink), so the sequence is compiled once and each kind adds its row | the options' conversion and the out-pointer's write | yes: the sequence is held five times today |
+| the write filter's rules | `write_filter.rs`, inlined into `z_declare_publisher` (597 B) and read by `publisher_write` | the session layer (`wz-capi-port`'s `FilterPlane`, where the matching plane already reads the same interest) | nothing | yes where the port already holds the interest's state; to be read body by body first |
+| bytes, slices, strings | `bytes.rs` (`ByteBuf`, `Block`, `slice_from` for 13 doors, `store_slice` for 8), `string_array.rs`, the serializer | already one collections module of the crate (`bytes.rs`), each door one call | the conversion | no: each kind of work is one body today; moving it to another file only moves area |
+| config and endpoint text | `config.rs` (`ConfigEntries`), `endpoint.rs` (`kept_text`, `write_text`) | already the config layer's | the key's number and the out-pointer | no, as above |
+| the open | `z_open` 2,216 with `open_on_coop` inlined (one caller), `open_request` 1,488 | the session layer's open (`read_open`, `resolve_open` are already one body for `z_open` and `zext_config_device_requires`) | the config's handle and the options | no: inlined once, not held twice; the limits are W1's |
+
+So the structural step that removes work is the first row: ONE declaration path for every
+entity door, the kind-independent sequence (handle, gate, place, declare, fill, lend) written once
+and the kind's row added by a trait of the kind, monomorphised only where the body depends on the
+kind. Its order of work, each a commit that keeps the ABI and the tests:
+
+1. Read the five declaration doors side by side and write the sequence each holds, with the
+   refusal codes and their order (the ABI's contract; each door's tests pin it).
+2. Introduce the declaration trait (the kind's table, its sink, its state's place and its loan)
+   and the one generic body; move the publisher's door onto it, its tests unchanged.
+3. Move the subscriber's, the queryable's, the token's and the declared key's doors, one commit
+   each, each with the expected bytes read off the bodies it removes.
+4. Read the write filter against `FilterPlane` and move what the port already holds.
+
+The first row is shared with the sessions area's own declaration path (lane `sessions-shape-1128`
+collapses the engine's four layers into one); its door half should land on that lane's result, not
+beside it, so step 2 waits for that lane's trait shape or is designed with it.
