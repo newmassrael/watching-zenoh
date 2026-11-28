@@ -139,3 +139,83 @@ What the main session reads to land it: the case's total and the sessions row ag
 `KeyRef::drop` and the `key_arena` lines of `declare_write_filter`, `SessionKeys::key`,
 `declare_keyexpr_where`, `Declaring::keyed`, `undeclare_subscriber` and `put_on_links` in the
 explain document; the receive at arm W, which should not move.
+
+## 5. One declaration path (owner, 2026-11-28: structure, not trims)
+
+Read on the explain document of `pico-client-coop-nostd` dated 2026-11-28 and on
+`objdump -d -l --inlines` of that case's `libwz_capi_pico.so` (built 2026-11-28 10:39 from
+the tree of the integration branch before `920b8a619f`; its line numbers are that tree's).
+
+### 5.1 What the brief named, read again
+
+The brief named two causes of the subscriber row's +3,360: the id walk and the key's second
+count, H2 and H3 of `arch-l3-rows`. Both premises are false on today's tree: H1 (the id minted
+by the tables, D1 and D2), H2 (the row's handle across the port, D4), H3 (the retraction read off
+the row, D3, D3q, D3t) and H4 (`KeyAnchor` of no size, D5) are landed. B3 and B4 of section 3
+are therefore done by those steps and are not steps of this lane.
+
+### 5.2 The layers a subscriber's declaration passes now
+
+| layer | body (bytes, symbol) | what it does |
+|-------|---------------------:|--------------|
+| the door `declare_subscriber_with`, `declare_subscriber_in` | 1,411 | the closure, the slot, the own key's declaration (`EntityKey::non_wild_prefix`), the wire key |
+| `CoopEngine::declare_subscriber_on_wire` | 1,115 | the key's form (`key_form`, `keyexpr_by_id` of the own declaration), the callback row, the announce |
+| `SessionTables::declare_subscriber` | 235 | builds `Declaring`, moves the epoch, copies the `Result` |
+| `Declaring::declare::<Subscriber, ..>` | 1,613 | `keyed`, the row in its slot, the holds, `Declared`; a refusal writes the callback back |
+| `Declaring::keyed` | 1,128 | room, the key in the arena, the declarations held, the id |
+
+What the objdump reading attributes to the shape, not to the job:
+
+- C1 **the callback through the refusal by value.** `Refused<C>` carries the callback row
+  (`LatchedRow`, 56 bytes) back up three layers: in `Declaring::declare` the two refusal writes
+  and the `keyed` answer's copy are about 300 bytes of moves (lines 2443 to 2464 of that tree);
+  `SessionTables::declare_subscriber` copies the `Result` once more; the engine moves it into
+  `refused_row` and drops it after the lock.
+- C2 **the own declaration named by its id across the port.** The door holds the declaration of
+  the subscription's own key by its row (`KeyHold`), but `WireKey::with_own` passes the id, and
+  the engine finds the row again by a walk of the declarations (`keyexpr_by_id`).
+- C3 **the own declaration counted twice.** The door's hold and the row's hold are two counts of
+  one declaration: the row takes one (`Declaring::hold`, a compare-exchange), then the door's is
+  given back (`release_keyexpr` through the engine).
+- C4 **a layer that only forwards.** `SessionTables::declare_subscriber` builds `Declaring` and
+  moves the epoch.
+
+`KeyFacts::of` inlined in the subscriber's row (390 bytes, an unrolled scan) is the receive's
+fact, read once at the declaration so the receive scans nothing: kept.
+
+### 5.3 The path after
+
+A declaration is two operations of the kind's table, the textbook entry form
+(`HashMap::entry`, `VacantEntry::insert`):
+
+1. **admit**, the one fallible step: the table has a slot (taken now, `slot_map::Vacant`), the
+   key is kept, the declarations it names have room for one more holder, an id is left. It holds
+   no callback, so a refusal moves nothing the caller owns; the caller still holds its callback in
+   its own place and lets it go there, outside the lock (P11 unchanged).
+2. **put**, infallible: the row is built once, in the slot taken for it, and the declarations it
+   names are held; the answer is the row's `Declared`.
+
+| layer | after | where the removed duty goes |
+|-------|-------|-----------------------------|
+| `SessionTables::admit_subscriber` | room, key, id, the slot: `Declaring::admit` (generic only in the table it reserves in) over `keyed` (one body for every kind) | |
+| `SubscriberPlace::put` | the row and the holds (`EntityPlace::put`), the epoch | the epoch, from `declare_subscriber` |
+| `SessionTables::declare_subscriber` | an adapter over admit and put for callers that hand a callback by value (the tests, `Declaring::declare` for the other kinds) | the refusal's hand-back of the callback (`Refused<C>`): the caller's own place, which a refusal never moves |
+| the engine | reads the wire key in place, admits, then takes the wire key and the sink out of its frame and puts | `refused_row`: gone; what a refusal leaves is what the frame held, let go of after the lock as before |
+
+Invariants each table keeps:
+
+- a slot taken by a `Vacant` is live with no row only while the `Vacant` borrows the table, so
+  no walk of the table meets it; a `Vacant` dropped unwritten frees the slot at the next
+  generation, as `RawSlots::take` frees one it could not name;
+- the declarations a row names are held only once its row is written: no refusal gives a hold
+  back (unchanged);
+- an id minted by an admit whose place is dropped is spent, as one minted before a refused insert
+  was.
+
+### 5.4 Steps
+
+| step | change | expected (estimate, `pico-client-coop-nostd` sessions) | receive |
+|------|--------|-----------------------------------------------------------:|---------|
+| D-ENTRY | admit and put (C1, C4); `Declaring::declare` an adapter over them, so every kind takes the one path | -200 to -450 | 0: no body of the receive changes |
+| D-OWN | the own declaration named across the port by its row (`KeyexprRef`), found with no walk (C2) | -20 to -60 | 0 |
+| D-HOLD | the door's hold of the own declaration moves into the row (C3): one count, no retain and release pair | -100 to -250 | 0 |
