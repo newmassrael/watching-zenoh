@@ -2133,6 +2133,16 @@ pub trait FaceExecutor: Send + Sync {
         drive
     }
 
+    /// Whether [`Self::wrap`] has the drive polled by a runtime other than the loop's, whose
+    /// reactor is then the one that should be woken by the face's link. A drive that is told so
+    /// gives its link's socket to that reactor before its first read, as a dialled face's leg
+    /// does; left on the loop's reactor, every message received would wake the loop's thread
+    /// first and the face's thread through it. The default polls the drive where the loop
+    /// spawns it, on the loop's own runtime.
+    fn polls_on_its_own_reactor(&self) -> bool {
+        false
+    }
+
     /// Whether the loop's listeners and the handshakes of the links they yield may run as tasks
     /// of their own beside the faces' drives, when the drives are spawned on the workers
     /// ([`SpawnOn::Workers`]). An executor that puts a condition around the drives answers no,
@@ -2190,7 +2200,13 @@ async fn drive_face_shared(
     face: Face,
     mut opened: OpenedSession,
     forwarder: Arc<dyn FaceForwarder + Send + Sync>,
+    on_its_own_reactor: bool,
 ) -> (Face, DriverOutcome) {
+    // Here and not where the drive is spawned: the body runs where the drive is polled, and the
+    // reactor of that runtime is the one to take the socket.
+    if on_its_own_reactor {
+        opened.inbound.rebind_to_current_runtime();
+    }
     let forwarder = &*forwarder;
     let timeouts = SessionTimeouts::from_build();
     let revised = forwarder.deadline_revised(face.id);
@@ -3763,8 +3779,14 @@ impl<'a> FaceLoopIo<'a> {
         match &self.spawned {
             Some(spawn) if own_face => {
                 let HeldDrive { face, opened, .. } = held;
+                let on_its_own_reactor = spawn.executor.polls_on_its_own_reactor();
                 let drive = spawn.executor.wrap(boxed(|| {
-                    drive_face_shared(face.clone(), opened, Arc::clone(&spawn.forwarder))
+                    drive_face_shared(
+                        face.clone(),
+                        opened,
+                        Arc::clone(&spawn.forwarder),
+                        on_its_own_reactor,
+                    )
                 }));
                 let drive = crate::runtime_pool::in_caller_span(drive);
                 let task = match spawn.on {
@@ -5525,6 +5547,14 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use wz_session_core::locator::Proto;
+
+    /// The executor that wraps nothing has its drives polled on the loop's runtime, which is the
+    /// one the face's link was registered with when it was accepted, so a drive it spawns keeps
+    /// its link where it is.
+    #[test]
+    fn a_plain_executor_polls_the_drives_on_the_loops_own_reactor() {
+        assert!(!PlainFaceExecutor.polls_on_its_own_reactor());
+    }
 
     /// The reserved faces are a closed set in a band of their own: each has an
     /// id apart from the others, every id of the band is one of them, and the
