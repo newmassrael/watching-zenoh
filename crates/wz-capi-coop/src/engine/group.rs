@@ -1009,7 +1009,7 @@ pub(super) struct GroupFace<W> {
     /// The write filters that asked this join of the group, each by the interest id it asked by.
     filters: RefCell<Vec<(FilterId, u64)>>,
     /// The entities this join of the group was told of, which their retractions are told by.
-    announced: RefCell<Vec<Announced>>,
+    announced: RefCell<Vec<AnnouncedEntity>>,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
@@ -1834,7 +1834,7 @@ impl<W: LinkWaits> GroupFace<W> {
         );
         if told.retracts() {
             let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-            self.announced.borrow_mut().push(Announced {
+            self.announced.borrow_mut().push(AnnouncedEntity {
                 entity: entity.entity,
                 what: entity.what,
                 id,
@@ -2855,7 +2855,7 @@ pub(super) struct GroupEntity<'a> {
 
 /// An entity the group was told of, and what its retraction is told by: the id it was announced
 /// under and the key its retraction names.
-struct Announced {
+struct AnnouncedEntity {
     entity: EntityId,
     what: GroupDeclaration,
     id: u64,
