@@ -10,6 +10,10 @@ expected to move is an **estimate** from the listing.
 The lane began on the doors area as a whole (146,257 B against 61,195; the client case 35,432
 against 19,034) and was re-scoped on 2026-11-28 to the `advanced` feature, all its areas. What
 the doors reading found outside `advanced` is kept in section 5 for the lanes that own it.
+Section 7 reads the feature's excess by the work each body does, names the cause its parts share
+(each keeps its own form of something the session has, reached through a count) and designs the
+structure that removes it: the advanced subscriber and publisher as rows of the session, with the
+two declarations read body by body against zenoh-pico's (AD4) and the steps after it (AS1 to AS7).
 
 ## 1. Readings
 
@@ -80,7 +84,7 @@ stopped at an undeclare, a source row is searched for a source not met before).
 | AD1 | the closure release in one body: `CClosure<C>`'s drop is a call of `ffi::release(context, &mut drop, &mut released)`, the hold in a `ManuallyDrop` so the drop glue holds no test of its own | -800 to -1,050 (the feature's share -250 to -350) | -20 to -60 (3 copies) | section 6 |
 | AD2 | the job table's stop in one body: `#[inline(never)]` on `CoopEngine::stop_ticker`, as every other door operation of the engine | -400 to -650 | 0 (no ticker) | section 6 |
 | AD3 | the sources table over the row's layout: one `vacant_slot` and `find` for both kinds | -350 to -500 | 0 | to design: the rows' `Option<Row<K, V>>` niche is the compiler's, so the row needs a stated layout first |
-| AD4 | `declare_subscriber_state` and the publisher's declaration read against zenoh-pico's, body by body | to be read | 0 | not started |
+| AD4 | `declare_subscriber_state` and the publisher's declaration read against zenoh-pico's, body by body | with the steps of section 7.5 (AS1 to AS7) | 0 | read: section 7.4 |
 
 ## 5. The doors area outside `advanced` (read before the re-scope)
 
@@ -109,3 +113,182 @@ Expected, API twin against `cd4e64b41a`: AD1 -800 to -1,050 B (doors mostly; 43 
 become calls of about 16 B, and the `HeldIn` drops inside them go with them), AD2 -400 to -650 B
 (sessions area, `wz-capi-coop`). Client case: AD1 -20 to -60 B, AD2 0 (no ticker). Receive Ir: 0
 (neither body is on a sample's receive).
+
+## 7. The structure: the advanced feature on the session's own rows
+
+Sections 3 and 4 read copies; the copies are a few thousand bytes of the +61,158. This section
+reads the rest by the work each body does, names the one cause the parts share, and designs the
+structure that removes it. Figures are read from the two step libraries (`nm -S`, demangled,
+wz) and from the explain report's symbols (zenoh-pico) at `cd4e64b41a`; a body inlined into
+another counts in its caller, so a pairing is of work and not of names.
+
+### 7.1 The excess by work
+
+| work | wz bodies (read) | wz | zenoh-pico bodies (read) | zenoh-pico |
+|---|---|---:|---|---:|
+| keep a published sample and answer a cache query | `Ring::keep` 971, `RecordRing::write` 928, `held` 849, `in_ring` 621, `pop_tail` 289, `oldest_of` 267, the ring's locks and holders (`Arc<Mutex<Ring>>::drop_slow` 180, `RingCache` closures 360, `SessionCacheBytes::with_bytes` 141), the queryable's closure 2,098, `answer_from_ring` closures 1,338, `for_each_held` 468, `param_value` 603, `selector_u32` 429 | about 9,500 | `_ze_advanced_cache_new` 878, `_add` 166, `_free` 176, `_query_handler` 1,617 | about 2,840 |
+| order a sample, hold it back, hand it on | `State::admit` 2,538, `drain_timestamped` 1,575, `Outlet::hold` 1,161, `hold_sequenced` 908, `flush_sequenced` 906, `hold_timestamped` 575, `Outlet::find` 543, `hand_on` 329, `deliver_unsequenced` 255, `State::write_in` 514, `Sources` 1,128 | about 10,400 | `__unsafe_ze_advanced_subscriber_handle_sample` 2,769, `_sequenced_state_init` 554, the sorted map's operations (about 1,060) | about 4,400 |
+| the subscriber's gets and its periodic re-ask | `issue_get` 1,016, `issue_get_on` 187, `issue_recovery_query` 1,140, `Finish::run` 1,193, `on_reply` 375, `GetSlot` 292, `get_options` 138, `recovery_key` 363, `history_key` 156, `GetParameters::history` 992, `seconds_text` 343, `periodic_tick` 845, `start_job` 223 | about 7,300 | `_run_query` 737, `_populate_query_params` 1,201, the drop handlers (initial 983, sequenced 588, timestamped 353, the switch 190), `_query_reply_handler` 301, the periodic query (handler 783, spawn 518, its context 231) | about 5,900 |
+| late publishers and heartbeats | `on_late_publisher` 2,681, `on_heartbeat` 1,289, `parse_heartbeat_source` 795, `handle_heartbeat`'s closure 240 | about 5,000 | `_liveliness_callback` 1,179, `_heartbeat_callback` 828, `_parse_liveliness_keyexpr` 638 | about 2,650 |
+| the subscriber's declaration, its places and its undeclaration | `declare_subscriber_state` 8,312, `PicoSubscriberForms::form` 2,710, `ze_undeclare_advanced_subscriber` 1,266, `ze_declare_background_advanced_subscriber` 1,203, `wire_of` 541, `declare_subscription` 419, the drop glue of the forms 392 and of `Strong<Shared>` 471 | about 15,300 | `ze_declare_advanced_subscriber` 3,297, `_undeclare` 447, `_clear` 339, `_state_clear` 255, `ze_declare_background_advanced_subscriber` 102 | about 4,440 |
+| the miss listeners | `fire_adv_miss` 1,015, `MissRooms::insert` 353 and `remove` 471, the drop of `Strong<MissRooms>` 229, the two declares 506 | about 2,570 | `ze_advanced_subscriber_declare_sample_miss_listener` 498, `_ze_sample_miss_listener_drop` 352, the closure family | about 1,200 |
+| the publisher: declare, undeclare, put | `ze_declare_advanced_publisher` 5,578, `ze_undeclare_advanced_publisher` 1,062, `Declared::retract_on` 760, `declare_in`'s closure 504, `PicoPlane::declare_publisher` 512, `retained_key` 299, `entity_adv_ke` 1,037, `adv_ke` 449, `put_sample` 2,207, `ze_advanced_publisher_put` 751 | about 13,200 | `ze_declare_advanced_publisher` 2,657, the clear 709, the heartbeat handler 519, put 507, delete 496 | about 4,900 |
+
+What zenoh-pico's bodies call (`z_declare_subscriber`, `z_get`, `z_liveliness_*`, the session's
+executor) is its base library's, counted before `advanced`; what wz's call of the session's own
+doors is the outlined bodies of section 2, a wash. So the table is the protocol's own code on both
+sides, and it holds most of the excess: about 63,300 against 26,300.
+
+### 7.2 The one cause the parts share
+
+Each part keeps its own form of something the session already has, and reaches it through a count:
+
+| the session has | the advanced feature keeps beside it |
+|---|---|
+| one row per get, holding the get's one callback (`ReplyRow::for_get((ask.mint)(), ..)` in the cooperative engine's `CoopEngine::hold_leg`, minted once, at the first leg) | a table of 16 `GetSlot`s in each subscriber, each counting its holders (the issuer and every leg) and a count of the subscriber per leg (`GetSlot::leg`), because the port lets an engine mint a callback per leg (`SessionEngine::get_on_wire`'s doc); and the C door's `GetPlace` counts the same legs a second time for `z_get` (`fan_get`) |
+| the entity rows, whose callback is a `(call, context, drop)` triple and whose undeclare waits for its last call (P11) | a count of the subscriber's shared part in every subscription's context (`own_sink`), its lodging (`LentCore`, `SubscriberCore`), the place's holds and keeps (`AdvSubKept`: `core_hold`, `miss_keep`, `forms_keep`, the anchors' rooms) |
+| a session lock, and the ring of cached samples in its region | a second lock and a heap count around the ring (`CacheStore` is an `Arc<Mutex<Ring>>`), a boxed lender (`Box<dyn CacheBytes>`, `SessionCacheBytes` holding the engine) whose every use takes the engine's own lock of the ring and parses its head again (`RecordRing::over`), and owner ids the ring hands out (`register`) and forgets on a drop (`RingCache::drop`) |
+| the engine's deadlines, read as one minimum each wait (`CoopEngine::idle_wait`) | periodic jobs held as `Arc<dyn Fn() -> bool>` (`wz_capi_port::Tick`), cloned at each run (`Tickers::take_next_due`), each upgrading a weak count of its subscriber or holding a count of its beacon (`BeaconPublisher`) |
+| the session's listener rows (the matching listeners) | `MissRooms`, a lock, a condition variable and a book of rooms lodged behind a count, fired through a lent `MissHandlers` |
+
+The counts are there because the host is a party outside the session: it reaches the session
+through the port, and the session hands its callbacks contexts it cannot name. Architecture
+section 2 says the other way round (P3: one owner, the session, and no reference counting inside
+it; P5: a trait object only where a program supplies one; P11: a callback's lifetime is its
+row's), and section 3 says the port leaves the release build. zenoh-pico's own advanced feature is
+written the session's way: it calls its session's entry points and keeps one counted state
+(`_ze_advanced_subscriber_state_rc_t`), with nothing beside the session's rows but its two
+hash maps of sources.
+
+### 7.3 The structure
+
+The advanced subscriber and publisher are ROWS of the session, and everything the session does
+for them names the row and not a count.
+
+- **R1. Two tables of advanced rows, lent from the session's region at the open.** The
+  extension's rows (`AdvancedRows`) join the plan the arena is reserved from, beside
+  `TransportRows`, `SessionRows` and `PlaceRows` (architecture 5, step 6a): a subscriber row
+  holds the machine (`State`, its two source tables and its options) and its cancellation
+  token; a publisher row its sequence number, its cache's bound, its beacon's period and mode and
+  the last number beaconed. A row is reached by a generation-checked handle (P3, P10), `AdvRow`,
+  under the session's lock. An engine that reserves no region (the tokio engine) lends the
+  tables from its heap, as it keeps a cache's samples there (`cache-heap`).
+- **R2. A callback's context is the row's handle.** The subscriptions (the subscriber's own, the
+  late publishers', the heartbeats'), the cache's queryable, the gets and the jobs each hand the
+  session a triple whose context is the `AdvRow` and whose call is one static body of the
+  extension per kind. A call resolves the handle under the lock; a handle whose row was let go of
+  resolves to nothing, by its generation. The undeclare's wait for a running call is each session
+  row's own protocol (P11), as it is for every plain entity, so no context holds a count and the
+  drop of a context lets nothing go.
+- **R3. A get is the session's one get row.** The port states what the cooperative engine already
+  does: `get_on_wire` takes one callback, which the engine drops once, when the get's row ends
+  (after its last leg's Final or its deadline). An engine that issues a query per leg (the tokio
+  engine's registry fan) counts its own legs, where they are its fact. Then the subscriber's table
+  of gets, the holders' count and the per-leg counts go, and so does the C door's count of legs in
+  `GetPlace`. What ends an advanced get (`Finish`: the history, a sequenced source, a
+  timestamped source) is the get's tag beside the row in its context: the source's slot in its
+  table, which a source with a get in flight keeps against a new source (it is not idle:
+  `SourceState::idle`). The sweep (`advanced-retention`, off in the preset) lets a source go
+  whatever it waits on (`reclaim_expired_sources` tests its retention alone), so there the tag
+  also names the row's generation, or the sweep spares a source with a get in flight; AS3 reads
+  upstream's sweep and decides.
+- **R4. A job is a deadline of the engine with a row.** A job entry is `(AdvRow, kind, period,
+  due)` and its run a static body per kind (the beacon, the re-ask, the sweep), read by the same
+  minimum as the gets' deadlines; `Tick` stops being an `Arc<dyn Fn>` and a run clones nothing.
+- **R5. The ring under the session's lock, keyed by the row.** The cache's records and a
+  subscriber's held-back samples carry the row (and the source's slot) as their owner, the ring is
+  reached through the session under its one lock, and a row's undeclare forgets its records. The
+  cache store's `Arc<Mutex<Ring>>`, the boxed lender, the engine's second lock and the ring's
+  owner counter go. The record's form is the ring's and stays (7.6 asks whether one kept-sample
+  form serves the ring and `z_sample_clone`).
+- **R6. A miss listener is a row of a listener table keyed by its subscriber's row**, as a
+  matching listener is a row of the session; a miss is fired by walking that subscriber's rows.
+  The rooms' lock, condition variable and lodging go; the wait for a running call is the row
+  protocol's.
+- **R7. The declarations are zenoh-pico's sequence over the rows.** Write the row; declare the
+  subscriber, the history get, the late publishers' subscription, the heartbeats' subscription
+  and the token in zenoh-pico's order, each through the session's own body; on a refusal retract
+  what stands through the one undeclare body. The publisher likewise: the publisher, the cache's
+  queryable, the token, the beacon. With R1 to R6 the place keeps only the handle's row, so
+  `AdvSubKept`, the lodgings, the holds, the keeps and the forms' keep have nothing to hold.
+
+What does not move: the machine (`State`: ordering, holding back, flushing, misses) and the
+plans (the keys, the selector parameters, the `_time` grammar) are pure and stay as they are;
+the rulings of `feat-adv.md` sections 4 and 6 stand (O5 in particular: there is one host, written
+over the rows once, and both engines host it, the tokio engine by lending the tables from its
+heap and counting its own legs); no receive path of a plain subscriber changes.
+
+### 7.4 What each declaration does, body by body (AD4)
+
+`ze_declare_advanced_subscriber`, zenoh-pico (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(`) against wz (`declare_subscriber_state` and what it
+inlines):
+
+| step | zenoh-pico | wz now | wz under 7.3 |
+|---|---|---|---|
+| take the closure and the options | copies the options struct | consumes the closure, reads the options into `AdvancedSubscriberOptions` (615) and the forms (`PicoSubscriberForms::form`, 2,710, out of line) | reads the C options where they lie, writing the row's options |
+| the state | `_ze_advanced_subscriber_state_new` (one `z_malloc`, one count) | a place of the session's (`Slot::take_entity`), `Answering::write_at` of the state and the kept part, a count of the closure in the entity, a hold of the place for the host's part, the forms lodged with a keep, the miss set lodged with a keep, `LentCore`, the shared part written in place (`Shared::write_in`: 16 `GetSlot`s, the machine's lock, the token) | the row written in its table (R1) |
+| the subscriber | `z_declare_subscriber` with `(callback, drop, state count)` | `declare_subscription` with `own_sink` (a count of the shared part) | the session's declare with `(call, AdvRow, none)` (R2) |
+| the history get | `_ze_advanced_subscriber_initial_query` (a `z_malloc`'d context, one count, `z_get`) | `issue_history_query`: a `GetSlot` claimed and opened, its fan registered, a leg minted with a count | the session's get with `(call, AdvRow + History, drop)` (R3) |
+| late publishers | `z_liveliness_declare_subscriber` with a count | `declare_liveliness_subscription` with a count | as the subscriber (R2) |
+| heartbeats | `z_declare_subscriber` on `<key>/@adv/pub/**` with a count | the same through `declare_subscription` | as the subscriber (R2) |
+| the periodic re-ask | none at the declaration: a task per source, spawned when the source is first met | `start_job`: an `Arc` closure over a weak count, started on the engine | a job entry `(AdvRow, Reask)` (R4) |
+| the detection token | `_ze_advanced_subscriber_ke_suffix`, `z_keyexpr_join`, `z_liveliness_declare_token` | `declare_detection_token` (483) through `entity_adv_ke` | the session's token body |
+| a refusal | `_ze_advanced_subscriber_undeclare` of what stands | the host's drop of what stands, then `retire_entity` of the place | the one undeclare body over the row |
+
+`ze_declare_advanced_publisher`, zenoh-pico (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`z_result_t ze_declare_advanced_publisher(`) against wz:
+
+| step | zenoh-pico | wz now | wz under 7.3 |
+|---|---|---|---|
+| the options | copies the struct, refuses a heartbeat of period 0 | the same refusal; the QoS read (`PublisherQos::declared_by`), the options turned into `AdvancedPublisherOptions` (505) | the same refusal, the options written into the row |
+| the key | the loaned key, borrowed | the key's text copied into a `String` (`keyexpr_str(keyexpr).to_owned()`), moved into the composite | the publisher row's key, as a plain publisher's |
+| the publisher | `z_declare_publisher` | `PicoPlane::new` (the session, its clock and time, the QoS) moved into `AdvancedPublisherOn::declare_in` (2,405), which declares through the plane | the session's publisher body |
+| the state | one `z_malloc`, one count, only with miss detection | the composite in a place of the session's (`Slot::try_fill_in_place`) | the row (R1) |
+| the cache | `_ze_advanced_cache_new`: the queryable on `<key>/<suffix>` and a heap ring | `CacheStore::in_ring` (an `Arc`, a lock, a boxed lender holding the engine), the queryable through the plane | the queryable with `(call, AdvRow, none)`, the records owned by the row (R5) |
+| the token and the beacon | `z_keyexpr_join`, `z_liveliness_declare_token`, `z_declare_publisher` of the beacon and a spawned task with a weak count | the token through the plane; the beacon publisher behind an `Arc` its timer's tick holds | the token; the beacon as a job entry `(AdvRow, Beacon)` sending on the beacon's publisher row (R4) |
+| a refusal | each arm clears what stands | `Declared::retract_on` in zenoh-pico's order | the one undeclare body over the row |
+
+Neither table shows a step zenoh-pico does that wz leaves out or one wz does that zenoh-pico does
+not, beyond `feat-adv.md` 12.1 (B1 to B6); every row's difference is the form the step is
+written in: a place, a lodging and counts where zenoh-pico has one counted state and the session's
+entry points. So the declarations shrink with the structure, not before it.
+
+### 7.5 Steps
+
+Each step lands on its own with its tests; none changes a plain subscriber's receive path (the
+pico-compare subprofile counts `count_sub`, a plain subscriber); each estimate is of the API twin
+and is an estimate from the bodies of 7.1. The order is the dependency order.
+
+| step | what | needs | estimate (API twin) | owner |
+|---|---|---|---:|---|
+| AS1 | the port's get takes one callback, dropped once when the get ends; the cooperative engine passes the callback it has (it mints once today); the tokio engine counts its own legs; the C door's `GetPlace` and the host's holders' count go | nothing | -1,200 to -1,800 (the host's `GetSlot` holders and per-leg counts, the C door's leg count in `fan_get`) | the sessions lane with this one: it changes `wz-capi-port`, both engines and `wz-capi-pico/src/get.rs` |
+| AS2 | the extension's tables in the region (R1), the subscriber's and publisher's places reduced to a row handle | AS1 | -2,500 to -4,000 (`AdvSubKept`, the lodgings and holds, `Strong<Shared>`, the composite's place) | this lane |
+| AS3 | contexts are row handles (R2), the get's `Finish` its tag (R3) | AS2 | -1,000 to -1,800 (`own_sink`, `GetSlot`, `Finish`'s owned zid) | this lane |
+| AS4 | jobs as deadline entries with a row (R4) | AS2; `Tick` changes for the tokio engine too | -600 to -1,000 (`start_job`, `Ticker`, the weak upgrades, `BeaconPublisher`'s count) | this lane with the engine's owner |
+| AS5 | the ring under the session's lock, keyed by the row (R5) | AS2 | -1,200 to -2,000 (`CacheStore`'s lock and count, `RingCache`, `SessionCacheBytes`, the engine's second lock, `register` and `forget`) | this lane |
+| AS6 | miss listeners as rows (R6) | AS2 | -800 to -1,400 (`MissRooms`, its lodging, `fire_adv_miss`'s walk) | this lane |
+| AS7 | the declarations as zenoh-pico's sequence over the rows (R7) | AS2 to AS6 | what is left of `declare_subscriber_state` over 3,300 and of `ze_declare_advanced_publisher` over 2,700 after the steps above, read then | this lane |
+
+Together about -7,300 to -12,000 (estimate). What remains past them is the protocol's own code of
+7.1, chiefly the machine's holding back through the ring's records (about 6,000 over zenoh-pico's
+sorted maps) and the cache's records (about 6,700 over its heap ring): the form of a kept sample,
+which 7.6 asks about before any step is planned on it.
+
+### 7.6 Open, to read before a step
+
+- **One kept-sample form.** The ring writes a sample into a record (`RecordRing::write`) and reads
+  it back through `RecordView` and `held`; the C door keeps a sample for `z_sample_clone` as a
+  `KeptSample` (`wz-capi-pico/src/pubsub.rs` @ `pub(crate) struct KeptSample {`) in a place of
+  its own with its parts' bytes beside it. Two forms of one fact (P4: an owned message exists only
+  in a pool). Whether one form serves both turns on a reading not made: a ring packs samples of any
+  size and lets the oldest go as it wraps, a pool of places holds a bounded count of bounded
+  places; which of the two the cache's `max_samples` and the subscriber's hold-back need, and
+  what the pico preset's limits make of each, decides it.
+- **The context word's budget.** R3 puts the row's handle and the get's tag in one context word; on
+  a 32-bit target the row's index, its generation, the tag's kind and the source's slot must fit
+  32 bits, which the build's limits (`MAX_ADVANCED_SOURCES`, the advanced rows) bound. AS3 states
+  the budget as a const assertion over the limits, or, past it, the triple grows a word.
+- **The tokio engine's L3.** Architecture section 3 has the tokio engine drive the same L2/L3; until
+  it does, R1's tables are lent from its heap and R3's legs are counted in its own engine. A step
+  of this section that cannot keep the tokio host green on its own is split there, not bridged.
