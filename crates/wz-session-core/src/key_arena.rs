@@ -277,9 +277,9 @@ impl KeyStore {
     }
 
     /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts
-    /// and the block itself. One body for every key, out of line, as `Arc` keeps its `drop_slow`:
-    /// a key is dropped at many places, and each keeps only the count's exchange in line
-    /// ([`KeyRef`]'s drop), not this and the merge walk of [`Self::give_back`].
+    /// and the block itself. Cold and apart from [`KeyRef`]'s drop, as `Arc` keeps its
+    /// `drop_slow`: a drop that leaves a holder behind is the count's exchange alone, with no
+    /// frame for the merge walk of [`Self::give_back`].
     #[cold]
     #[inline(never)]
     fn release(&self, at: u32) {
@@ -929,9 +929,11 @@ impl Clone for KeyRef {
 }
 
 impl Drop for KeyRef {
-    // The count's exchange is in line at every drop, as a clone's is; the last holder's release
-    // is the one body `KeyStore::release`.
-    #[inline]
+    // One body for every holder: a key is dropped in the drop glue of every row and record that
+    // holds one, each a copy of the count's exchange when in line, and none of those drops lies on
+    // a sample's way to its subscribers (a row goes with its undeclaration, a record's key with
+    // its control record), so each place keeps one call instead.
+    #[inline(never)]
     fn drop(&mut self) {
         if self.at == NIL {
             return;
