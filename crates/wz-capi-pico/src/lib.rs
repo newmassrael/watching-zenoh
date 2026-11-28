@@ -650,6 +650,17 @@ pub mod session_memory;
 // door (`zext.h`) of the multi-threaded arm, whose read task otherwise steps the session.
 #[cfg(feature = "multi-thread")]
 pub mod session_step;
+// The simulated world behind this ABI: sessions over a transport the program supplies, stepped
+// from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "connectivity"
+))]
+mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "object-pool",

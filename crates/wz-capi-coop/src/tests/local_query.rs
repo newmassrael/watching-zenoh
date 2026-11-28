@@ -24,8 +24,8 @@ use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sample::SourceInfo;
 
-use super::get::{ask, settle, Leg};
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::get::{ask, ask_stepping, Leg};
+use super::{open, settle, until, CatchAll, Command, Engine, Router};
 use crate::EngineHold;
 
 /// What the queryable of `a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once`
@@ -96,7 +96,6 @@ fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call
         &engine,
         "demo/lq/a",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
@@ -218,14 +217,7 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     settle(&router, &engine, Command::Answer("demo/lq/**", b"peer"));
     answering(&engine, "demo/lq/**", Locality::Any, b"own");
 
-    let (issued, leg) = ask(
-        &engine,
-        "demo/lq/a",
-        &get_unconsolidated(),
-        None,
-        None,
-        None,
-    );
+    let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None, None);
     assert_eq!(
         issued,
         Ok(2),
@@ -269,7 +261,7 @@ fn a_latest_get_of_two_legs_hands_one_reply_of_a_key_over_both() {
     let latest = QueryOptions::get()
         .with_consolidation(ConsolidationMode::Latest)
         .with_allowed_destination(Locality::Any);
-    let (issued, leg) = ask(&engine, "demo/lq/a", &latest, None, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &latest, None, None);
     assert_eq!(
         issued,
         Ok(2),
@@ -301,14 +293,7 @@ fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
         *into.lock().unwrap() += 1;
     });
 
-    let (_, leg) = ask(
-        &engine,
-        "demo/lq/a",
-        &get_for(Locality::Remote),
-        None,
-        None,
-        None,
-    );
+    let (_, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::Remote), None, None);
     until(&engine, "the query to reach the router", || {
         router.seen(|s| s.queries) == 1
     });
@@ -319,7 +304,6 @@ fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
         &engine,
         "demo/other/a",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
@@ -347,12 +331,10 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
         },
     );
 
-    let (_, leg) = ask(
+    let (_, leg) = ask_stepping(
         &engine,
         "demo/lq/a",
         &get_for(Locality::SessionLocal),
-        None,
-        None,
         Some(engine.clone()),
     );
     assert!(
@@ -498,7 +480,6 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
                         &get_for(Locality::SessionLocal),
                         None,
                         None,
-                        None,
                     );
                     let reached = log
                         .lock()
@@ -518,7 +499,6 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
         &engine,
         "demo/lq/outer",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
@@ -566,7 +546,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
+    let engine = super::open_under(&router, limits);
     settle(&router, &engine, Command::Silence);
     let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
     let asked = Arc::new(AtomicUsize::new(0));
@@ -584,7 +564,6 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         &engine,
         "demo/lq/a",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
@@ -630,7 +609,6 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         &get_for(Locality::SessionLocal),
         None,
         None,
-        None,
     );
     assert_eq!(issued, Ok(1), "the row given back holds the next");
     assert_eq!(asked.load(Ordering::SeqCst), 2);
@@ -658,10 +636,10 @@ fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
         .with_parameters(b"x=1".to_vec())
         .with_payload(b"v".to_vec())
         .with_attachment(b"a".to_vec());
-    let (issued, _) = ask(&engine, "demo/lq/a", &carrying, None, None, None);
+    let (issued, _) = ask(&engine, "demo/lq/a", &carrying, None, None);
     assert_eq!(issued, Ok(1));
     let empty = get_for(Locality::SessionLocal).with_payload(Vec::new());
-    let (issued, _) = ask(&engine, "demo/lq/b", &empty, None, None, None);
+    let (issued, _) = ask(&engine, "demo/lq/b", &empty, None, None);
     assert_eq!(issued, Ok(1));
     assert_eq!(
         *shown.lock().unwrap(),
@@ -721,7 +699,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         &get_for(Locality::SessionLocal),
         None,
         None,
-        None,
     );
     assert_eq!(issued, Ok(1));
     assert_eq!(
@@ -740,7 +717,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         &engine,
         "demo/lq/self/b",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
@@ -768,7 +744,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     answering(&engine, "demo/lq/**", Locality::Any, b"any");
 
     let refused = get_for(Locality::SessionLocal).with_source_info(SourceInfo::default());
-    let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &refused, None, None);
     assert_eq!(issued, Ok(1));
     let leg = leg.lock().unwrap();
     assert!(leg.ended, "the Final came inside the get");
@@ -776,7 +752,7 @@ fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     drop(leg);
 
     let named = get_for(Locality::SessionLocal).with_source_info(SourceInfo::new(&[0x5a], 1, 2));
-    let (issued, leg) = ask(&engine, "demo/lq/a", &named, None, None, None);
+    let (issued, leg) = ask(&engine, "demo/lq/a", &named, None, None);
     assert_eq!(issued, Ok(1));
     assert_eq!(
         leg.lock().unwrap().replies.len(),
@@ -859,7 +835,6 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
         &engine,
         "demo/inside/qbl",
         &get_for(Locality::SessionLocal),
-        None,
         None,
         None,
     );
