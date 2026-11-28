@@ -211,9 +211,11 @@ whose delivery is within the session and is one the promise allows.
 
 `conn-events/` holds the model of the owner's ruling on CN4 (`docs/c-abi-migration/feat-conn-scout.md`,
 section 8) after DEC2 and the request R1 to R8 of `docs/c-abi-migration/conn-events-model.md`,
-written and run by hand by the formal track. TLC's 24 runs answer as declared: four hold, and
-each of the twenty others breaks the property it names: one or two for each of the thirteen parts,
-and two of progress, with no fairness and with the dial role's alone. The model also states an
+written and run by hand by the formal track. TLC's 26 runs answer as declared: four hold; twenty
+break the property each names, one or two for each of the thirteen parts and two of progress, with
+no fairness and with the dial role's alone; and two witnesses, declared as failing runs because
+the judge has no form for a state that must be reached, show that the base size reaches a pool
+place used again and a refusal with one place held and one with a face. The model also states an
 inductive invariant, `IndInv`, which implies `SlotBound`, `InFlightBound`, `InOrder`,
 `AtMostOnce`, `NothingAfterGone`, `RefusedOnlyWhenHeld`, `NoLostWakeUp` and
 `AnnouncedByNumber`. Apalache 0.63.0, run by hand, holds base, step and implies at the base and
@@ -338,7 +340,7 @@ in the same integration.
    hash of `toolchain.json` and runs `formal install` on a miss, then
    `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
    is measured on the first hosted run (the largest run here is
-   `conn-events/ConnEvents_four_changes.cfg`, 2,931,643 states), and `conn-events/` adds 31
+   `conn-events/ConnEvents_four_changes.cfg`, 5,169,983 states), and `conn-events/` adds 31
    Apalache checks (three obligations for each of three holding inductive runs, base and step for
    each of eleven violating ones); past it the runs are spread with `--shard k/N` over a matrix.
 5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has

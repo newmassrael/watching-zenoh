@@ -553,17 +553,19 @@ that is a finding, and it comes back to this file. `Delivered`, `DialReturns`, `
 ### 4.1 The run of R1 to R8, read against the engine
 
 The formal track applied R1 to R8 and ran every run of its manifest by hand, outside the judge
-(`docs/formal/conn-events/` at 0fbcc9a1f3; its README has each run's answer). The code cited here is
-this lane's base, 9a858b26e4, where sections 3.1 to 3.4 are in the code.
+(`docs/formal/conn-events/`, with its revision that makes the dial role's reserve a parameter of a
+run; its README has each run's answer). The code cited here is this lane's base, 9a858b26e4, where
+sections 3.1 to 3.4 are in the code.
 
 **What came back.**
-- TLC, 24 runs, each as declared. The four holding runs hold: `ConnEvents.cfg` (2,031,468 distinct
-  states), `ConnEvents_four_changes.cfg` (2,931,643), `ConnEvents_live.cfg` (616,049) and
+- TLC, 26 runs, each as declared. The four holding runs hold: `ConnEvents.cfg` (3,337,596 distinct
+  states), `ConnEvents_four_changes.cfg` (5,169,983), `ConnEvents_live.cfg` (616,049) and
   `ConnEvents_live_open.cfg` (613,115), and in the two live runs `Quiet` stays possible from every
-  state (AG EF). Each of the twenty others breaks what it declares, so every invariant and property
-  a holding run checks has a run that breaks it, as section 4 asks.
+  state (AG EF). Each of the twenty runs that take a part or a fairness out breaks what it
+  declares, so every invariant and property a holding run checks has a run that breaks it, as
+  section 4 asks; the two witness runs reach the states departure 5 below names.
 - What section 4 left to TLC's answer: without `RegisterInOneSpan` it finds `InOrder` (R6); without
-  `HoldUntilTaken`, `SlotBound` at four changes and `InFlightBound` in a run of its own at five, so
+  `HoldUntilTaken`, `SlotBound` at four changes and `InFlightBound` in a run of its own at four, so
   `InFlightBound` stays (R1); without `LookAfterRelease`, `Delivered`, `NoLostWakeUp` and `Quiet`
   (R3); without `CountApart`, `RefusedOnlyWhenHeld` (R4); without `WaitForCall`, `NothingAfterGone`,
   and without `RetireOwnCall`, `Delivered` (R5, D4); without `HistoryOfAnnounced`, `AtMostOnce` (D1)
@@ -573,12 +575,14 @@ this lane's base, 9a858b26e4, where sections 3.1 to 3.4 are in the code.
   one place and the dial's, four changes, a session never closed, the pool R4 allows where the state
   count asks for it). At the wider size (a pool of three places and the dial's, three listeners,
   three threads, six changes) the base holds and the step and implies are in progress: until they
-  answer, the proof for every length of execution stands at the first two sizes. Each of the eleven
-  parts section 4 names breaks the step with the base holding, and `CallOutsideLock` and
-  `RetireOwnCall` keep progress only. No finding against section 4's list comes back.
+  answer, the proof for every length of execution stands at the first two sizes. The step was run
+  again with `DialReserve` and holds at both; base and implies read no `Fits`, so theirs stand.
+  Each of the eleven parts section 4 names breaks the step with the base holding, and
+  `CallOutsideLock` and `RetireOwnCall` keep progress only. No finding against section 4's list
+  comes back.
 
 **Where the model departs from section 4, and the engine.** The model's README names five
-departures. Four are the engine's shape and are taken here:
+departures. Each is the engine's shape and is taken here:
 
 1. **`UndeclareFair` in `LiveSpec`.** R5 makes an undeclare two steps, out of the table and its
    return, and asked fairness of the deliverers and the dial role alone. A call whose listener
@@ -629,9 +633,22 @@ departures. Four are the engine's shape and are taken here:
    the model's numbers at 1, so the code's `since`, the count taken, is the model's `lastTaken`, and
    its `since <= stamp` is the model's `since < n`.
 
-The fifth, the change the model keeps at the bound for the dial role's return (`Fits`), is not taken
-here yet: it is read against what section 4 asks the base size to reach, and comes back to this file
-with the formal track's answer.
+5. **The change kept at the bound for the dial role's return (`Fits`): resolved.** The copy at
+   0fbcc9a1f3 kept it in every run: a change that left the dial role's place without a face kept
+   one change of `MaxChanges` for the role's return, so that the bound never stood between the role
+   and its place and `DialReturns` said something at the bound. It narrowed what the pool could do
+   while the dial role had no face: at the base size it left the pool two changes, so a pool place
+   was never used again, though section 4 asks the base size to reach that. The engine has no such
+   budget; the dial role waits only for its own place (`read_departure`, `link_life.rs:585-593`),
+   whatever the pool does. The reserve is now a parameter of a run, `DialReserve`, on only where
+   `DialReturns` needs it (`ConnEvents_live.cfg`, `ConnEvents_live_open.cfg`,
+   `ConnEvents_dial_without_fairness.cfg`) and off in every other, `ConnEvents.cfg` among them.
+   Two witness runs on `ConnEvents.cfg`'s constants show the base size reaches what the reserve hid:
+   `ConnEvents_reaches_pool_reuse.cfg`, a pool place attached, detached and attached again, and
+   `ConnEvents_reaches_mixed_refusal.cfg`, an arrival refused for a held place with one place held
+   and the other with a face. A bound of the return's own beside `MaxChanges` was not taken: `made`
+   would grow past `MaxChanges`, longer than `Gen(MaxChanges)` lets `TypeOK` give it, so
+   `IndInv` would not range over the states it reaches.
 
 **The parts in the engine**, at 9a858b26e4:
 
@@ -654,8 +671,7 @@ with the formal track's answer.
 
 - The measurements of 3.1's removal (the told notes and the replay rows), which this file does not
   claim.
-- `IndInv`'s step and implies at the wider size, still running when section 4.1 was written, and
-  the change the model keeps at the bound for the dial role's return (`Fits`, section 4.1).
+- `IndInv`'s step and implies at the wider size, still running when section 4.1 was written.
 - `feat-conn-scout.md` still describes K3 as a capability (its section 5 row and section 8's "K3's
   off form, recorded for the owner's ruling"); DEC2 makes it the one structure, an explicit
   exception, and that file's lane restates it.

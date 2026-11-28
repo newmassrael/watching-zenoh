@@ -38,12 +38,12 @@
         {
           "config": "ConnEvents.cfg",
           "expect": "holds",
-          "states": 2031468
+          "states": 3337596
         },
         {
           "config": "ConnEvents_four_changes.cfg",
           "expect": "holds",
-          "states": 2931643
+          "states": 5169983
         },
         {
           "config": "ConnEvents_live.cfg",
@@ -204,6 +204,22 @@
           "without": "RetireOwnCall",
           "promise": "kept",
           "why": "an undeclare from the listener's own call waits on itself: nothing false is handed out, and the hand-out it holds is never let go (D4)"
+        },
+        {
+          "config": "ConnEvents_reaches_pool_reuse.cfg",
+          "expect": "violates",
+          "invariant": "PoolReuseUnreached",
+          "against": "the statement that ConnEvents.cfg never reaches a pool place attached, lost and attached again",
+          "promise": "kept",
+          "why": "a witness, not a part: the violation is the state found, which shows that the holding size reaches a pool place used again"
+        },
+        {
+          "config": "ConnEvents_reaches_mixed_refusal.cfg",
+          "expect": "violates",
+          "invariant": "MixedRefusalUnreached",
+          "against": "the statement that ConnEvents.cfg never reaches a refusal with one pool place held and the other with a face",
+          "promise": "kept",
+          "why": "a witness, not a part: the violation is the state found, which shows that the holding size reaches the refusal RefusedOnlyWhenHeld speaks of with a pool of two"
         }
       ],
       "inductive": [
