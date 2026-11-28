@@ -415,9 +415,11 @@ LOG_FACADE = r"(?<![\w])log::"
 # build links it.
 HEAP_ABORT = r"handle_alloc_error"
 # The one body every table of a session whose tables take their memory on use takes its rows
-# through (`wz_session_core::on_use::take_rows`, out of line by `#[inline(never)]`): a library of
-# that form links it, and one whose tables are laid out at the open calls it from nowhere.
-ON_USE_ROWS = r"wz_session_core::on_use::take_rows"
+# through (`wz_session_core::on_use::take_column`, out of line by `#[inline(never)]`): a library of
+# that form links it, and one whose tables are laid out at the open calls it from nowhere. The
+# allocation it makes (`take_rows`) is not named: nothing keeps it out of line, so the optimiser
+# folds it into its one caller in one build and not in the next.
+ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
