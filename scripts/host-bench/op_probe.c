@@ -44,8 +44,11 @@
 // SECONDS, so that it outlasts the receiver's window. The queryable with -a counts a window: it calls
 // bench_window_open() at START less -g MS and bench_window_close() at START + SECONDS plus -g MS, and
 // in_window= says how many queries it answered between the two. With -a - it then keeps its session until
-// its standard input closes, which the one who started it does once the querier has ended: it outlasts
-// the querier by that event, not by a time. The last line is
+// a second line on its standard input (or the input's end), which the one who started it writes once the
+// querier has ended: it outlasts the querier by that event, not by a time. The end is a line and not the
+// input's close, because the one who starts it holds the FIFO open for writing (a line written after its
+// reader ended must not raise SIGPIPE), and so do the processes that inherit that descriptor. The last
+// line is
 //
 //   op_probe op=<OP> done=<operations that returned 0> failed=<that did not> late=<n> replies=<n>
 //            [first_error=<the code of the first that failed>] [peers_at_end=<the peers the session
@@ -111,7 +114,7 @@ enum phase {
     PHASE_COUNTING,
     PHASE_HOLDING,
     PHASE_SERVING,
-    PHASE_AWAITING_INPUT_END,
+    PHASE_AWAITING_END_LINE,
 };
 static const char *const PHASE_TEXT[] = {
     "opening the session",
@@ -121,7 +124,7 @@ static const char *const PHASE_TEXT[] = {
     "doing the operations",
     "keeping the session past the span",
     "answering queries",
-    "waiting for its standard input to close",
+    "waiting for its end line on standard input",
 };
 static volatile sig_atomic_t phase = PHASE_OPENING;
 static _Atomic unsigned long begun;
@@ -326,6 +329,15 @@ static uint64_t read_start(void) {
     return start_ns;
 }
 
+// The queryable's end under -a -: the next line on standard input, whatever it says, or the input's end.
+// It shares stdio's buffer with read_start, so a line that came with the instant is not lost.
+static void await_end_line(void) {
+    int c;
+    do {
+        c = getchar();
+    } while (c != '\n' && c != EOF);
+}
+
 // The queryable's declaration known to the session, as a querier on KEY tells it (see the header): 0 once
 // it matches, -1, with the reason printed, when the querier was refused or no queryable matched in
 // bound_s seconds. The current status is read after the listener is declared, because a queryable that
@@ -417,10 +429,8 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
         bench_window_close();
         const unsigned long in_window = atomic_load_explicit(&answered, memory_order_relaxed) - before;
         if (start_on_input) {
-            // The rest of the input is not read; its end is the querier's.
-            phase = PHASE_AWAITING_INPUT_END;
-            while (getchar() != EOF) {
-            }
+            phase = PHASE_AWAITING_END_LINE;
+            await_end_line();
         } else if (listen_end > close_ns) {
             bench_sleep_until_ns(listen_end);
         }

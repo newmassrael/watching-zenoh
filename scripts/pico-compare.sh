@@ -384,8 +384,8 @@ build_zenoh_c_family() {
 }
 
 case "${1:-}" in
-    parity | perf | batch | fanin)
-        # each builds its own arms (parity, perf, batch and fanin below)
+    parity | perf | run-text | batch | fanin)
+        # each builds its own arms (parity, perf, run-text, batch and fanin below)
         ;;
     nodrop-c)
         build_zenoh_c_family
@@ -407,12 +407,15 @@ case "${1:-}" in
             done
         done
         ;;
-    *)
+    rtt | thr)
         for example in z_ping z_pong z_pub_thr z_sub_thr; do
             for variant in P W; do
                 build_example "$example" "$variant"
             done
         done
+        ;;
+    *)
+        # selftest builds nothing (its helpers are read on no build), and a mode not named above is refused below.
         ;;
 esac
 
@@ -1212,7 +1215,8 @@ opprofile_trial() {
             printf '%s\n' "$start" >&"$probe_gate"
             wait "$probe" 2>/dev/null
             if [ "$op" = get ]; then
-                # The querier has closed its link: the relay ends with it, and says so (ended=querier-closed).
+                # The querier has ended: the relay ends with its link, on the side that closes first after the
+                # querier's Close (ended=querier-closed or queryable-closed).
                 opprofile_settled "$OPPROF_RELAY_PID" 50
                 # The queryable's window has closed; its second line lets it leave.
                 printf 'end\n' >&"$peer_gate"
@@ -2235,7 +2239,7 @@ selftest_check() {
     fi
 }
 selftest() {
-    local dir port held p
+    local dir port held p q
     selftest_failed=0
     dir="$(mktemp -d)"
     printf '32768\t60999\n' >"$dir/range"
@@ -2315,6 +2319,19 @@ selftest() {
         opprofile_gate_close "$p"
     fi
     selftest_check "opprofile_gate takes a line after its reader ended" "$held" yes
+    held=no
+    if opprofile_gate "$dir/gate"; then
+        p="$OPPROF_GATE_FD"
+        sh -c 'cat >/dev/null' <"$dir/gate" &
+        q=$!
+        printf '%s\n' 42 end >&"$p"
+        sleep 0.3
+        peer_alive "$q" && held=yes
+        kill "$q" 2>/dev/null
+        wait "$q" 2>/dev/null
+        opprofile_gate_close "$p"
+    fi
+    selftest_check "opprofile_gate gives its reader no end of input while held, so an end is a line" "$held" yes
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
