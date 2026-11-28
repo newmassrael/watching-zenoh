@@ -2413,7 +2413,7 @@ fn lend_set(
 
 /// The engine is generic over its links, so the crate that names them drops the registry, and a
 /// type's drop glue is instantiated anew in every crate that drops it: the application's tables
-/// and the faces' sets, the most of that glue, are dropped by one body of this crate instead
+/// and the faces' sets, the most of that glue, are let go of by one body of this crate instead
 /// (`let_go`). A `Drop` of the registry alone would not do it: the glue of its fields would
 /// still follow it in the dropping crate, so the two are held in `ManuallyDrop`.
 ///
@@ -2430,8 +2430,15 @@ impl Drop for Registry {
     }
 }
 
-/// Drop the application's tables, then the faces' sets: the one body every drop of a registry
-/// runs, whichever crate drops it (see the `Drop` of `Registry`), so never inlined.
+/// Drop the application's tables, then let go of the faces' sets: the one body every drop of a
+/// registry runs, whichever crate drops it (see the `Drop` of `Registry`), so never inlined.
+///
+/// Where the arena holds the sets' rows (the lent and the region forms), a set given back holds
+/// nothing its drop would let go of: each of its tables' drops is the release `give_back` makes
+/// (`PeerTables::forget_peer`), and the storage the rows lie in is the arena's, let go of with the
+/// session's memory. Each set is given back and the sets are not dropped, so no drop glue of a set
+/// is compiled. Where the tables take their memory on use, a set given back keeps each table's
+/// allocation for the next face, which only its drop gives back: the sets are dropped.
 ///
 /// # Safety
 ///
@@ -2442,9 +2449,15 @@ unsafe fn let_go(
     sets: &mut ManuallyDrop<BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>>,
 ) {
     // SAFETY: the caller's contract.
-    unsafe {
-        ManuallyDrop::drop(app);
-        ManuallyDrop::drop(sets);
+    unsafe { ManuallyDrop::drop(app) };
+    #[cfg(not(wz_on_use))]
+    for set in sets.iter_mut() {
+        set.give_back();
+    }
+    #[cfg(wz_on_use)]
+    {
+        // SAFETY: the caller's contract.
+        unsafe { ManuallyDrop::drop(sets) };
     }
 }
 
@@ -4235,6 +4248,49 @@ mod tests {
             0,
             "the face's key went with the registry"
         );
+        drop(arena);
+    }
+
+    /// A registry's let-go (`let_go`, the one body of its drop) leaves the session's pools holding
+    /// none of the rows its faces' peers wrote, and the key arena none of their keys: each set is
+    /// given back where it lies, and the sets are not dropped. The CONTROL is the rows the faces'
+    /// declarations hold before it. Turned red by a let-go that leaves a set's rows held.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_registry_let_go_gives_back_every_row_its_faces_held() {
+        let mut held = held(3);
+        for id in [5, 6] {
+            held.registry
+                .add_face(id)
+                .expect("the open lent a set for the face");
+        }
+        for id in [DIAL_FACE, 5, 6] {
+            declare_on(&mut held.registry, id, 1, &format!("demo/let-go/{id}"));
+        }
+        let used = |registry: &Registry| {
+            registry
+                .spares
+                .pools
+                .counts()
+                .expect("shared pools")
+                .subscribers
+                .used
+        };
+        assert_eq!(used(&held.registry), 3, "CONTROL: a row a face");
+        assert!(held.keys.counts().used > 0, "CONTROL: their keys");
+        let Held {
+            registry,
+            arena,
+            keys,
+            ..
+        } = held;
+        // The registry is never dropped, so its drop does not let go of its parts again.
+        let mut kept = core::mem::ManuallyDrop::new(registry);
+        let registry: &mut Registry = &mut kept;
+        // SAFETY: neither part is used or dropped after: the registry is read for its pools alone.
+        unsafe { let_go(&mut registry.app, &mut registry.sets) };
+        assert_eq!(used(registry), 0, "every row back to the pools");
+        assert_eq!(keys.counts().used, 0, "and every key to the key arena");
         drop(arena);
     }
 
