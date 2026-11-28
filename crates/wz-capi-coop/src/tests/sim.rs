@@ -25,36 +25,30 @@ use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wz_capi_port::{PeerLists, SessionDrive};
+use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
-    spawn_session, Dialled, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, WaitOn,
+    Dialled, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
+    SessionDatagramLink, SessionLinks, SessionRole, WaitOn,
 };
-use wz_runtime_coop::session_runtime::{new_session_actions, SessionEntropy, SessionHandle};
-use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
-use wz_session_core::driver_loop::{DriverLoopOutcome, DriverOutcome, IterationEvent};
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant,
     DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
-use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::{BoxedSink, SampleView};
+use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
-use wz_session_mcu::app_layer::dispatch_to;
 
-use super::{client_config, params, CatchAll, Seen, ROUTER_ZID};
+use super::{client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_ZID};
 use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
 /// Where the router stand-in accepts, which the session under test dials.
@@ -871,67 +865,22 @@ impl Sim {
             .net
             .bind::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
-        let runtime = CoopRuntime::try_new(self.clock.clone()).expect("the heap has room");
-        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let actions =
-            new_session_actions(sink, params(WhatAmI::Router, zid), CoopTime::new(&runtime))
-                .expect("the heap has room");
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let observer = Rc::new(RefCell::new(ApplicationLayerObserver::new()));
-        if catch_all == CatchAll::Held {
-            let samples = seen.clone();
-            observer
-                .borrow_mut()
-                .register_subscriber(
-                    "**",
-                    Locality::Any,
-                    BoxedSink::new(move |sample: &dyn SampleView| {
-                        samples
-                            .lock()
-                            .unwrap()
-                            .samples
-                            .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
-                    }),
-                )
-                .expect("the stand-in's catch-all");
-        }
-        let mut dispatch = dispatch_to(observer, actions.clone());
-        let counted = seen.clone();
-        let task = spawn_session(
-            &local,
+        let session = StandInSession::start(
+            sink,
             pump,
-            actions.clone(),
-            SessionEntropy::try_new(SeededEntropy(self.seed ^ STAND_IN_STREAM))
-                .expect("the heap has room"),
-            CoopTime::new(&runtime),
-            SessionDriveConfig {
-                timeouts: SessionTimeouts::spec_defaults(),
+            StandInNode {
+                zid,
+                whatami: WhatAmI::Router,
                 role: SessionRole::Acceptor,
-                max_iters: None,
+                catch_all,
             },
-            move |event| {
-                if let IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) =
-                    event
-                {
-                    let declares = messages
-                        .iter()
-                        .filter(|m| matches!(m, NetworkMessage::Declare(_)))
-                        .count();
-                    counted.lock().unwrap().declares += declares;
-                }
-                if let IterationEvent::InPlace(record) = event {
-                    if record.declare().is_some() {
-                        counted.lock().unwrap().declares += 1;
-                    }
-                }
-                dispatch(event);
-            },
+            seen.clone(),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock.clone(),
         );
         let inner = Rc::new(StandInInner {
-            _task: task,
-            actions,
-            local,
-            _runtime: runtime,
+            session: RefCell::new(Some(session)),
             seen,
             frozen: Cell::new(false),
             net: self.net.clone(),
@@ -1033,9 +982,24 @@ impl StandIn {
         read(&self.inner.seen.lock().unwrap())
     }
 
+    /// Have the stand-in do what `command` says, as the host's stand-in does; what it sends
+    /// leaves when the world next turns. A close ends its session and lets its end go, as the
+    /// host's stand-in lets its socket go, so a datagram sent to it after is lost; what reached
+    /// it stays to be read.
+    pub(super) fn send(&self, command: Command) {
+        let mut session = self.inner.session.borrow_mut();
+        let goes_on = session
+            .as_ref()
+            .expect("a stand-in takes no command after its close")
+            .apply(command);
+        if !goes_on {
+            *session = None;
+        }
+    }
+
     /// Push `value` on `key` to the session; it leaves when the world next turns.
-    pub(super) fn push(&self, key: &str, value: &[u8]) {
-        let _ = self.inner.actions.send_push_literal(key, value, true);
+    pub(super) fn push(&self, key: &'static str, value: &'static [u8]) {
+        self.send(Command::Push(key, value));
     }
 
     /// Read nothing and send nothing from now on, the end held until the stand-in is let go of,
@@ -1045,13 +1009,9 @@ impl StandIn {
     }
 }
 
-/// What a stand-in holds, in the order it is let go of: its session's task first, its runtime
-/// last.
+/// What a stand-in holds: its session until a close ends it, and what reached it.
 struct StandInInner {
-    _task: CoopLocalJoinHandle<DriverOutcome>,
-    actions: SessionHandle<SetClock>,
-    local: CoopLocalSet<SetClock>,
-    _runtime: CoopRuntime<SetClock>,
+    session: RefCell<Option<StandInSession<SetClock>>>,
     seen: Arc<Mutex<Seen>>,
     frozen: Cell<bool>,
     net: Net,
@@ -1064,11 +1024,15 @@ impl StandInInner {
         if self.frozen.get() {
             return false;
         }
+        let session = self.session.borrow();
+        let Some(session) = session.as_ref() else {
+            return false;
+        };
         let mut last = self.fingerprint();
         let mut moved = false;
         let mut quiet = 0;
         for _ in 0..TURN_PASSES {
-            self.local.run_until_idle();
+            session.run_until_idle();
             let now = self.fingerprint();
             if now == last {
                 quiet += 1;
@@ -1090,14 +1054,6 @@ impl StandInInner {
         let (waiting, sent) = self.net.counts_at(self.at);
         let seen = self.seen.lock().unwrap();
         (waiting, sent, seen.declares, seen.samples.len())
-    }
-}
-
-impl Drop for StandInInner {
-    fn drop(&mut self) {
-        // The session's task holds the stand-in's end: it goes first, so the address is free
-        // for a stand-in made after this one.
-        self.local.drop_tasks();
     }
 }
 
@@ -1267,4 +1223,99 @@ fn a_session_dials_again_over_a_dial_answered_later() {
         router.seen(|s| s.declares >= 1)
     });
     assert_eq!(dials.count(), 1, "the dial under way was not begun again");
+}
+
+/// A subscriber on `demo/**` of `engine` that counts what it is handed.
+fn counting_subscriber<L: CoopLinks + 'static>(
+    engine: &CoopEngine<L, SetClock>,
+) -> Arc<AtomicUsize> {
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = received.clone();
+    engine
+        .declare_subscriber_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            Locality::Any,
+            None,
+            SubscriberSink::shared(move |_: &dyn SampleView| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .expect("the session declares the subscriber");
+    received
+}
+
+/// The world's stand-in carries out the host stand-in's commands: a batch of pushes reaches the
+/// session whole, a key declared under an id lets the pushes that name the id through, and a
+/// close ends the session's link and lets the stand-in's end go, so a stand-in made after it binds
+/// its address. The CONTROL is the count before any step: what a command sends leaves when the
+/// world turns and is handed out by a step. Turned red by a command the world's stand-in carries
+/// out otherwise than the host's, and by a close that keeps the stand-in's end.
+#[test]
+fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
+    let sim = Sim::new(0x5eed_c0de);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let received = counting_subscriber(&engine);
+    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| s.declares >= 1)
+    });
+
+    router.send(Command::PushBatch("demo/batch", 3));
+    assert_eq!(
+        received.load(Ordering::SeqCst),
+        0,
+        "CONTROL: nothing is handed out before a step"
+    );
+    sim.steps_until(&engine, 0, "the batch", || {
+        received.load(Ordering::SeqCst) == 3
+    });
+
+    router.send(Command::DeclarePushKeepAlivePush(
+        5,
+        "demo/aliased",
+        b"one",
+        b"two",
+    ));
+    sim.steps_until(&engine, 0, "both pushes that name the declared id", || {
+        received.load(Ordering::SeqCst) == 5
+    });
+
+    router.send(Command::Close);
+    sim.steps_until(&engine, 0, "the session to lose its link", || {
+        engine.peer_identities().is_empty()
+    });
+    let _after = sim.stand_in(CatchAll::None);
+}
+
+/// The world's stand-in asks a query, and the session's queryable answers it: the reply, then the
+/// Final, each reaching the stand-in once. Turned red by a query the world's stand-in does not
+/// send, or answers it does not record as the host's stand-in records them.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
+    let sim = Sim::new(0x5eed_c0df);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    engine
+        .declare_queryable_on_wire(
+            "demo/q/**",
+            WireKey::literal(),
+            false,
+            Locality::Remote,
+            None,
+            wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                out.reply_keyed(query.keyexpr(), b"one")
+                    .expect("a reply on the query's own key");
+            }),
+        )
+        .expect("the engine has queryables in this build");
+    sim.steps_until(&engine, 0, "the stand-in to see the queryable", || {
+        router.seen(|s| s.declares >= 1)
+    });
+    router.send(Command::Query(7, "demo/q/a"));
+    sim.steps_until(&engine, 0, "the reply and the final", || {
+        router.seen(|s| s.answers.len() >= 2)
+    });
+    assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
 }
