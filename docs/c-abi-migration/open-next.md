@@ -98,6 +98,9 @@ gate's preset cases.
 | `926cda2283` | N5b, the engine's state where it stays | `SharedClaim` is the place of a held value of the heap (`try_new`) or of counted memory (`placed`), written at `value` and held by `written`; its drop gives back the heap's memory or the count of the memory and drops no value (`Shared::placed_with` and `SharedClaim::made` are gone). After the open's last refusal `assemble` claims the engine's place, makes its lock (`CoreLock::init_lock_at`) and writes `Core`, its `TransportState` and its `SessionState` field by field from the locals they were made in, a pattern naming every field; `engine_of` takes the claim and the written state, guards the key arena by the lock (`CoreLock::guard_keys`), writes the engine's other fields and holds it | `kept::tests::a_placed_claim_let_go_of_before_its_value_is_written_gives_its_count_back` (new: red if a claim's drop frees a place it did not allocate, keeps the memory's count or drops a value), `a_value_made_from_its_place_lies_there` and the claim tests through `value` and `written`; every open (`tests::arena`, the region-only legs, `tests::on_use`) through the one path |
 | `c132417ab0` | N5c, the registry where the lend keeps it | `Registry::init_at` (`wz_lent`) makes what precedes the registry (its lists' counts, the watches, the pools, the spares), writes each field at the place it is handed, a pattern naming every field, and lends its tables there (`lend_rows`); a refusal after the write lets go of it there (`ptr::drop_in_place`), so nothing is left at the place on `Err`. `RegistryRows` carries the plan's three counts (seven arguments, as `new` had). `lend_session` lends the runtime's place and the engine's before the registry, so the registry is the lend's last refusal, hands `init_at` the lend's own field, and writes every other field of `SessionLent` from its local, a pattern naming every field | `registry::tests` hold the registry through `Registry::new`, now the tests' by-value form over `init_at` (every lend, set and face of those tests through the one body); every open (`tests::arena`, the region-only legs, `tests::on_use`) lends through the field-by-field form |
 | `0156a59b88` | N5c, the lend read where it lies | `assemble` holds the lend where `lend_session` wrote it (`LentHold`): read there, let go of there, whole, by any refusal after the lend (its `Drop`, `drop_in_place`), no `assume_init` copy. No part leaves it before the last refusal but the runtime's place, which has nothing to drop (`const` assertion on `RuntimePlace`). The udp ports leave `TransportTables` and come back apart (`PortsLent`, an out place of `lend_session`) and go to the links first, the open's last refusal; then the hold is given up (`LentHold::let_go`) and each part is read out once (`ptr::read`) as the value of its write into `Core` or `LentApart`, the reassembly handle no part keeps dropped where it lies, a pattern naming every field of the lend and of its transport's tables | `tests::arena::an_open_refused_at_its_ports_book_gives_its_arena_back_once` (new, `udp-listen`): links whose ports' book the heap refuses; the open answers `heap_refused(64)` and its memory is reserved once and given back once, every byte (red if the ports' line goes after `held.let_go()`, which leaves the lend held by nothing and its arena kept, or if the hold's drop or the runtime's is lost or doubled); `an_open_refused_after_its_lend_gives_its_arena_back_once` and `an_open_refused_at_its_drawn_zid_gives_its_arena_back_once` now hold the hold's drop of the whole lend (red if `LentHold`'s `drop_in_place` is removed or run twice) |
+| `3a6b71f4dc` | N5b's red | the session's ids of its own gets (`local_requests`) are written as `LocalRequests::default()` under `local-queryable` and as `()` without it, as the state's other unit fields are, each under its feature (clippy's `unit_arg` stopped the build without the feature) | none of its own: every open writes the field through the one line of its build |
+| `6be7e5d4f2` | the design of the opener's turns | section 7: the open's three turns read against the code, the three faults, H1 and H2, why T2 and T3 serve the open nothing | none (a note) |
+| `dd160c5a76` | H1 | `open_links` makes the handshake's turns itself (`CoopEngine::open_turn`): a step of the dial role's pump (`pump_turn`, now handed the reading), then a look at the life (`next_input`, `drive_link`) only where the step established the link's session or ended its pump, or the life's time came, and the replay's first turn where the look brought the link up, at which the open returns; between turns the read's wait, handed back with the clock read under one take (`open_wait`). `link_is_up` is gone, `face_turn` is the reads' alone, and `LinkTurn::ended` is a `bool`: why the session ended is read by the open alone, which looks at the life itself | `tests::open_turn::an_open_brings_its_link_up_at_the_step_that_establishes_it` (new; each seed, every wait at rest spending its bound): the open returns with its link up, `face_turns` 0 (red if `open_links` turns its face through the read's turn), `open_looks` 1 (red if `open_turn` looks where no step moved the link), the world's clock where it stood (red if the open waits between the step that established its link and its look: the stand-in sends nothing past its OpenAck, so that wait spends the 10 s idle bound); every open of the other modules through the one path |
 
 N3 (one scan of an endpoint's text for its cuts) was not taken in the first round: about -150 an open for a
 body of its own in the doors, where the preset cases must shrink; it goes with N4, whose reading
@@ -324,14 +327,15 @@ each is the read's whole turn of a face, which `open_links` makes until `link_is
 
 | turn | the wait (`wait_on_faces`: `link_wait`, `Core::idle_wait`) | the look (`life_turn`) | the step (`pump_turn`) |
 |---|---|---|---|
-| 1 | for the InitAck | nothing moved: the clock, `next_input`, `Ledger::owes`, the jobs' due, the quiet judgement, `LinkTurn` filled | the pump's first service, the InitAck read, the OpenSyn sent |
+| 1 | none: the pump the first drive placed is due at once (`pump_due_us` 0, noted by `place_link_session`), a look of no time | nothing moved: the clock, `next_input`, `Ledger::owes`, the jobs' due, the quiet judgement, `LinkTurn` filled | the pump's first service, and the InitAck where it has come: the OpenSyn sent |
 | 2 | for the OpenAck | nothing moved, as above | the OpenAck read: the link's session established |
 | 3 | for whatever the peer sends next | `Established` read, `HandshakeDone`, the face brought up, the bookkeeping the moved face table owes, the replay's first turn | what followed the handshake (the router's first declarations) read and dispatched |
 
-That is a build whose wait reads the faces' noted dues (`listen` or `group`, the measured one),
-which the open's first drive leaves unnoted, so its first wait is for the InitAck; a build
-without them waits first at the new pump's due of 0, a turn more. Each pass of the loop takes the
-session's lock once more for `link_is_up`.
+The first turn waits for nothing in any build: the InitSyn left as the pump was made (the role's
+activation in `LinkSession::init_in`, where the build defers none to the first step), and at
+callgrind's pace the InitAck has come by the first step, so the turns are three; 0.13 an open it
+has not, and a turn for the InitAck comes between. Each pass of the loop takes the session's
+lock once more for `link_is_up`.
 
 Three faults of structure, each the read's turn run where the open owes none of it:
 
@@ -368,6 +372,9 @@ read task reads it, and the bookkeeping the bring-up owes is run by that read's 
 (`Ledger::owes` finds the face table moved), as the tests that count the bookkeeping already
 allow ("whatever the open left owed is served by the reads right after it").
 
+After H1 the open waits once, for the OpenAck, where the InitAck came by the first step, and
+twice where it did not.
+
 **H2, the open's own wait.** The link's input, or its room where it owes a write, until the
 slot's due (`DirectSlot::due_us`: the life's wake and the pump's due), with no take of the
 session's lock and no buffer of the session's: the link's facts are its site's (`SiteFacts`:
@@ -377,7 +384,11 @@ input held, write owed), its wait is the one its record holds, read once at its 
 clock and the epoch a step reads lie in the session's state (`Core::clock`,
 `Core::session_time`), and a clock the program moves ends a wait by the session's wake
 (`wake_beside`), so the wait needs the clock's reading outside the lock, or one take for the
-clock alone. Written after H1's figures.
+clock alone. **Not taken**: after H1 the open waits once (twice 0.13 an open), so H2 would take
+about 450 an open (the gathering and the hand-back's take) for a wait body of its own beside the
+read's, which every read keeps: bytes up on every preset case, which the size target refuses. It
+pays where the open waits more (a dial answered later, a peer slow to answer), which the preset's
+measured open does not.
 
 **T2 and T3 for the open.** Neither serves the open after H1. The open asks no owed question
 (T2). Every step of a handshake moves its state, whose deadline the tracker arms anew
@@ -386,17 +397,16 @@ keeps; T3 serves an established link's steps, which a read makes.
 
 **Expected of H1, not measured.** W's opener reads 50,854 an open with 3.13 face turns
 (section 5), the turns' stage 8,573 (section 1), about 2,500 a turn past `drive_link` and
-`place_link_session`. H1 takes from the opener's thread turn 3's wait (`link_wait` and the
-stack's wait, about 600), the general part of three looks (about 250 each) and `link_is_up`
-(about 60 each), and adds the first step as a call of its own where the build waited first
-(about 250): -1,100 to -1,500 of the turns. Beside it, turn 3's step and its look's bookkeeping
-leave the opener's thread: the first declarations dispatched (3,962 in section 1) and the
-bookkeeping (about 500) are made by the first read, on the read task's thread, which makes them
-within the probe's window only where it runs before the probe's close (0.32 turns an open now).
-W's line, its threads summed: -1,100 to -1,500 where the read task reads them in the window, up
-to -5,500 where it does not. The subprofile's receive: a read's look no longer returns the
+`place_link_session`. H1 takes from the opener's thread two of the three waits (turn 1's look of
+no time and turn 3's wait: `link_wait`, the stack's wait and the hand-back's take, about 700
+each), the general part of three looks (about 250 each), `link_is_up` (about 60 each) and turn
+3's step (about 250): -2,300 to -2,900 of the turns. Beside it, turn 3's step's records and its
+look's bookkeeping leave the opener's thread: the first declarations dispatched (3,962 in
+section 1) and the bookkeeping (about 500) are made by the first read, on the read task's
+thread, which makes them within the probe's window only where it runs before the probe's close
+(0.32 turns an open now). W's line, its threads summed: -2,300 to -2,900 where the read task
+reads them in the window, up to -7,000 where it does not; W from 52,139 (N5b's measure) to about
+49,300 to 49,800 in the first case. The subprofile's receive: a read's look no longer returns the
 `Option<OpenError>` (its `LocatorText` of `MAX_LOCATOR_LEN` bytes) in its `LinkTurn`; level or
 lower. Bytes: `open_turn` and `open_wait` are new bodies, `link_is_up` and the open's call of
 `face_turn` go, and `LinkTurn` shrinks in `life_turn`; about level on the preset cases.
-**Expected of H2**: the general wait's gathering (about 350) and the hand-back's take (about 100)
-at each of the open's two waits: -700 to -900 an open.
