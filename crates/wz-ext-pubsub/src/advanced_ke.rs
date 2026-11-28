@@ -84,6 +84,36 @@ pub fn publisher_adv_ke(
     adv_ke(base, &[KE_ADV_PUB, zid_hex, discriminator, tail])
 }
 
+/// The key an advanced publisher or subscriber of the session whose zid's bytes are `zid` names
+/// itself with, [`publisher_adv_ke`]'s or [`subscriber_adv_ke`]'s text: `kind` is [`KE_ADV_PUB`] or
+/// [`KE_ADV_SUB`], and `eid` the `<eid>` chunk, `None` for [`KE_ADV_UHLC`] in its place. The zid and
+/// the id are written into the key itself, with no text made for either, as zenoh-pico appends
+/// each chunk to the key it builds (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `snprintf(buffer, sizeof(buffer), "%u", eid);`); one body for both declarations.
+pub fn entity_adv_ke(
+    base: &str,
+    kind: &str,
+    zid: &[u8],
+    eid: Option<u32>,
+    meta: Option<&str>,
+) -> String {
+    let mut ke = String::from(base);
+    ke.push('/');
+    ke.push_str(KE_ADV_PREFIX);
+    ke.push('/');
+    ke.push_str(kind);
+    ke.push('/');
+    write_zenoh_hex(zid, &mut ke);
+    ke.push('/');
+    match eid {
+        Some(eid) => ke.push_u64(u64::from(eid)),
+        None => ke.push_str(KE_ADV_UHLC),
+    }
+    ke.push('/');
+    ke.push_str(meta.unwrap_or(KE_EMPTY));
+    ke
+}
+
 /// `<base>/@adv` and each of `chunks` after a `/`: every `@adv` key expression above, written
 /// without `core::fmt`.
 fn adv_ke(base: &str, chunks: &[&str]) -> String {
@@ -208,9 +238,40 @@ mod tests {
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
     use super::{
-        adv_ke_is_outbound_safe, history_get_ke, publisher_adv_ke, publisher_detection_ke,
-        recovery_get_ke, subscriber_adv_ke, write_history_get_ke, write_recovery_get_ke,
+        adv_ke_is_outbound_safe, entity_adv_ke, history_get_ke, publisher_adv_ke,
+        publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_history_get_ke,
+        write_recovery_get_ke, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC,
     };
+
+    /// An entity's key written from its zid's bytes and its id is the text the hex spellings
+    /// make, for the publisher's two discriminators and the subscriber's, with and without
+    /// metadata, for a zid whose hex drops a leading zero and one that keeps every digit. Turned
+    /// red by a chunk written in another order, an id written other than in decimal, or a zid
+    /// written other than as zenoh's hex.
+    #[test]
+    fn an_entitys_key_written_from_its_bytes_is_the_hex_spellings() {
+        for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
+            let hex = zid_to_zenoh_hex(zid);
+            for meta in [None, Some("m/n")] {
+                assert_eq!(
+                    entity_adv_ke("demo/data", KE_ADV_PUB, zid, Some(4_294_967_295), meta),
+                    publisher_adv_ke("demo/data", &hex, "4294967295", meta)
+                );
+                assert_eq!(
+                    entity_adv_ke("demo/data", KE_ADV_PUB, zid, None, meta),
+                    publisher_adv_ke("demo/data", &hex, KE_ADV_UHLC, meta)
+                );
+                assert_eq!(
+                    entity_adv_ke("demo/data", KE_ADV_SUB, zid, Some(0), meta),
+                    subscriber_adv_ke("demo/data", &hex, 0, meta)
+                );
+            }
+        }
+        assert_eq!(
+            entity_adv_ke("demo/data", KE_ADV_PUB, &[0x02], Some(7), None),
+            "demo/data/@adv/pub/2/7/_"
+        );
+    }
 
     /// Each `@adv` key expression is its chunks under `<base>/@adv`, one `/` between each.
     /// Turned red by a chunk left out, doubled or out of order, or an id written other than in

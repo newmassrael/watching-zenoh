@@ -1,5 +1,7 @@
 use super::*;
 
+use wz_session_core::zid_hex::zid_to_zenoh_hex;
+
 /// A plane that records, in order, what the composite asks of it and what
 /// it lets go of — so the ORDER the composite declares its entities in and
 /// retracts them in is read off a witness and not off the code.

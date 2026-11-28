@@ -39,7 +39,6 @@ use wz_session_core::sample::{
     CarriedEncoding, EncodingHint, EncodingRef, SampleKind, SourceInfo, TimestampHint,
 };
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 use wz_session_core::serde_codec::z_serialize;
@@ -920,16 +919,15 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
         // `<eid>` chunk's digits and cannot change whether the expression parses,
         // so the check reads it with id 0 and the declarations read the real one.
         let adv_keyexpr_for = |eid: u32| {
-            let discriminator = match options.sequencing {
-                Sequencing::SequenceNumber => eid.to_string(),
-                Sequencing::Timestamp | Sequencing::None => {
-                    crate::advanced_ke::KE_ADV_UHLC.to_string()
-                }
+            let eid = match options.sequencing {
+                Sequencing::SequenceNumber => Some(eid),
+                Sequencing::Timestamp | Sequencing::None => None,
             };
-            crate::advanced_ke::publisher_adv_ke(
+            crate::advanced_ke::entity_adv_ke(
                 &keyexpr,
-                &zid_to_zenoh_hex(&local_zid),
-                &discriminator,
+                crate::advanced_ke::KE_ADV_PUB,
+                &local_zid,
+                eid,
                 options.publisher_detection_metadata.as_deref(),
             )
         };
