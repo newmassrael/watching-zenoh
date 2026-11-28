@@ -1612,7 +1612,8 @@ pub(crate) fn fan_get(
     // waits for that, as pico's `_z_sync_group_wait` does.
     //
     // The fan is the registration: it lies in the place, and is linked into the token's list
-    // where it lies, so registering takes no memory.
+    // where it lies, so registering takes no memory. A get with no token has none: no engine is
+    // handed one and no token holds one, so the place keeps nothing to let go of.
     let cancellable = token.is_some();
     // The count of the legs is made where it stays, as a kernel's lock is.
     // SAFETY: the place is sized and aligned for a `GetPlace` and holds none, and each field is
@@ -1622,17 +1623,21 @@ pub(crate) fn fan_get(
             core::ptr::addr_of_mut!((*at).get).write(PendingGet {
                 closure,
                 gate,
-                fan: CancellableFan::new(),
+                fan: cancellable.then(CancellableFan::new),
             });
             crate::ffi::OpenClosures::init_at(core::ptr::NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at).legs),
             ));
         })
     };
-    if let Some(token) = token {
-        // SAFETY: the place was filled just above and does not move until it is given back,
-        // which drops the fan; no engine has the fan yet.
-        if !unsafe { (*place).get.fan.register(token) } {
+    // SAFETY: the place was filled just above and this thread holds it as its owner until the
+    // release below, so the fan read here stands for the call; it does not move until the place
+    // is given back, which drops it.
+    let fan = unsafe { (*place).get.fan.as_ref() };
+    if let (Some(token), Some(fan)) = (token, fan) {
+        // SAFETY: the fan lies in the place, where it stays until the place is given back, and no
+        // engine has it yet.
+        if !unsafe { fan.register(token) } {
             // ALREADY CANCELLED. Upstream's
             // `_z_cancellation_token_add_on_cancel_handler` answers
             // `Z_ERR_CANCELLED` here, `_z_query` unregisters the pending
@@ -1651,9 +1656,6 @@ pub(crate) fn fan_get(
     // reply gate still matches the literal. A leg whose issue fails is not one: its
     // callback was dropped with its rolled-back pending entry, letting its count go, so
     // it cannot hold the get open, and if EVERY leg fails, the release below completes it.
-    // SAFETY: the place was filled just above and this thread holds it as its owner until
-    // the release below, so the fan read here stands for the call.
-    let fan = cancellable.then(|| unsafe { &(*place).get.fan });
     let issued = issue(keyexpr, fan, &mut || {
         // SAFETY: the place stands while its owner holds it, which it does until every leg
         // is minted.
@@ -1671,12 +1673,13 @@ pub(crate) fn fan_get(
 /// One get the program issued, as its place keeps it ([`GetPlace`]).
 ///
 /// R2949 — the DROP ORDER is the contract: fields drop in declaration order, so
-/// the C closure goes before the fan, which is the get's registration on its token, and a
-/// `cancel` waiting on the fan cannot return while the C `drop(context)` is still pending.
+/// the C closure goes before the fan, which is the registration on its token of a get that has
+/// one, and a `cancel` waiting on the fan cannot return while the C `drop(context)` is still
+/// pending.
 pub(crate) struct PendingGet {
     closure: CReplyClosure,
     gate: Option<ReplyGate>,
-    fan: CancellableFan,
+    fan: Option<CancellableFan>,
 }
 
 /// The place of one get the program issued: the get, and the count of what holds it, its legs'
