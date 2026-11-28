@@ -616,7 +616,14 @@ link of theirs opened in no cell is now refused, not placed on the heap. Tests:
 `a_lent_source_makes_no_cell_of_the_heap` (`link_cells`; red if `head_of` makes a `Table`
 source's cell as `TableOrHeap`), `the_lent_source_opens_a_link_of_the_tables_alone`
 (`link_storage`; red if `LentBuffers::buffers` falls back on a link's own),
-`a_kind_whose_links_parts_are_the_lent_tables_is_its_kind_in_all_else` (`sync`). Expected:
+`a_kind_whose_links_parts_are_the_lent_tables_is_its_kind_in_all_else` (`sync`). The link_storage
+test sits in that file's `tests` module, which holds the test tables and imports the sources; the
+router stand-in's test (`the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch`,
+`crates/wz-capi-coop/src/tests.rs`) binds its CONTROL of links as they come with the stand-in's
+own kind (`RouterLinks`, a heap-profile session that lends its links nothing) and holds, where the
+open lends the tables, that the engine's kind bound outside an open is refused `Exhausted`: the
+stand-in is a session of the runtime's heap profile, not of the C ABI's open, so the refusal is
+not the stand-in's to meet. Expected:
 the twin's driver area loses `own_link_buffers`, `heap_link_buffers`, the `Owned` arms of every
 buffer access and `head_in`'s heap arm (section 9.3's -1,500 to -3,000); `heap_head` stays while
 anything of the build calls `CellRc::try_on_heap`. Receive Ir: one arm a buffer access, so lower or
