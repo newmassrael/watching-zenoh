@@ -3,8 +3,8 @@
 
 //! What a listening session's read task does on a thread of its own: the quiet read it enters
 //! once every face it turns was found quiet, which waits on every face's link and the port at
-//! once until the looks' deadline, the keep-alives that read sends on time, and the gets whose
-//! answers it reads and whose deadlines bound its waits. The read task and
+//! once until the looks' deadline, the keep-alives that read sends on time, and the answers of the
+//! gets it reads within it. The read task and
 //! the host's wait that ends it are the subject, which the simulated world, whose sessions are
 //! stepped on the test's thread, does not run (`tests::listen` holds every other test of the
 //! listener). The peers are the engine itself in its client role over loopback, each stepped by
@@ -479,83 +479,4 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         turns * 4 < GETS,
         "the face was turned {turns} times for {GETS} gets"
     );
-}
-
-/// A get asked while the listener's read task waits in a quiet read bounds the run's next wait by
-/// its deadline, though the session's wait bound is long: the pass that the next batch makes reads
-/// the bookkeeping's due the leg lowered, and the wait it begins after its step is asked no more
-/// than the get's 300 ms. The client keeps the query and never answers, so the deadline is what
-/// ends the get. CONTROL: the quiet read under way when the get is asked waits past that deadline.
-/// Turned red by a run whose deadline stays the one its entry read (`CoopEngine::read_quiet`),
-/// whose next wait is asked the time left of the session's wait bound.
-#[test]
-fn a_get_asked_during_a_quiet_read_bounds_its_next_wait_by_its_deadline() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 10_000;
-        config.lease_ms = 60_000;
-    });
-    let heard = Arc::new(AtomicUsize::new(0));
-    let count = heard.clone();
-    listener
-        .declare_subscriber_on_wire("demo/quiet/**", WireKey::literal(), Locality::Any, None, {
-            SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })
-        })
-        .expect("the listener declares the subscriber");
-    let peer = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint.clone()],
-        zid: config_zid(0xc1),
-        lease_ms: 60_000,
-        ..client_config()
-    }));
-    peer.declare_queryable_on_wire(
-        "demo/held/**",
-        WireKey::literal(),
-        false,
-        Locality::Any,
-        None,
-        QueryableSink::shared(
-            |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                let _kept = holder.keep_query(query).expect("room to keep the query");
-            },
-        ),
-    )
-    .expect("the engine has queryables in this build");
-    until("the client's face", || listener.faces_up() == 1);
-    until_known(&peer);
-    put(&peer);
-    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
-    until("CONTROL: the face found quiet", || {
-        listener.quiet_faces() == 1
-    });
-    until("CONTROL: the quiet read waiting", || {
-        in_quiet_wait(&listener)
-    });
-    let begun = listener.takes.quiet_waits_begun.load(Ordering::Acquire);
-    let before = listener.takes.quiet_wait_bound_ms.load(Ordering::Relaxed);
-    assert!(
-        before > 300,
-        "CONTROL: the quiet read under way waits {before} ms, within the get's deadline"
-    );
-    let mut opts = remote_get();
-    opts.timeout_ms = 300;
-    let (issued, leg) = ask(&listener, "demo/held/x", &opts, None, None);
-    assert_eq!(issued, Ok(1), "one leg, the client's");
-    put(&peer);
-    // A wait under way once the put is heard began after the step that handed it out.
-    until("a wait of the run begun after the put's step", || {
-        heard.load(Ordering::SeqCst) >= 2
-            && in_quiet_wait(&listener)
-            && listener.takes.quiet_waits_begun.load(Ordering::Acquire) > begun
-    });
-    let bound = listener.takes.quiet_wait_bound_ms.load(Ordering::Relaxed);
-    assert!(
-        bound <= 300,
-        "the run waits {bound} ms past the get asked with 300 ms"
-    );
-    until("the get's deadline", || leg.lock().unwrap().ended);
-    let replies = leg.lock().unwrap().replies.clone();
-    assert_eq!(replies.len(), 1, "{replies:?}");
-    assert_eq!(replies[0].2, b"Timeout");
 }

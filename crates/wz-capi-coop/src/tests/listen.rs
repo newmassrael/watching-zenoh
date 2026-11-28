@@ -29,7 +29,7 @@ use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
-use super::get::remote_get;
+use super::get::{ask, remote_get, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
@@ -1090,5 +1090,116 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 "the round refused the blocking put past the row and counted it apart"
             );
         }
+    });
+}
+
+/// A get asked while the listener's read task waits in a quiet read ends that run at the get's
+/// deadline, though the session's wait bound is long: the pass after the wait the get was asked in
+/// reads the bookkeeping's due the leg lowered, so the run's next waits end by that deadline, and
+/// the read after the run serves it. The listener is read on the test's thread as its read task
+/// reads it (`CoopEngine::read_as_task`), the client is handed to the world, and the world spends
+/// each wait that finds it at rest, so the run reaches its deadline on the world's clock; inside
+/// the first wait of a quiet read the get is asked and the client puts, whose batch ends that
+/// wait as it would on a host. The client keeps the query and never answers. CONTROL: the face is
+/// found quiet, the put is heard, the run ends at a deadline with the get still open, and the get
+/// then ends by its deadline. Turned red by a run whose deadline stays the one its entry read
+/// (`CoopEngine::read_quiet`), which waits the session's bound of 10 s past the get's 300 ms. Run
+/// under each seed of `SEEDS`.
+#[cfg(not(wz_round))]
+#[test]
+fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
+    const DEADLINE_US: u64 = 300_000;
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| {
+            config.idle_wait_ms = 10_000;
+            config.lease_ms = 60_000;
+        });
+        let heard = counting(&listener, "demo/quiet/**");
+        let client = arrived(&sim, &listener, 1, || {
+            sim.open_ip_on(
+                host(3),
+                CoopConfig {
+                    endpoints: vec![endpoint.clone()],
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    ..client_config()
+                },
+            )
+        });
+        client
+            .declare_queryable_on_wire(
+                "demo/held/**",
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                None,
+                QueryableSink::shared(
+                    |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                        let _kept = holder.keep_query(query).expect("room to keep the query");
+                    },
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        let _handed = sim.hand(client.clone());
+        sim.spend_idle_waits();
+        let mut reads = 0;
+        while listener.quiet_faces() != 1 {
+            assert!(reads < READS, "CONTROL: the face found quiet");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        let asked: Arc<Mutex<Option<(u64, Arc<Mutex<Leg>>)>>> = Arc::default();
+        let (waiting, asking, putting, clock, out) = (
+            listener.clone(),
+            listener.clone(),
+            client.clone(),
+            sim.clock(),
+            asked.clone(),
+        );
+        sim.beside_idle_wait(
+            move || {
+                // The begun ones read first, as `tests::listen_host` reads them.
+                let begun = waiting.takes.quiet_waits_begun.load(Ordering::Acquire);
+                begun > waiting.takes.quiet_waits_ended.load(Ordering::Acquire)
+            },
+            move || {
+                let mut opts = remote_get();
+                opts.timeout_ms = 300;
+                let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None, None);
+                assert_eq!(issued, Ok(1), "one leg, the client's");
+                *out.lock().unwrap() = Some((clock.now_us(), leg));
+                put(&putting, "demo/quiet/x", b"q");
+            },
+        );
+        let at_deadline = listener.takes.quiet_ends_at_deadline.load(Ordering::SeqCst);
+        let mut reads = 0;
+        while asked.lock().unwrap().is_none() {
+            assert!(reads < READS, "the get asked inside a wait of a quiet read");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        let (asked_us, leg) = asked.lock().unwrap().take().expect("the get asked");
+        let ran_us = sim.clock().now_us() - asked_us;
+        assert!(
+            listener.takes.quiet_ends_at_deadline.load(Ordering::SeqCst) > at_deadline,
+            "CONTROL: the run ended at a deadline"
+        );
+        assert!(heard.load(Ordering::SeqCst) > 0, "CONTROL: the put heard");
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: the get open as the run ends"
+        );
+        assert!(
+            ran_us <= DEADLINE_US + 1_000,
+            "the run went on {ran_us} us past the get asked with 300 ms"
+        );
+        sim.reads_until(&listener, "the get's deadline", || {
+            leg.lock().unwrap().ended
+        });
+        let replies = leg.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].2, b"Timeout");
     });
 }

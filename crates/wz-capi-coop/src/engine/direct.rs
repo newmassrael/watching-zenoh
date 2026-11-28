@@ -4436,6 +4436,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.direct.walked().count()
     }
 
+    /// The read task's read ([`Self::read_on_task`]) made on the caller's thread: how a test of
+    /// the simulated world, which runs no thread of its own, reads a session as its read task
+    /// reads it, the quiet read among it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
+        self.read_on_task()
+    }
+
     /// How many faces their last look found quiet (`DirectFace::quiet`).
     #[cfg(all(
         test,

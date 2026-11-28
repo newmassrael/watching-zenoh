@@ -907,14 +907,50 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         WORLD.with(|world| world.asked(timeout_ms, on.len()));
-        let moved = WORLD.with(|world| !world.turning.get() && world.turns_now()) && turn_world();
-        let ready = {
-            let state = self.net.state();
-            on.sort_by_key(|wait| !state.finds_ready(wait));
-            on.iter().take_while(|wait| state.finds_ready(wait)).count()
-        };
-        WORLD.with(|world| world.waited(moved || ready > 0));
+        let turned = WORLD.with(|world| !world.turning.get() && world.turns_now());
+        let moved = turned && turn_world();
+        let mut ready = self.found_ready(on);
+        let mut spent = false;
+        if turned && !moved && ready == 0 {
+            (ready, spent) = self.at_rest(on, timeout_ms);
+        }
+        WORLD.with(|world| world.waited(moved || spent || ready > 0));
         ready
+    }
+
+    /// Sort the ready waits of `on` to its front: how many are ready.
+    fn found_ready(&self, on: &mut [LinkWait]) -> usize {
+        let state = self.net.state();
+        on.sort_by_key(|wait| !state.finds_ready(wait));
+        on.iter().take_while(|wait| state.finds_ready(wait)).count()
+    }
+
+    /// A wait of `on` for `timeout_ms` that turned the world and found it at rest, where the test
+    /// has such waits spent (`Sim::spend_idle_waits`): the test's hook for such a wait runs first
+    /// once its moment holds, and the wait finds ready what it brought about; else the wait spends
+    /// its bound of the clock and finds nothing, as a host's wait that nothing ends does. A wait
+    /// with no bound spends nothing. How many it found ready, and whether it moved anything.
+    fn at_rest(&self, on: &mut [LinkWait], timeout_ms: u32) -> (usize, bool) {
+        if !WORLD.with(|world| world.spends_idle.get()) {
+            return (0, false);
+        }
+        let hook = WORLD.with(|world| {
+            let mut held = world.beside_idle.borrow_mut();
+            if held.as_ref().is_some_and(|hook| (hook.when)()) {
+                held.take()
+            } else {
+                None
+            }
+        });
+        if let Some(IdleHook { run, .. }) = hook {
+            run();
+            return (self.found_ready(on), true);
+        }
+        if timeout_ms == u32::MAX {
+            return (0, false);
+        }
+        self.net.spend_us(u64::from(timeout_ms) * 1000);
+        (0, true)
     }
 }
 
@@ -1379,6 +1415,19 @@ struct World {
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
     /// goes on to the next once the step returns, so it turns nothing and is not counted.
     turning: Cell<bool>,
+    /// Whether a wait that turned the world and found it at rest spends its bound of the clock
+    /// (`Sim::spend_idle_waits`).
+    spends_idle: Cell<bool>,
+    /// What the test runs inside the first such wait once its moment holds
+    /// (`Sim::beside_idle_wait`).
+    beside_idle: RefCell<Option<IdleHook>>,
+}
+
+/// What a test runs inside a wait that turned the world and found it at rest
+/// (`Sim::beside_idle_wait`): `run`, once `when` holds.
+struct IdleHook {
+    when: Box<dyn Fn() -> bool>,
+    run: Box<dyn FnOnce()>,
 }
 
 impl World {
@@ -1529,7 +1578,8 @@ impl Sim {
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
             world.turning.set(false);
-            world.engines.take()
+            world.spends_idle.set(false);
+            (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
         drop(handed);
@@ -1825,6 +1875,34 @@ impl Sim {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
 
+    /// From now on a wait that turned the world and found it at rest spends its bound of the
+    /// clock and finds nothing, as a host's wait that nothing ends does, where before it found
+    /// nothing at once with the clock standing: how a test whose subject is a read that reads
+    /// until a deadline its waits spend (the read task's quiet read) reaches that deadline, the
+    /// time between the world's events being the waits' and not the test's. A wait asked with no
+    /// bound still spends nothing.
+    pub(super) fn spend_idle_waits(&self) {
+        WORLD.with(|world| world.spends_idle.set(true));
+    }
+
+    /// Run `run` once, on this thread, inside the first wait that turned the world and found it
+    /// at rest once `when` holds, before that wait would spend its bound
+    /// ([`Self::spend_idle_waits`], without which no wait runs it): what a test does beside a read
+    /// that waits with nothing of its session held, the one interleaving a second thread would
+    /// reach only by its schedule. The wait then finds ready what `run` brought about.
+    pub(super) fn beside_idle_wait(
+        &self,
+        when: impl Fn() -> bool + 'static,
+        run: impl FnOnce() + 'static,
+    ) {
+        WORLD.with(|world| {
+            *world.beside_idle.borrow_mut() = Some(IdleHook {
+                when: Box::new(when),
+                run: Box::new(run),
+            });
+        });
+    }
+
     /// The simulation's clock: the one every session and stand-in of the world runs on, handed out
     /// here alone, and what a test reads where something it runs cannot reach the simulation
     /// (`Self::beside_withheld_room`).
@@ -2027,7 +2105,7 @@ impl Drop for Sim {
         let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
-            world.engines.take()
+            (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         drop(handed);
     }
@@ -2567,6 +2645,92 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
         SimUdpSocket::bind(at).is_ok(),
         "a socket let go of frees its address"
     );
+}
+
+/// A world that spends idle waits (`Sim::spend_idle_waits`) moves its clock by the bound of each
+/// wait that turned it and found nothing, and spends nothing for a wait with no bound; a hook set
+/// for such a wait (`Sim::beside_idle_wait`) runs in the first one once its moment holds, and that
+/// wait finds ready what the hook brought about, spending nothing. The CONTROL is the world before
+/// it spends: its waits find nothing and its clock stands. Turned red by a wait that spends where
+/// it found something or before the world spends, a bound spent twice or in part, or a hook run
+/// before its moment.
+#[test]
+fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
+    let sim = Sim::new(0x5eed_1d1e);
+    let clock = sim.clock();
+    let at = SocketAddr::new(SESSION_HOST, 7_001);
+    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let sender = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
+    let waits = SimWaits::default();
+    let on = socket
+        .input_wait()
+        .expect("a socket of the world names its wait");
+    let mut asked = [LinkWait::input(on)];
+    let start = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "CONTROL: nothing waits"
+        );
+    }
+    assert_eq!(
+        clock.now_us(),
+        start,
+        "CONTROL: a world that spends no wait stands"
+    );
+    sim.spend_idle_waits();
+    // At least one wait in `MOST_DEFERRED_WAITS` + 1 turns the world.
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "nothing waits");
+    }
+    let spent = clock.now_us() - start;
+    assert!(
+        spent >= 50_000 && spent % 50_000 == 0,
+        "the waits spent whole bounds: {spent} us"
+    );
+    let unbounded = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, u32::MAX), 0);
+    }
+    assert_eq!(
+        clock.now_us(),
+        unbounded,
+        "a wait with no bound spends nothing"
+    );
+    let open = Rc::new(Cell::new(false));
+    let ran = Rc::new(Cell::new(false));
+    let (when, done) = (open.clone(), ran.clone());
+    sim.beside_idle_wait(
+        move || when.get(),
+        move || {
+            done.set(true);
+            sender.send_to(at, b"a datagram").expect("sent");
+        },
+    );
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "the hook's moment is not yet"
+        );
+    }
+    assert!(!ran.get(), "the hook ran before its moment");
+    open.set(true);
+    let before = clock.now_us();
+    let mut found = 0;
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        found = waits.wait_ready(&mut asked, 50);
+        if found != 0 {
+            break;
+        }
+    }
+    assert!(
+        ran.get(),
+        "the hook ran in a wait at rest once its moment held"
+    );
+    assert_eq!(found, 1, "the wait found the datagram the hook sent");
+    assert_eq!(clock.now_us(), before, "the hook's wait spent nothing");
 }
 
 /// A stream of the world connects to the address something listens at and is refused at one
