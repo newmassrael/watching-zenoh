@@ -164,6 +164,8 @@ its plane.
 | CN2 | `refactor(capi-pico): Write a session's group text once, at its open` | as planned: `GroupText`, pico's text of the endpoint the session joins its group by (`pico_group_endpoint_text`), is written by each open where it plans the join (the tokio engine's and the cooperative engine's, before the config it is read from goes), handed to `PicoSessionExt::new` and kept by the hub (`Connectivity::group`), which every door that hands out a member's link reads (`z_info_links`, a listener's events, its replay and its convergence). No row is read as pico's endpoint text again. The engine's row still carries the endpoint the group was joined by, which other ABIs' snapshots read (`GroupLink`) | `a_members_link_starts_at_the_text_the_open_wrote` (red if the door reads the group's text for a unicast link, or ignores it for a member, which then starts at the group's locator); `a_group_members_link_starts_at_the_joined_endpoint` and its raweth twin unchanged in what they assert, reading through `GroupText` as the open writes it |
 | CN1 (the queue) | `refactor(capi-pico): Hold a replay's arrivals as keys, told from rows` | takes back CN3's queue growth by holding no event at all: a queue row is a change (`Held`: the row's key and whether it came), the same for either plane, and its event is written when it is told, from the row the engine keeps as it notes the listener told. `SessionEngine::tell_came` and `tell_went` answer that row (`Option<FaceLinkRow>`) where they answered whether to tell: the row as it stands, or as it was told it came, read from its tomb (the cooperative engine's face tomb, a group's member tomb, the port's `ToldLedger`). A held change owns nothing, so `Pending::release` and the events' release on a fold are gone | the replay tests of the delivery over held changes, unchanged in what they assert (a PUT and DEL that cancel, a reconnect told in order, a queue past its rows that converges once, holding allocates nothing); the engine's told tests now read the row a departure is told by (`a_told_face_that_goes_keeps_its_tomb_until_its_departure_is_told`, the second departure kept apart, `a_member_told_stays_as_its_tomb_until_its_departure_is_told`, `a_tombstone_stays_until_every_listener_told_it_came_was_told_it_left`: red if a departure is told of another row than the one it was told came as); a compile-time bound holds a queue row below two transport events |
 | CN1 (the admission) | `refactor(runtime-coop): Bound a link's IP ends by its pair's bound alone` | what CN1 left owed (section 8). `ends_fit` refused an IP link whose locator would not fit `MAX_LOCATOR_LEN`, so that no face row spilled; a row now holds an IP end as its address, and the one reader left that holds an IP end's text in a bound is the pair of locators a link reports (`LinkEndpoints`), held in the link under `session-slot` (the slot profile's admin rows and stats labels read it) and a pair of `String`s otherwise. The pair states that bound (`LinkEndpoints::BOUND`: `Some(MAX_LOCATOR_LEN)` under `session-slot`, `None` otherwise) and `ends_fit` asks it (`ends_fit_within`), so a build without `session-slot` admits every IP link and a slot build refuses what its pair would. A FIFO's end, which a face's row holds as text (`LentEnd::Named`), keeps its rule (`StreamEnds::fit`). The pico door's `ConnText::written` reaches the heap past the bound for an IPv6 end with its scope under a bound below 62 bytes, as it does for a unix socket path; a handed-out link is an allocation of its own either way. No preset sets the bound below 62 (the default is 64), so no preset case's bytes move | `link::tests::a_pair_states_its_bound_exactly_when_it_holds_one` (red if a bound is stated for a pair of `String`s, which would have a link refused that no reader refuses, or none for a pair held in the link); `udp_link::tests::a_link_is_admitted_exactly_when_its_pairs_bound_holds_both_ends` over `ends_fit_within` with no bound, a bound one byte short of the widest IPv6 end and one that holds it, and `ends_fit` against the build's own `BOUND` (red where a short `MAX_LOCATOR_LEN` without `session-slot` refuses the widest IPv6 link, or a length is answered otherwise) |
+| CN4 (the carrier) | `refactor(session-core): Hold a face's untold changes in its place` | the owner's ruling (2026-11-28): the third carrier, two slots a place ordered by a sequence. `face_plane::Untold<T>` holds at most a place's arrival and its departure untold, each stamped by the plane's session-wide order (`FacePlane::came`, `went`, under the engine's lock); a third change before a hand-out coalesces the arrival and departure of one face that were both untold (`[came A, went A] + came B` keeps `came B`; `[went A, came B] + went B` keeps `went A`), and the plane counts each coalesced pair (`FacePlane::coalesced`). The ring, its room, its overflow mark and `face_event_rows` are gone; the plane is watchers and the order. The cooperative engine holds one `Untold<FaceLinkRow>` in each face (`Face::untold`) and one `Untold<MulticastMember>` in each group member row; the hand-out (`CoopEngine::next_face_change` over `Core::take_face_change`) takes the lowest stamp across both under the core lock (not `live`, so the departures a session-ending step noted are still told) and tells it outside. A departed taken face's place is kept until its departure is told (`keep_departed`, `place_is_spent`) and is not given up for a face that comes (`give_up_a_departure` takes only a told one); a member row given up for a member that comes hands its untold changes to that member's row (`MemberRows::row_for`). An arrival is told by the face's row as its facts keep it, or by its departure's row when that is untold too | `face_plane::tests`: `a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were` (red if an arrival after a departure is read as the departed face), `a_third_change_coalesces_the_untold_pair_and_tells_the_last_state` (both shapes, red if the other pair is dropped or nothing is counted), `the_changes_of_several_places_are_told_in_the_order_they_were_held` (red if each place stamps apart), `nothing_owed_is_answered_with_no_lock_taken`; the watcher tests unchanged in what they assert; `session_state`'s two tests over `note_came` / `note_went`; `redial_heap::a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_allocated` (red if the watch or a change held and told allocates) |
+| CN4 (the hub) | `refactor(capi-pico): Tell the hub each change as it is handed out` | the hub's reconciliation goes: `Told`, `catch_up`, `stands_as_told`, `same_ends`, `told_at` and the hub's told lock; `Connectivity::on_face_row(kind, row)` fans each row in pico's order and reads no standing row; `FaceLinkRow::lost_after` goes from the session core, the port's snapshot gathering and every row written; the connectivity watch keeps no reach of the engine (`HubWatch`), so the cooperative `EngineHandle` alias is the queryable's alone | `told_tests::the_told_rows_are_kept_once_per_key_within_their_places` and `rows_the_queue_lost_are_told_against_the_faces_that_stand` retire with what they test; `arrival_is_the_transport_then_the_link_and_departure_the_link_then_the_transport` and the replay tests unchanged in what they assert |
 
 ## 8. What waits, and why
 
@@ -205,40 +207,37 @@ its plane.
   told rows each hold; and the hub keeps the group's text (one `GroupRowText` a session with
   `connectivity`). The admission rule CN1 left owed, `ends_fit`'s bound, is narrowed to the one
   reader that holds an IP end's text in a bound (section 7, CN1 (the admission)).
-- **CN4 is stopped: its premise is false in the code.** The plan has the hub told as the face
-  changes, outside the engine's lock, with no queue between. The cooperative engine sees a face
-  change under its lock: `Core::bring_up_with` and `Core::lose_face_link`
-  (`crates/wz-capi-coop/src/engine.rs`) run on the core the session's lock holds, and report the
-  row there (`SessionState::report_face_row`). The hub's callbacks run outside that lock, as
-  zenoh-pico's do, because a callback may list the transports, which takes it. A change seen under
-  the lock is therefore carried across its release to the hand-out (`CoopEngine::hand_out`,
-  `FacePlane::hand_out_next`), and something holds it meanwhile: no form of this engine has
-  nothing between. (The tokio engine tells its watchers outside its registry's lock from the thread
-  that changed the face, so its rows never count a loss; the hub's reconciliation is the
-  cooperative engine's alone.) What can be chosen is the carrier, and each choice that removes the
-  hub's reconciliation (`Told`, `catch_up`, `stands_as_told`, `FaceLinkRow::lost_after`,
-  `MAX_CONNECTIVITY_TOLD_ROWS`) changes what a listener is told, so it is the owner's:
-  - **The queue as it stands**: a ring of `face_event_rows` rows (two a place, at most
-    `MAX_FACE_WATCH_ROWS`), a loss counted on the last row kept, and the hub told what the loss
-    changed against the rows that stand. It is the bounded queue with an overflow mark and a
-    rescan (the form of inotify's `IN_Q_OVERFLOW`): every transient told while the room holds,
-    the state after a loss.
-  - **The state of record** (level-triggered): each face place and each group member row keeps
-    the row its watchers were last told, kept across the place's reuse, and the hand-out tells,
-    a change at a time read under the lock and told outside it, what differs between that row and
-    the row that stands (a departure, then an arrival). Nothing is lost and nothing reconciled,
-    at one row a place where the ring holds two; but a face that came and went between two
-    hand-outs is told neither, where zenoh-pico, dispatching from the task that saw the peer,
-    tells both.
-  - **Two slots a place, ordered by a sequence**: a place holds at most its arrival and its
-    departure untold, and a third change coalesces the pair still untold. The state is never
-    lost and the hub reconciles nothing; a transient is lost only when one place turns over twice
-    in one pass, which the ring tells while its room holds.
-  To read before the ruling: the twin's (`pico-api-coop-nostd`) bytes of `Connectivity::catch_up`,
-  `Told`, `stands_as_told` and the ring against one told row a place; and whether a hand-out
-  follows every step that changes a face on both engine forms (`wz_round` and not), which bounds
-  how often a place can turn over between two hand-outs and so how often the second and third
-  forms coalesce.
+- **CN4: the owner's ruling (2026-11-28, delegated: the most long-term correct, textbook
+  structure) is the third carrier**, two slots a place ordered by a sequence. Each face place and
+  each group member row holds at most its arrival and its departure untold, ordered by a
+  session-wide stamp so the hand-out tells changes in the order the face table made them; a third
+  change before a hand-out coalesces the untold pair. The state is never lost and the hub
+  reconciles nothing. Landed in two steps (section 7). What the premise above found stays true:
+  a change is seen under the engine's lock and told outside it, so the places carry it across.
+  - **The bound that removes coalescing**: a place coalesces only when it changes three times
+    between two hand-outs. Not yet shown in code: the next step makes it structural (one place
+    every face-changing step passes before the delivery, or an assertion on `FacePlane::coalesced`
+    across a pass), on both engine forms (`wz_round` and not), with a test that drives a place
+    through arrive, depart, arrive within one pass and reads the coalesced count (zero where a
+    hand-out follows each step; one, told as the last state, where the test forces two turns in
+    one pass).
+  - **Residue, stated**: a departed taken face whose departure is untold keeps its place until the
+    hand-out, and a face that comes to a table full of such places is not taken in that step
+    (`faces_full`), where the ring gave up nothing for it. It needs the table full and a
+    departure and an arrival in one step.
+  - **The two limits go next** (`MAX_FACE_WATCH_ROWS`, `MAX_CONNECTIVITY_TOLD_ROWS`): no code
+    reads them past these steps but `caps.rs`. Their removal is a `deploy/wz-config.toml` change
+    whose generated outputs (`caps_generated.rs`, `caps_binding_generated.rs`,
+    `limits_generated.rs`, `items_generated.rs`, `statement_vectors.json`,
+    `deploy/Kconfig.limits`) `scripts/lib/wz_config.py --write` rewrites, which this lane does
+    not run.
+  - **Bytes expected** (`pico-api-coop-nostd`, to read in section 6's cells): text falls by the
+    hub's `catch_up`, `stands_as_told`, `Told::came` / `went` / `holds_face_of` and the ring's
+    `happened` / `next_event` / overflow arm, and grows by the hand-out's walk
+    (`take_face_change`, `MemberRows::take_untold`); RAM falls by the hub's told rows
+    (`MAX_CONNECTIVITY_TOLD_ROWS` rows of `FaceLinkRow`) and the ring (two rows a face, at most
+    16), and grows by two stamps and a departed row in each face and two stamps and a member in
+    each group member row. Receive instructions unchanged: no step is on a message's path.
 - **K1 and K2** landed (section 7). **K3 waits on CN4: its off form's premise is false while the
   hub is handed queued rows.** Section 5 says the off form holds the face table's read across the
   replay, so that an arrival waits for it rather than queueing. It does not wait: the rows reach the
