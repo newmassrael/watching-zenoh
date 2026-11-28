@@ -1571,6 +1571,46 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
     );
 }
 
+/// A get stands from its beginning until it ends, answered or timed out, and a retired one stands
+/// no more, so a leg handed its asker's count of a get begun in an earlier hold is held only while
+/// the get stands. Turned red by `get_stands` reading an ended row as standing, or the slot of a
+/// retired get.
+#[test]
+fn a_get_stands_until_it_ends_or_is_retired() {
+    let mut tables = Tables::new();
+    let answered = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            100,
+            1,
+        )
+        .unwrap();
+    let timed = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            50,
+            2,
+        )
+        .unwrap();
+    assert!(tables.get_stands(answered.handle), "a begun get stands");
+    assert!(tables.get_stands(timed.handle));
+    assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
+    assert!(
+        !tables.get_stands(answered.handle),
+        "an answered get stands no more"
+    );
+    assert!(tables.time_out_get(timed.handle));
+    assert!(!tables.get_stands(timed.handle), "nor one that timed out");
+    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(!tables.get_stands(answered.handle), "nor a retired one");
+}
+
 /// A get's gate admits a Put or a Del on a key it intersects and every Err; a get that takes any
 /// key admits every reply.
 #[test]

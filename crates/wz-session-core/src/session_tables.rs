@@ -3761,6 +3761,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some((handle, row))
     }
 
+    /// Whether the get `handle` names stands: begun, neither ended nor retired. What a caller reads
+    /// before it hands one of the get's legs the count it holds itself, where [`Self::add_leg`]
+    /// would count the leg beside it.
+    pub fn get_stands(&self, handle: PendingGetHandle) -> bool {
+        self.kept_pending_gets()
+            .and_then(|gets| gets.get(handle))
+            .is_some_and(|row| row.end == GetEnd::Standing)
+    }
+
     /// One more leg of the standing get `handle` names, owing its Final: whether it was counted.
     /// An ended get takes no leg, and a get counts at most `u16::MAX` at once.
     pub fn add_leg(&mut self, handle: PendingGetHandle) -> bool {
