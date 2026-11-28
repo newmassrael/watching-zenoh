@@ -461,3 +461,24 @@ link's handshake is a linear path walked by an interpreter of row tables, an inp
 
 Order: T1 first (the largest and the one that is a fault of the structure: a fact counted in a layer
 that does not own it), T4 after its read, then T2 and T3 (8.14.6 Q4 and Q3), T5; O0 before O1 to O3.
+
+### 6.6 Steps landed
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `a70a823190` | the design | this section: the relay run's turn read by function, why a get makes a whole turn, the turn as an event loop, steps T1 to T5; the open by stage and steps O0 to O5 | none (a note) |
+| `d0e52df349` | T1 | `Registry::gets_mut` reaches a face's gets through `held_mut`, and `Registry::face_mut` (its one caller) went: holding, ending or forgetting a leg moves no `faces_written`, so a get owes neither the bookkeeping, nor a read of the matching listeners, nor a new send epoch. `CoopEngine::read_quiet` lowers the run's deadline to `Ledger::next_due_us` at each pass, under the lock it already takes, so a get asked during the run bounds its next wait | `tests::get::a_run_of_answered_gets_runs_no_bookkeeping` (program reads; red if a leg's hold counts as a write: one service a get); `tests::listen::a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get` (the read task; red if the get ends the quiet read: one face turn a get); `tests::listen::a_get_asked_during_a_quiet_read_ends_at_its_deadline` (a wait bound of 10 s, a get of 300 ms, one put after it; red if the run keeps the deadline its entry read) |
+
+Expected of T1 on `scripts/pico-compare.sh opprofile get` (through the relay): wait + executor from
+2,645 to about 1,300 a get, the querier's line from 13,363 to about 12,050 against P 11,830 (1.02).
+The subprofile's receive: one load and one comparison more a pass of the quiet read, read under the
+lock the pass already holds, against a stream that never left the run; no step of a receive moved.
+The text: `face_mut` gone and its one `writing` call with it, one `min` added to the run: tens of
+bytes, down or level.
+
+**What T4 is to read first.** `Registry::settle`, which a drain runs, reconciles the face's
+subscribers with what the application registered (`wz_interest_answer`) and flushes what was staged:
+the query replies, the declarations' replies and the gets' prunes (`SlotObserverOf::flush_pending_replies`,
+`wz-session-core/src/slot_observer.rs`). A ResponseFinal ends a leg of a query (`Registry::end_get_leg`),
+which stages none of those unless ending a leg stages a prune; that is the read before `after_pushes`
+leaves the Final's arm (`engine/direct.rs`, `DirectSink::event`).
