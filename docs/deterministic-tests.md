@@ -272,8 +272,37 @@ held then refused, refused or made a while later, never answered), opened by
 `Sim::open_dialling`; and the stand-in's commands, one body for the host's stand-in and the
 world's (`StandInSession` in the test root, `Command`): the world's `StandIn::send` carries out
 any of them, a close letting its end go. `Sim::rest` brings a session to rest before a test
-asserts an absence, and `Sim::reads_until` reads as a program's loop does. The world's sends and
-waits are left out of a thread's allocation count (`redial_heap::uncounted`).
+asserts an absence, `Sim::reads_until` reads as a program's loop does, and
+`Sim::steps_until_closed` steps a session to its end, the step in which it ends refused as closed.
+The world's sends and waits are left out of a thread's allocation count
+(`redial_heap::uncounted`). The room of the ends that dialled a peer can be withheld and given
+back (`Sim::withhold_room`, `Sim::give_room`), as the links to a peer that reads nothing fill:
+a wait for that room, the owner's (`LinkWaits::wait_room`) or a sender's
+(`BoxedLinkDriver::wait_for_room`), spends its whole bound of the session's clock and finds none,
+and no room is promised (`try_reserve_room`). What a test runs beside a blocking sender runs once
+inside that sender's wait for room withheld (`Sim::beside_withheld_room`), on the test's thread:
+the interleaving a second thread reached by its schedule is the script's.
+`tests::sim::an_end_whose_room_is_withheld_takes_nothing_until_it_is_given_back` holds the seam.
+
+**The stream seam, not built.** `tests::listen` and `tests::one_face` need what the handoff
+named a stream listener, a second engine and a raw end. Their subjects, read in the code, are the
+stream link's and the listener's own behaviour: the puts of one stream batch handed where they lie
+and input held across reads (`StreamDriver`), a connection past `max_faces` or past the
+accept-pending bound closed unread and one that never speaks let go (`IpLinks::open_listener`
+over `StreamListen`), and a port waited on with the links. A listener and stream ends at the
+level of the simulated datagram ends (`SessionLinks::open_listener` handing `SimEnd`s) would
+stand in for that very code, and the tests would pass over a fake of their subject, the failure
+this section names for `wz_session_mcu::memory`. So the seam is the platform's sockets, not the
+links: the world implements `DatagramSocket`, `StreamSocket`, `StreamDial` and `StreamListen`
+(`wz_runtime_coop::udp_link`, `stream_link`) over its network, with a bounded buffer each way
+(the room of seam (d) then being that buffer's), a listen queue, and an end the test holds and
+never writes, and the session opens over the real `IpLinks` with those sockets, as
+`host_links(..).waited_by_owner()` opens it over the host's. Two facts shape it: the datagram
+socket's `bind` takes no receiver, so the network a bind reaches is the world of the binding
+thread; and a second engine on the network is stepped by the world's turn as a stand-in is, so a
+test of two sessions stays one thread. The tests whose subject is the read task (its stop, its
+keep-alive timing) stay with the host's threads. It is the next seam to build; `tests::listen`,
+`tests::one_face`, `tests::app_listen` and the shared key ids' tests wait on it.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -378,7 +407,7 @@ an impl block in another file than its type, or a product item; an integration t
    |---|---|
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
    | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); `tests::queryable` moved |
-   | `tests::listen`, `tests::one_face` | a peer that dials the session's port in the world, and ends the test holds of its own |
+   | `tests::listen`, `tests::one_face` | the world's sockets under the real `IpLinks` (section 3, the stream seam): not built |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`); moved |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
