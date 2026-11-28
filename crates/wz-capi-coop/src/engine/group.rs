@@ -1788,15 +1788,13 @@ pub(super) struct GroupSeat<W, C: ClockSource> {
     rx: ReceiveHalf,
 }
 
-/// A group's dispatcher, its members' gates kept in the word the session's links keep theirs in
-/// (`LockKind::Word` of the session's lock kind), so a member's frame is judged by the gate a
-/// link's is.
+/// A group's dispatcher, its members' gates the type a link's are (`RxConduitWords`) in the
+/// dispatcher's own word, a cell: each member's frame is judged under the one hold of the place
+/// the dispatcher lies in (`GroupStep::run`), so no two judges meet at a gate, and the links'
+/// word, an atomic where threads share the session, would add a compare-and-swap to each frame
+/// for an order nothing needs.
 #[cfg(not(wz_round))]
-type GroupDispatcher = MulticastDispatcher<
-    GROUP_MEMBERS,
-    wz_session_core::multicast_dispatch::FixedTable,
-    <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word,
->;
+type GroupDispatcher = MulticastDispatcher<GROUP_MEMBERS>;
 
 /// The place of a group's session, made once for the group and kept across its joins: the
 /// session core's dispatcher and the Router that stages its members' fragment chains, each built
