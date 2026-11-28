@@ -759,29 +759,6 @@ impl SessionFaces for Registry {
     }
 }
 
-/// The three sinks a face's staged replies leave through (its replies and Finals, its answers to
-/// the peer's interests, its prunes of ended liveliness gets), as one bound: a link's actions and a
-/// group's replies each are one.
-pub(super) trait FaceReplies: ResponseSink + DeclareReplySink + LivelinessGetPrune {}
-
-impl<S: ResponseSink + DeclareReplySink + LivelinessGetPrune + ?Sized> FaceReplies for S {}
-
-/// `sink` as the registry's drains take it. Where a build has two kinds of face (a link's and a
-/// group's) it is one object for both, so each drain of the session core (`flush_pending_replies`,
-/// `settle`, `dispatch_to`) is compiled once and not once a kind; a reply's send through it is a
-/// call, and a run of Pushes, which stages no reply, sends none. Where links are the only kind it
-/// is the link's own sink, whose sends stay direct.
-#[cfg(feature = "group")]
-pub(super) fn reply_sink<S: FaceReplies>(sink: &S) -> &dyn FaceReplies {
-    sink
-}
-
-/// See the build with groups: with one kind of face there is no copy to share.
-#[cfg(not(feature = "group"))]
-pub(super) fn reply_sink<S: FaceReplies>(sink: &S) -> &S {
-    sink
-}
-
 /// The application's part, one face's tables and the other faces', apart so each can be used as
 /// its call needs. A session of its dial role's face alone counts no other.
 struct Split<'a> {

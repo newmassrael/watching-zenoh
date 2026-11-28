@@ -72,7 +72,7 @@ use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPla
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link_life::{carry, LinkInput, LinkIo, LinkPhase, Refused, SessionEnded};
 
-use super::registry::{reply_sink, Planes};
+use super::registry::Planes;
 #[cfg(any(
     all(feature = "threads", any(feature = "listen", feature = "group")),
     all(any(feature = "listen", feature = "group"), not(wz_on_use))
@@ -281,7 +281,7 @@ impl<A: RecordActions> FaceRecords<A> {
         ))]
         registry.hear_decl_link(|| self.actions.record_peer());
         registry.dispatch_event_to(face, event, planes);
-        registry.flush_pending_replies(face, &reply_sink(self.actions.sink()));
+        registry.flush_pending_replies(face, self.actions.sink());
         self.owe_finals(registry);
     }
 
@@ -326,7 +326,7 @@ impl<A: RecordActions> FaceRecords<A> {
             feature = "declarations-synced-event"
         ))]
         registry.hear_decl_link(|| self.actions.record_peer());
-        registry.dispatch_to(self.face, event, planes, &reply_sink(self.actions.sink()));
+        registry.dispatch_to(self.face, event, planes, self.actions.sink());
     }
 }
 
@@ -359,7 +359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A: RecordActions>
             if within_frame {
                 registry.count_drain_within_frame();
             }
-            registry.settle(self.records.face, &reply_sink(self.records.actions.sink()));
+            registry.settle(self.records.face, self.records.actions.sink());
         }
         #[cfg(not(all(test, feature = "std", feature = "queryable")))]
         let _ = within_frame;
