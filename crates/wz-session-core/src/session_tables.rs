@@ -1177,9 +1177,9 @@ pub struct WriteFilterRow<Key> {
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
     count_local: bool,
-    /// Whether a matching listener declared on a key owns it: it counts apart from the publishers'
-    /// and the queriers' bounds, and goes with that listener.
-    for_listener: bool,
+    /// Who it is declared for: an entity, or a matching listener declared on a key, which owns it,
+    /// counts apart from the publishers' and the queriers' bounds, and takes it with it.
+    owner: FilterOwner,
     /// How many matching listeners are declared on it: its status is read for them alone.
     listeners: u16,
     /// Whether it matched when it was last read for its listeners (zenoh-pico's
@@ -1196,6 +1196,18 @@ pub struct WriteFilterRow<Key> {
     /// ([`Self::keep_plan`]): a put at the same epoch is written from it with nothing asked again.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     planned: Cell<Option<u64>>,
+}
+
+/// Who a write filter is declared for. A build that keeps no matching listener declared on a key
+/// (`key-matching-listener`) has the entity alone, so a filter's row keeps no column for it and
+/// no bound or undeclaration of such a listener's filter is linked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilterOwner {
+    /// A publisher or a querier.
+    Entity,
+    /// A matching listener declared on a key, with no entity's filter to judge through.
+    #[cfg(feature = "key-matching-listener")]
+    KeyListener,
 }
 
 /// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
@@ -1372,6 +1384,9 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 #[derive(Debug)]
 pub struct MatchingRow<Cb> {
     filter: WriteFilterHandle,
+    /// Whether it was declared on a key, and owns its filter: never in a build that keeps no such
+    /// listener (`key-matching-listener`), whose rows keep no column for it.
+    #[cfg(feature = "key-matching-listener")]
     owns_filter: bool,
     /// The status its callback was last handed: one apart from its filter's is owed to it
     /// ([`SessionTables::take_owed_matching`]), so a change and the change back before the first
@@ -1381,6 +1396,17 @@ pub struct MatchingRow<Cb> {
 }
 
 impl<Cb> MatchingRow<Cb> {
+    /// A listener of `filter`, which does not own it, told nothing yet.
+    fn on(filter: WriteFilterHandle, callback: Cb) -> Self {
+        Self {
+            filter,
+            #[cfg(feature = "key-matching-listener")]
+            owns_filter: false,
+            told: Cell::new(false),
+            callback,
+        }
+    }
+
     /// The write filter it is declared on.
     pub fn filter(&self) -> WriteFilterHandle {
         self.filter
@@ -1388,7 +1414,14 @@ impl<Cb> MatchingRow<Cb> {
 
     /// Whether it was declared on a key, and owns its filter.
     pub fn owns_filter(&self) -> bool {
-        self.owns_filter
+        #[cfg(feature = "key-matching-listener")]
+        {
+            self.owns_filter
+        }
+        #[cfg(not(feature = "key-matching-listener"))]
+        {
+            false
+        }
     }
 
     /// Its callback.
@@ -1606,6 +1639,7 @@ impl TableRows {
 struct PlaneBounds {
     inverted_publishers: usize,
     inverted_queriers: usize,
+    #[cfg(feature = "key-matching-listener")]
     inverted_listeners: usize,
 }
 
@@ -1614,6 +1648,7 @@ impl PlaneBounds {
     const UNBOUND: Self = Self {
         inverted_publishers: 0,
         inverted_queriers: 0,
+        #[cfg(feature = "key-matching-listener")]
         inverted_listeners: 0,
     };
 
@@ -1622,16 +1657,18 @@ impl PlaneBounds {
         Self {
             inverted_publishers: !rows.publishers,
             inverted_queriers: !rows.queriers,
+            #[cfg(feature = "key-matching-listener")]
             inverted_listeners: !rows.key_listeners,
         }
     }
 
-    /// The bound of a filter of `plane`'s kind, or of a key listener's.
-    fn of_filter(self, plane: Plane, for_listener: bool) -> usize {
-        match plane {
-            _ if for_listener => !self.inverted_listeners,
-            Plane::Subscribers => !self.inverted_publishers,
-            Plane::Queryables { .. } => !self.inverted_queriers,
+    /// The bound of a filter of `plane`'s kind declared for `owner`.
+    fn of_filter(self, plane: Plane, owner: FilterOwner) -> usize {
+        match (owner, plane) {
+            #[cfg(feature = "key-matching-listener")]
+            (FilterOwner::KeyListener, _) => !self.inverted_listeners,
+            (FilterOwner::Entity, Plane::Subscribers) => !self.inverted_publishers,
+            (FilterOwner::Entity, Plane::Queryables { .. }) => !self.inverted_queriers,
         }
     }
 }
@@ -3079,19 +3116,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         )
     }
 
-    /// Whether a write filter of `plane`, or a key listener's, finds room under its own bound in
+    /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
     /// `filters`, the table they all share: the filters of its owner it holds are fewer than the
-    /// bound.
-    fn plane_has_room(&self, filters: &WriteFilters<P>, plane: Plane, for_listener: bool) -> bool {
+    /// bound. An entity's are counted by their plane's kind, a key listener's all together.
+    fn plane_has_room(&self, filters: &WriteFilters<P>, plane: Plane, owner: FilterOwner) -> bool {
         let kind = plane.interest_kind();
         let held = filters
             .iter()
             .filter(|(_, row)| {
-                row.for_listener == for_listener
-                    && (for_listener || row.plane.interest_kind() == kind)
+                row.owner == owner
+                    && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
             })
             .count();
-        held < self.plane_bounds.of_filter(plane, for_listener)
+        held < self.plane_bounds.of_filter(plane, owner)
     }
 
     /// Declare the write filter of a publisher or a querier on `key`, holding an Interest named as
@@ -3107,11 +3144,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         ask: Option<InterestName<'_>>,
         own: Option<KeyexprHandle>,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
-        self.declare_filter(plane, key, count_local, ask, own, false)
+        self.declare_filter(plane, key, count_local, ask, own, FilterOwner::Entity)
     }
 
-    /// [`Self::declare_write_filter_as`] for an entity, or for the matching listener declared on
-    /// a key (`for_listener`).
+    /// [`Self::declare_write_filter_as`] for `owner`: an entity, or the matching listener declared
+    /// on a key.
     fn declare_filter(
         &mut self,
         plane: Plane,
@@ -3119,13 +3156,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         ask: Option<InterestName<'_>>,
         own: Option<KeyexprHandle>,
-        for_listener: bool,
+        owner: FilterOwner,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
         match self.kept_write_filters() {
-            Some(filters)
-                if !filters.is_full() && self.plane_has_room(filters, plane, for_listener) => {}
+            Some(filters) if !filters.is_full() && self.plane_has_room(filters, plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
         // The declaration the key is named by is looked up once, and a count with no room for the
@@ -3145,7 +3181,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             key: kept,
             own,
             count_local,
-            for_listener,
+            owner,
             listeners: 0,
             matching: Cell::new(false),
             verdict: Cell::new(None),
@@ -3236,22 +3272,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 callback,
             });
         }
-        self.attach_listener(filter, false, callback)
+        self.attach_listener(MatchingRow::on(filter, callback))
     }
 
-    /// Put a listener of `filter` in the matching listeners' table, counted on the filter's row.
+    /// Put `row` in the matching listeners' table, counted on its filter's row.
     fn attach_listener(
         &mut self,
-        filter: WriteFilterHandle,
-        owns_filter: bool,
-        callback: F::Matching,
+        row: Matching<F>,
     ) -> Result<MatchingListenerHandle, Refused<F::Matching>> {
-        let handle = self.insert_matching_listener(MatchingRow {
-            filter,
-            owns_filter,
-            told: Cell::new(false),
-            callback,
-        })?;
+        let filter = row.filter;
+        let handle = self.insert_matching_listener(row)?;
         if let Some(row) = self
             .kept_write_filters_mut()
             .and_then(|filters| filters.get_mut(filter))
@@ -3266,7 +3296,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// whatever is open on the same key and kind, and starts as not matching, as one on a filter
     /// does. Refused, the callback handed back and nothing held, when its table or the key
     /// listeners' filters have no room, the key arena none for its key, or no id is left for its
-    /// Interest.
+    /// Interest. Only a build that keeps such listeners has it (`key-matching-listener`).
+    #[cfg(feature = "key-matching-listener")]
     pub fn declare_matching_listener_on(
         &mut self,
         plane: Plane,
@@ -3289,12 +3320,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             Some(InterestName::whole(key)),
             None,
-            true,
+            FilterOwner::KeyListener,
         ) {
             Ok(filter) => filter,
             Err(why) => return Err(Refused { why, callback }),
         };
-        match self.attach_listener(filter.handle, true, callback) {
+        match self.attach_listener(MatchingRow {
+            owns_filter: true,
+            ..MatchingRow::on(filter.handle, callback)
+        }) {
             Ok(handle) => Ok(Watching {
                 handle,
                 interest: filter.interest,
@@ -3336,7 +3370,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<Unwatched<Matching<F>>> {
         let (filter, owns_filter) = {
             let row = self.kept_matching()?.get(handle)?;
-            (row.filter, row.owns_filter)
+            (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
         let interest_final = if owns_filter {

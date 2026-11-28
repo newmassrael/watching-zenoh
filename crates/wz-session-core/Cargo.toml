@@ -107,6 +107,7 @@ default = [
     "link-admission",
     "publish-statements",
     "ext-body-rules",
+    "key-matching-listener",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -158,6 +159,15 @@ handshake-regions = []
 # refusals it does not make are not made. On by default; the pico ABI turns it on through its
 # capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
 ext-body-rules = []
+
+# `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
+# filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
+# its own, held to the key listeners' rows apart from the publishers' and the queriers' bounds, and
+# taken with it. zenoh-pico's listener is a callback of its entity's filter alone. Without it a
+# filter's row and a listener's keep no column for such an owner, and neither the bound nor the
+# undeclaration of its filter is linked. On by default; the cooperative engine names it through its
+# own `key-matching-listener`, which the pico C ABI leaves off.
+key-matching-listener = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a

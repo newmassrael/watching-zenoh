@@ -241,8 +241,9 @@ local-subscriber = []
 # (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
 # pico C ABI declares every listener on its entity's filter and leaves it out, so its tables keep
-# no such rows; without it the engine refuses the listener as not built.
-key-matching-listener = []
+# no such rows; without it the engine refuses the listener as not built, and the session core's
+# tables keep no column, bound or undeclaration for one.
+key-matching-listener = ["wz-session-core/key-matching-listener"]
 # The listening role: a session that takes inbound links off the ports it listens on, each as a
 # face of its own beside the dial role's (`CoopConfig::listen`). The link layer's listener is the
 # stack's (`SessionLinks::open_listener`); a stack that gives none answers the endpoint as

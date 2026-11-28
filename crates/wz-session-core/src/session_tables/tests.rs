@@ -4215,6 +4215,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
 /// on the same key and kind, and its undeclaration hands back that Interest's Final; it is told
 /// its changes as one on a filter is. Turned red by a listener that takes the filter's Interest,
 /// or keeps its own open once it is gone.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let mut tables = Tables::new();
@@ -4275,6 +4276,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
 /// listeners' rows and not to the publishers' bound, and gone with the listener; one past those
 /// rows is refused with its callback, nothing opened. Turned red by a listener's filter counted as
 /// a publisher's, one taken past the key listeners' rows, or one left behind by its listener.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     let mut tables = Tables::new();
@@ -4403,36 +4405,64 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 #[test]
 fn a_listeners_callback_is_reached_by_its_handle_until_it_goes() {
     let mut tables = Tables::new();
-    let first = tables
-        .declare_matching_listener_on(Plane::Subscribers, "m", false, 1)
-        .unwrap();
-    if let Some(callback) = tables.matching_listener_callback_mut(first.handle) {
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap()
+        .handle;
+    let first = tables.declare_matching_listener(filter, 1).unwrap();
+    if let Some(callback) = tables.matching_listener_callback_mut(first) {
         *callback = 2;
     }
     assert_eq!(
         tables
             .matching_listeners()
-            .get(first.handle)
+            .get(first)
             .map(|row| *row.callback()),
         Some(2),
         "changed in its row"
     );
-    let _ = tables.undeclare_matching_listener(first.handle);
-    assert_eq!(tables.matching_listener_callback_mut(first.handle), None);
-    let second = tables
-        .declare_matching_listener_on(Plane::Subscribers, "n", false, 3)
-        .unwrap();
+    let _ = tables.undeclare_matching_listener(first);
+    assert_eq!(tables.matching_listener_callback_mut(first), None);
+    let second = tables.declare_matching_listener(filter, 3).unwrap();
     assert_eq!(
-        tables.matching_listener_callback_mut(first.handle),
+        tables.matching_listener_callback_mut(first),
         None,
         "the undeclared listener's handle reaches no row that came since"
     );
     assert_eq!(
-        tables
-            .matching_listener_callback_mut(second.handle)
-            .copied(),
+        tables.matching_listener_callback_mut(second).copied(),
         Some(3)
     );
+}
+
+/// A listener declared on an entity's filter does not own it, and its undeclaration leaves the
+/// filter and its Interest standing; a build that keeps no listener declared on a key keeps no
+/// column for a filter's owner. Turned red by a listener on a filter that takes the filter with
+/// it, or by an owner column stored where the build has the entity alone.
+#[test]
+fn a_listener_on_a_filter_leaves_the_filter_standing() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap()
+        .handle;
+    let listener = tables.declare_matching_listener(filter, 1).unwrap();
+    assert_eq!(
+        tables
+            .matching_listeners()
+            .get(listener)
+            .map(|row| row.owns_filter()),
+        Some(false)
+    );
+    let gone = tables.undeclare_matching_listener(listener).unwrap();
+    assert_eq!(
+        gone.interest_final, None,
+        "the filter's Interest stays open"
+    );
+    assert!(tables.write_filters().get(filter).is_some());
+    assert_eq!(held_interests(&tables), 1);
+    #[cfg(not(feature = "key-matching-listener"))]
+    assert_eq!(core::mem::size_of::<FilterOwner>(), 0);
 }
 
 /// A value of a kept kind is held as itself; one of a kind not kept is refused.

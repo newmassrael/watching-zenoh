@@ -12635,24 +12635,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // A build that keeps no filter rows for a listener on a key, or does not hold the plane,
         // refuses it first, with nothing taken. Every refusal lets `sink` go as it returns, before
         // the caller hears of it.
-        if !cfg!(feature = "key-matching-listener") {
-            return Err(Declined::NotBuilt);
+        #[cfg(not(feature = "key-matching-listener"))]
+        {
+            let _ = (plane, keyexpr, sink, count_local);
+            Err(Declined::NotBuilt)
         }
-        if !counts(plane) {
-            return Err(Declined::NotBuilt);
+        #[cfg(feature = "key-matching-listener")]
+        {
+            if !counts(plane) {
+                return Err(Declined::NotBuilt);
+            }
+            // The listener is a row of the session's tables on a write filter of its own, which
+            // holds an Interest: a full table, a key the session cannot hold or an Interest it
+            // cannot hold or number refuses it before anything is asked, as a listener that could
+            // ask no peer would never hear one.
+            self.matching_declared(|core| {
+                tables_mut(&mut core.session.registry).declare_matching_listener_on(
+                    plane_of(plane),
+                    keyexpr,
+                    counts_own(plane, count_local),
+                    MatchingCall { sink: Some(sink) },
+                )
+            })
         }
-        // The listener is a row of the session's tables on a write filter of its own, which holds
-        // an Interest: a full table, a key the session cannot hold or an Interest it cannot hold or
-        // number refuses it before anything is asked, as a listener that could ask no peer would
-        // never hear one.
-        self.matching_declared(|core| {
-            tables_mut(&mut core.session.registry).declare_matching_listener_on(
-                plane_of(plane),
-                keyexpr,
-                counts_own(plane, count_local),
-                MatchingCall { sink: Some(sink) },
-            )
-        })
     }
 
     #[inline(never)]
