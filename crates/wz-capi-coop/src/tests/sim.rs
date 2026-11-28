@@ -292,9 +292,11 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
-    /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) woken since a wait last found
-    /// them ready, by their handles.
-    woken: BTreeSet<usize>,
+    /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) by their handles, each entered
+    /// at its making and `true` from its waking until a wait finds it ready. A waking only sets
+    /// the flag: a get wakes the session's wake while its allocations are counted, and a host's
+    /// wake, a write to its descriptor, allocates nothing.
+    wakes: BTreeMap<usize, bool>,
 }
 
 impl NetState {
@@ -316,7 +318,7 @@ impl NetState {
                         .get(&id)
                         .is_some_and(|listening| !listening.backlog.is_empty())
             }
-            WaitOn::Wake(id) => self.woken.contains(&id),
+            WaitOn::Wake(id) => self.wakes.get(&id).is_some_and(|&woken| woken),
             _ => false,
         }
     }
@@ -910,7 +912,10 @@ impl LinkWaits for SimWaits {
     // wait's is.
     fn wake(&self) -> Option<StackWake> {
         uncounted(|| {
-            let id = self.net.state().handle();
+            let mut state = self.net.state();
+            let id = state.handle();
+            state.wakes.insert(id, false);
+            drop(state);
             Some(StackWake {
                 on: WaitOn::Wake(id),
                 waker: Waker::from(Arc::new(SimWake {
@@ -935,7 +940,9 @@ impl Wake for SimWake {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.net.state().woken.insert(self.id);
+        if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
+            *woken = true;
+        }
     }
 }
 
@@ -963,7 +970,9 @@ impl SimWaits {
         // A wake found ready is quiet again, as a host's wait drains it.
         for wait in on.iter().take(ready) {
             if let WaitOn::Wake(id) = wait.on {
-                state.woken.remove(&id);
+                if let Some(woken) = state.wakes.get_mut(&id) {
+                    *woken = false;
+                }
             }
         }
         ready
@@ -2785,8 +2794,9 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
 /// the next wait that names it and by none after; a hook that brings nothing about leaves its wait
 /// at rest to spend its bound, and a hook that wakes the wake ends its wait with nothing spent. The
 /// CONTROL is the wake no one woke: no wait finds it, and the waits at rest spend whole bounds.
-/// Turned red by a wake no wait finds, one found twice for one waking, or a hook's wait that found
-/// nothing and spent nothing.
+/// The waking itself allocates nothing, as a host's does not: a get wakes it while its allocations
+/// are counted. Turned red by a wake no wait finds, one found twice for one waking, a hook's wait
+/// that found nothing and spent nothing, or a waking that allocates.
 #[test]
 fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait() {
     let sim = Sim::new(0x5eed_3a6e);
@@ -2808,7 +2818,8 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
         [50_000, 100_000, 150_000].contains(&spent),
         "CONTROL: the waits at rest spent whole bounds: {spent} us"
     );
-    wake.waker.wake_by_ref();
+    let allocations = super::redial_heap::counted(|| wake.waker.wake_by_ref());
+    assert_eq!(allocations, 0, "the waking allocated");
     let before = clock.now_us();
     assert_eq!(waits.wait_ready(&mut asked, 50), 1, "the woken wake found");
     assert_eq!(
