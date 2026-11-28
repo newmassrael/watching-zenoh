@@ -27,6 +27,13 @@ output of the compiler has to be parsed and no nightly flag is needed.
 An image generic over its clock and entropy types (the acceptor e2e) names no slot
 type and has no probe; its number would be a different one.
 
+## The decision record
+
+The same probe feature declares `WZ_DECISION_RING_BYTES`, whose size is one record of the
+lifecycle monitor's decisions at the rows the image keeps (`CONFIG_WZ_DECISION_ROWS`, decision
+D24 of docs/session-lifecycle-intent.md). It is the RAM a node pays per record, recorded beside the
+slot as `decision_ring_bytes` and held the same way.
+
 ## What is held
 
 `deploy/session_slot_bytes.json` records the measured number per image. `--check`
@@ -61,6 +68,15 @@ PROBE_FEATURE = "slot-bytes-probe"
 PROBE_SYMBOL = "WZ_SESSION_SLOT_BYTES"
 SCHEMA = 1
 
+# (record field, probe symbol): each structure the probe feature measures. The second is
+# one record of the lifecycle monitor's decisions at the rows the build keeps
+# (CONFIG_WZ_DECISION_ROWS, decision D24 of docs/session-lifecycle-intent.md), the RAM a
+# node pays per record.
+PROBES: tuple[tuple[str, str], ...] = (
+    ("slot_bytes", PROBE_SYMBOL),
+    ("decision_ring_bytes", "WZ_DECISION_RING_BYTES"),
+)
+
 # (record key, the S8 gate's image row, the build label of that row). The build
 # itself (target, lwIP port, build values, feature set) is the gate's row, so the
 # slot is measured in the build the no-allocator proof judges.
@@ -70,11 +86,13 @@ SUBJECTS: tuple[tuple[str, str, str], ...] = (
 )
 
 ABOUT = (
-    "The bytes ONE typed session slot takes in each image, as the compiler lays it "
-    "out for the target, read from the size of the WZ_SESSION_SLOT_BYTES probe symbol "
-    "(scripts/lib/session_slot_bytes.py; build the image with the cargo feature "
-    "slot-bytes-probe). Regenerate with `session_slot_bytes.py --write` in the commit "
-    "that moves a number. `rustc` is information, not compared."
+    "The bytes ONE typed session slot takes in each image, and one record of the "
+    "lifecycle monitor's decisions at the rows the image keeps, as the compiler lays them "
+    "out for the target, read from the sizes of the WZ_SESSION_SLOT_BYTES and "
+    "WZ_DECISION_RING_BYTES probe symbols (scripts/lib/session_slot_bytes.py; build the "
+    "image with the cargo feature slot-bytes-probe). Regenerate with "
+    "`session_slot_bytes.py --write` in the commit that moves a number. `rustc` is "
+    "information, not compared."
 )
 
 
@@ -108,8 +126,8 @@ def rustc_version() -> str:
     return proc.stdout.strip() if proc.returncode == 0 else "unknown"
 
 
-def measure(key: str) -> tuple[str, int]:
-    """Build the image with the probe and return `(target, slot bytes)`."""
+def measure(key: str) -> tuple[str, dict[str, int]]:
+    """Build the image with the probe and return `(target, {record field: bytes})`."""
     row = {k: (img, lab) for k, img, lab in SUBJECTS}.get(key)
     if row is None:
         raise SystemExit(
@@ -144,14 +162,17 @@ def measure(key: str) -> tuple[str, int]:
     read = subprocess.run([nm, "-S", "-p", artifact], capture_output=True, text=True)
     if read.returncode != 0:
         raise SystemExit(f"session_slot_bytes: nm failed on `{key}`: {read.stderr[-400:]}")
-    sizes = symbol_sizes(read.stdout, PROBE_SYMBOL)
-    if len(sizes) != 1:
-        raise SystemExit(
-            f"session_slot_bytes: `{key}` carries {len(sizes)} symbol(s) named "
-            f"{PROBE_SYMBOL}, expected exactly one (does the image still declare the "
-            f"probe behind the `{PROBE_FEATURE}` feature?)"
-        )
-    return probed.target, sizes[0]
+    measured: dict[str, int] = {}
+    for field, symbol in PROBES:
+        sizes = symbol_sizes(read.stdout, symbol)
+        if len(sizes) != 1:
+            raise SystemExit(
+                f"session_slot_bytes: `{key}` carries {len(sizes)} symbol(s) named "
+                f"{symbol}, expected exactly one (does the image still declare the "
+                f"probe behind the `{PROBE_FEATURE}` feature?)"
+            )
+        measured[field] = sizes[0]
+    return probed.target, measured
 
 
 def load_record(path: Path = RECORD) -> dict:
@@ -174,7 +195,9 @@ def render(images: dict[str, dict], rustc: str) -> str:
     )
 
 
-def drift(recorded: dict[str, dict], measured: dict[str, tuple[str, int]]) -> list[str]:
+def drift(
+    recorded: dict[str, dict], measured: dict[str, tuple[str, dict[str, int]]]
+) -> list[str]:
     """Every way the record and the measurement disagree, by name."""
     out: list[str] = []
     for key in sorted(set(recorded) | set(measured)):
@@ -188,17 +211,20 @@ def drift(recorded: dict[str, dict], measured: dict[str, tuple[str, int]]) -> li
                 out.append(
                     f"{key}: recorded for target {want.get('target')}, measured for {target}"
                 )
-            if want.get("slot_bytes") != got:
-                out.append(f"{key}: recorded {want.get('slot_bytes')} bytes, measured {got}")
+            for field, size in sorted(got.items()):
+                if want.get(field) != size:
+                    out.append(
+                        f"{key}: recorded {field} {want.get(field)} bytes, measured {size}"
+                    )
     return out
 
 
-def entry(key: str, target: str, size: int) -> dict:
+def entry(key: str, target: str, sizes: dict[str, int]) -> dict:
     image_name, label = next((i, lab) for k, i, lab in SUBJECTS if k == key)
-    return {"gate_image": image_name, "build": label, "target": target, "slot_bytes": size}
+    return {"gate_image": image_name, "build": label, "target": target, **sizes}
 
 
-def run_subjects(only: str | None) -> dict[str, tuple[str, int]]:
+def run_subjects(only: str | None) -> dict[str, tuple[str, dict[str, int]]]:
     keys = [k for k, _, _ in SUBJECTS if only in (None, k)]
     if not keys:
         raise SystemExit(f"session_slot_bytes: no subject `{only}`")
@@ -221,10 +247,11 @@ def cmd_check(only: str | None) -> int:
             file=sys.stderr,
         )
         return 1
-    for key, (target, size) in sorted(measured.items()):
+    for key, (target, sizes) in sorted(measured.items()):
         print(
-            f"  session-slot-bytes: {key} [{target}] one typed slot = {size} bytes, "
-            f"equal to the record"
+            f"  session-slot-bytes: {key} [{target}] one typed slot = {sizes['slot_bytes']} "
+            f"bytes, one decision record = {sizes['decision_ring_bytes']} bytes, equal to the "
+            f"record"
         )
     return 0
 
@@ -234,7 +261,10 @@ def cmd_write() -> int:
     images = {k: entry(k, t, s) for k, (t, s) in measured.items()}
     rustc = rustc_version()
     RECORD.write_text(render(images, rustc))
-    sizes = ", ".join(f"{k}={s}[{t}]" for k, (t, s) in sorted(measured.items()))
+    sizes = ", ".join(
+        f"{k}={s['slot_bytes']}+{s['decision_ring_bytes']}[{t}]"
+        for k, (t, s) in sorted(measured.items())
+    )
     print(f"session-slot-bytes: wrote {RECORD.relative_to(ROOT)} ({sizes}) with {rustc}")
     return 0
 
@@ -279,29 +309,50 @@ def selftest() -> int:
         symbol_sizes("20000000 zz B WZ_SESSION_SLOT_BYTES\n", PROBE_SYMBOL) == [],
     )
 
-    rec = {"a": {"target": "t1", "slot_bytes": 10}, "b": {"target": "t2", "slot_bytes": 20}}
-    expect("an equal record has no drift", drift(rec, {"a": ("t1", 10), "b": ("t2", 20)}) == [])
-    found = drift(rec, {"a": ("t1", 11), "b": ("t2", 20)})
+    def sizes(slot: int, ring: int = 40) -> dict[str, int]:
+        return {"slot_bytes": slot, "decision_ring_bytes": ring}
+
+    rec = {"a": {"target": "t1", **sizes(10)}, "b": {"target": "t2", **sizes(20)}}
+    expect(
+        "an equal record has no drift",
+        drift(rec, {"a": ("t1", sizes(10)), "b": ("t2", sizes(20))}) == [],
+    )
+    found = drift(rec, {"a": ("t1", sizes(11)), "b": ("t2", sizes(20))})
     expect(
         "a number that moved is named with both values",
-        len(found) == 1 and "recorded 10 bytes, measured 11" in found[0],
+        len(found) == 1 and "recorded slot_bytes 10 bytes, measured 11" in found[0],
     )
-    found = drift(rec, {"a": ("t9", 10), "b": ("t2", 20)})
+    found = drift(rec, {"a": ("t1", sizes(10, 48)), "b": ("t2", sizes(20))})
+    expect(
+        "a decision record that moved is named by its field",
+        len(found) == 1 and "recorded decision_ring_bytes 40 bytes, measured 48" in found[0],
+    )
+    found = drift({"a": {"target": "t1", "slot_bytes": 10}}, {"a": ("t1", sizes(10))})
+    expect(
+        "a field the record does not hold yet is named, never taken as equal",
+        len(found) == 1 and "recorded decision_ring_bytes None bytes" in found[0],
+    )
+    found = drift(rec, {"a": ("t9", sizes(10)), "b": ("t2", sizes(20))})
     expect("a target that moved is named", len(found) == 1 and "target" in found[0])
-    found = drift(rec, {"a": ("t1", 10)})
+    found = drift(rec, {"a": ("t1", sizes(10))})
     expect(
         "a recorded image no longer measured is named",
         len(found) == 1 and "no longer measures" in found[0],
     )
-    found = drift({"a": rec["a"]}, {"a": ("t1", 10), "b": ("t2", 20)})
+    found = drift({"a": rec["a"]}, {"a": ("t1", sizes(10)), "b": ("t2", sizes(20))})
     expect(
         "a measured image absent from the record is named",
         len(found) == 1 and "absent from the record" in found[0],
     )
-    text = render({"a": entry("mcu-admin-node", "thumbv7m-none-eabi", 7)}, "rustc 1")
+    text = render({"a": entry("mcu-admin-node", "thumbv7m-none-eabi", sizes(7, 9))}, "rustc 1")
+    read = json.loads(text)["images"]["a"]
     expect(
         "the record renders as the JSON it is read back from",
-        json.loads(text)["images"]["a"]["slot_bytes"] == 7 and text.endswith("\n"),
+        read["slot_bytes"] == 7 and read["decision_ring_bytes"] == 9 and text.endswith("\n"),
+    )
+    expect(
+        "every probe has a field and a symbol of its own",
+        len({f for f, _ in PROBES}) == len(PROBES) == len({s for _, s in PROBES}),
     )
     expect(
         "every subject names a gate row and a build that exist",

@@ -1,0 +1,20 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"]
+decision = '''
+Build ruling D24 of docs/session-lifecycle-intent.md 5c: the decision record is a stream in one vocabulary written once for every reader, and the rows a fixed node keeps are a build parameter whose RAM is measured.
+'''
+changes = '''
+wz-session-core lifecycle_wire::decision_words: one table of words (verb, channel, grounds, refusal, decision, reason, subject pipe/nobody/link:/sealed:) and DecisionLine, which writes a decision as made=<n> subject= verb= [peer=] [generation=] channel= decision= reason= [key=]; a test pins every word and two lines byte for byte.
+The heap profile's LogRecord writes DecisionLine numbered per process; the declared node's console says HOST-WZ-DECISION <line> with each row's own number; the interop test reads the words with has_decision instead of the Debug spelling.
+wz-session-mcu decision_log: each row keeps the number it was made under and the count wraps; DECISION_ROWS is CONFIG_WZ_DECISION_ROWS (Kconfig, default 4), handed to cargo as WZ_DECISION_ROWS.
+session_slot_bytes.py measures one ring as decision_ring_bytes from the probe WZ_DECISION_RING_BYTES: 272 bytes in both fixed images. The slot itself was already measured at 38912 and 38904 on main (recorded 36128 and 36120 on 2026-11-23); the record now says what the build measures.
+The logic census places lifecycle_wire/decision_words.rs under S1.
+'''
+verification = '''
+wz-session-core --features storage-profile --lib: 1915 passed; with alloc, session-unicast, session-close-ingress, secure-channel, filter lifecycle: 61 passed (decision_words 3 tests among them).
+wz-session-mcu --features lifecycle-verbs --lib: 28 passed; --features adminspace-fixed,session-slot --lib: 22 passed (decision_log 3 tests each).
+clippy -D warnings, all targets: wz-session-core, wz-session-mcu, wz-session-lwip, exit 0; host-slot-node --features verbs builds; session_slot_bytes.py --selftest exit 0, --write measured on a bx host.
+The round-fed array of the pre-push hook on this tree: red only limit_read_gate and feature_public_surface_census, as on main before it.
+'''
+carry = '''
+D25 (one in-band entry type that verifies) and D21 (sealed replies, heap profile) are verified on branches; then D21's fixed profile, D22 with D23.
+'''

@@ -102,7 +102,9 @@ use declared::{LISTEN_ADDR, LISTEN_PORT};
 #[cfg(feature = "get")]
 use declared::{QUERIED, QUERIED_ABOUT_SELF};
 #[cfg(feature = "verbs")]
-use wz_session_core::lifecycle_monitor::{Decided, Subject};
+use wz_session_core::lifecycle_monitor::Decided;
+#[cfg(feature = "verbs")]
+use wz_session_core::lifecycle_wire::DecisionLine;
 #[cfg(all(feature = "verbs", feature = "tls"))]
 use wz_session_mcu::admin_fixed::FixedSeal;
 #[cfg(feature = "verbs")]
@@ -798,58 +800,43 @@ impl NodeApp for Report {
 }
 
 /// The decisions the verbs' monitor made since `said` of them were said, the oldest first, each as
-/// `HOST-WZ-DECISION made=<n> subject=<who> verb=<verb> decision=<decision>` (decision D16): the
-/// node's record read out, so a lab sees who each verb was decided for, a link's key
-/// (`verified:<zid>`) or a sealed command's (`sealed:<zid>`, decision D17), and why. `made` is the
-/// count of every decision so far; one written over before a round read it is not said, and the
-/// count shows it was made.
+/// `HOST-WZ-DECISION <line>`, the line in the words of the decision record (decision D24,
+/// `lifecycle_wire::DecisionLine`): the node's ring read out, so a lab sees who each verb was
+/// decided for, a link's key (`link:<zid>`) or a sealed command's (`sealed:<zid>`, decision D17),
+/// and why. Each row says the number it was made under; one written over before a round read it is
+/// not said, and the gap in the numbers shows it was made.
 #[cfg(feature = "verbs")]
 fn say_decisions(said: &mut u32) {
     let record = VERB_NODE.decisions();
     let made = record.made();
-    if made == *said {
+    let since = *said;
+    let fresh = made.wrapping_sub(since);
+    if fresh == 0 {
         return;
     }
-    let new = usize::try_from(made.wrapping_sub(*said)).unwrap_or(usize::MAX);
-    let mut rows: [Option<Decided>; DECISION_ROWS] = [None; DECISION_ROWS];
+    // Copied out of the ring's critical section and said outside it. A row made after `made` was
+    // read is left for the next round.
+    let mut rows: [Option<(u32, Decided)>; DECISION_ROWS] = [None; DECISION_ROWS];
     let mut kept = 0;
-    record.each(|row| {
-        if let Some(slot) = rows.get_mut(kept) {
-            *slot = Some(*row);
+    record.each(|row_made, row| {
+        let after = row_made.wrapping_sub(since);
+        if after == 0 || after > fresh {
+            return;
         }
-        kept += 1;
+        if let Some(slot) = rows.get_mut(kept) {
+            *slot = Some((row_made, *row));
+            kept += 1;
+        }
     });
-    for row in rows
-        .iter()
-        .take(kept)
-        .skip(kept.saturating_sub(new))
-        .flatten()
-    {
-        log_args(format_args!(
-            "HOST-WZ-DECISION made={made} subject={} verb={:?} decision={:?}",
-            Who(&row.subject),
-            row.verb,
-            row.decision
-        ));
+    for (row_made, row) in rows.iter().flatten() {
+        let line = DecisionLine {
+            made: *row_made,
+            decided: row,
+            key: None,
+        };
+        log_args(format_args!("HOST-WZ-DECISION {line}"));
     }
     *said = made;
-}
-
-/// A decision's subject as its line says it: `pipe`, `verified:<zid>`, `sealed:<zid>` or
-/// `unproven`, a zid as a key spells it.
-#[cfg(feature = "verbs")]
-struct Who<'a>(&'a Subject);
-
-#[cfg(feature = "verbs")]
-impl core::fmt::Display for Who<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            Subject::Pipe => f.write_str("pipe"),
-            Subject::Verified(zid) => write!(f, "verified:{:x}", u128::from_le_bytes(*zid)),
-            Subject::Sealed(zid) => write!(f, "sealed:{:x}", u128::from_le_bytes(*zid)),
-            Subject::Unproven => f.write_str("unproven"),
-        }
-    }
 }
 
 /// One cell, said on one line whatever its bytes are: `<tag> <key> put len= kept= seq= hex=`, or
