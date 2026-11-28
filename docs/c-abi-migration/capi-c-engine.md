@@ -82,4 +82,29 @@ the pico explain (`explain-pico-client-coop-nostd.json`) before they land.
 
 ### 4.1 Landed on this branch
 
-Filled in by the step commits below and recorded in the docs commit that follows them.
+| step | commit | what it does | test, and the line whose change turns it red | expected Ir per message |
+|---|---|---|---|---:|
+| E1 | `5c9503e3f8` | `SharedSession::dispatch` (`wz-capi-core/src/faces.rs`) runs the get sweep, the liveliness-get sweep and the drain after them only for the `IterationEvent::Lease` a due wake reports; a frame's dispatch ends with the drain `dispatch_iteration_event_with` already makes, which is what runs a fire a C thread staged on the face | `faces::dispatch_wake_tests::a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (`query`): a get of one millisecond on an established face, twenty milliseconds past it a `Poll` event dispatched leaves its final uncalled and a `Lease` event calls it once. Red on `deadline_wake` true for every event (the sweeps back after each frame), and on the drain after the sweeps taken out (the staged final is not run at the wake) | about -450 |
+| E2 | `e734b5b582` | `SessionDrive::head` (`wz-runtime-tokio/src/session_glue.rs`) reads `now` once, hands it to the reassembly sweep and decides the deadline at it; a sweep that reported an eviction ran the observer, so the deadline then takes a reading of its own | `session_glue::tests::a_loop_head_reads_the_clock_once` (`reassembly`): a head lent a counting `now` over an idle session reads it once. Red on the deadline's own `now()` read back after the sweep | about -110 |
+
+Expected after E1 and E2: about 10,460 Ir a message, W/P about 1.37. Neither step is linked in
+the cooperative pico library, so the zenoh-pico preset cases and the pico receive do not move;
+`wz-capi-c`'s text loses the sweep calls a frame made (a few tens of bytes).
+
+Next: E3 (the turn's time handed to L2), then E4 (the frame's storage). E5 and E6 are read
+against the pico explain of `int-1128m` before they are written, because they change the
+delivery generics `wz-session-core` shares with the cooperative engine.
+
+## 5. Verification for the main session
+
+Each a single command from the tree's root:
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_due_get_is_swept_at_the_wake_and_not_by_a_frame` (one test)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --lib a_loop_head_reads_the_clock_once` (one test; without `reassembly` it passes on the base too)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib`
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (the get and liveliness-get timeouts end to end, through the wake)
+- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib session_glue`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --features transport-fragmentation --all-targets -- -D warnings`
+- `scripts/pico-compare.sh subprofile-c` against `cd4e64b41a`, and `scripts/pico-compare.sh subprofile` (the pico receive must not rise)
