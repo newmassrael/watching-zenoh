@@ -361,10 +361,33 @@ enum DialStage {
     Made,
 }
 
+/// [`LinkTimes`] on the scale the life counts in, converted once where the link is built: every
+/// deadline is an addition to a time in microseconds, with no product taken at each input.
+#[derive(Debug, Clone, Copy)]
+struct TimesUs {
+    open_us: u64,
+    redial_us: Option<u64>,
+    dial_look_us: u64,
+    accept_us: u64,
+}
+
+impl TimesUs {
+    /// `times` in microseconds, each saturating as the deadline it is added to does.
+    fn of(times: LinkTimes) -> Self {
+        let us = |ms: u64| ms.saturating_mul(1000);
+        Self {
+            open_us: us(times.open_timeout_ms),
+            redial_us: times.redial_ms.map(us),
+            dial_look_us: us(times.dial_look_ms),
+            accept_us: us(times.accept_timeout_ms),
+        }
+    }
+}
+
 /// The numbers the machine does not read.
 #[derive(Debug, Clone, Copy)]
 struct LinkData {
-    times: LinkTimes,
+    times: TimesUs,
     role: LinkRole,
     /// The endpoints the session dials, rows `0..endpoints`.
     endpoints: usize,
@@ -383,12 +406,12 @@ struct LinkData {
 impl LinkData {
     /// Whether the session dials its endpoints again once they all failed.
     fn redials(&self) -> bool {
-        self.has_been_up && self.times.redial_ms.is_some()
+        self.has_been_up && self.times.redial_us.is_some()
     }
 
     /// When a deadline set at `now_us` passes.
     fn deadline_from(&self, now_us: u64) -> u64 {
-        now_us.saturating_add(self.times.open_timeout_ms.saturating_mul(1000))
+        now_us.saturating_add(self.times.open_us)
     }
 }
 
@@ -439,7 +462,7 @@ impl UnicastLink {
         // whole, and it is lent as such for as long as `slot` is.
         let link = unsafe {
             addr_of_mut!((*at).data).write(LinkData {
-                times,
+                times: TimesUs::of(times),
                 role,
                 endpoints,
                 row: 0,
@@ -524,7 +547,7 @@ impl UnicastLink {
                 DialStage::Owed | DialStage::Made => Some(now_us),
                 DialStage::Pending => Some(
                     now_us
-                        .saturating_add(data.times.dial_look_ms.saturating_mul(1000))
+                        .saturating_add(data.times.dial_look_us)
                         .min(data.deadline_us),
                 ),
             },
@@ -533,9 +556,7 @@ impl UnicastLink {
             // A departure is told by a hand-out of another thread or after this step, neither of
             // which looks at the life, so the life asks after it.
             #[cfg(feature = "face-departures")]
-            UnicastLinkState::Departing => {
-                Some(now_us.saturating_add(data.times.dial_look_ms.saturating_mul(1000)))
-            }
+            UnicastLinkState::Departing => Some(now_us.saturating_add(data.times.dial_look_us)),
             UnicastLinkState::Idle
             | UnicastLinkState::Up
             | UnicastLinkState::Held
@@ -600,16 +621,15 @@ impl UnicastLink {
         let mut gave_up_dial = false;
         // A close is raised as every other input is, so the machine's event is pushed and its turn
         // run from the one call below.
-        let event = if input == LinkInput::Close {
+        let event = if matches!(input, LinkInput::Close) {
             Some(UnicastLinkEvent::LinkClose)
         } else {
             match self.engine.get_current_state() {
                 UnicastLinkState::Idle => match input {
                     LinkInput::Open => self.walk_from_idle(),
                     LinkInput::Taken => {
-                        let accept_us = self.data.times.accept_timeout_ms.saturating_mul(1000);
                         self.data.row = 0;
-                        self.data.deadline_us = now_us.saturating_add(accept_us);
+                        self.data.deadline_us = now_us.saturating_add(self.data.times.accept_us);
                         Some(UnicastLinkEvent::LinkTaken)
                     }
                     _ => None,
@@ -656,10 +676,13 @@ impl UnicastLink {
                 UnicastLinkState::Backoff | UnicastLinkState::Closed => None,
             }
         };
-        match event {
-            Some(event) => self.drive(event, from, gave_up_dial, now_us),
-            None => self.waits(now_us),
-        }
+        let mut effects = match event {
+            Some(event) => self.drive(event, from, gave_up_dial),
+            None => Effects::default(),
+        };
+        // Read once the input moved the link, whether or not it raised an event.
+        effects.wake_us = self.wake_at(now_us);
+        effects
     }
 
     /// What `input` comes to while an endpoint is being dialled; `gave_up` is set when the dial
@@ -726,16 +749,19 @@ impl UnicastLink {
             self.dial_row(row);
             return from.next;
         }
-        match self.data.times.redial_ms {
-            Some(ms) if self.data.redials() => {
-                self.data.until_us = now_us.saturating_add(ms.saturating_mul(1000));
+        match self.data.times.redial_us {
+            Some(us) if self.data.redials() => {
+                self.data.until_us = now_us.saturating_add(us);
                 from.exhausted
             }
             _ => from.ended,
         }
     }
 
-    /// The event that takes the walk on past the endpoint dialled now ([`Self::walk`]).
+    /// The event that takes the walk on past the endpoint dialled now ([`Self::walk`]). Out of
+    /// line: five arms of [`Self::input`] walk on, and each would otherwise carry its own copy
+    /// of the walk, which only a dial or a handshake that ended runs.
+    #[inline(never)]
     fn walk_on(&mut self, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         // Only a row below `endpoints`, itself a `usize`, is dialled, so the next one never
         // saturates; a saturated row would still lie past the last endpoint.
@@ -764,27 +790,13 @@ impl UnicastLink {
         self.data.stage = DialStage::Owed;
     }
 
-    /// The answer to an input that moved the link nowhere: nothing to do, and when to look again.
-    fn waits(&self, now_us: u64) -> Effects {
-        Effects {
-            wake_us: self.wake_at(now_us),
-            ..Effects::default()
-        }
-    }
-
-    /// Raise `event`, the input's at endpoint `from` at `now_us`, and take the duties it ran.
-    /// Called from one place (`Self::input`): the machine's event push and turn are in this image
-    /// once.
-    fn drive(
-        &mut self,
-        event: UnicastLinkEvent,
-        from: usize,
-        gave_up_dial: bool,
-        now_us: u64,
-    ) -> Effects {
+    /// Raise `event`, the input's at endpoint `from`, and take the duties it ran; the wake is
+    /// the caller's to read. Called from one place (`Self::input`): the machine's event push and
+    /// turn are in this image once.
+    fn drive(&mut self, event: UnicastLinkEvent, from: usize, gave_up_dial: bool) -> Effects {
         self.engine.process_event(event);
         Effects {
-            wake_us: self.wake_at(now_us),
+            wake_us: None,
             duties: self.engine.policy().actions().duties.take(),
             row: self.data.row,
             from,
@@ -1005,6 +1017,55 @@ mod tests {
             link.wake_at(600 * MS),
             None,
             "a link that is up moves on input alone"
+        );
+    }
+
+    /// Times too long for the microsecond scale saturate where the link is built, as each
+    /// deadline counted from them did: a dial under way is looked at only at its deadline, which
+    /// never comes, and so does its handshake's. The CONTROL is the conversion of times that fit.
+    /// Turned red by a conversion that wraps (`TimesUs::of`), or a deadline counted in
+    /// milliseconds.
+    #[test]
+    fn times_too_long_for_microseconds_saturate_where_the_link_is_built() {
+        let fits = TimesUs::of(TIMES);
+        assert_eq!(
+            (
+                fits.open_us,
+                fits.redial_us,
+                fits.dial_look_us,
+                fits.accept_us
+            ),
+            (1000 * MS, Some(5000 * MS), MS, 2000 * MS),
+            "CONTROL: times that fit are counted in microseconds"
+        );
+        let endless = LinkTimes {
+            open_timeout_ms: u64::MAX,
+            redial_ms: Some(u64::MAX),
+            dial_look_ms: u64::MAX,
+            accept_timeout_ms: u64::MAX,
+        };
+        let us = TimesUs::of(endless);
+        assert_eq!(
+            (us.open_us, us.redial_us, us.dial_look_us, us.accept_us),
+            (u64::MAX, Some(u64::MAX), u64::MAX, u64::MAX)
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, endless, 1);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        assert!(link.input(LinkInput::DialPending, 10).is_empty());
+        assert_eq!(
+            link.wake_at(10),
+            Some(u64::MAX),
+            "the look and the deadline saturate"
+        );
+        assert!(link.input(LinkInput::DialMade, 20).begin_handshake());
+        assert!(link.input(LinkInput::HandshakeBegun, 30).is_empty());
+        assert_eq!(
+            link.phase(),
+            LinkPhase::Handshaking {
+                row: 0,
+                deadline_us: u64::MAX,
+            }
         );
     }
 
