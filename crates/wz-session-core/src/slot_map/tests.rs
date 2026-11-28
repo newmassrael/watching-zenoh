@@ -301,39 +301,6 @@ fn a_lent_table_holds_the_rows_it_was_lent() {
     assert_eq!(map.get(c), Some(&4));
 }
 
-/// A lent table takes a row's slot through the one body every lent table shares: a slot added
-/// when none is free, a freed one taken again before another is added, each row read back at its
-/// own place, and no slot taken past the rows lent or from a table lent none. Turned red by a take
-/// that adds a slot while one is free (`take_lent_slot`'s look at the free list), a row's place
-/// found from anything but the column's first row (`erased_rows`), or a slot taken from a table
-/// lent no rows.
-#[test]
-fn a_lent_table_takes_a_rows_slot_by_the_one_body() {
-    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(2).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 2).unwrap();
-    drop(map.vacant().expect("a slot of the rows lent"));
-    assert_eq!(
-        (map.meta.len(), map.len()),
-        (1, 0),
-        "a slot added, then freed"
-    );
-    let (first, _) = map.vacant().expect("the freed slot").insert([1; 4]);
-    assert_eq!(map.meta.len(), 1, "the freed slot taken again, none added");
-    let (second, row) = map.vacant().expect("a second slot").insert([2; 4]);
-    assert_eq!(*row, [2; 4]);
-    assert_eq!(map.meta.len(), 2);
-    assert_eq!(map.get(first), Some(&[1; 4]));
-    assert_eq!(map.get(second), Some(&[2; 4]));
-    assert!(map.vacant().is_none(), "no slot past the rows lent");
-
-    let mut unlent = SlotMap::<Test, u32, 4, Lent>::new();
-    assert!(
-        unlent.vacant().is_none(),
-        "a table lent no rows takes no slot"
-    );
-}
-
 #[test]
 fn a_lent_table_past_its_build_bound_is_refused() {
     let mut arena = arena(1024);
