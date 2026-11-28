@@ -9561,9 +9561,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// general way, which no epoch counts. The first leg asks the filter, which holds the put
     /// back on this session unless the session holds a group it does not ask
     /// (`Self::holds_back_in`), and of a plain put whether it is plain on this node.
-    // Inlined whole: the leg that sends a put reads it in its own body, as a put's path is the one
-    // a message takes each time.
-    #[inline(always)]
+    // One body where each face's leg is sent apart: every leg calls it between its take of a
+    // face's send place and of the session's lock, the four legs that decide a put (a face's, the
+    // take of its own and the groups' two) would each carry it whole, and a call is nothing beside
+    // those takes. Elsewhere it is inlined whole into the leg that sends a put, which takes no other
+    // lock around it, as a put's path is the one a message takes each time.
+    #[cfg_attr(wz_face_places, inline(never))]
+    #[cfg_attr(not(wz_face_places), inline(always))]
     fn decide_put<'r>(core: &'r Core<L, C>, put: &PutOn<'_>, first: bool) -> PutGoes<'r> {
         // The registry itself, not its holder: the filter reads it as what the peers declare.
         let registry: &Registry = &core.session.registry;
