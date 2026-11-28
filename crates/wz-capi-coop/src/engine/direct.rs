@@ -2411,7 +2411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.deliveries.delivers_here() {
             return self.read_nothing();
         }
-        self.read_faces::<false>(most_ms)
+        self.read_faces(false, most_ms)
     }
 
     /// The read the read task makes, over and over: [`Self::read_direct`], with no bound of its
@@ -2420,19 +2420,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// rather than coming straight back.
     #[cfg(feature = "threads")]
     pub(super) fn read_on_task(&self) -> Result<(), SessionClosed> {
-        self.read_faces::<true>(NO_STEP_BOUND_MS)
+        self.read_faces(true, NO_STEP_BOUND_MS)
     }
 
     /// What a read that finds a face's read slot held answers. A read other than the read task's
     /// may be a callback's, on the thread that holds the slot: it reads nothing and returns at
-    /// once. The read task's (`TASK`) is no callback's, so a read on another thread holds the
+    /// once. The read task's (`task`) is no callback's, so a read on another thread holds the
     /// slot: the task waits as a read waits, until `due_us` or the session's bound, on the links or
     /// behind that read's wait, with nothing of the session held, and hands the wait back, so it
     /// neither spins on the slot nor waits on it for as long as that read's callbacks run.
     #[inline(always)]
-    fn held_elsewhere<const TASK: bool>(&self, due_us: u64) -> Result<(), SessionClosed> {
+    fn held_elsewhere(&self, task: bool, due_us: u64) -> Result<(), SessionClosed> {
         #[cfg(feature = "threads")]
-        if TASK {
+        if task {
             let wait = self
                 .wait_on_faces(due_us, NO_STEP_BOUND_MS)
                 .ok_or(SessionClosed)?;
@@ -2441,7 +2441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         #[cfg(not(feature = "threads"))]
-        let _ = due_us;
+        let _ = (task, due_us);
         self.read_nothing()
     }
 
@@ -2467,15 +2467,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// each is taken again by a try to step it. A slot found held is a read under way on this
     /// thread, whose callback this read is called from, the read holding the slot of the row whose
     /// records it hands out: it reads nothing, so no record is handed out inside another's call;
-    /// the read task's (`TASK`) finds it held by another thread's read.
-    fn read_faces<const TASK: bool>(&self, most_ms: u32) -> Result<(), SessionClosed> {
+    /// the read task's (`task`) finds it held by another thread's read.
+    // Out of line where the read task and a program's read both call it: one body for both
+    // readers, which differ in two branches, where a copy for each was the whole walk twice.
+    #[cfg_attr(feature = "threads", inline(never))]
+    fn read_faces(&self, task: bool, most_ms: u32) -> Result<(), SessionClosed> {
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let (mut kept, due_us) = match self.try_read_slot(self.direct.dial()) {
             Some(held) => {
                 let due_us = self.wait_due(&held.0);
                 (Some(held), due_us)
             }
-            None => return self.held_elsewhere::<TASK>(u64::MAX),
+            None => return self.held_elsewhere(task, u64::MAX),
         };
         // Whether every face the read turns rests is read by the same walk: a group's row rests
         // for its life.
@@ -2486,7 +2489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 resting &= face.rests.load(Ordering::Acquire);
                 self.try_read_slot(face).is_some()
             }) {
-                return self.held_elsewhere::<TASK>(self.faces_due_us());
+                return self.held_elsewhere(task, self.faces_due_us());
             }
             (
                 None::<StateGuard<'_, Confined<DirectSlot<L, C>>>>,
@@ -2609,7 +2612,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Only the read task's read goes on alone: a program's read returns once its turn is done,
         // as zenoh-pico's `zp_read` does.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        if TASK && turned && read.is_ok() {
+        if task && turned && read.is_ok() {
             self.read_quiet();
         }
         self.read_ends(kept.as_deref_mut(), read)
