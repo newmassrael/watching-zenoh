@@ -240,6 +240,25 @@ FIXED_CLIENT_ASKS: tuple[tuple[str, str], ...] = FIXED_CLIENT_LIMITS + (
     ("WZ_LIMIT_MAX_PENDING_QUERIES", "2"),
 )
 
+# The limits the no-heap probe states. Its registries hold their rows in place and its working set
+# is on the stack, so the tables it sizes are the stack it takes: under the crates' defaults, which
+# 11-24 raised to hold zenoh-pico's own tests (MAX_SUBSCRIPTIONS 16 -> 100 and the rest), the
+# microbit build's first frame went 33 KB deep into a 12 KB stack and faulted below SRAM. These are
+# the values the image was measured under before that (stack peak 7820 of 12288 bytes on the
+# microbit), stated by the image so a default moved for a host does not move it. Both builds take
+# them, so the mps2 and the microbit run the same program. Layer Q reads them from here
+# (`--build-values`), so the build the gate judges is the build the lane boots.
+NOHEAP_PROBE_LIMITS: tuple[tuple[str, str], ...] = (
+    ("WZ_LIMIT_MAX_SUBSCRIPTIONS", "16"),
+    ("WZ_LIMIT_MAX_QUERYABLES", "16"),
+    ("WZ_LIMIT_MAX_PUBLISHERS", "16"),
+    ("WZ_LIMIT_MAX_DECLARED_KEYEXPRS", "80"),
+    ("WZ_LIMIT_HELD_SAMPLES", "16"),
+    ("WZ_LIMIT_HELD_REPLIES", "16"),
+    ("WZ_LIMIT_HELD_QUERIES", "8"),
+    ("WZ_LIMIT_MAX_PENDING_DECLARES", "32"),
+)
+
 FREERTOS_CFG = ("WZ_FREERTOS_CONFIG", "@deploy/mcu-freertos-demo")
 
 IMAGES: dict[str, Image] = {
@@ -258,7 +277,10 @@ IMAGES: dict[str, Image] = {
         "bin",
         "mcu-noheap-probe",
         "gated",
-        (Build(V7M, label="mps2"), Build(V6M, label="microbit")),
+        (
+            Build(V7M, env=NOHEAP_PROBE_LIMITS, label="mps2"),
+            Build(V6M, env=NOHEAP_PROBE_LIMITS, label="microbit"),
+        ),
     ),
     "mcu-session-acceptor": Image(
         "deploy/mcu-session-acceptor/Cargo.toml",
@@ -1746,6 +1768,32 @@ def _pkg_name_version(pkg_id: str) -> tuple[str, str]:
     return source.rstrip("/").rsplit("/", 1)[-1], frag
 
 
+def build_values(
+    image_name: str | None, target: str | None
+) -> tuple[tuple[tuple[str, str], ...], str]:
+    """The values `image_name` is built with at `target`, as `build_command` sets them.
+
+    A lane that builds the image itself (Layer Q boots the no-heap probe on more machines than
+    this table builds) takes them from here, so a value is stated once. The build of the table
+    whose target is `target` gives them; a target the table does not build takes the values
+    every build of the image shares, and an image whose builds differ is refused for it, as
+    which build it would follow is not said.
+    """
+    image = IMAGES.get(image_name or "")
+    if image is None:
+        return (), f"--build-values needs --image, one of {', '.join(IMAGES)}"
+    chosen = [b for b in image.builds if target is None or b.target == target]
+    envs = {b.env for b in (chosen or image.builds)}
+    if len(envs) != 1:
+        return (), (
+            f"{image_name} has no one set of values at {target}: its builds state different ones"
+        )
+    (env,) = envs
+    return tuple(
+        (key, str(REPO_ROOT / value[1:]) if value.startswith("@") else value) for key, value in env
+    ), ""
+
+
 def build_command(image: Image, build: Build, lines: bool) -> tuple[list[str], dict[str, str]]:
     env = dict(os.environ)
     if build.port:
@@ -2676,11 +2724,25 @@ def main() -> int:
         action="store_true",
         help="print the Zephyr build values the census builds with, one NAME=VALUE line each",
     )
+    parser.add_argument(
+        "--build-values",
+        action="store_true",
+        help="print the values --image (at --target) is built with, one NAME=VALUE line each,"
+        " for a lane that builds the image itself",
+    )
     args = parser.parse_args()
     if args.selftest:
         return _selftest()
     if args.zephyr_build_values:
         for name, value in ZEPHYR_BUILD_VALUES:
+            print(f"{name}={value}")
+        return 0
+    if args.build_values:
+        values, problem = build_values(args.image, args.target)
+        if problem:
+            print(f"no-allocator-gate: {problem}", file=sys.stderr)
+            return 2
+        for name, value in values:
             print(f"{name}={value}")
         return 0
     if args.nm:
