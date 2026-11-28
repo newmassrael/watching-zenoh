@@ -328,7 +328,11 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
 
     let token =
         engine.declare_liveliness_token_on_wire("wz/port/spent/t/last", WireKey::literal(), None);
-    assert_eq!(token, Ok(u32::MAX), "the last entity id is handed out");
+    assert_eq!(
+        token,
+        Ok(EntityRow::by_id(u32::MAX)),
+        "the last entity id is handed out"
+    );
     let refused = engine.declare_queryable_on_wire(
         "wz/port/spent/q",
         WireKey::literal(),
