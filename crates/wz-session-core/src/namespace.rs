@@ -757,12 +757,12 @@ impl NamespaceIngress {
 /// are, so a count of them names a put the namespace refused apart from the
 /// session's traffic it refused with it.
 pub fn strip_outcome(ing: &mut NamespaceIngress, outcome: &mut DriverLoopOutcome) -> usize {
-    let mut dropped_pushes = 0;
+    let mut dropped_pushes: usize = 0;
     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
         messages.retain_mut(|m| {
             let kept = ing.apply(m);
             if !kept && is_push(m) {
-                dropped_pushes += 1;
+                dropped_pushes = dropped_pushes.saturating_add(1);
             }
             kept
         });
