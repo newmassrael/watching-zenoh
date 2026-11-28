@@ -1592,3 +1592,59 @@ The choice, which decides the step's shape:
 tokio group; (b) keeps upstream's moment and adds a switch to the shared seam. This lane reads (a)
 as the structure the rest of the transmit path already has, and takes it only on main's ruling,
 since it moves when the registry's TX bytes are charged.
+
+### 20.15 The tokio group's counters in one home; two reds of 2a0a6cf77d
+
+Main ruled (a) of 20.14. What landed:
+
+- **Two reds, fixed at the root.** 52948c1149: `multicast_tx`'s `Priority` import was
+  unconditional, while every user of it is gated by a codec; a group build with no codec
+  (`wz-runtime-tokio` with only `transport-multicast`) found it unused. It is gated as its users
+  are. 045670ccb6: `GroupShared::unnamed` cloned with `Rc::clone` under the unnamed type, which
+  infers the argument as that type too; it clones as the typed handle and unsizes the clone.
+- **One definition of a write handed over** (609fbf22c0). The walk's emit charged a write through
+  a closure; it is `TransportTx::count_wire` now, compiled with `transport-stats` alone, as is the
+  transmit state's registry partition, so a group with no codec counts its JOIN where a unicast
+  session counts a frame. `GroupTx::with_partition` makes a group's transmit state over a
+  partition and its link's cells, `GroupTx::partition` lends it, `GroupTx::take_partition`
+  takes it back and `GroupTx::count_control` charges a transport message handed to the link past
+  the walk. `GroupCells` are a group's own cells wherever its partition is held;
+  `MulticastMetrics` counts through them, and lends and takes back its group partition.
+- **The tokio group counts in one home** (e54dc39566). A transport
+  (`MulticastTransportStats`) the producer counts into (`MulticastTxProducer::count_into`, set by
+  each join's `GroupFaceRecorder`) lends its group partition to the transmit state of each link
+  the plane makes, and the link's last holder hands it back from its drop, which runs before the
+  lanes close, so a finished plane has handed back every count. A reader that meets a link
+  handing it back waits for it (a condition variable), so the partition is never read in two
+  places or in none. The walk counts each frame where it is handed to the lanes, the JOIN and
+  the Close are counted where the plane hands them over, and each push counts its message where
+  it is pushed (sent in the wire counters and the registry, a drop in the registry), as the MCU
+  stage does. The `pushed` and `written` channels, `GroupWrites`, `GroupInline` and the plane's
+  `record` are gone; the recorder hears only what the loop receives and who comes and goes.
+- **The rejoin, read.** The partition is handed from link to link of one transport, which is the
+  hand-over the ruling asked for. A group face's re-join is not that: it opens a new transport in
+  the node's registry (`node_stats.rs` @ `a re-join is a new transport`, as upstream deletes a
+  transport whose link failed), so each join installs its own transport on the producer and
+  counts from zero, and the closed one keeps its last counts. Handing the old partition to it
+  would count every earlier frame again under the new transport.
+- **Tests.** `a_second_link_of_a_transport_counts_on_from_the_first` (two drives of one transport
+  through one producer: the second reading is the sum of both links' written bytes and
+  datagrams and two puts; red if a link does not hand its counts back, or a datagram is counted
+  where handed over and again where written). `the_drive_loop_records_each_count_where_upstream_takes_it`
+  holds the TX bytes and transport messages equal to what the link wrote, now from the walk's
+  count. The gated-group tests count each push by what it answered, since the loop no longer
+  hears it; `a_datagram_written_by_its_producer_is_noted_as_the_transmit_task_notes_one` went
+  with `GroupInline`: a producer's inline write is counted at its hand-over like any other.
+
+Expected: no zenoh-pico preset case carries the tokio group, so 0 bytes there; the emit's count is
+the same code as a method. Receive Ir none (the receive path of a group counts as before, into
+whichever holds the partition).
+
+### Register: the MCU group loops take their transport by value
+
+Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
+its shutdown form and `MulticastPump::new` borrow their transport, and the lwIP crate's loops and
+the multicast end-to-end image drive their group through them. Taking it by value would let every
+heap pump own what its stage's driver reaches, make its stage with `GroupTxStage::joined`, and
+take the framer (`multicast_tx_emit_offer`, `TxBacklog`) out of the heap builds with
+`codec-push`. It changes the lwIP crate's public loop and its end-to-end image.
