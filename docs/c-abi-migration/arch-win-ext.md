@@ -348,7 +348,7 @@ x86 is held a little under x64: its code is about as large and it has no `.pdata
 | device-requires | 1 door; the open's own reading of the config, called, not copied; a facility bit per endpoint kind; a JSON answer of under 200 bytes | 44,000 / 30,305 | 4,000 | 4,000 | the door 0.5 KB, the reading a call, the facilities a few dozen bit operations (1 KB), the writer of the answer 1 KB, the refusal reasons static text; margin |
 | shared-key-ids | 2 doors; the dictionary (ids and keys checked unique, sorted); lookup both ways; each link's form; the cheapest wire form at a send, a reply's mirror of its query, the receive's second space | 27,720 / 24,392 | 11,000 | 10,000 | dictionary and its checks about 3.5 KB, the lookups 0.5 KB, the forms 1 KB, the send's choice and the reply's mirror as one body each about 3 KB, the receive 1 KB, doors 1.5 KB |
 | time-base | 5 doors; a counted hold of the program's `(context, now_ns, drop)`; the session's clock read through it; the program's word waking the read; the open's sleep with app-transport | 21,740 / 21,504 | 5,000 | 5,000 | doors 1.5 KB, the hold 1 KB, the read one indirect call, the word's watch 1.5 KB; the open's sleep is app-transport's (its row has the time base off) |
-| remote-declaration-watch | 2 doors; a watch row with the program's closure and a count of what it lost; one hook where the dispatch takes a peer's declaration or retraction, naming the peer's zid; the telling of what each peer holds when a watch is declared | 14,956 / 14,068 | 7,000 | 7,000 | doors 1 KB (4.1 KB today: the declare replays what the peers hold inline), the row 1 KB, the hook 2 KB, the replay 2 KB, margin |
+| remote-declaration-watch | 2 doors; a watch row with the program's closure and a count of what it lost; one hook where the dispatch takes a peer's declaration or retraction, naming the peer's zid; the telling of what each peer holds when a watch is declared | 14,956 / 14,068 | 7,000 | 7,000 | doors 1 KB (4.1 KB today, the engine's declare inlined into its one door, and the drop), the row 1 KB, the hook 2 KB, the replay 2 KB, margin |
 | e2e-supervision | 14 doors over the program's table of streams; the poll (each stream's deadline, the start delay, the two gates, the counts); the loss callback; an optional task | 13,624 / 12,840 | 8,000 | 8,000 | doors about 3.5 KB (14 of about 250 bytes), the supervisor 3 KB, the task 1 KB on the runtime's own threads |
 
 The eight budgets sum to 93 KB on x64 (config-document's includes config-policy's) against 272 KB
@@ -368,20 +368,25 @@ Each lands alone, behind M0 for the estimates marked "per M0".
 | TB1 | time-base | the session's clock one value read by one out-of-line body: the host's clock is a time base whose read is the host's (a `(context, now)` pair), so no enum arm is cloned, dropped or matched in the engine's generic bodies | -6 to -12 KB, per M0 | one indirect call per clock read, in builds with the door only | the time base tests (`time_base.rs`), the open of a session on each clock |
 | TB2 | time-base | the program's word through one slot of the time base's room read by the read's wait, not an `Arc<dyn ClockMoves>` with a lock of its own | -1 to -3 KB | none | `clock_moves_tests` |
 | AT1 | app-transport | the program's links one kind of the host's stack (the per-kind dispatch where a stream and a datagram link differ gains one arm), not `EitherLinks` over two stacks around every engine body | -15 to -25 KB, per M0 | none on the host's links (no second arm at their sites) | the app transport doors' tests and the engine's tests over app links |
-| AT2 | app-transport | one locked body for the program's calls in place of a `with` closure per call (five of 0.5 to 1.6 KB) | -3 to -5 KB | none | `app_link_table` tests |
 | AT3 | app-transport | the links' waits (`wait_writable`, `wait_for_room`, `wait_readable`, `wait_parked`, 6 KB) through the runtime's link waits, as every other link kind's | -3 to -5 KB | none | the would-block and writable tests of `app_link` |
 | AT4 | app-transport | the receive ring that grows (`RxRing::grow_for`) a row of the region sized by the link's batch | -0.5 to -1 KB; no allocation after open | none | the no-heap-after-open test with the door |
 | CP1 | config-policy | the names of the policies, values and profiles as one string and a table of `(offset, length)` | .rdata -3 to -5 KB on x64, -1 to -2 KB on x86 | none (run at a door and at open) | the name lookup tests of `policy_binding` |
 | CP2 | config-policy | each field's `select_*` as one select over a domain table, not a body per field inlined into the open | per M0 | none | `policy_document` resolution tests |
 | CD1 | config-document | one pass of the lexer over the document into the statements the resolver composes; `compose_document` and `compose` (3.3 and 2.1 KB) one body | -4 to -7 KB | none | `config_policy` document tests, `policy_document` tests |
 | SK1 | shared-key-ids | the send's key-wire choice and the reply's mirror each one out-of-line body the send paths call | -4 to -8 KB, per M0 | one call per send under a dictionary, in builds with the door only | `shared_key_ids` tests, the engine's tests of the shared form |
-| RW1 | remote-declaration-watch | the replay of what the peers hold when a watch is declared made by the engine (`DeclWatches`), not inline in the door (`zext_decl_watch_declare` 2,449, `zext_decl_watch_drop` 1,675) | -1.5 to -2.5 KB | none | `decl_watch` tests of the engine and the doors |
-| RW2 | remote-declaration-watch | one observer for declarations and retractions, so `drain_declare_replies` is one body, not two | -1 to -1.5 KB | none | the slot observer's tests |
+| RW1 | remote-declaration-watch | per M0: the registry's and the dispatch's hooks (the rest, 9 KB) read body by body before a step is written | per M0 | none | the `decl_watch` tests of the engine and the doors |
 | ES1 | e2e-supervision | the supervisor's task on the runtime's task (`zext_stream_supervisor_start_task` 2,521) | -1.5 to -2 KB | none | `stream_supervision` task tests |
 
+Two candidates read from the bodies' names were dropped on reading their source: the five
+`AppTransport::with` closures are each the one table method a call of the program makes, inlined
+into its one locked call (`wz-session-core/src/app_transport.rs`), and the size of
+`zext_decl_watch_declare` is the engine's `declare_decl_watch` inlined through the port into its
+one caller; neither is a fact held twice.
+
 Expected ends, from the middle of each door's estimates (the steps "per M0" counted at their middle
-too, their overlap with the rest not removed): device-requires 44 to about 13 KB (DR1 to DR3),
-time-base 22 to about 12 KB, app-transport 70 to about 37 KB, shared-key-ids 28 to about 22 KB,
-config-policy 25 to about 21 KB with CP1 alone. None reaches its budget by these steps alone; what is
-left past them is what M0 reads in the rest column, and each door's next steps are written from that
-reading.
+too, their overlap with the rest not removed): device-requires 44 to about 16 KB (DR1 to DR3),
+time-base 22 to about 11 KB, app-transport 70 to about 45 KB, shared-key-ids 28 to about 22 KB,
+config-policy 25 to about 21 KB with CP1 alone, e2e-supervision 14 to about 12 KB; for
+remote-declaration-watch no step is estimated before M0. None reaches its budget by these steps
+alone; what is left past them is what M0 reads in the rest column, and each door's next steps are
+written from that reading.
