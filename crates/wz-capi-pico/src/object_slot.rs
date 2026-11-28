@@ -1416,7 +1416,7 @@ mod tests {
 
     /// Every kind of entity the build has, whose door it exports, is laid at least one place in
     /// the arena of a session that opens under the opening limits and states nothing, a client of
-    /// as many endpoints as the build dials; and in a build that opens by its region, whose tables
+    /// as many endpoints as the build dials; and in a build without the limits key, whose tables
     /// no config resizes, a querier and a liveliness subscriber are laid two, where the build's
     /// domain holds two, so a program holds a second of each. Turned red by a kind left out of the
     /// rows (`entity_rows` in `wz-capi-coop`) or a region laid out under the open values.
@@ -1449,28 +1449,14 @@ mod tests {
                 "{kind:?} is a kind the build has, and its session is laid no place for one"
             );
         }
-        #[cfg(all(
-            feature = "query",
-            not(any(
-                feature = "config-policy",
-                feature = "peer",
-                feature = "multicast-transport"
-            ))
-        ))]
+        #[cfg(all(feature = "query", not(feature = "config-limits")))]
         if wz_session_core::limits::SessionLimits::defaults()
             .select_max_queriers(wz_session_core::limit_binding::Quota::at_most(2))
             .is_ok()
         {
             assert_eq!(rows.of_kind(wz_capi_port::EntityKind::Querier), 2);
         }
-        #[cfg(all(
-            feature = "liveliness",
-            not(any(
-                feature = "config-policy",
-                feature = "peer",
-                feature = "multicast-transport"
-            ))
-        ))]
+        #[cfg(all(feature = "liveliness", not(feature = "config-limits")))]
         if wz_session_core::limits::SessionLimits::defaults()
             .select_max_liveliness_subscriptions(wz_session_core::limit_binding::Quota::at_most(2))
             .is_ok()

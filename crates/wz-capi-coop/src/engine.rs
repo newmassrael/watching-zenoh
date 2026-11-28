@@ -7603,23 +7603,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_on_use))]
                 tables,
             )?,
-            // The region where it admits the config, asked once here; the config's own rows
-            // otherwise, as an open handed the config alone lays them out.
-            #[cfg(feature = "runtime-plan")]
-            PlanFrom::RegionElseConfig { region, held } => match region.admit(&config) {
-                Ok(()) => Self::by_region(
-                    region.region(),
-                    #[cfg(not(wz_on_use))]
-                    &links,
-                ),
-                Err(_) => Self::from_config(
-                    #[cfg(not(wz_on_use))]
-                    &links,
-                    held,
-                    #[cfg(not(wz_on_use))]
-                    tables,
-                )?,
-            },
             // The first region that admits the config where one does; the config's own rows
             // otherwise.
             #[cfg(feature = "runtime-plan")]

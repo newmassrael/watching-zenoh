@@ -3723,68 +3723,6 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
     });
 }
 
-/// An open handed a region and the config's own rows beside it takes the region whole where the
-/// region admits the config, and lays the rows out from the config where it does not, a config an
-/// open handed the region alone refuses. Turned red by an open that refuses a config the region
-/// does not admit, or reserves for it the region's arena rather than its own.
-#[cfg(feature = "runtime-plan")]
-#[test]
-fn an_open_by_a_region_else_its_config_takes_the_region_it_admits_and_lays_out_any_other() {
-    use crate::arena::{ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom, PlanShape};
-
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let own: &'static OpenRegion = Box::leak(Box::new(
-            SimEngine::open_region(
-                ArenaRegion::of(PlanShape::of(&sim.config()), sim.config().limits)
-                    .expect("the build's limits lay an arena out"),
-                HeldPlaces::NONE,
-            )
-            .expect("the engine's places lay out"),
-        ));
-        let open_by = |config: CoopConfig, plan: PlanFrom| {
-            sim.try_open_made_in(
-                sim.entropy(),
-                move || config,
-                SessionPolicy::defaults(),
-                OpenStorage {
-                    memory: &AllocatorMemory,
-                    plan,
-                },
-            )
-        };
-        let either = PlanFrom::RegionElseConfig {
-            region: own,
-            held: &HeldPlaces::NONE,
-        };
-        let engine = open_by(sim.config(), either).expect("the session opens by its region");
-        let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
-        assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
-        drop(engine);
-        let other = || CoopConfig {
-            limits: other_than_preset(),
-            ..sim.config()
-        };
-        assert_ne!(
-            other().limits,
-            sim.config().limits,
-            "CONTROL: the other config's limits are not the region's"
-        );
-        assert_eq!(
-            open_by(other(), PlanFrom::Region(own)).err(),
-            Some(OpenError::Arena(ArenaRefused::Limit {
-                limit: ArenaLimit::LimitsDifferFromBuild,
-                why: UnlentRows::NoCeiling,
-            })),
-            "CONTROL: the region alone refuses the other config"
-        );
-        let engine = open_by(other(), either).expect("the session opens by its config's rows");
-        let plan = sim_plan(&other()).expect("the other limits lay an arena out");
-        assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
-    });
-}
-
 /// A set of regions admits a config by the first region whose shape admits it, the config's limits
 /// held to the set's once that region is found; a config no region admits is refused under what
 /// the first region refused it for, the refusal a shape kept where the build could not lay it out
@@ -3967,6 +3905,65 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
             assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
         }
     });
+}
+
+/// A listener's shape is the shape of a config that listens on one stream endpoint with those
+/// numbers, whether it dials or not, and an udp listener's that of one on `udp/`; the handshakes
+/// are compared as the regions compare them, a session that listens holding its own. Turned red by
+/// a constructor that leaves a number of the config out of the shape, which no config's region
+/// would then admit.
+#[test]
+fn a_listeners_shape_is_the_shape_of_its_config() {
+    use crate::arena::PlanShape;
+
+    let listener = |dials: usize, listen: &str| CoopConfig {
+        endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
+        listen: vec![String::from(listen)],
+        max_faces: 3,
+        accept_pending: 2,
+        ..client_config()
+    };
+    for dials in [0, 1] {
+        let config = listener(dials, "tcp/127.0.0.1:7447");
+        assert_eq!(
+            PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults()),
+            PlanShape::of(&config),
+            "{dials} dials"
+        );
+        #[cfg(feature = "udp-listen")]
+        {
+            let config = listener(dials, "udp/127.0.0.1:7447");
+            assert_eq!(
+                PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults())
+                    .over_udp(),
+                PlanShape::of(&config),
+                "{dials} dials on udp"
+            );
+        }
+    }
+}
+
+/// A group member's shape is the shape of a config that joins one group of that batch, its
+/// handshakes left to the region as a session that listens on nothing leaves them. Turned red by a
+/// constructor that leaves the group or its batch out of the shape.
+#[cfg(feature = "group")]
+#[test]
+fn a_group_members_shape_is_the_shape_of_its_config() {
+    use crate::arena::PlanShape;
+
+    let config = CoopConfig {
+        endpoints: Vec::new(),
+        groups: vec![group_join(2_048)],
+        max_faces: 0,
+        ..client_config()
+    };
+    assert_eq!(
+        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()),
+        PlanShape {
+            accept_pending: 0,
+            ..PlanShape::of(&config)
+        }
+    );
 }
 
 /// A group whose members' keyexprs are each their own counts every member's aliases at its face's

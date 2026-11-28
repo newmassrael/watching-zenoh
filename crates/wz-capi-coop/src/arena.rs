@@ -751,17 +751,6 @@ pub enum PlanFrom {
     /// is a word and a tag whichever way its rows come, and no image copies them on the way.
     #[cfg(any(feature = "runtime-plan", test))]
     Config(&'static HeldPlaces),
-    /// The region the build laid out for the sessions whose shape and limits it knows when it is
-    /// compiled, taken whole by an open whose config it admits ([`OpenRegion::admit`]); any other
-    /// config has its rows laid out at the open, and after them the ABI's places `held` names, as
-    /// [`Self::Config`] lays them out. `held` is the ABI's places the region was laid out with.
-    #[cfg(feature = "runtime-plan")]
-    RegionElseConfig {
-        /// The region of the shape and limits the build knows.
-        region: &'static OpenRegion,
-        /// The ABI's places, laid out after the rows of a config the region does not admit.
-        held: &'static HeldPlaces,
-    },
     /// The regions the build laid out when it was compiled, one for each shape of session it
     /// opens, under the one set of limits a config of it opens under ([`OpenRegions`]): the open
     /// takes whole the first region whose shape admits its config and lays out no row. A config no
@@ -3918,6 +3907,50 @@ impl PlanShape {
             group_batch: 0,
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             keeps_handed: keeps_handed(policy),
+        }
+    }
+
+    /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
+    /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
+    /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.
+    /// [`Self::over_udp`] makes the endpoint a `udp/` one.
+    pub const fn listening(
+        dials: usize,
+        max_faces: usize,
+        accept_pending: usize,
+        batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            listens: 1,
+            max_faces,
+            accept_pending,
+            ..Self::dial_only(dials, batch, policy)
+        }
+    }
+
+    /// This session with every endpoint it listens on a `udp/` one, each a port the stack binds.
+    #[cfg(feature = "udp-listen")]
+    pub const fn over_udp(self) -> Self {
+        Self {
+            udp_listens: self.listens,
+            ..self
+        }
+    }
+
+    /// A session that joins one group whose largest batch is `group_batch`, advertising `batch`,
+    /// dialling and listening on nothing and admitting no face besides the group's, under
+    /// `policy`: what a member of a group of an ABI holds.
+    #[cfg(feature = "group")]
+    pub const fn joining(
+        batch: u16,
+        group_batch: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            groups: 1,
+            group_batch,
+            ..Self::dial_only(0, batch, policy)
         }
     }
 
