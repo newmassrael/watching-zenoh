@@ -4317,18 +4317,17 @@ mod arena_key_tests {
             "the record's declaration, one count more"
         );
         // SAFETY: the loans are live for the calls, on the session they name.
-        let (lent_wire, copied_wire) = unsafe {
+        let named = unsafe {
             (
-                wire_key_of(&loan, EngineHold::as_ref(&engine)),
-                wire_key_of(z_keyexpr_loan(&from_record), EngineHold::as_ref(&engine)),
+                wire_key_of(&loan, EngineHold::as_ref(&engine)).mapping_id,
+                wire_key_of(z_keyexpr_loan(&from_record), EngineHold::as_ref(&engine)).mapping_id,
             )
         };
         assert_eq!(
-            (lent_wire.mapping_id, copied_wire.mapping_id),
+            named,
             (declaration.mapping_id(), declaration.mapping_id()),
             "the loan and its copy are named by the record's declaration"
         );
-        drop((lent_wire, copied_wire));
 
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
@@ -4463,14 +4462,17 @@ mod arena_key_tests {
         let text = "demo/hold/named";
         let held = fill_leaving(&engine, text.len(), 1);
         let key = DeclaredKeyexpr::declare(&engine, text, None).expect("declared");
-        let named = key.wire(crate::session::EngineHold::as_ref(&engine));
-        assert_ne!(named.mapping_id, 0, "the key names the declaration");
-        drop(key);
-        assert!(
-            room_for(&engine, text.len()),
-            "the named key held nothing, so the declaration went with the key"
-        );
-        drop(named);
+        {
+            // The named key stands across the key's let-go, so whether it holds the declaration
+            // is read; a build whose wire key keeps nothing gives it no drop of its own.
+            let named = key.wire(crate::session::EngineHold::as_ref(&engine));
+            assert_ne!(named.mapping_id, 0, "the key names the declaration");
+            drop(key);
+            assert!(
+                room_for(&engine, text.len()),
+                "the named key held nothing, so the declaration went with the key"
+            );
+        }
         give_back(&engine, held);
         close(session);
     }
