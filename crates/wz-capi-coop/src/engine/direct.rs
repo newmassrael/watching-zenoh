@@ -3020,8 +3020,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Read the end of each group's session a step left, join again each group whose time came
     /// (`Core::poll_groups`), and ask each join that came up for its members' keyexprs
-    /// (`Core::ask_groups_for_keyexprs`), under the session's lock: the ask is staged on the
-    /// group's stage, which the group's next step writes.
+    /// (`Core::ask_groups_for_keyexprs`), under the session's lock: the ask leaves through the
+    /// group's stage once the join's first JOIN has, the step that builds the join's session
+    /// sending that JOIN.
     #[cfg(feature = "group")]
     fn poll_groups(&self) {
         if let Some(mut held) = self.live() {

@@ -1256,6 +1256,66 @@ mod mapped {
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
+
+    /// A member whose group link was lost joins the group again with a join of its own, which asks
+    /// the group for its members' keyexprs once more, behind that join's first JOIN: a member
+    /// that still holds the old join's numbers takes nothing of the new one before its JOIN. Read
+    /// off the order the datagrams were sent in once the ask was answered, not off how long it
+    /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
+    /// one (`GroupFace::owes_keyexpr_ask`), or one that leaves ahead of the join's first JOIN
+    /// (`GroupTxStage::announced`).
+    #[test]
+    fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
+        use wz_session_core::wire_const::T_MID_JOIN;
+
+        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+        let carries = |datagram: &[u8]| datagram.windows(8).any(|at| at == b"mapped/r");
+        let redialling = |member: u8| {
+            let mut config: CoopConfig = member_config(member, GROUP);
+            config.groups[0].declarations = GroupDeclarations::Mapped;
+            config.redial_ms = Some(100);
+            config
+        };
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let held = first
+            .acquire_keyexpr("demo/mapped/r")
+            .expect("a session with ids left declares a keyexpr");
+        let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        network.cut(2);
+        // What the second sends from here on is its new join's: the old one's link is closed.
+        let from = network.datagrams.lock().unwrap().len();
+        eventually(
+            "the first to answer the ask of the second's new join",
+            || {
+                network.datagrams.lock().unwrap()[from..]
+                    .iter()
+                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            },
+        );
+        assert_eq!(network.joins_of(2), 2, "CONTROL: joined again");
+        let sent = network.datagrams.lock().unwrap()[from..].to_vec();
+        let opened = sent
+            .iter()
+            .position(|(member, _)| *member == 2)
+            .expect("the second sent on its new join");
+        assert!(
+            is_join(sent[opened].1.as_slice()),
+            "the new join's first datagram is its JOIN"
+        );
+        let answer = sent
+            .iter()
+            .position(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            .expect("the first answered");
+        assert!(opened < answer, "CONTROL: the answer follows the new join");
+        held.release(&*first);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
 }
 
 /// A put whose fragment chain finds its lane full part of the way: the session pushes a chain onto

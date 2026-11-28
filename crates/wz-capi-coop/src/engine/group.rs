@@ -1325,7 +1325,7 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
         run_entry(
             RunFacts {
                 seat_owed: self.seat.is_some(),
-                ask_owed: runs && self.keyexpr_ask_owed.get(),
+                ask_owed: runs && self.keyexpr_ask_owed.get() && self.tx.announced(),
                 holds_input: self.holds_input(),
                 runs,
                 input: self.input,
@@ -1647,9 +1647,12 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
     }
 
     /// Whether this join is still to ask the group for its members' keyexprs, which it is once,
-    /// when it comes up, when the group is told the session's keyexprs; the look answers it.
+    /// when it comes up, when the group is told the session's keyexprs; the look answers it. Owed
+    /// until the join's first JOIN has left (`GroupTxStage::announced`): before it, the link may
+    /// not be open yet, and every member drops a frame of a session whose JOIN it has not heard,
+    /// so an ask made then would be spent and reach no one.
     pub(super) fn owes_keyexpr_ask(&self) -> bool {
-        self.keyexpr_ask_owed.replace(false) && !self.has_ended()
+        self.tx.announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -2089,6 +2092,7 @@ impl<T: GroupTransport> GroupRun<T> {
             stage.write_join(&mut |join| {
                 transport.send_to_group(join);
                 stats.datagram_sent(join.len(), 1);
+                true
             });
             *next_join_ms = now.saturating_add(params.join_interval_ms);
         }

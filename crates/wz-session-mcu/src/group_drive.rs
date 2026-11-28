@@ -1674,29 +1674,45 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             // what it holds until the next beacon at the latest. The beacon then advertises the
             // numbers the stage handed its driver, on the lane of a frame the driver holds that
             // frame's own, so a member that reads it still takes the frame when it leaves. A pump
-            // given a stage numbers nothing itself, so its own conduits carry the stage's.
+            // given a stage numbers nothing itself, so the JOIN is the stage's to write
+            // (`GroupTxAnswers::write_join`), which also lets the stage's frames leave behind it.
             #[cfg(all(
                 feature = "alloc",
                 not(feature = "session-slot"),
                 feature = "codec-push"
             ))]
-            if let Some(stage) = staged.as_ref() {
-                #[cfg(feature = "transport-batching")]
-                stage.batch_flush();
-                stage.advertised(tx_sn);
-            }
+            let by_stage = match staged.as_ref() {
+                Some(stage) => {
+                    // The beacon leaves whatever room the socket has.
+                    stage.write_join(&mut |join| {
+                        transport.send_to_group(join);
+                        stats.datagram_sent(join.len(), 1);
+                        true
+                    });
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            )))]
+            let by_stage = false;
             // R311y227 — the DEFAULT conduit's live SNs (the single-conduit
             // beacon); a qos group additionally advertises per-priority ext_qos (C2).
             // Written into an array on the stack (`encode_join_into_slice` is the
             // JOIN `encode_join` is, byte for byte, over a heap vector), so the
             // beacon takes nothing from an allocator on either profile.
-            let mut beacon = [0u8; JOIN_MAX_BYTES];
-            if let Some(join) = encode_join_into_slice(params, tx_sn, &mut beacon)
-                .ok()
-                .and_then(|len| beacon.get(..len))
-            {
-                transport.send_to_group(join);
-                stats.datagram_sent(join.len(), 1);
+            if !by_stage {
+                let mut beacon = [0u8; JOIN_MAX_BYTES];
+                if let Some(join) = encode_join_into_slice(params, tx_sn, &mut beacon)
+                    .ok()
+                    .and_then(|len| beacon.get(..len))
+                {
+                    transport.send_to_group(join);
+                    stats.datagram_sent(join.len(), 1);
+                }
             }
             *next_join_ms = now.saturating_add(params.join_interval_ms);
         }
