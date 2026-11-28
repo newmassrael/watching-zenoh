@@ -645,11 +645,11 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// something is due asks here, in the one unit and the one clock it needs, rather than
     /// reading the queue's absolute deadline and a clock of its own.
     pub fn time_to_next_timer_us(&self) -> Option<u64> {
-        let now = self.inner.clock.now_us();
-        self.inner
-            .timers
-            .next_deadline_us()
-            .map(|deadline| deadline.saturating_sub(now))
+        // The table first: a session's pump asks after each of its steps, and where no timer of
+        // the runtime is registered it pays no clock reading. A clock read after the deadline can
+        // only shorten the answer, so a wait it bounds ends no later than the timer.
+        let deadline = self.inner.timers.next_deadline_us()?;
+        Some(deadline.saturating_sub(self.inner.clock.now_us()))
     }
 
     /// Poll every currently-ready spawned task at most once.
@@ -1188,6 +1188,44 @@ mod tests {
             "the task is in the one table both handles read"
         );
         assert_eq!(rt.block_on(h).expect("not stalled").expect("spawn ok"), 7);
+    }
+
+    /// The time to the next timer reads the clock only where a timer is registered: none
+    /// registered, the answer is `None` and the clock is not read; one registered at 250 us, the
+    /// answer is read off the clock once (the CONTROL). Turned red by a clock reading made before
+    /// the table is asked.
+    #[test]
+    fn the_time_to_the_next_timer_reads_the_clock_only_where_one_is_registered() {
+        #[derive(Clone)]
+        struct CountingClock(Arc<AtomicU64>);
+        impl ClockSource for CountingClock {
+            fn now_us(&self) -> u64 {
+                self.0.fetch_add(1, Ordering::AcqRel);
+                100
+            }
+        }
+        let readings = Arc::new(AtomicU64::new(0));
+        let rt = CoopRuntime::try_new(CountingClock(readings.clone())).expect("the heap has room");
+        let before = readings.load(Ordering::Acquire);
+        assert_eq!(rt.time_to_next_timer_us(), None, "no timer is registered");
+        assert_eq!(
+            readings.load(Ordering::Acquire),
+            before,
+            "and the clock is not read"
+        );
+        assert!(rt
+            .timers()
+            .register(250, owned_flag_waker(Arc::new(AtomicBool::new(false)))));
+        assert_eq!(
+            rt.time_to_next_timer_us(),
+            Some(150),
+            "CONTROL: 250 us at 100"
+        );
+        assert_eq!(
+            readings.load(Ordering::Acquire),
+            before + 1,
+            "one reading for the registered timer"
+        );
     }
 
     #[test]
