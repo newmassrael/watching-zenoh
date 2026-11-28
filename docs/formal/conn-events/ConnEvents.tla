@@ -97,6 +97,11 @@ CONSTANTS
     \* whether the session may be closed: a parameter of the run, not a part
     \* @type: Bool;
     Closes,
+    \* whether a change that leaves the dial role's place without a face keeps one change of the
+    \* bound for the role's return: a parameter of the run, not a part, on in the runs that
+    \* check DialReturns and off in the rest
+    \* @type: Bool;
+    DialReserve,
     \* the parts
     \* @type: Bool;
     TwoSlots,
@@ -291,12 +296,15 @@ HeldPlaces == {q \in Pool : slots[q]["detach"] # 0}
 \* @type: (Str) => Bool;
 Admits(q) == ~Svc!Up(q) /\ (HoldUntilTaken => slots[q]["detach"] = 0)
 
-\* Whether a change of kind k at p fits in the bound: a change that leaves the dial role's place
-\* without a face keeps one more change of the bound for its return, so that MaxChanges never
-\* stands between the dial role and its place.
+\* Whether a change of kind k at p fits in the bound. With DialReserve, a change that leaves the
+\* dial role's place without a face keeps one more change of the bound for its return, so that
+\* MaxChanges never stands between the dial role and its place, which DialReturns needs at the
+\* bound; without it, every change fits while the bound has room, and the pool may take them all.
 \* @type: (Str, Str) => Bool;
 Fits(p, k) ==
-    Len(made) + 1 + (IF (IF p = DialPlace THEN k = "detach" ELSE ~Svc!Up(DialPlace)) THEN 1 ELSE 0)
+    Len(made) + 1
+        + (IF DialReserve /\ (IF p = DialPlace THEN k = "detach" ELSE ~Svc!Up(DialPlace))
+             THEN 1 ELSE 0)
         <= MaxChanges
 
 Init ==
@@ -745,6 +753,26 @@ InFlightBound ==
 \* @type: Bool;
 RefusedOnlyWhenHeld ==
     lastRefusal.cause = "held" => (lastRefusal.free = {} /\ lastRefusal.held # {})
+
+\* Two states a holding size must reach, each stated as never reached so that a run that finds
+\* it violates the statement: the judge has no form for a state that must be reachable.
+
+\* A pool place is never attached, lost and attached again.
+\* @type: Bool;
+PoolReuseUnreached ==
+    ~\E q \in Pool, i, j, k \in 1..MaxChanges :
+        /\ i < j
+        /\ j < k
+        /\ k <= Len(made)
+        /\ made[i] = [place |-> q, kind |-> "attach"]
+        /\ made[j] = [place |-> q, kind |-> "detach"]
+        /\ made[k] = [place |-> q, kind |-> "attach"]
+
+\* No arrival is refused while one place of the pool is held by a detach not taken and another
+\* has a face.
+\* @type: Bool;
+MixedRefusalUnreached ==
+    ~(lastRefusal.cause = "held" /\ lastRefusal.held # {} /\ lastRefusal.held # Pool)
 
 \* No wake-up is lost (conn-events-model.md, section 3.2): while a slot holds a change owed is
 \* set, and owed is set only while a thread is in a step, about to try, holds the hand-out, or

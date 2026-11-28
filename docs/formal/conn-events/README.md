@@ -8,12 +8,13 @@ connection listeners of the attach and the detach of its faces
 request R1 to R8 of `docs/c-abi-migration/conn-events-model.md` (sections 3 and 4) state it
 after comparing the model with the engine.
 
-Status, 2026-11-28: R1 to R8 are applied, and the formal track ran every run of `models.json`
-by hand, outside the judge, with TLC and with Apalache 0.63.0 ("The run of R1 to R8" below):
-TLC's 24 runs answered as declared, and `IndInv` holds for base, step and implies at the sizes
-of `ConnEvents.cfg` and `ConnEvents_four_changes.cfg` and for the base at
-`ConnEvents_wider.cfg`, whose step and implies are in progress. The model before R1 to R8
-(25c40fbc26) answered as its manifest declared, with TLC and with Apalache.
+Status, 2026-11-28: R1 to R8 are applied, and the dial role's reserve at the bound is a parameter
+of a run (`DialReserve`). The formal track ran every run of `models.json` by hand, outside the
+judge, with TLC and with Apalache 0.63.0 ("The run of R1 to R8" below): TLC's 26 runs answered as
+declared, and `IndInv` holds for base, step and implies at the sizes of `ConnEvents.cfg` and
+`ConnEvents_four_changes.cfg` and for the base at `ConnEvents_wider.cfg`, whose step and implies
+are in progress. The model before R1 to R8 (25c40fbc26) answered as its manifest declared, with
+TLC and with Apalache.
 
 The judge itself waits for the SCE pin that carries `sce-codegen formal` (`docs/formal/README.md`,
 section 4). This directory has its own manifest: the judge reads the modules beside the manifest
@@ -30,34 +31,42 @@ it is given, and only those.
 | `ConnEvents_wider.cfg` | Constants alone, for Apalache: a pool of 3 places and the dial's, 3 listeners, 3 threads, 6 changes. No TLC run names it. |
 | `ConnEvents_live.cfg` | Holds under `LiveSpec`: `Delivered`, `DialReturns`, `Refines`; `Quiet` always possible; the session may close; a pool of 1 place. |
 | `ConnEvents_live_open.cfg` | The same with a session never closed (`Closes = FALSE`), where `Quiet` must stay possible by the hand-out alone. |
-
-What each holding size covers:
-- `ConnEvents.cfg` (a pool of 2 and the dial's place, 2 listeners, 2 threads, 3 changes, may
-  close): every action at the size where the pool has two places, so a refusal can be made
-  with one place held and one full, and a close can follow any state with no call under way.
-- `ConnEvents_four_changes.cfg` (a pool of 1 and the dial's place, 4 changes, never closed): a
-  pool place attached, lost and attached again once its detach is taken, an arrival refused
-  for a held place and for a full one, beside the dial role's return. With a pool of 2 and a
-  close it ran past 11 million states without finishing.
-- `ConnEvents_live.cfg` and `ConnEvents_live_open.cfg` (a pool of 1, 3 changes): progress and
-  `Quiet`, with and without a close; a smaller graph for the check that `Quiet` stays possible.
-- The counts a violating run needs are its own: the run without `HoldUntilTaken` that breaks
-  `InFlightBound` is at 5 changes (a pool of 1, 1 listener), and the one that breaks
-  `SlotBound` at 4. The liveness and `Quiet` runs that take a part out use a pool of 1.
+| `ConnEvents_reaches_pool_reuse.cfg`, `ConnEvents_reaches_mixed_refusal.cfg` | Witnesses at `ConnEvents.cfg`'s constants: each must violate an invariant that says a state is never reached (`PoolReuseUnreached`, `MixedRefusalUnreached`), which shows the holding size reaches it. |
 | `ConnEvents_live_without_fairness.cfg` | `Delivered` fails without the deliverers' fairness. |
 | `ConnEvents_dial_without_fairness.cfg` | `DialReturns` fails with the dial role's fairness alone (`DialOnlySpec`). |
 | `ConnEvents_without_*.cfg`, `ConnEvents_possible_without_look_after_release.cfg` | One part taken out each; see below. |
 | `apalache/` | For manual runs only, outside the judge: the three obligations of `IndInv` as Apalache configurations at each of the three sizes, and the start module the judge writes ("Apalache without the judge" below). The judge reads `models.json` and the files beside it, not this directory. |
 | `models.json` | The manifest (`"v": 1`): both modules, the parts, every run and what it must answer. |
 
-`Closes` is a parameter of a run, not a part: it says whether a close may happen at all.
+`Closes` and `DialReserve` are parameters of a run, not parts: `Closes` says whether a close
+may happen at all; `DialReserve`, on only in the runs that check `DialReturns`, says whether a
+change that leaves the dial role's place without a face keeps one change of the bound for the
+role's return ("Bound" below).
+
+What each holding size covers:
+- `ConnEvents.cfg` (a pool of 2 and the dial's place, 2 listeners, 2 threads, 3 changes, may
+  close, no reserve): every action at the size where the pool has two places. Two runs show
+  that it reaches the states a pool of two is for: a pool place attached, lost and attached
+  again (`ConnEvents_reaches_pool_reuse.cfg`), and an arrival refused with one place held by
+  a detach not taken and the other with a face (`ConnEvents_reaches_mixed_refusal.cfg`). A
+  close can follow any state with no call under way.
+- `ConnEvents_four_changes.cfg` (a pool of 1 and the dial's place, 4 changes, never closed, no
+  reserve): a place's fourth change, a pool place used again beside the dial role's return,
+  and an arrival refused for a held place and for a full one. With a pool of 2 and a close it
+  ran past 11 million states without finishing.
+- `ConnEvents_live.cfg` and `ConnEvents_live_open.cfg` (a pool of 1, 3 changes, with the
+  reserve): progress and `Quiet`, with and without a close; a smaller graph for the check that
+  `Quiet` stays possible.
+- The counts a violating run needs are its own: the run without `HoldUntilTaken` that breaks
+  `InFlightBound` is at 4 changes (a pool of 1, 1 listener), and the one that breaks
+  `SlotBound` at 4. The liveness and `Quiet` runs that take a part out use a pool of 1.
 
 ## The parts, and what each one's absence breaks
 
 | Part | Mechanism | Without it (the run that shows it) | Promise | `IndInv` step |
 |------|-----------|------------------------------------|---------|-----------------|
 | `TwoSlots` | a place has an attach slot and a detach slot | one slot: a detach written over its attach before the attach is taken, and a listener handed the detach of a face it never heard come: `InOrder` | broken | fails |
-| `HoldUntilTaken` | an attach is not admitted at a place whose detach slot holds a change not taken | an attach written over one not taken: `SlotBound` (4 changes); four changes of a place undelivered: `InFlightBound` (5 changes) | broken | fails |
+| `HoldUntilTaken` | an attach is not admitted at a place whose detach slot holds a change not taken | an attach written over one not taken: `SlotBound` (4 changes); four changes of a place undelivered: `InFlightBound` (4 changes) | broken | fails |
 | `SeqOrder` | a take takes the change of the least number | a detach handed out before its attach: `InOrder`; the changes taken are not those numbered 1 to their count: `AnnouncedByNumber` | broken | fails |
 | `OneDeliverer` | one thread holds the hand-out at a time | the later change's call returns before the earlier one's: `InOrder` | broken | fails |
 | `LookAfterRelease` | a thread that lets go of the hand-out looks at `owed` again | a change reported while the hand-out is let go, by a thread that found it held, waits for an engine step that may never come: `Delivered`, `NoLostWakeUp`, and `Quiet` is lost (with no close) | kept | fails |
@@ -108,10 +117,13 @@ inner loop and always happens) and `HoldUntilDelivered` (now `HoldUntilTaken`).
    listener; it happens only while no call and no history is under way (R8). A place
    attached again holds a new face.
 
-Bound: `MaxChanges` bounds the changes. A change that leaves the dial role's place without a
-face keeps one more change of the bound for the role's return (`Fits`), so that the bound
-never stands between the dial role and its place and `DialReturns` says something at the
-bound. That is an artifact of bounding: the code has no such budget.
+Bound: `MaxChanges` bounds the changes. In the runs that check `DialReturns` (`DialReserve`), a
+change that leaves the dial role's place without a face keeps one more change of the bound for
+the role's return (`Fits`), so that the bound never stands between the dial role and its place
+and `DialReturns` says something at the bound. That is an artifact of bounding, which the code
+does not have, and it narrows what the pool may do while the dial role has no face (at
+`ConnEvents.cfg`'s size it left the pool two changes, so a pool place was never used again), so
+every other run has it off.
 
 ## Left open
 
@@ -126,27 +138,33 @@ bound. That is an artifact of bounding: the code has no such budget.
 
 ## The run of R1 to R8
 
-By hand, outside the judge, on 2026-11-28.
+By hand, outside the judge, on 2026-11-28, with `DialReserve` a parameter of a run.
 
-TLC, the 24 runs of `models.json`, each as declared. The four holding runs hold, their distinct
+TLC, the 26 runs of `models.json`, each as declared. The four holding runs hold, their distinct
 states recorded in `models.json`:
 
-| Run | Distinct states | Also |
-|-----|-----------------|------|
-| `ConnEvents.cfg` | 2,031,468 | |
-| `ConnEvents_four_changes.cfg` | 2,931,643 | |
-| `ConnEvents_live.cfg` | 616,049 | `Quiet` possible from every state (AG EF), the session may close |
-| `ConnEvents_live_open.cfg` | 613,115 | `Quiet` possible from every state (AG EF), never closed |
+| Run | Distinct states | `DialReserve` | Also |
+|-----|-----------------|---------------|------|
+| `ConnEvents.cfg` | 3,337,596 | FALSE | |
+| `ConnEvents_four_changes.cfg` | 5,169,983 | FALSE | |
+| `ConnEvents_live.cfg` | 616,049 | TRUE | `Quiet` possible from every state (AG EF), the session may close |
+| `ConnEvents_live_open.cfg` | 613,115 | TRUE | `Quiet` possible from every state (AG EF), never closed |
 
-The twenty violating runs each break the property they declare. A run that checks one temporal
-property is reported by TLC as a temporal violation without its name; each such configuration
-names one property, given here.
+`DialReserve` is TRUE in `ConnEvents_live.cfg`, `ConnEvents_live_open.cfg` and
+`ConnEvents_dial_without_fairness.cfg`, the runs that check `DialReturns`, and FALSE in every
+other. With it off the pool may take every change of the bound, which is why the two holding
+safety runs count more states than before it was a parameter (2,031,468 and 2,931,643), and why
+the run without `HoldUntilTaken` that breaks `InFlightBound` needs four changes, not five.
+
+The twenty runs that take a part or a fairness out each break the property they declare. A run
+that checks one temporal property is reported by TLC as a temporal violation without its name;
+each such configuration names one property, given here.
 
 | Run | Without | Breaks |
 |-----|---------|--------|
 | `ConnEvents_without_two_slots.cfg` | `TwoSlots` | `InOrder` |
 | `ConnEvents_without_hold_until_taken.cfg` | `HoldUntilTaken` | `SlotBound` |
-| `ConnEvents_without_hold_until_taken_in_flight.cfg` | `HoldUntilTaken` | `InFlightBound` |
+| `ConnEvents_without_hold_until_taken_in_flight.cfg` | `HoldUntilTaken` | `InFlightBound` (4 changes) |
 | `ConnEvents_without_seq_order.cfg` | `SeqOrder` | `InOrder` |
 | `ConnEvents_without_seq_order_announced.cfg` | `SeqOrder` | `AnnouncedByNumber` |
 | `ConnEvents_without_one_deliverer.cfg` | `OneDeliverer` | `InOrder` |
@@ -165,6 +183,15 @@ names one property, given here.
 | `ConnEvents_live_without_fairness.cfg` | the deliverers' fairness | `Delivered` (temporal) |
 | `ConnEvents_dial_without_fairness.cfg` | the deliverers' fairness (`DialOnlySpec`) | `DialReturns` (temporal) |
 
+The judge has no form for a state a size must reach, so the two witnesses are declared as runs
+that must fail, each on `ConnEvents.cfg`'s constants with nothing taken out; the state TLC finds
+is the witness:
+
+| Run | Breaks | The state reached |
+|-----|--------|-------------------|
+| `ConnEvents_reaches_pool_reuse.cfg` | `PoolReuseUnreached` | one pool place attached, detached and attached again |
+| `ConnEvents_reaches_mixed_refusal.cfg` | `MixedRefusalUnreached` | an arrival refused for a held place while the places held are a non-empty proper subset of `Pool`: one place held, the other with a face |
+
 Apalache, the inductive runs of `models.json`:
 
 | Configuration | base | step | implies |
@@ -174,9 +201,16 @@ Apalache, the inductive runs of `models.json`:
 | `ConnEvents_wider.cfg` | holds | in progress | in progress |
 | each of the eleven `ConnEvents_without_*.cfg` of `inductive` | holds | violated | not asked |
 
-The wider size's step and implies were still running when this was recorded; their answer comes
-in a commit of its own. Until it does, `IndInv` is proved for every length of execution at the
-first two sizes only.
+`Fits` is read only by steps, so the step was run again after `DialReserve`: it holds at the base
+and the four-change sizes, and each of the eleven runs that take a part out breaks it again. The
+base reads `Init` and implies reads a state, neither `Fits`, so their earlier answers stand. The
+wider size's step and implies were still running when this was recorded; their answer comes in a
+commit of its own. Until it does, `IndInv` is proved for every length of execution at the first
+two sizes only.
+
+The dial role's return is not given a bound of its own beside `MaxChanges`: `made` would then
+grow past `MaxChanges`, longer than `Gen(MaxChanges)` lets `TypeOK` give it, so `IndInv` would
+not range over the states it reaches; the reserve keeps the return inside the one bound instead.
 
 ## Proved for every length of execution (Apalache)
 
