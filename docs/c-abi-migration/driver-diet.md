@@ -117,14 +117,51 @@ udp_link 76, stream_link 63), `record_established_at` (ip_link 142), `write_n_ms
 `emit_on_link` (43), `LinkSession`'s input (about 70); a call at each, its bytes the caller's.
 Expected: -300 to -500 B.
 
+### Measured after steps 1 and 2 (59df7d6be2)
+
+Driver area 23,849 to 22,930 B (-919): under the limit of 23,380, still 120 over the ratchet's
+row of 22,810. The receive path (pico-compare subprofile, callgrind Ir per message received)
+read 3,190.7 against the control's 3,175.6 (+15 Ir, +0.5%; zenoh-pico 4,042.6): step 2 put a call
+on the walk of a link's input.
+
+### Step 3 (9cbf4a7fc9): the receive entries inline again
+
+Every `SessionDatagramLink` entry of `IpLink` is inline again. The session's walk of a link's
+input reaches them at each message received: the turn (`service`, `service_within`,
+`uses_wake_budget`, `lost`, `take_rx_dropped`), the read (`recv_with`, `try_recv`), the take of
+what was read (`keep`, `keeps_input`, `takes_input`, `lends_until_next_receive`) and the face's
+facts (`holds_input`, `owes_write`, `owes_write_if_free`, `input_wait`, `room_wait`). Out of line
+stay `IpLink`'s `BoxedLinkDriver` entries (the transmit slot's, the send, the room, the close and
+the setup reads: ends, subject, credential, bounds) and step 1's driver entries, none of which the
+input walk reaches. Expected: the receive path reads the control's Ir; the area gives back the
+part of step 2 that was the receive side's, an estimated +150 to +300 B.
+
+### Step 4 (8b354eb179): a closed link's bytes sent through its own type
+
+The two drivers' `BoxedLinkDriver` tables were built only for the copying send: each driver's
+`send_blocking` hands `copied_send` itself as `&dyn BoxedLinkDriver`. `IpLink::send_blocking` now
+runs the same send as `IpLink` (`link_storage::send_copied`, the body `copied_send` is over a
+table), so its slot entries are reached as `IpLink`'s, and no variant's table is built in the
+closed set. Each variant still checks the answer as its own send did (`check_copied`, reached for
+a stream link through `StreamLink::copied`). Open sets keep `copied_send` over the table.
+
+Removes the entries only those tables reached, 409 B at k: `<StreamDriver as
+BoxedLinkDriver>::link_mtu_for` 69, `set_idle_flush` 25, `watch_room` 23, `try_reserve_room*` 57,
+`send_prioritized`/`send_urgent` 42, `send_blocking` 21, `link_rx_capacity` 21 and the small rest;
+`<UdpDriver as BoxedLinkDriver>::send_prioritized`/`send_urgent` 42, `send_blocking` 21,
+`peer_credential_zid` 18 and the small rest. `copied_send` over the table (182) goes with them,
+and its body comes back once inside `IpLink::send_blocking`. Expected: -350 to -450 B. A send handed
+over as bytes no longer goes through a table: two direct calls where it took one indirect.
+
 ## 4. Expected result
 
-Driver area of `pico-client-coop-nostd`: about 22,850 B (22,550 to 23,050) from 23,849 at k,
-under the limit of 23,380 and near the ratchet of 22,810. These are estimates from the explain
-rows above; nothing was built in this lane, and the ledger's measure after the merge decides.
+Driver area of `pico-client-coop-nostd` after step 4: about 22,750 B (22,650 to 22,880), from
+22,930 measured after step 2; the row is 22,810. The receive path: the control's Ir. These are
+estimates from the explain rows of k; nothing was built in this lane, and the ledger's measure
+after the merge decides.
 
-A send now costs a direct call of `IpLink`'s entry and a direct call of the driver's, where i
-paid one call through a table: no more calls than i, and none indirect.
+A send through a lease now costs a direct call of `IpLink`'s entry and one of the driver's, where
+i paid one call through a table; a receive is the tag test and the variant's body inline.
 
 Left as it is: heap-native's link storage. `heap_link_buffers` (573 B at i) is inlined into
 `begin_initiator` at k (part of its +339) with `own_link_buffers` (321) out of line: one caller
