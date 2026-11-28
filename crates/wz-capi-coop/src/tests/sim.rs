@@ -1053,6 +1053,28 @@ impl Sim {
         self.steps(engine, step_ms, u64::from(step_ms), what, done);
     }
 
+    /// Read `engine` (`SessionDrive::read`, with no bound of its own) until `done`, the clock
+    /// standing still: the waits of the reads turn the world. What a read answers is not looked
+    /// at, as a program that reads in a loop does not look at it.
+    pub(super) fn reads_until<L: CoopLinks + 'static>(
+        &self,
+        engine: &CoopEngine<L, SetClock>,
+        what: &str,
+        mut done: impl FnMut() -> bool,
+    ) {
+        for _ in 0..STEPS {
+            if done() {
+                return;
+            }
+            let _ = SessionDrive::read(engine, false);
+        }
+        assert!(
+            done(),
+            "{what} did not come within {STEPS} reads (seed {:#x})",
+            self.seed
+        );
+    }
+
     fn steps<L: CoopLinks + 'static>(
         &self,
         engine: &CoopEngine<L, SetClock>,

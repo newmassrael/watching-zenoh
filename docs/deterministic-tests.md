@@ -356,7 +356,8 @@ an impl block in another file than its type, or a product item; an integration t
    `tests::arena`, `tests::get`, `tests::faces`, `tests::held_keys`, ...). The stand-in's
    commands (`Command`) move to the simulated stand-in as each module needs them.
 
-   Moved: `tests::ticker`, `tests::program_clock` and `tests::runtime_tables` (section 8),
+   Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables` and `tests::redial_wait`
+   (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. The next modules each need the world to grow first, in
    `tests::sim`:
@@ -415,6 +416,8 @@ size and instruction lanes read the same as on its base.
 | `tests::program_clock` | A lease runs on the clock the session was opened with | reads for 1.6 s of the wall clock, the program's clock still | 64 reads, the clock still: the stand-in is still the peer; then the clock past the lease ends the session | a lease read against anything but the session's clock, or a read counted as time |
 | `tests::program_clock` | CONTROL: an expiry is seen when there is one | the same session on `PosixClock` | the same session on the running clock ends, and not inside its lease | a session that outlives, or ends inside, its lease |
 | `tests::runtime_tables` | The tables and the runtime's cells a config reserves | sized for `PosixClock` | sized for the simulated world's clock type; every count as before | a table that leaves out a face, a port, a group or the clock's word |
+| `tests::redial_wait` | A dial refused after longer than the redial wait is followed by the whole wait, counted from the dial's end | host links whose refusal moves a set clock 2 s; wall-clock loops of 5 s | the dial plan `DialPlan::HeldThenRefused(2_000)` on the session's clock, reads counted (`Sim::reads_until`), under each seed of `SEEDS` | a wait counted from before the dial: a second dial within the ten reads |
+| `tests::redial_wait` | Once the clock has run the wait past the dial's end, the reads dial again | same | the clock moved the redial wait, then reads until the second dial | a lost link that is never dialled again |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
