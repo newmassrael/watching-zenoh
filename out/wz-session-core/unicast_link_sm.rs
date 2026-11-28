@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 74ccf533d69fe3c7696b8795371f8ea984da58e6521f9692cf9dac1c644e96a2
+// source-hash: 1baba085152984a464eb7e195d4338076b281d6cc39cfabaafbdbfb9d716a3bc
 // source: unicast_link.scxml
 
 
@@ -72,7 +72,7 @@
 // closure; this one suspicious-category lint reads the `match` of a constant
 // default as a hand-written `unwrap_or_default`.
 
-// SCE-MAP: unicast_link.scxml:82 :: _machine
+// SCE-MAP: unicast_link.scxml:85 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -158,9 +158,10 @@ pub enum UnicastLinkEvent {
     LinkGone = 17,
     LinkLost = 18,
     LinkOpen = 19,
-    LinkTaken = 20,
+    LinkRedial = 20,
+    LinkTaken = 21,
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 21,
+    Null = 22,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -190,6 +191,7 @@ impl UnicastLinkEvent {
     pub const ID_LinkGone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkGone as u16);
     pub const ID_LinkLost: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkLost as u16);
     pub const ID_LinkOpen: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkOpen as u16);
+    pub const ID_LinkRedial: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkRedial as u16);
     pub const ID_LinkTaken: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::LinkTaken as u16);
     pub const ID_Null: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::Null as u16);
 }
@@ -324,41 +326,43 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // 18: Up, transition 0
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
             // 19: Up, transition 1
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
             // 20: Up, transition 2
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
             // 21: Up, transition 3
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
-            // 22: Backoff, transition 0
+            // 22: Up, transition 4
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(7)), false, true),
+            // 23: Backoff, transition 0
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
-            // 23: Backoff, transition 1
+            // 24: Backoff, transition 1
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
-            // 24: Held, transition 0
+            // 25: Held, transition 0
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(1)), false, false),
-            // 25: Held, transition 1
+            // 26: Held, transition 1
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 26: Departing, transition 0
+            // 27: Departing, transition 0
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(1)), false, false),
-            // 27: Departing, transition 1
+            // 28: Departing, transition 1
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // 28: the document's initial transition
+            // 29: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(28),
+        initial: TransitionId(29),
         default_state: ::sce_rust_runtime::StateId(UnicastLinkState::Idle as u16),
-        null_event: ::sce_rust_runtime::EventId(21),
+        null_event: ::sce_rust_runtime::EventId(22),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(2), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(8), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(10), EntryRow::at(4), EntryRow::at(12), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(14)],
+        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(2), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(8), EntryRow::at(0), EntryRow::at(6), EntryRow::at(4), EntryRow::at(4), EntryRow::at(10), EntryRow::at(4), EntryRow::at(12), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(0), EntryRow::at(4), EntryRow::at(14)],
         entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(7), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 4, 11, 18, 22, 24, 26, 28, 28],
-            cells: &[CandidateCell::new(EventId(2), 0), CandidateCell::new(EventId(15), 2), CandidateCell::new(EventId(19), 4), CandidateCell::new(EventId(20), 6), CandidateCell::new(EventId(2), 8), CandidateCell::new(EventId(3), 10), CandidateCell::new(EventId(4), 12), CandidateCell::new(EventId(5), 14), CandidateCell::new(EventId(6), 16), CandidateCell::new(EventId(7), 18), CandidateCell::new(EventId(15), 20), CandidateCell::new(EventId(8), 22), CandidateCell::new(EventId(9), 24), CandidateCell::new(EventId(10), 26), CandidateCell::new(EventId(11), 28), CandidateCell::new(EventId(12), 30), CandidateCell::new(EventId(13), 32), CandidateCell::new(EventId(15), 34), CandidateCell::new(EventId(15), 36), CandidateCell::new(EventId(16), 38), CandidateCell::new(EventId(17), 40), CandidateCell::new(EventId(18), 42), CandidateCell::new(EventId(0), 44), CandidateCell::new(EventId(15), 46), CandidateCell::new(EventId(14), 48), CandidateCell::new(EventId(15), 50), CandidateCell::new(EventId(1), 52), CandidateCell::new(EventId(15), 54)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(27))],
+            first_cell: &[0, 4, 11, 18, 23, 25, 27, 29, 29],
+            cells: &[CandidateCell::new(EventId(2), 0), CandidateCell::new(EventId(15), 2), CandidateCell::new(EventId(19), 4), CandidateCell::new(EventId(21), 6), CandidateCell::new(EventId(2), 8), CandidateCell::new(EventId(3), 10), CandidateCell::new(EventId(4), 12), CandidateCell::new(EventId(5), 14), CandidateCell::new(EventId(6), 16), CandidateCell::new(EventId(7), 18), CandidateCell::new(EventId(15), 20), CandidateCell::new(EventId(8), 22), CandidateCell::new(EventId(9), 24), CandidateCell::new(EventId(10), 26), CandidateCell::new(EventId(11), 28), CandidateCell::new(EventId(12), 30), CandidateCell::new(EventId(13), 32), CandidateCell::new(EventId(15), 34), CandidateCell::new(EventId(15), 36), CandidateCell::new(EventId(16), 38), CandidateCell::new(EventId(17), 40), CandidateCell::new(EventId(18), 42), CandidateCell::new(EventId(20), 44), CandidateCell::new(EventId(0), 46), CandidateCell::new(EventId(15), 48), CandidateCell::new(EventId(14), 50), CandidateCell::new(EventId(15), 52), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(15), 56)],
+            candidates: &[Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(28))],
         }),
     }
 };
@@ -400,6 +404,7 @@ impl UnicastLinkEvent {
         UnicastLinkEvent::LinkGone,
         UnicastLinkEvent::LinkLost,
         UnicastLinkEvent::LinkOpen,
+        UnicastLinkEvent::LinkRedial,
         UnicastLinkEvent::LinkTaken,
     ];
 }
@@ -646,6 +651,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         UnicastLinkEvent::LinkGone,
         UnicastLinkEvent::LinkLost,
         UnicastLinkEvent::LinkOpen,
+        UnicastLinkEvent::LinkRedial,
         UnicastLinkEvent::LinkTaken,
         UnicastLinkEvent::Null,
     ];
@@ -710,8 +716,9 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             17 => UnicastLinkEvent::LinkGone,
             18 => UnicastLinkEvent::LinkLost,
             19 => UnicastLinkEvent::LinkOpen,
-            20 => UnicastLinkEvent::LinkTaken,
-            21 => UnicastLinkEvent::Null,
+            20 => UnicastLinkEvent::LinkRedial,
+            21 => UnicastLinkEvent::LinkTaken,
+            22 => UnicastLinkEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -791,6 +798,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             UnicastLinkEvent::LinkGone => "link.gone",
             UnicastLinkEvent::LinkLost => "link.lost",
             UnicastLinkEvent::LinkOpen => "link.open",
+            UnicastLinkEvent::LinkRedial => "link.redial",
             UnicastLinkEvent::LinkTaken => "link.taken",
             UnicastLinkEvent::Null => "",
         }
@@ -818,6 +826,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             "link.gone" => Some(UnicastLinkEvent::LinkGone),
             "link.lost" => Some(UnicastLinkEvent::LinkLost),
             "link.open" => Some(UnicastLinkEvent::LinkOpen),
+            "link.redial" => Some(UnicastLinkEvent::LinkRedial),
             "link.taken" => Some(UnicastLinkEvent::LinkTaken),
             _ => None,
         }
@@ -867,12 +876,12 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:82 :: _machine"]
-// SCE-MAP: unicast_link.scxml:82 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:85 :: _machine"]
+// SCE-MAP: unicast_link.scxml:85 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             UnicastLinkState::ID_Backoff => {
-                // SCE-MAP: unicast_link.scxml:165 :: Backoff :: _state_body
+                // SCE-MAP: unicast_link.scxml:171 :: Backoff :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -882,7 +891,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
                 }
             }
             UnicastLinkState::ID_Dialing => {
-                // SCE-MAP: unicast_link.scxml:102 :: Dialing :: _state_body
+                // SCE-MAP: unicast_link.scxml:105 :: Dialing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -892,7 +901,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
                 }
             }
             UnicastLinkState::ID_Up => {
-                // SCE-MAP: unicast_link.scxml:146 :: Up :: _state_body
+                // SCE-MAP: unicast_link.scxml:149 :: Up :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -912,8 +921,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // recorded runs nothing.
 
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:82 :: _machine"]
-// SCE-MAP: unicast_link.scxml:82 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:85 :: _machine"]
+// SCE-MAP: unicast_link.scxml:85 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -933,8 +942,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: unicast_link.scxml:82 :: _machine"]
-// SCE-MAP: unicast_link.scxml:82 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:85 :: _machine"]
+// SCE-MAP: unicast_link.scxml:85 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -944,7 +953,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
         match transition.0 {
             // Dialing, transition 0
             4 => {
-                // SCE-MAP: unicast_link.scxml:107 :: Dialing :: _transition_0
+                // SCE-MAP: unicast_link.scxml:110 :: Dialing :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -955,7 +964,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Dialing, transition 4
             8 => {
-                // SCE-MAP: unicast_link.scxml:114 :: Dialing :: _transition_4
+                // SCE-MAP: unicast_link.scxml:117 :: Dialing :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -966,7 +975,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Dialing, transition 6
             10 => {
-                // SCE-MAP: unicast_link.scxml:118 :: Dialing :: _transition_6
+                // SCE-MAP: unicast_link.scxml:121 :: Dialing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -977,7 +986,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 1
             12 => {
-                // SCE-MAP: unicast_link.scxml:125 :: Handshaking :: _transition_1
+                // SCE-MAP: unicast_link.scxml:128 :: Handshaking :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -988,7 +997,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 2
             13 => {
-                // SCE-MAP: unicast_link.scxml:128 :: Handshaking :: _transition_2
+                // SCE-MAP: unicast_link.scxml:131 :: Handshaking :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -999,7 +1008,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 3
             14 => {
-                // SCE-MAP: unicast_link.scxml:131 :: Handshaking :: _transition_3
+                // SCE-MAP: unicast_link.scxml:134 :: Handshaking :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1013,7 +1022,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 4
             15 => {
-                // SCE-MAP: unicast_link.scxml:135 :: Handshaking :: _transition_4
+                // SCE-MAP: unicast_link.scxml:138 :: Handshaking :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1024,7 +1033,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 5
             16 => {
-                // SCE-MAP: unicast_link.scxml:138 :: Handshaking :: _transition_5
+                // SCE-MAP: unicast_link.scxml:141 :: Handshaking :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1035,7 +1044,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Handshaking, transition 6
             17 => {
-                // SCE-MAP: unicast_link.scxml:141 :: Handshaking :: _transition_6
+                // SCE-MAP: unicast_link.scxml:144 :: Handshaking :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1046,7 +1055,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Idle, transition 2
             2 => {
-                // SCE-MAP: unicast_link.scxml:96 :: Idle :: _transition_2
+                // SCE-MAP: unicast_link.scxml:99 :: Idle :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1057,7 +1066,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Up, transition 0
             18 => {
-                // SCE-MAP: unicast_link.scxml:150 :: Up :: _transition_0
+                // SCE-MAP: unicast_link.scxml:153 :: Up :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1068,8 +1077,19 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             }
             // Up, transition 1
             19 => {
-                // SCE-MAP: unicast_link.scxml:153 :: Up :: _transition_1
+                // SCE-MAP: unicast_link.scxml:156 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lose_link">
+            self.actions.lose_link();
+                }
+            }
+            // Up, transition 2
+            20 => {
+                // SCE-MAP: unicast_link.scxml:159 :: Up :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1080,10 +1100,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             self.actions.end_session();
                 }
             }
-            // Up, transition 2
-            20 => {
-                // SCE-MAP: unicast_link.scxml:157 :: Up :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
+            // Up, transition 3
+            21 => {
+                // SCE-MAP: unicast_link.scxml:163 :: Up :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1091,10 +1111,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             self.actions.lose_link();
                 }
             }
-            // Up, transition 3
-            21 => {
-                // SCE-MAP: unicast_link.scxml:160 :: Up :: _transition_3
-                // W3C SCXML 3.13: Transition 3 actions
+            // Up, transition 4
+            22 => {
+                // SCE-MAP: unicast_link.scxml:166 :: Up :: _transition_4
+                // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
