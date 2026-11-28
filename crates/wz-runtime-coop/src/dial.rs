@@ -30,7 +30,7 @@ use crate::locator_text::read_dial_target;
 use crate::locator_text::{read_dial_address, read_dial_host, DialRefused};
 use crate::locator_text::{DialTarget, NamedHost, NamedLink};
 use crate::session_drive::{LinkOpenError, LinkProto, Locator, SessionLinks};
-use crate::transport::{EndpointRefusal, Refusal, TransportRefusal};
+use crate::transport::Refusal;
 
 /// How many of the addresses a host name resolves to a dial of it tries, one at a time, in the
 /// order the resolver answered them (RFC 6724's, as `getaddrinfo` sorts them). Fixed, so a face
@@ -78,12 +78,6 @@ impl<'a> LinkPlan<'a> {
     /// The endpoint dialled.
     pub fn endpoint(&self) -> &'a str {
         self.endpoint
-    }
-
-    /// The dial's refusal for `why`: the endpoint is one the session dials, so it is refused as
-    /// one the session cannot reach, naming it.
-    pub fn refused(&self, why: Refusal) -> TransportRefusal {
-        TransportRefusal::Unreachable(EndpointRefusal::new(self.endpoint, why))
     }
 }
 
@@ -254,15 +248,16 @@ impl<D> Begun<D> {
 
 /// Begin a dial of `endpoint` over `links`, which the network answers later: of the address it
 /// names, or of the first address of the host it names that the network begins, the rest kept
-/// for the dial to pass to with `dial-in-flight`. Refused as [`TransportRefusal::Unreachable`],
-/// with the endpoint and why ([`DialAsk::Refused`]). The shell of [`dial_step`] over the stack: it does what the
-/// dial asks and nothing else, so its body is the stack's two calls and the loop.
+/// for the dial to pass to with `dial-in-flight`. Refused with why ([`DialAsk::Refused`]): the
+/// dial is handed a text and not told which endpoint it is, so its caller, which knows, names the
+/// endpoint in the refusal it makes of it. The shell of [`dial_step`] over the stack: it does what
+/// the dial asks and nothing else, so its body is the stack's two calls and the loop.
 #[cold]
 #[inline(never)]
 pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     endpoint: &str,
     links: &L,
-) -> Result<Begun<L::Dial>, TransportRefusal> {
+) -> Result<Begun<L::Dial>, Refusal> {
     let plan = LinkPlan::new(endpoint, links.resolves());
     let mut at = DialCursor::START;
     let mut last = None;
@@ -282,7 +277,7 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
                 let found = links.resolve(&name, at.room());
                 at.resolved(found);
             }
-            DialAsk::Refused(why) => return Err(plan.refused(why)),
+            DialAsk::Refused(why) => return Err(why),
         }
     }
 }
@@ -294,7 +289,7 @@ mod tests {
     use super::{dial_step, DialAsk, DialCursor, LinkPlan, HOST_ADDRESSES};
     use crate::locator_text::DialRefused;
     use crate::session_drive::{LinkOpenError, LinkProto, Locator};
-    use crate::transport::{EndpointRefusal, Refusal, TransportRefusal};
+    use crate::transport::Refusal;
 
     const HOST: &str = "tcp/router.example:7447";
 
@@ -432,16 +427,5 @@ mod tests {
         at.resolved(1);
         assert_eq!(dial_step(&plan, &mut at, None), tcp(found));
         assert_eq!(at.walk().left(), 0, "the one address is begun");
-    }
-
-    /// A dial's refusal names its endpoint as one the session dials, never one it listens on.
-    /// Turned red when the roles are swapped, or the endpoint is left out.
-    #[test]
-    fn a_refused_dial_names_its_endpoint_as_one_to_dial() {
-        let why = Refusal::Link(LinkOpenError::Refused);
-        assert_eq!(
-            LinkPlan::new(HOST, true).refused(why),
-            TransportRefusal::Unreachable(EndpointRefusal::new(HOST, why))
-        );
     }
 }
