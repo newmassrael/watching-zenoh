@@ -1455,67 +1455,61 @@ impl MulticastMetrics {
         self.peers.iter().map(|(zid, peer)| (zid.as_slice(), peer))
     }
 
+    /// The cells of the group's own partition, as this record holds it: the group's own counts
+    /// go here while no transmit state holds the partition ([`Self::lend_transport`]).
+    pub fn cells(&mut self) -> GroupCells<'_> {
+        GroupCells::new(&mut self.transport, self.slot)
+    }
+
+    /// The group's link's cells in the group's partition, wherever the partition is held.
+    pub fn slot(&self) -> LinkSlot {
+        self.slot
+    }
+
+    /// Take the group's partition out of this record, for the transmit state of the group's link
+    /// to count its frames into while the link runs, leaving an empty one in its place until it
+    /// is handed back ([`Self::return_transport`]). Its link's cells stay [`Self::slot`].
+    pub fn lend_transport(&mut self) -> TransportMetrics {
+        core::mem::take(&mut self.transport)
+    }
+
+    /// The group's partition, handed back by the transmit state it was lent to.
+    pub fn return_transport(&mut self, transport: TransportMetrics) {
+        self.transport = transport;
+    }
+
     /// A datagram of `bytes` went out, carrying `transport_messages`.
     pub fn sent(&mut self, bytes: u64, transport_messages: u64) {
-        let tx = StatsDirection::Tx;
-        self.transport.inc_bytes(tx, self.slot, bytes);
-        self.transport
-            .inc_transport_message(tx, self.slot, transport_messages);
+        self.cells().sent(bytes, transport_messages);
     }
 
     /// A datagram of `bytes` came in.
-    ///
-    /// R2848 — the bytes and the transport messages of a received datagram are
-    /// two calls, where [`Self::sent`] is one, because upstream takes them at
-    /// two points: the loop that read the datagram counts its bytes, and the
-    /// batch walk counts each message as it decodes one
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `stats.inc_transport_message(zenoh_stats::Rx, 1);`).
     pub fn received_bytes(&mut self, bytes: u64) {
-        self.transport
-            .inc_bytes(StatsDirection::Rx, self.slot, bytes);
+        self.cells().received_bytes(bytes);
     }
 
     /// `transport_messages` were decoded out of a received datagram.
     pub fn received_transport_messages(&mut self, transport_messages: u64) {
-        self.transport
-            .inc_transport_message(StatsDirection::Rx, self.slot, transport_messages);
+        self.cells().received_transport_messages(transport_messages);
     }
 
-    /// A network message of `class` went out at `priority`: counted on the
-    /// group's link, its payload observed on the group's partition.
+    /// A network message of `class` went out at `priority` ([`GroupCells::sent_network_message`]).
     pub fn sent_network_message(
         &mut self,
         priority: Priority,
         class: &crate::stats::NetworkStatsClass,
     ) {
-        let tx = StatsDirection::Tx;
-        count_network_message(&mut self.transport, self.slot, tx, priority, class);
-        observe_payload(&mut self.transport, tx, priority, class);
+        self.cells().sent_network_message(priority, class);
     }
 
-    /// R2929 — a network message of `class` found no room on the group's
-    /// queue at `priority`: a congestion drop on the group's link, observed as
-    /// the unicast session observes one, and not counted as sent. Upstream's
-    /// multicast schedule takes the same fork
-    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.tx_observe_congestion(msg);`).
-    /// A class without a message kind has no series to land in.
+    /// A network message of `class` found no room on the group's queue at `priority`
+    /// ([`GroupCells::dropped_network_message`]).
     pub fn dropped_network_message(
         &mut self,
         priority: Priority,
         class: &crate::stats::NetworkStatsClass,
     ) {
-        let Some(kind) = class.kind else {
-            return;
-        };
-        let size = class.payload.map_or(0, |p| p.pl_bytes as u64);
-        self.transport.observe_network_message_dropped_payload(
-            StatsDirection::Tx,
-            priority,
-            kind,
-            Some(self.slot),
-            ReasonLabel::Congestion,
-            size,
-        );
+        self.cells().dropped_network_message(priority, class);
     }
 
     /// A network message of `class` came in at `priority` from the peer `zid`:
@@ -1528,12 +1522,31 @@ impl MulticastMetrics {
         priority: Priority,
         class: &crate::stats::NetworkStatsClass,
     ) {
-        let rx = StatsDirection::Rx;
+        if self.received_from_peer(zid, priority, class) {
+            self.cells().received_payload(priority, class);
+        }
+    }
+
+    /// The peer's half of [`Self::received_network_message`]: counted in the partition of the
+    /// peer `zid`, and whether that peer has joined, which is whether the group's half
+    /// ([`GroupCells::received_payload`]) is owed, wherever the group's partition is held.
+    pub fn received_from_peer(
+        &mut self,
+        zid: &[u8],
+        priority: Priority,
+        class: &crate::stats::NetworkStatsClass,
+    ) -> bool {
         let Some(peer) = self.peers.get_mut(zid) else {
-            return;
+            return false;
         };
-        count_network_message(&mut peer.metrics, peer.slot, rx, priority, class);
-        observe_payload(&mut self.transport, rx, priority, class);
+        count_network_message(
+            &mut peer.metrics,
+            peer.slot,
+            StatsDirection::Rx,
+            priority,
+            class,
+        );
+        true
     }
 
     /// The peer `zid` joined in role `whatami`: its partition opens, with a
@@ -1569,6 +1582,95 @@ impl MulticastMetrics {
         let mut peer = self.peers.remove(zid)?;
         peer.metrics.close_link(peer.slot);
         Some(peer)
+    }
+}
+
+/// The cells of a multicast group's own partition and its one link's cells in it: what the group
+/// counts of itself, wherever the partition is held, by the transport's record
+/// ([`MulticastMetrics::cells`]) or by the transmit state of the link that runs while the
+/// record has lent it ([`MulticastMetrics::lend_transport`]).
+pub struct GroupCells<'a> {
+    transport: &'a mut TransportMetrics,
+    slot: LinkSlot,
+}
+
+impl<'a> GroupCells<'a> {
+    /// The cells of `transport`, whose group link is `slot`.
+    pub fn new(transport: &'a mut TransportMetrics, slot: LinkSlot) -> Self {
+        Self { transport, slot }
+    }
+
+    /// A datagram of `bytes` went out, carrying `transport_messages`.
+    pub fn sent(&mut self, bytes: u64, transport_messages: u64) {
+        let tx = StatsDirection::Tx;
+        self.transport.inc_bytes(tx, self.slot, bytes);
+        self.transport
+            .inc_transport_message(tx, self.slot, transport_messages);
+    }
+
+    /// A datagram of `bytes` came in.
+    ///
+    /// R2848 — the bytes and the transport messages of a received datagram are
+    /// two calls, where [`Self::sent`] is one, because upstream takes them at
+    /// two points: the loop that read the datagram counts its bytes, and the
+    /// batch walk counts each message as it decodes one
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `stats.inc_transport_message(zenoh_stats::Rx, 1);`).
+    pub fn received_bytes(&mut self, bytes: u64) {
+        self.transport
+            .inc_bytes(StatsDirection::Rx, self.slot, bytes);
+    }
+
+    /// `transport_messages` were decoded out of a received datagram.
+    pub fn received_transport_messages(&mut self, transport_messages: u64) {
+        self.transport
+            .inc_transport_message(StatsDirection::Rx, self.slot, transport_messages);
+    }
+
+    /// A network message of `class` went out at `priority`: counted on the
+    /// group's link, its payload observed on the group's partition.
+    pub fn sent_network_message(
+        &mut self,
+        priority: Priority,
+        class: &crate::stats::NetworkStatsClass,
+    ) {
+        let tx = StatsDirection::Tx;
+        count_network_message(self.transport, self.slot, tx, priority, class);
+        observe_payload(self.transport, tx, priority, class);
+    }
+
+    /// R2929 — a network message of `class` found no room on the group's
+    /// queue at `priority`: a congestion drop on the group's link, observed as
+    /// the unicast session observes one, and not counted as sent. Upstream's
+    /// multicast schedule takes the same fork
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.tx_observe_congestion(msg);`).
+    /// A class without a message kind has no series to land in.
+    pub fn dropped_network_message(
+        &mut self,
+        priority: Priority,
+        class: &crate::stats::NetworkStatsClass,
+    ) {
+        let Some(kind) = class.kind else {
+            return;
+        };
+        let size = class.payload.map_or(0, |p| p.pl_bytes as u64);
+        self.transport.observe_network_message_dropped_payload(
+            StatsDirection::Tx,
+            priority,
+            kind,
+            Some(self.slot),
+            ReasonLabel::Congestion,
+            size,
+        );
+    }
+
+    /// The payload of a network message of `class` a joined peer sent at `priority`, observed
+    /// on the group's partition ([`MulticastMetrics::received_from_peer`] counts the message).
+    pub fn received_payload(
+        &mut self,
+        priority: Priority,
+        class: &crate::stats::NetworkStatsClass,
+    ) {
+        observe_payload(self.transport, StatsDirection::Rx, priority, class);
     }
 }
 

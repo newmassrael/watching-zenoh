@@ -43,23 +43,7 @@ pub struct TransportTx<R: SessionRuntime> {
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
     /// takes a node-wide lock.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-            feature = "transport-batching",
-        )
-    ))]
+    #[cfg(feature = "transport-stats")]
     metrics: R::Mutex<crate::stats_registry::TransportMetrics>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
@@ -153,47 +137,14 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// was opened in.
     pub fn new(
         initial_sn: u64,
-        #[cfg(all(
-            feature = "transport-stats",
-            any(
-                feature = "session-unicast",
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-                feature = "transport-batching",
-            )
-        ))]
-        metrics: crate::stats_registry::TransportMetrics,
+        #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
     ) -> Self {
         Self {
             conduits: TxConduits::new(),
             frame_sn: FrameTxConduits::new(initial_sn),
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
-            #[cfg(all(
-                feature = "transport-stats",
-                any(
-                    feature = "session-unicast",
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                    feature = "transport-batching",
-                )
-            ))]
+            #[cfg(feature = "transport-stats")]
             metrics: R::new_mutex(metrics),
             #[cfg(feature = "tx-lend-only")]
             refused_no_slot: <R::Word as crate::runtime_cell::WordCell>::new(0),
@@ -350,23 +301,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     }
 
     /// The transport's registry partition, lent to `f` under its lock. `f` takes no other lock.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-            feature = "transport-batching",
-        )
-    ))]
+    #[cfg(feature = "transport-stats")]
     #[inline]
     pub(crate) fn metrics<U>(
         &self,
@@ -377,23 +312,7 @@ impl<R: SessionRuntime> TransportTx<R> {
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
     /// records nothing (see [`LinkTx::stats_slot`]).
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-            feature = "transport-batching",
-        )
-    ))]
+    #[cfg(feature = "transport-stats")]
     pub(crate) fn record_on_link(
         &self,
         link: &LinkTx<R>,
@@ -406,6 +325,41 @@ impl<R: SessionRuntime> TransportTx<R> {
             return;
         };
         self.metrics(|metrics| record(metrics, slot));
+    }
+
+    /// R2371 / R2825 (`transport-stats`) — charge ONE write handed to `link` to the counters, on
+    /// the side the driver's `outcome` puts it: the one definition of a sent write, which the
+    /// walk's emit charges for every frame and a group charges for the transport messages it hands
+    /// its link past the walk ([`GroupTx::count_control`]).
+    ///
+    /// A write the driver ACCEPTED is one transport message of `wire_bytes` on the wire, counted
+    /// in the wire counters and on the link's registry cells (`bytes`, `transport_message`,
+    /// upstream's `LinkStats` pair). A write it REFUSED reached no wire: it charges `n_dropped`
+    /// and leaves `bytes` and `t_msgs` alone, and upstream's registry has no family for a
+    /// driver's refusal. One write is one transport message in this tree (the `crate::stats`
+    /// module docs on `t_msgs`); the bytes travel with a drop because `StatDrop` takes both.
+    #[cfg(feature = "transport-stats")]
+    #[inline]
+    pub(crate) fn count_wire(
+        &self,
+        link: &LinkTx<R>,
+        wire_bytes: usize,
+        outcome: crate::link::LinkSendOutcome,
+    ) {
+        match outcome {
+            crate::link::LinkSendOutcome::Sent => {
+                self.stats.inc_tx(wire_bytes);
+                self.record_on_link(link, |metrics, slot| {
+                    let tx = crate::stats_registry::StatsDirection::Tx;
+                    metrics.inc_bytes(tx, slot, wire_bytes as u64);
+                    metrics.inc_transport_message(tx, slot, 1);
+                });
+            }
+            crate::link::LinkSendOutcome::Dropped(_) => {
+                self.stats
+                    .inc_tx_drop(crate::stats::StatDrop::Transport, 1, wire_bytes)
+            }
+        }
     }
 
     /// R311y205 (transport-multilink IMPL-2b-iii) — emit a wire batch on ONE specific link: mark
@@ -495,49 +449,11 @@ impl<R: SessionRuntime> TransportTx<R> {
         link.spoke
             .store(true, core::sync::atomic::Ordering::Relaxed);
 
-        // R2371 (`transport-stats`) — charge ONE wire write to the counters, on
-        // the side the driver's `LinkSendOutcome` puts it.
-        //
-        // A write the driver ACCEPTED is one transport message of `wire_bytes`
-        // on the wire; a write it REFUSED reached no wire at all, so it charges
-        // `n_dropped` and leaves `bytes` / `t_msgs` alone — `bytes` is a counter
-        // of SENT bytes, and counting a refused write there would make the two
-        // disagree about the same event.
-        //
-        // The `1` is not a magic number: one call of this is one wire write, and
-        // one wire write is one transport message in this tree (see the
-        // `crate::stats` module docs on `t_msgs`). The byte figure travels with
-        // it because `StatDrop` takes both and only the LowPass arm reads the
-        // bytes — upstream's shape, kept rather than special-cased here.
-        //
-        // A CLOSURE rather than a method, deliberately: its only caller is this
-        // seam, whose `#[cfg]` is a seventeen-feature union. As a method it
-        // needed that union copied verbatim to stay alive in exactly the same
-        // builds, and the copy went stale immediately — Layer C1m's no_std lwip
-        // build compiles neither, and `-D dead-code` caught the method there.
-        // A closure is scoped to the seam by construction, so the two cannot
-        // drift apart at all.
-        //
-        // R2825 — a SENT write also counts on this link's registry cells
-        // (`bytes`, `transport_message`), upstream's `LinkStats` pair. A refused
-        // write reached no wire and upstream has no registry family for a
-        // driver's refusal, so only the JSON `n_dropped` above sees it.
+        // Each write handed over is charged on the side its outcome puts it
+        // ([`Self::count_wire`]); without `transport-stats` nothing is charged.
         let count_tx_wire = |_wire_bytes: usize, _outcome: crate::link::LinkSendOutcome| {
             #[cfg(feature = "transport-stats")]
-            match _outcome {
-                crate::link::LinkSendOutcome::Sent => {
-                    self.stats.inc_tx(_wire_bytes);
-                    self.record_on_link(link, |metrics, slot| {
-                        let tx = crate::stats_registry::StatsDirection::Tx;
-                        metrics.inc_bytes(tx, slot, _wire_bytes as u64);
-                        metrics.inc_transport_message(tx, slot, 1);
-                    });
-                }
-                crate::link::LinkSendOutcome::Dropped(_) => {
-                    self.stats
-                        .inc_tx_drop(crate::stats::StatDrop::Transport, 1, _wire_bytes)
-                }
-            }
+            self.count_wire(link, _wire_bytes, _outcome);
         };
         // R2423 (open-debt item 688) — a REFUSED write also has a LIVENESS
         // meaning, and until this round nothing read it. `WriterGone` is
@@ -2747,12 +2663,45 @@ pub struct GroupTx<R: SessionRuntime> {
 impl<R: SessionRuntime> GroupTx<R> {
     /// The transmit state of a group that sends on `driver`, every conduit and channel at
     /// `initial_sn`, framed by `limits`. Its send gate is open at once: the limits a link waits
-    /// for its establishment to settle are the group's from the start.
+    /// for its establishment to settle are the group's from the start. Its link has no cells in a
+    /// registry partition: what it hands over is counted in its wire counters alone.
     pub fn new(driver: R::LinkSink, initial_sn: u64, limits: GroupTxLimits) -> Self {
+        Self::made(
+            driver,
+            initial_sn,
+            limits,
+            #[cfg(feature = "transport-stats")]
+            crate::stats_registry::TransportMetrics::default(),
+            #[cfg(feature = "transport-stats")]
+            None,
+        )
+    }
+
+    /// [`Self::new`] counting into the group's registry partition `metrics`, in which its link's
+    /// cells are `slot`: the walk counts there each frame it hands the link, as it counts a
+    /// unicast link's, until the partition is taken back ([`Self::take_partition`]).
+    #[cfg(feature = "transport-stats")]
+    pub fn with_partition(
+        driver: R::LinkSink,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        metrics: crate::stats_registry::TransportMetrics,
+        slot: crate::stats_registry::LinkSlot,
+    ) -> Self {
+        Self::made(driver, initial_sn, limits, metrics, Some(slot))
+    }
+
+    fn made(
+        driver: R::LinkSink,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
+        #[cfg(feature = "transport-stats")] slot: Option<crate::stats_registry::LinkSlot>,
+    ) -> Self {
         let link = LinkTx::new(
             driver,
             #[cfg(feature = "transport-stats")]
-            None,
+            slot,
         );
         #[cfg(feature = "transport-compression")]
         link.settle_compression(limits.compresses);
@@ -2760,24 +2709,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         Self {
             tx: TransportTx::new(
                 initial_sn,
-                #[cfg(all(
-                    feature = "transport-stats",
-                    any(
-                        feature = "session-unicast",
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "declare-interest",
-                        feature = "liveliness-token",
-                        feature = "transport-batching",
-                    )
-                ))]
-                crate::stats_registry::TransportMetrics::default(),
+                #[cfg(feature = "transport-stats")]
+                metrics,
             ),
             link,
             limits,
@@ -2809,6 +2742,37 @@ impl<R: SessionRuntime> GroupTx<R> {
     #[cfg(feature = "transport-stats")]
     pub fn stats(&self) -> &crate::stats::TransportStats {
         &self.tx.stats
+    }
+
+    /// The group's registry partition and its link's cells in it, `None` for a group made with
+    /// none ([`Self::new`]), lent to `f` under the partition's lock, which each count of a send
+    /// takes too. `f` takes no other lock.
+    #[cfg(feature = "transport-stats")]
+    pub fn partition<U>(
+        &self,
+        f: impl FnOnce(
+            &mut crate::stats_registry::TransportMetrics,
+            Option<crate::stats_registry::LinkSlot>,
+        ) -> U,
+    ) -> U {
+        let slot = R::with_mutex_mut(&self.link.stats_slot, |slot| *slot);
+        self.tx.metrics(|metrics| f(metrics, slot))
+    }
+
+    /// Take the group's registry partition back, leaving an empty one: what the holder of the
+    /// partition does once nothing sends on the group any more, so that its counts go on in the
+    /// next transmit state it lends the partition to.
+    #[cfg(feature = "transport-stats")]
+    pub fn take_partition(&self) -> crate::stats_registry::TransportMetrics {
+        self.tx.metrics(core::mem::take)
+    }
+
+    /// Count a transport message of `bytes` (a JOIN, a Close) that the group's holder handed the
+    /// group's link past the walk, as the walk counts each frame it hands over
+    /// (`TransportTx::count_wire`): sent when the link took it, a dropped write otherwise.
+    #[cfg(feature = "transport-stats")]
+    pub fn count_control(&self, bytes: usize, outcome: crate::link::LinkSendOutcome) {
+        self.tx.count_wire(&self.link, bytes, outcome);
     }
 
     /// Send `message`, whose body `body` writes, as a unicast session's dispatch does from its
