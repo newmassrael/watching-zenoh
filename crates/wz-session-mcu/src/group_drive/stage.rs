@@ -11,7 +11,8 @@
 //! its conduit locked, its frame numbered and handed to the driver, which offers it to the socket
 //! from where it was encoded and waits, or holds it, as the build's `multicast-send-hold` says
 //! (`super::GroupDriver`). Nothing is queued between the walk and the socket, so the group's JOIN
-//! advertises the numbers the walk handed over, less the frame the driver holds.
+//! advertises the numbers the walk handed over, less the frame the driver holds. No frame leaves
+//! ahead of the group's first JOIN: the first sent takes the JOIN out at once ahead of it.
 //!
 //! A reply (what comes in through `MulticastReplyEnqueue`: what the group's dispatch answers a
 //! member's interest, query or ask with) is sent at once, with no wait, since it is answered inside
@@ -33,15 +34,16 @@ use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_session_core::frame_encode::BodyEncoder;
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 use wz_session_core::multicast_tx::{
-    multicast_tx_bytes, multicast_tx_item_body, MulticastTxEncoded, MulticastTxItem,
-    MulticastTxMeta, MulticastTxTally,
+    multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxItem, MulticastTxMeta,
+    MulticastTxTally,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
-use wz_session_core::sn::MulticastTxConduits;
+use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
 use wz_session_core::tx_deadline::PushOutcome;
 #[cfg(feature = "transport-stats")]
@@ -50,7 +52,7 @@ use {
     wz_session_core::stats::TransportStats,
 };
 
-use super::{GroupDriver, HeldFrame};
+use super::{GroupDriver, GroupShared, HeldFrame};
 
 /// What a group's driver waits with when the group's socket has no room for a frame: the host
 /// runs its tasks, the socket is waited on, and the wait is spent on the host's clock.
@@ -87,11 +89,22 @@ pub trait GroupTxAnswers {
     /// that frame's own, so a member told them still takes it when it leaves.
     fn advertised(&self, on: &mut MulticastTxConduits);
 
+    /// Hand `send` the group's JOIN as the stage states it now: every conduit's open frame
+    /// handed to the driver first, so the JOIN advertises their numbers too, and the numbers
+    /// [`Self::advertised`] writes: what a holder's step beacons, and what the stage sends ahead
+    /// of an answer ([`GroupTxStage::join_ahead`]) or of its first frame. `send` answers whether
+    /// the JOIN left, and is not called where the JOIN does not encode; the first that left lets
+    /// the stage's frames leave behind it ([`GroupTxStage::announced`]). Whether it left.
+    fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool;
+
     /// Whether a reply would be admitted now.
     fn has_reply_slot(&self) -> bool;
 
-    /// Send `item`, a reply, at once: admitted by the quota, or dropped and counted.
-    fn admit_reply(&self, item: MulticastTxItem);
+    /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
+    /// counted. An owned reply is handed as one
+    /// ([`multicast_tx_item_encoded`](wz_session_core::multicast_tx::multicast_tx_item_encoded)),
+    /// so this table of methods reaches no encoder of an owned message.
+    fn admit_reply(&self, message: &MulticastTxEncoded<'_>);
 
     /// Hand every conduit's open frame to the driver, keeping the batch window open.
     #[cfg(feature = "transport-batching")]
@@ -121,6 +134,8 @@ impl<R: SessionRuntime, D> Clone for GroupTxStage<R, D> {
 struct Inner<R: SessionRuntime, D> {
     tx: GroupTx<R>,
     driver: D,
+    /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
+    /// the batch, which the transport's datagram may cut (`GroupTxStage::new`'s `framing`).
     params: MulticastParams,
     /// The most replies the group holds (`MAX_MULTICAST_REPLIES`), as the creator of its session
     /// resolved it.
@@ -129,17 +144,22 @@ struct Inner<R: SessionRuntime, D> {
     drops: [Cell<u32>; Priority::NUM],
     /// How many replies were dropped for want of a slot or of room.
     dropped: Cell<u32>,
+    /// Whether a JOIN of the group left through this stage, ahead of which no frame of it leaves.
+    announced: Cell<bool>,
 }
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
     /// The stage of the group `params` describes, sending through `sink`, the driver `driver` is a
-    /// typed handle on: its conduits numbered from 0, its frames cut by the group's frame budget
-    /// and numbered on its ring, no chain refused for its length (a member's reassembly cap is its
-    /// own), and its replies held to the `MAX_MULTICAST_REPLIES` of `limits`.
+    /// typed handle on: its conduits numbered from 0, its frames cut by the frame budget of
+    /// `framing` (the group's parameters cut to the transport's datagram, `params` itself where
+    /// the datagram carries the group's batch) and numbered on its ring, no chain refused for its
+    /// length (a member's reassembly cap is its own), its replies held to the
+    /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`.
     pub fn new(
         sink: R::LinkSink,
         driver: D,
         params: &MulticastParams,
+        framing: &MulticastParams,
         limits: &SessionLimits,
     ) -> Self {
         let tx_limits = GroupTxLimits {
@@ -148,9 +168,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
             // cannot let go while it waits.
             tx_queue: TxQueueConf {
                 held_drop: HeldDrop::DropAtOnce,
-                ..params.tx_queue
+                ..framing.tx_queue
             },
-            ..GroupTxLimits::of_group(params)
+            ..GroupTxLimits::of_group(framing)
         };
         Self {
             inner: Rc::new(Inner {
@@ -160,6 +180,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
                 quota: limits.max_multicast_replies_held(),
                 drops: core::array::from_fn(|_| Cell::new(0)),
                 dropped: Cell::new(0),
+                announced: Cell::new(false),
             }),
         }
     }
@@ -178,10 +199,16 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
     /// counted as one network message of its tally's class; congested, or dropped at once behind
     /// another sender of its conduit, it is a drop of its conduit; refused by its codec, it is
     /// answered so. A send on a group whose link the session no longer holds is lost with the link
-    /// and answered pushed, as a multicast transport closes nothing on one.
+    /// and answered pushed, as a multicast transport closes nothing on one. The stage's first
+    /// message leaves behind its JOIN, sent at once ahead of it; one whose JOIN cannot leave now
+    /// is a drop of its conduit, answered congested.
     pub fn push_encoded(&self, message: &MulticastTxEncoded<'_>) -> PushOutcome {
         let inner = &*self.inner;
         let meta = MulticastTxMeta::of_encoded(message, &inner.params);
+        if !inner.lead() {
+            inner.count_drop(meta.conduit());
+            return PushOutcome::Congested;
+        }
         let outcome = inner
             .tx
             .send(meta.group_message(message.size), message.body)
@@ -257,6 +284,29 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxStage<R, D> {
     pub fn batch_stop(&self) {
         self.inner.tx.batch_stop();
     }
+
+    /// Send the group's JOIN ahead of whatever is sent through the stage after it, as zenoh-pico
+    /// pushes a JOIN before it answers a member's interest
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
+    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
+    /// answers behind it, which it would drop as frames of no member. Sent at once, so an answer
+    /// sent at once follows it; where the socket has no room for it now, asked of the session's
+    /// next step through `shared` (`GroupShared::ask_join`), which sends it once there is room.
+    pub fn join_ahead<X: ?Sized>(&self, shared: &GroupShared<X>) {
+        if !self.inner.join_at_once() {
+            shared.ask_join();
+        }
+    }
+
+    /// Whether a JOIN of the group left through this stage: its holder's beacon, or one sent
+    /// ahead of an answer or of the stage's first frame. No frame of the stage leaves before it,
+    /// since a member drops every frame of a session whose JOIN it has not heard
+    /// (`MulticastDispatcher`'s unknown peer), as zenoh-pico sends its JOIN as it opens the group
+    /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+    /// `z_result_t _z_multicast_open_peer(`), before anything else it sends there.
+    pub fn announced(&self) -> bool {
+        self.inner.announced.get()
+    }
 }
 
 impl<R, T, P, N> GroupTxStage<R, CellRc<GroupDriver<T, P>, N>>
@@ -287,12 +337,34 @@ where
             usize::from(framing.batch_size),
         );
         let driver = CellRc::<_, N>::try_on_heap(driver)?;
-        let stage = Self::new(driver.clone().into_sink(), driver, framing, limits);
+        let stage = Self::new(driver.clone().into_sink(), driver, params, framing, limits);
         Some((link, stage))
     }
 }
 
 impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
+    /// Whether a frame of the stage may leave now: a JOIN of the group left already, or the
+    /// group's JOIN leaves at once ahead of it ([`GroupTxStage::announced`]).
+    fn lead(&self) -> bool {
+        self.announced.get() || self.join_at_once()
+    }
+
+    /// The group's JOIN offered to the socket now, with no wait and held nowhere: whether it left.
+    fn join_at_once(&self) -> bool {
+        // A socket that still refuses a frame the driver holds has no room for the JOIN either.
+        if self.driver.offer_held() {
+            return false;
+        }
+        self.write_join(&mut |join| {
+            let sent = self.driver.send_unframed(join);
+            #[cfg(feature = "transport-stats")]
+            if sent {
+                self.tx.stats().datagram_sent(join.len(), 1);
+            }
+            sent
+        })
+    }
+
     /// One network message of `tally`'s class sent.
     fn count_sent(&self, tally: &MulticastTxTally) {
         #[cfg(feature = "transport-stats")]
@@ -326,7 +398,7 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
         body: &BodyEncoder<'_>,
         tally: MulticastTxTally,
     ) {
-        if !self.reply_slot() {
+        if !self.reply_slot() || !self.lead() {
             self.dropped.set(self.dropped.get().saturating_add(1));
             return;
         }
@@ -337,17 +409,6 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
             }
             Ok(PushOutcome::Refused(_)) | Err(_) => {}
         }
-    }
-
-    /// [`Self::admit_reply_body`] of a reply written from its parts and lent for the call.
-    #[cfg(any(feature = "liveliness-token", feature = "codec-response-final"))]
-    fn admit_lent_reply(&self, message: &MulticastTxEncoded<'_>) {
-        self.admit_reply_body(
-            MulticastTxMeta::of_encoded(message, &self.params),
-            message.size,
-            message.body,
-            message.tally,
-        );
     }
 }
 
@@ -381,15 +442,36 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
         });
     }
 
+    fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        #[cfg(feature = "transport-batching")]
+        self.tx.batch_flush();
+        let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
+        self.advertised(&mut written);
+        let mut beacon = [0u8; JOIN_MAX_BYTES];
+        let Some(join) = encode_join_into_slice(&self.params, &written, &mut beacon)
+            .ok()
+            .and_then(|len| beacon.get(..len))
+        else {
+            return false;
+        };
+        let left = send(join);
+        if left {
+            self.announced.set(true);
+        }
+        left
+    }
+
     fn has_reply_slot(&self) -> bool {
         self.reply_slot()
     }
 
-    fn admit_reply(&self, item: MulticastTxItem) {
-        let meta = MulticastTxMeta::of_item(&item, &self.params);
-        let size = multicast_tx_bytes(&item);
-        let tally = MulticastTxTally::of(&item);
-        multicast_tx_item_body(&item, |body| self.admit_reply_body(meta, size, body, tally));
+    fn admit_reply(&self, message: &MulticastTxEncoded<'_>) {
+        self.admit_reply_body(
+            MulticastTxMeta::of_encoded(message, &self.params),
+            message.size,
+            message.body,
+            message.tally,
+        );
     }
 
     #[cfg(feature = "transport-batching")]
@@ -405,7 +487,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
 
 impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, D> {
     fn enqueue(&self, item: MulticastTxItem) {
-        self.inner.admit_reply(item);
+        multicast_tx_item_encoded(&item, |message| self.inner.admit_reply(message));
     }
 
     // Written from where the reply lies into the frame: no copy of it is made on the heap.
@@ -446,18 +528,21 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
             token_id,
             keyexpr,
             interest_id,
-            |message| self.inner.admit_lent_reply(message),
+            |message| self.inner.admit_reply(message),
         );
     }
 
-    // Written from its parts by the writer of its kind, as a link's writer writes it.
-    #[cfg(feature = "liveliness-token")]
+    // Written from its parts by the writer of its kind, as a link's writer writes it. The core
+    // states this method wherever it declares subscribers too, which `client-subscriber` brings
+    // and every group build carries: without this body there the default would build the owned
+    // `Declare` and compile its encoder a second time.
+    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     fn enqueue_declaration_reply(
         &self,
         reply: wz_session_core::multicast_tx::DeclarationReply<'_>,
     ) {
         let _ = wz_session_core::multicast_tx::multicast_tx_declaration_reply(reply, |message| {
-            self.inner.admit_lent_reply(message)
+            self.inner.admit_reply(message)
         });
     }
 
@@ -471,7 +556,7 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         let _ = wz_session_core::multicast_tx::multicast_tx_response_final(
             request_id,
             qos,
-            |message| self.inner.admit_lent_reply(message),
+            |message| self.inner.admit_reply(message),
         );
     }
 }
@@ -848,10 +933,10 @@ mod tests {
             .next_sn_reliable
     }
 
-    /// A message of the session leaves on the socket as it is sent, with nothing queued between,
-    /// and the group's JOIN advertises the number past the last one handed over. Turned red by a
-    /// send that does not reach the socket in the call, or a JOIN that reads the numbers of
-    /// anything but the walk.
+    /// A message of the session leaves on the socket as it is sent, with nothing queued between
+    /// but the stage's first JOIN, and the group's JOIN advertises the number past the last one
+    /// handed over. Turned red by a send that does not reach the socket in the call, or a JOIN
+    /// that reads the numbers of anything but the walk.
     #[test]
     fn a_message_leaves_as_it_is_sent_and_the_join_reads_past_it() {
         let wire = wire(8);
@@ -859,14 +944,137 @@ mod tests {
         assert_eq!(advertised(&stage), 0);
         assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
         assert_eq!(push_put(&stage, "second"), PushOutcome::Pushed);
-        assert_eq!(taken(&wire), ["first", "second"]);
+        assert_eq!(taken(&wire), ["join", "first", "second"]);
         assert_eq!(advertised(&stage), 2);
         assert_eq!(stage.drops_total(), 0);
     }
 
-    /// The pump's beacon is encoded from what the stage advertises: three messages sent before a
-    /// step leave before its JOIN, which advertises the number after them. Turned red by a pump
-    /// that advertises its own numbers while a stage is attached.
+    /// A JOIN sent ahead of what follows leaves at once, before a message sent through the stage
+    /// after it, and advertises the number that message takes, so a member that admits the group
+    /// from the JOIN takes the message; no step owes another JOIN for it. Turned red by a JOIN left
+    /// to the session's next step while what follows leaves at once
+    /// (`GroupTxStage::join_ahead`), or one that advertises another number.
+    #[test]
+    fn a_join_ahead_leaves_before_what_follows_and_advertises_its_number() {
+        let wire = wire(8);
+        let (stage, _link) = joined(&wire, &SessionLimits::defaults());
+        let shared = crate::group_drive::GroupShared::new(());
+        stage.join_ahead(&shared);
+        assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "first"]);
+        let joins: Vec<u64> = wire
+            .borrow()
+            .seen
+            .iter()
+            .filter_map(|datagram| decode_join(datagram).map(|join| join.next_sn_reliable))
+            .collect();
+        assert_eq!(joins, [0], "the number the message behind it took");
+        assert_eq!(advertised(&stage), 1, "CONTROL: the message took 0");
+        assert!(!shared.take_join_ask(), "no step owes another JOIN");
+    }
+
+    /// A JOIN the socket has no room for now, or that a link the session no longer holds open
+    /// cannot carry, is asked of the session's next step instead, and nothing leaves. The CONTROL
+    /// is the same stage once the socket has room, whose JOIN leaves at once. Turned red by a
+    /// JOIN that is lost when it cannot leave now, or one asked of the step as well as sent.
+    #[test]
+    fn a_join_ahead_that_cannot_leave_now_is_asked_of_the_step() {
+        let wire = wire(0);
+        let (stage, mut link) = joined(&wire, &SessionLimits::defaults());
+        let shared = crate::group_drive::GroupShared::new(());
+        stage.join_ahead(&shared);
+        assert!(
+            wire.borrow().seen.is_empty(),
+            "the full socket took nothing"
+        );
+        assert!(shared.take_join_ask(), "the step owes the JOIN");
+
+        wire.borrow_mut().room = 1;
+        stage.join_ahead(&shared);
+        assert_eq!(
+            taken(&wire),
+            ["join"],
+            "CONTROL: a socket with room takes it"
+        );
+        assert!(!shared.take_join_ask());
+
+        wire.borrow_mut().room = 1;
+        link.close();
+        stage.join_ahead(&shared);
+        assert_eq!(taken(&wire), ["join"], "a closed link carries nothing");
+        assert!(shared.take_join_ask(), "the step owes the JOIN");
+    }
+
+    /// Nothing the stage sends leaves ahead of its first JOIN, which a member must have heard to
+    /// take any frame of the group: a message or a reply sent first takes the JOIN out at once
+    /// ahead of it, and one whose JOIN cannot leave now, on a full socket or a link not held open,
+    /// leaves neither and is a drop, counted. The CONTROL is the same stage once the socket has
+    /// room. Turned red by a stage that lets a frame out before its JOIN (`Inner::lead`), or one
+    /// that sends a JOIN ahead of every frame.
+    #[test]
+    fn nothing_leaves_a_stage_ahead_of_its_first_join() {
+        let shut = wire(8);
+        let wire = wire(0);
+        let (stage, _link) = joined(&wire, &SessionLimits::defaults());
+        assert_eq!(push_put(&stage, "first"), PushOutcome::Congested);
+        stage.enqueue(put("second"));
+        assert!(
+            wire.borrow().seen.is_empty(),
+            "the full socket took nothing"
+        );
+        assert!(!stage.announced());
+        assert_eq!(stage.dropped(), 1, "the reply");
+        assert_eq!(stage.drops_total(), 2, "the message and the reply");
+
+        wire.borrow_mut().room = 8;
+        assert_eq!(push_put(&stage, "third"), PushOutcome::Pushed);
+        assert!(stage.announced());
+        assert_eq!(taken(&wire), ["join", "third"], "CONTROL: room for both");
+        assert_eq!(
+            decode_join(&wire.borrow().seen[0]).map(|join| join.next_sn_reliable),
+            Some(0),
+            "the number the message behind it took"
+        );
+        stage.enqueue(put("first"));
+        assert_eq!(push_put(&stage, "second"), PushOutcome::Pushed);
+        assert_eq!(
+            taken(&wire),
+            ["join", "third", "first", "second"],
+            "one JOIN ahead of the first frame alone"
+        );
+
+        let (closing, mut closed) = joined(&shut, &SessionLimits::defaults());
+        closed.close();
+        assert_eq!(push_put(&closing, "first"), PushOutcome::Congested);
+        assert!(
+            shut.borrow().seen.is_empty(),
+            "a link not held open carries nothing"
+        );
+        assert!(!closing.announced());
+    }
+
+    /// A JOIN the stage's holder beaconed is the stage's first JOIN, so the stage sends none of
+    /// its own ahead of what follows; a beacon that did not leave is none. Turned red by a beacon
+    /// that does not count as the stage's JOIN (a second JOIN would lead the message), or one that
+    /// counts where it did not leave.
+    #[test]
+    fn a_beacon_of_the_holder_is_the_stages_first_join() {
+        let wire = wire(8);
+        let (stage, _link) = joined(&wire, &SessionLimits::defaults());
+        assert!(!stage.answers().write_join(&mut |_join| false));
+        assert!(!stage.announced(), "a beacon that did not leave");
+        assert!(stage.answers().write_join(&mut |join| {
+            wire.borrow_mut().seen.push(join.to_vec());
+            true
+        }));
+        assert!(stage.announced());
+        assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "first"]);
+    }
+
+    /// The pump's beacon is the stage's JOIN: three messages sent before a step leave behind the
+    /// stage's first JOIN and before the step's, which advertises the number after them. Turned
+    /// red by a pump that advertises its own numbers while a stage is attached.
     #[test]
     fn the_pumps_beacon_advertises_the_numbers_the_stage_handed_over() {
         let wire = wire(8);
@@ -892,15 +1100,71 @@ mod tests {
         );
         pump.attach_tx_stage(stage.answers());
         assert!(pump.step(&mut quiet, &mut nothing, None).is_none());
-        assert_eq!(taken(&wire), ["first", "second", "third", "join"]);
+        assert_eq!(taken(&wire), ["join", "first", "second", "third", "join"]);
         let joins: Vec<u64> = wire
             .borrow()
             .seen
             .iter()
             .filter_map(|datagram| decode_join(datagram).map(|join| join.next_sn_reliable))
             .collect();
-        assert_eq!(joins, [3]);
+        assert_eq!(joins, [0, 3]);
         assert_eq!(pump.tx_lost(), 0);
+    }
+
+    /// What the pump pulls from its seam while a stage is attached is sent through the stage as a
+    /// reply, numbered by the stage's walk: it leaves after the step's JOIN, which advertised the
+    /// number before it, and the stage advertises the number past it. Turned red by a pump that
+    /// drops what it pulls, or frames it with numbers of its own.
+    #[test]
+    fn a_reply_the_pump_pulls_is_sent_through_the_stage() {
+        let wire = wire(8);
+        let (stage, mut link) = joined(&wire, &SessionLimits::defaults());
+        let params = params();
+        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let mut pulled = Some(put("first"));
+        let mut seam = || pulled.take();
+        let mut pump = MulticastPump::new(
+            &mut dispatcher,
+            MulticastDriveConfig {
+                params: &params,
+                tick_ms: 5,
+                max_iters: None,
+            },
+            &SessionPolicy::defaults(),
+            &runtime,
+            &mut link,
+        );
+        pump.attach_tx_stage(stage.answers());
+        assert!(pump.step(&mut quiet, &mut seam, None).is_none());
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert_eq!(advertised(&stage), 1);
+        assert_eq!(stage.dropped(), 0);
+    }
+
+    /// A declaration that answers a member's interest is written from its parts, and leaves the
+    /// socket as the datagram its owned `Declare` would. Turned red by a stage whose writer of a
+    /// declaration reply writes another message, or frames it otherwise, than its owned record.
+    #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
+    #[test]
+    fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxReply};
+
+        let reply = DeclarationReply::Final { interest_id: 3 };
+        let owned = reply.owned().expect("a final has its owned Declare");
+        let lent_wire = wire(8);
+        let (lent, _lent_link) = joined(&lent_wire, &SessionLimits::defaults());
+        lent.enqueue_declaration_reply(reply);
+        let owned_wire = wire(8);
+        let (by_owned, _owned_link) = joined(&owned_wire, &SessionLimits::defaults());
+        by_owned.enqueue(MulticastTxReply::DeclareReply(&owned).to_item());
+        assert_eq!(
+            taken(&lent_wire),
+            ["join", "other"],
+            "CONTROL: the reply left, behind the stage's first JOIN"
+        );
+        assert_eq!(lent_wire.borrow().seen, owned_wire.borrow().seen);
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver
@@ -910,11 +1174,11 @@ mod tests {
     #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
     fn a_reply_the_socket_has_no_room_for_is_the_transports_drop() {
-        let wire = wire(1);
+        let wire = wire(2);
         let (stage, _link) = joined(&wire, &SessionLimits::defaults());
         stage.enqueue(put("first"));
         stage.enqueue(put("second"));
-        assert_eq!(taken(&wire), ["first"]);
+        assert_eq!(taken(&wire), ["join", "first"]);
         assert_eq!(wire.borrow().room, 0, "no wait freed room for the second");
         assert_eq!(stage.drops_total(), 0, "no drop before a number");
         #[cfg(feature = "transport-stats")]
@@ -939,7 +1203,8 @@ mod tests {
         }
         stated.expect("one is inside the domain");
 
-        let wire = wire(0);
+        // Room for the stage's first JOIN alone.
+        let wire = wire(1);
         let (stage, _link) = joined(&wire, &limits);
         assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
         assert!(stage.holds(), "the socket refused it");
@@ -952,7 +1217,7 @@ mod tests {
         assert_eq!(advertised(&stage), 1);
         stage.enqueue(put("third"));
         assert_eq!(stage.dropped(), 1);
-        assert_eq!(taken(&wire), ["first", "third"]);
+        assert_eq!(taken(&wire), ["join", "first", "third"]);
     }
 
     /// The face that lets its link go frees the transport, and the stack's table with it, while
@@ -963,14 +1228,16 @@ mod tests {
     fn a_rejoin_after_a_leave_takes_the_stacks_table_again() {
         let wire = wire(8);
         let (old, link) = joined(&wire, &SessionLimits::defaults());
+        assert_eq!(push_put(&old, "first"), PushOutcome::Pushed);
         assert_eq!(wire.borrow().tables, 1);
         drop(link);
         assert_eq!(wire.borrow().tables, 0, "the transport left with the link");
-        assert_eq!(push_put(&old, "first"), PushOutcome::Pushed);
+        wire.borrow_mut().seen.clear();
+        assert_eq!(push_put(&old, "second"), PushOutcome::Pushed);
         assert!(wire.borrow().seen.is_empty(), "nothing holds a socket");
         let (stage, _link) = joined(&wire, &SessionLimits::defaults());
-        assert_eq!(push_put(&stage, "second"), PushOutcome::Pushed);
-        assert_eq!(taken(&wire), ["second"]);
+        assert_eq!(push_put(&stage, "third"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "third"]);
     }
 
     /// A transport whose datagram carries less than the group's batch has the group's frames cut to
@@ -989,7 +1256,7 @@ mod tests {
         let sent = wire.borrow();
         assert!(sent
             .seen
-            .first()
+            .get(1)
             .is_some_and(|datagram| datagram.ends_with(b"first")));
         assert!(sent
             .seen
@@ -1021,12 +1288,16 @@ mod tests {
         stage.batch_start();
         assert_eq!(push_put(&stage, "first"), PushOutcome::Pushed);
         assert_eq!(push_put(&stage, "second"), PushOutcome::Pushed);
-        assert!(wire.borrow().seen.is_empty());
+        assert_eq!(taken(&wire), ["join"], "the stage's first JOIN alone");
         stage.batch_flush();
-        assert_eq!(taken(&wire), ["second"], "one frame, ending in the second");
+        assert_eq!(
+            taken(&wire),
+            ["join", "second"],
+            "one frame, ending in the second"
+        );
         assert_eq!(advertised(&stage), 1, "one number for the frame");
         stage.batch_stop();
         assert_eq!(push_put(&stage, "third"), PushOutcome::Pushed);
-        assert_eq!(taken(&wire), ["second", "third"]);
+        assert_eq!(taken(&wire), ["join", "second", "third"]);
     }
 }

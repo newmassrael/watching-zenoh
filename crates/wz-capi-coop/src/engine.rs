@@ -6701,7 +6701,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Each group told the session's keyexprs that came up, at the open or joined again, asks for
     /// its members' with the session's next entity id, as the tokio engine's group asks when it
-    /// comes up. Best effort: a member's own declarations reach the group later all the same, so
+    /// comes up: once the join's first JOIN has left (`GroupFace::owes_keyexpr_ask`), as
+    /// zenoh-pico pulls its peers' resources once its multicast transport is open. Best effort: a member's own declarations reach the group later all the same, so
     /// a session with no entity id left does not ask. Both forms run it with the groups' poll: the
     /// round's bookkeeping, and the read that steps each group's session itself.
     #[cfg(feature = "group")]
