@@ -8103,8 +8103,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*session).key_ids).write(key_ids.at_open.ids);
             #[cfg(not(feature = "shared-key-ids"))]
             addr_of_mut!((*session).key_ids).write(());
-            // From 0, and `()` without `local-queryable`.
-            addr_of_mut!((*session).local_requests).write(Default::default());
+            // From 0.
+            #[cfg(feature = "local-queryable")]
+            addr_of_mut!((*session).local_requests).write(LocalRequests::default());
+            #[cfg(not(feature = "local-queryable"))]
+            addr_of_mut!((*session).local_requests).write(());
             addr_of_mut!((*session).matching).write(MatchingRead::default());
             addr_of_mut!((*session).replay_pacing)
                 .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
