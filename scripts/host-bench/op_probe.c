@@ -25,6 +25,10 @@
 // libraries keep for a querier) says that a queryable matches, told by a listener and not polled, up to
 // -r SECONDS (60). Without that fact a get could be asked of a session that knows no queryable yet. The
 // querier asks nothing and is undeclared once it has told it, before the count, which it takes no part in.
+// With -a -, every other OP but open is ready only once the peer's subscriber on KEY has reached the session
+// in the same way: a put's own publisher, or for the others a publisher declared for the purpose and
+// undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
+// no declaration of the peer lands in the count and no put goes to a session that knows no subscriber.
 //
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
 // the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
@@ -107,6 +111,7 @@ enum phase {
     PHASE_OPENING,
     PHASE_DECLARING,
     PHASE_AWAITING_QUERYABLE,
+    PHASE_AWAITING_SUBSCRIBER,
     PHASE_AWAITING_START,
     PHASE_COUNTING,
     PHASE_HOLDING,
@@ -117,6 +122,7 @@ static const char *const PHASE_TEXT[] = {
     "opening the session",
     "declaring its entities",
     "waiting for the queryable's declaration",
+    "waiting for the subscriber's declaration",
     "waiting for the start instant",
     "doing the operations",
     "keeping the session past the span",
@@ -353,6 +359,33 @@ static int await_queryable(unsigned bound_s) {
     return 0;
 }
 
+// The peer's subscriber known to the session (see the header): 0 once the put's publisher, or one declared
+// for the purpose and undeclared after, matches; -1, with the reason printed, when none did in bound_s.
+static int await_subscriber(int puts, unsigned bound_s) {
+    int found;
+    if (puts) {
+        found = bench_wait_matching(z_loan(session), z_loan(publisher), bound_s);
+    } else {
+        z_publisher_options_t options;
+        z_publisher_options_default(&options);
+        z_owned_publisher_t watcher;
+        const z_result_t rc = z_declare_publisher(z_loan(session), &watcher, z_loan(key), &options);
+        if (rc < 0) {
+            printf("op_probe: unable to declare the publisher that waits for the subscriber (%d)\n", (int)rc);
+            return -1;
+        }
+        found = bench_wait_matching(z_loan(session), z_loan(watcher), bound_s);
+        z_drop(z_move(watcher));
+    }
+    if (found == BENCH_MATCHED) return 0;
+    if (found == BENCH_LISTENER_REFUSED) {
+        printf("op_probe: the publisher's matching listener was refused\n");
+    } else {
+        printf("op_probe: no subscriber on %s matched the publisher in %u s\n", keyexpr, bound_s);
+    }
+    return -1;
+}
+
 // The queryable: answers for -d SECONDS from its declaration, and with -a counts the window around START.
 static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
                  uint64_t begin_ns) {
@@ -544,6 +577,9 @@ int main(int argc, char **argv) {
         phase = PHASE_AWAITING_QUERYABLE;
         if (await_queryable(ready_s) < 0) return 1;
         z_drop(z_move(querier));
+    } else if (start_on_input && !opens) {
+        phase = PHASE_AWAITING_SUBSCRIBER;
+        if (await_subscriber(run == op_put, ready_s) < 0) return 1;
     }
     if (start_on_input) {
         if (!opens) {

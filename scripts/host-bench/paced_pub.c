@@ -10,6 +10,12 @@
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
 //   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-a START|-]
+//             [-M SECONDS]
+//
+// The first put waits until the publisher's matching status says a subscriber is known (bench_api.h,
+// bench_wait_matching), up to -M SECONDS (10): a put before the subscriber's declaration reached the publisher
+// reaches nobody and would count as lost. A publisher none matched in time says so; with -a - it is then not
+// ready and exits 1, otherwise it puts anyway, and the subscriber's count shows what was lost.
 //
 // -e connects to the subscriber's endpoint; -l listens on one instead, which is how both sides of a multicast
 // group are given it (udp/224.0.0.224:PORT#iface=lo: scripts/pico-compare.sh, PICO_CMP_TRANSPORT=multicast).
@@ -80,11 +86,12 @@ int main(int argc, char **argv) {
     int best_effort = 0;
     uint64_t start_ns = 0;
     int start_on_input = 0;
+    unsigned match_s = 10;
 
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:e:l:m:s:r:t:g:a:bdwnu")) != -1) {
+    while ((opt = getopt(argc, argv, "k:e:l:m:s:r:t:g:a:M:bdwnu")) != -1) {
         switch (opt) {
             case 'u':
                 best_effort = 1;
@@ -102,6 +109,9 @@ int main(int argc, char **argv) {
                 break;
             case 'n':
                 keep_publisher = 1;
+                break;
+            case 'M':
+                match_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             case 'g':
                 grace_ms = (unsigned)strtoul(optarg, NULL, 10);
@@ -137,7 +147,7 @@ int main(int argc, char **argv) {
                 seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-a START|-]\n");
+                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-a START|-] [-M SECONDS]\n");
                 return 2;
         }
     }
@@ -148,8 +158,6 @@ int main(int argc, char **argv) {
         return 1;
     }
     const uint64_t opened_ns = bench_now_ns();
-    // The subscriber's declaration reaches this side a moment after the connection.
-    sleep(1);
 
     z_view_keyexpr_t ke;
     if (z_view_keyexpr_from_str(&ke, keyexpr) < 0) {
@@ -172,7 +180,21 @@ int main(int argc, char **argv) {
         printf("paced_pub: unable to declare the publisher\n");
         return 1;
     }
-    BENCH_WAIT_MATCHING(z_loan(pub));
+    switch (bench_wait_matching(z_loan(s), z_loan(pub), match_s)) {
+        case BENCH_MATCHED:
+            break;
+        case BENCH_NO_MATCHING_STATUS:
+            printf("paced_pub: the library keeps no matching status, so the first put waits for no subscriber\n");
+            break;
+        case BENCH_LISTENER_REFUSED:
+            printf("paced_pub: the publisher's matching listener was refused\n");
+            if (start_on_input) return 1;
+            break;
+        default:
+            printf("paced_pub: no subscriber matched the publisher in %u s\n", match_s);
+            if (start_on_input) return 1;
+            break;
+    }
 
     uint8_t *value = (uint8_t *)z_malloc(len);
     memset(value, 1, len);
