@@ -3,7 +3,9 @@
 Status, 2026-11-28. The model is `docs/formal/conn-events/` (`ConnEventsService.tla`, the promise;
 `ConnEvents.tla`, the protocol; one configuration per part; `models.json`), written and run by
 hand by the formal track after the owner's second ruling on CN4
-(`docs/c-abi-migration/feat-conn-scout.md`, section 8). This file holds two things the model's
+(`docs/c-abi-migration/feat-conn-scout.md`, section 8). Since 25c40fbc26 it also states an
+inductive invariant, `IndInv`, proved by Apalache at three sizes for every length of execution,
+and section 4 is written against it. This file holds two things the model's
 README asks of wz: its assumptions about the engine, each read against the code at this branch's
 base (8d1720b2cf), and a design for each of the four parts the ruling left open. Section 3 opens
 with DEC2, the decisions of 2026-11-28 on two of those parts, and section 4 is the one request to
@@ -24,6 +26,10 @@ place whose face is attached as the announced changes stand, then every change a
 each place's changes in order, none twice (`InOrder`, `AtMostOnce`), and no place holds more than
 two changes undelivered (`SlotBound`). Every change owed is handed out under the deliverers'
 fairness (`Delivered`), and a state with nothing left to deliver stays reachable (`Quiet`).
+Apalache proves the inductive invariant `IndInv`, and through it `SlotBound`, `InOrder`,
+`AtMostOnce` and `AnnouncedByNumber`, at places/listeners/threads/changes 2/2/2/3, 2/2/2/4 and
+3/3/3/6, for every length of execution (the model's README); progress and `Refines` stay TLC's,
+at its bounds.
 
 ## 2. The nine assumptions against the code
 
@@ -314,75 +320,155 @@ after it; `retire` reads `calling` first. Tests: a callback that undeclares its 
 returns, is called no more, and its drop runs once (red today: it waits on itself); an undeclare
 from another thread during a slow call returns after that call.
 
-## 4. The request to the formal track (R1 to R8), after DEC2
+## 4. The request to the formal track (R1 to R8), after DEC2, against `IndInv`
 
-One request, for the formal track's model of the connection events
-(`docs/formal/conn-events/`, `ConnEvents.tla`, `ConnEventsService.tla`, their configurations
-and `models.json`). Each item is a change of the model; its outcome is run with TLC and declared
-in `conn-events/models.json` under the judge's rules (SCE `sce-build/src/formal/models.rs`,
-`declared`): every invariant and property a holding run checks has a run that shows it fail,
+One request, for the formal track's model of the connection events (`docs/formal/conn-events/` as
+25c40fbc26 holds it: `ConnEvents.tla` with its inductive invariant `IndInv` and its types
+`TypeOK`, `ConnEventsService.tla`, their configurations and `models.json`). Each item is a change of
+the model; its outcome is run with TLC and with Apalache and declared in `conn-events/models.json`
+under the judge's rules (SCE `sce-build/src/formal/models.rs` and `inductive.rs`, `declared`, at
+3fbffb5110d): every invariant and property a holding run checks has a run that shows it fail;
 every part has a run that takes it out and says whether the promise is broken or kept (and why,
-when kept), each stated progress has a run where it fails, no run that checks a temporal property
-has a `CONSTRAINT`, and every holding run records its distinct states. What each item expects is
-what this side reads from the code and the designs of section 3; where TLC answers otherwise, the
-answer is the finding, and it comes back to this file.
+when kept); each stated progress has a run where it fails; no run that checks a temporal property
+has a `CONSTRAINT`; every holding run records its distinct states; every theorem `IndInv` implies
+is checked by a holding TLC run; and `IndInv` has a holding inductive run at each size and, for
+each part it rests on, a run that takes the part out and names the obligation that fails, the
+ones before it holding. What each item expects is what this side reads from the code and the
+designs of section 3; where TLC or Apalache answers otherwise, the answer is the finding, and it
+comes back to this file.
+
+**What the copy is a model of.** The copy still holds the assumptions written before section 2
+compared them with the code: one lock (1), one change per engine step (2), a slot freed when its
+delivery ends (3, 4), an "already announced" mark and a listener snapshot fixed at the take (6),
+the history read and called inside the lock that inserts the listener (8), no undeclare (9).
+`IndInv` is proved of that model, not of the code; R1 to R8 replace those assumptions, and what
+this request asks to be proved is the model after them. Each item says which conjuncts of
+`IndInv` it changes or adds, and what base, step and implies must still show after it; the
+proof stays one at fixed sizes, for every length of execution, at least the three of today
+(places, listeners, threads, changes 2/2/2/3, 2/2/2/4, 3/3/3/6), with R4's places in place of
+today's.
+
+**`IndInv` today, by conjunct.** The module names none; the names here are this request's:
+- I-types: the values the steps keep in their sets.
+- I-order: changes announced in the order of their numbers, none before it is made.
+- I-one: at most one thread delivers, and its change is the last announced; a thread that does not
+  deliver holds no change and no listeners.
+- I-ended: every change announced has ended its delivery but the one being delivered.
+- I-slots: the slots hold exactly the changes whose delivery has not ended, each in its place's
+  slot of its kind.
+- I-last: a place is up exactly when its last change is an attach, and a detach not delivered is
+  the last change of its place.
+- I-told: each place's already announced change is its last announced one.
+- I-table: a listener is in the table once it registered, at a point among the announced changes,
+  and a deliverer calls exactly the listeners registered before its change was announced.
+- I-handed: what a listener was handed is its history, then the changes delivered to it after,
+  in the order of their numbers.
+
+It implies `SlotBound`, `InOrder`, `AtMostOnce` and `AnnouncedByNumber`, and rests on seven parts,
+each of which breaks the step when taken out: `TwoSlots`, `HoldUntilDelivered`, `SeqOrder`,
+`OneDeliverer`, `ReplayInLock`, `InsertInLock`, `SnapshotAtTake`. `CallOutsideLock` and
+`DrainBeforeLeave` are not among them: what they keep is progress.
 
 **Scope.** The model is of the one structure DEC2 keeps: the history is read under the lock a place
 at a time and called with no lock held, the hand-out paused while it runs (section 3.1). K3's off
 form (history read and called inside the lock that inserts the listener) is out of the model's
-scope: `ReplayInLock` and its run go, and the README's assumption 8 and its "Left open" item on
+scope: `ReplayInLock` and its runs go, and the README's assumption 8 and its "Left open" item on
 the history are restated for the on form. Assumption 7 (a delivery callback may take the session
 lock and returns) now holds of a history callback too.
 
 - **R1, the slot freed at the take.** `TakeFor` empties the change's slot; `Finish` frees
   nothing. `HoldUntilDelivered` becomes `HoldUntilTaken`: an attach at a place is not admitted
   while its detach slot holds a change not taken. Restate `SlotBound` as the code's bound, no
-  change written over one not taken (each slot holds at most one), and add `InFlightBound`: at
-  most three changes of one place undelivered (two held, one being told). Expected: `InOrder`
-  and `AtMostOnce` hold; without `HoldUntilTaken`, `SlotBound` fails (and `InFlightBound` in
-  a run of its own, or it is dropped if no part breaks it apart from `SlotBound`).
-- **R2, several changes a step.** `Step(t, S)` for a nonempty set `S` of changes, at most an
-  arrival then its departure at one place, numbered consecutively in one atomic step,
-  `MaxChanges` bounding the total; a group's end (every member's departure in one step) is such a
-  step. Expected: nothing changes in what holds; the state count grows.
+  change written over one not taken (every change made and not taken is the one its slot holds),
+  and add `InFlightBound`: at most three changes of one place undelivered (two held, one being
+  told). *`IndInv`:* I-slots becomes "the slots hold exactly the changes made and not taken, the
+  numbers above the count announced, each in its place's slot of its kind"; I-last's second half
+  becomes "a detach not taken is the last change of its place"; I-ended stays, as the history of
+  when a delivery ended. The step must still show that no slot is written over: an attach is
+  admitted only with its place's detach slot empty (`HoldUntilTaken`), and its attach slot is
+  then empty by I-slots and I-order (the place's last change is a detach, and a change not taken
+  has every later one not taken). Implies gains `InFlightBound` (I-one's one change in flight
+  and the two slots) and the restated `SlotBound`. Inductive runs that take out `TwoSlots` and
+  `HoldUntilTaken` fail the step. Expected of TLC: `InOrder` and `AtMostOnce` hold; without
+  `HoldUntilTaken`, `SlotBound` fails (and `InFlightBound` in a run of its own, or it is dropped
+  if no part breaks it apart from `SlotBound`).
+- **R2, several changes a step.** `Step(t, S)` for a nonempty set `S` of changes (R4's arrivals
+  and losses), at most an arrival then its departure at one place, numbered consecutively in one
+  atomic step, `MaxChanges` bounding the total; a group's end (every member's departure in one
+  step) is such a step. *`IndInv`:* no conjunct changes; the step obligation does. From a state
+  that satisfies `IndInv`, a step that makes several changes must end in one that does: the new
+  numbers follow `Len(made)` with none announced (I-order, I-one, I-ended untouched), each change
+  lands in an empty slot of its own (I-slots, the arrival admitted by `HoldUntilTaken` and its
+  departure in the detach slot that admission found empty), and I-last holds after the last of
+  them. Expected: nothing changes in what holds or in which parts break the step; the state
+  count grows.
 - **R3, the hand-out as the code lets go of it.** An `owed` flag set by `Step` and cleared by a
   take that finds nothing; `Finish` with nothing left lets go of the role; a thread whose
   `Attempt` finds the role held goes idle; the holder, after letting go, `Recheck`s `owed` and
-  claims again. `LookAfterRelease` replaces `DrainBeforeLeave`; without it, `Delivered` fails
-  and `Quiet` is lost, promise kept, as the current part's runs say.
+  claims again. `LookAfterRelease` replaces `DrainBeforeLeave`; without it, `Delivered` fails and
+  `Quiet` is lost, promise kept, as the current part's runs say. *`IndInv`:* I-types and I-one
+  gain the phase between a release and its look (a thread there holds no change); a new conjunct,
+  stated also as an invariant `NoLostWakeUp` that the holding runs check and `IndInv` implies:
+  while a slot holds a change `owed` is set, and `owed` is set only while a thread delivers, a
+  thread is between its release and its look, a thread is about to attempt, or a history is under
+  way (R6), which is section 3.2's invariant. Its first half is section 3.2's steps 1 and 2 (stamp
+  and clear under the lock), its second step 3 (look after the release). The step must show it of
+  every action that clears `owed` or lets go of the role; an inductive run without
+  `LookAfterRelease` fails the step. This makes the safety half of `Delivered` (no change left
+  with no thread to hand it out) a proof for every length; `Delivered` and `Quiet` stay TLC's, at
+  its sizes.
 - **R4, every place held: refuse, or wait for one's own (DEC2 (c)).** The places are the
   constants and nothing more: a pool (`Pool`, the accepted links' `max_faces` places, which also
   stands for a group's member rows, whose rule is the same) and the dial role's own place
   (`DialPlace`); no action makes a place, so no place is reserved beyond them. An arrival to the
   pool (`Arrive`) is answered in the step it comes: it takes a free place (no face, no detach not
   taken), or, with none free, is REFUSED, a step that changes no place and hands no listener
-  anything, counted in `refusedHeld` when some place of the pool holds a detach not taken and in
-  `refusedFull` otherwise; it never waits. The dial role's arrival (`Redial`) is enabled only
-  while its own place's detach slot is empty: it waits, and no other arrival takes that place. New
-  checks: `RefusedOnlyWhenHeld` (a refusal counted held happened with no place of the pool free
-  and at least one holding a detach not taken; a history variable of the last refusal states it as
-  an invariant) and the progress `DialReturns` (a dial role waiting for its place is attached in
-  the end, under the deliverers' fairness and the dial's own). New part `CountApart` (each refusal
-  counted by its cause): without it every refusal is counted held, and `RefusedOnlyWhenHeld` fails
-  when the pool is full of faces; promise kept, since a counter tells a listener nothing (it is what
-  shows a slow callback in the stats). `DialReturns` fails without the deliverers' fairness (a run
-  checking that one property, as `ConnEvents_live_without_fairness.cfg` does for `Delivered`).
-  Bounds: the pool of two places and the dial's one, or the pool of one where the state count asks
-  for it; `RefusedOnlyWhenHeld` says something only with a pool of two.
+  anything, its cause `held` when some place of the pool holds a detach not taken and `full`
+  otherwise; it never waits. The dial role's arrival (`Redial`) is enabled only while its own
+  place's detach slot is empty: it waits, and no other arrival takes that place. The refusals are
+  recorded as a history variable of the last one (`lastRefusal`: its cause, and the pool's free
+  and held places at it), not as counters, so the state space stays finite and the step is the
+  same at every count; the code's two counters are what that record stands for. New checks:
+  `RefusedOnlyWhenHeld` (a refusal recorded `held` had no place of the pool free and at least one
+  holding a detach not taken) and the progress `DialReturns` (a dial role waiting for its place is
+  attached in the end, under the deliverers' fairness and the dial's own). New part `CountApart`
+  (each refusal recorded by its cause): without it every refusal is recorded `held`, and
+  `RefusedOnlyWhenHeld` fails when the pool is full of faces; promise kept, since a counter tells a
+  listener nothing (it is what shows a slow callback in the stats). `DialReturns` fails without
+  the deliverers' fairness (a run checking that one property, as
+  `ConnEvents_live_without_fairness.cfg` does for `Delivered`). *`IndInv`:* I-types gains the
+  record and the places become `Pool` and `DialPlace`; a new conjunct is `RefusedOnlyWhenHeld`
+  itself, true of the record the refusing step writes; I-last's second half (R1's form) is what
+  makes a place free for `Arrive` and what `Redial` waits on, so the step shows for both that no
+  slot is written over. A refusal changes no place, slot, table or listener, so the step keeps
+  every other conjunct by being no change of them. Implies gains `RefusedOnlyWhenHeld`; an
+  inductive run without `CountApart` fails the step. Bounds: the pool of two places and the
+  dial's one, or the pool of one where the state count asks for it (`RefusedOnlyWhenHeld` says
+  something only with a pool of two); the wider size a pool of three and the dial's place.
 - **R5, undeclare.** `Undeclare(l)` takes `l` out of the table (`gone[l]`), then waits until no
   other thread is calling `l`; `CallAndUndeclare(t, l)` is an undeclare from `l`'s own call,
   which marks `l` retired and returns, the call dropping the closure as it returns (section 3.4).
-  In the promise, an undeclared listener's `received` is a prefix of what it is owed and grows no
-  more (`NothingAfterGone`), and `Delivered` is owed only to listeners not gone. Parts:
+  A call is then two steps, its start and its return (`calling[t]`), so that there is a call to
+  wait for. In the promise, an undeclared listener's `received` is a prefix of what it is owed and
+  grows no more (`NothingAfterGone`), and `Delivered` is owed only to listeners not gone. Parts:
   `WaitForCall` (without it an undeclare returns while another thread's call is under way, and
   that call is handed to the listener after: `NothingAfterGone`, promise broken) and
   `RetireOwnCall` (without it an undeclare from the listener's own call waits on itself:
-  `Delivered` fails, promise kept, since nothing false is handed out; this is D4).
+  `Delivered` fails, promise kept, since nothing false is handed out; this is D4). *`IndInv`:*
+  I-table becomes "in the table exactly while registered and not gone"; I-one gains `calling` (a
+  thread in a call is a deliverer, calling a listener `Callable` gave it);
+  I-handed for a gone listener stops at what it held when its undeclare returned (a history
+  variable of that length); a new conjunct, the state form of `NothingAfterGone`: no thread but
+  the listener's own, in a retired call, is calling a listener whose undeclare returned, and its
+  `received` is the one recorded then. Implies gains `NothingAfterGone`; an inductive run without
+  `WaitForCall` fails the step. `RetireOwnCall` is not one `IndInv` rests on: what it keeps is
+  progress, TLC's.
 - **R6, registration in the one form DEC2 keeps (section 3.1).** `lastTaken` in the order and
   `since[l]` a listener; the listeners a change goes to are the table as it stands at each call,
   filtered by `since[l] < cur[t]` (`Callable(t)`), in place of the snapshot at the take.
   `RegisterBegin(t, l)`, one atomic step: `since[l] := lastTaken`, `from[l]` the count of
-  changes announced so far, `l` put in the table, `histories := histories + 1`.
+  changes announced so far, `l` put in the table, `histories := histories + 1`; it is enabled for
+  a thread that is idle and for one inside a call (a registration from a callback, section 3.1).
   `HistoryCall(t, l, p)`, one place a step, with no lock held: `l` handed the attach of `p` when
   `p`'s announced state (section 3.1's table) is standing. `RegisterEnd(t, l)`:
   `histories := histories - 1`, then the registering thread attempts the hand-out. `TakeFor` and
@@ -395,19 +481,49 @@ lock and returns) now holds of a history callback too.
   and reaches it neither by the hand-out nor as itself in the history: the run declares what TLC
   finds, `InOrder`, `Delivered` or `Refines`). `CallOutsideLock` stays and covers the history
   calls: without it a history or a delivery callback that reads the faces waits on itself:
-  `Delivered`, promise kept.
+  `Delivered`, promise kept. *`IndInv`:* I-table's snapshot clause goes with `SnapshotAtTake`
+  and `snap`. In its place: `lastTaken` is the count announced (with I-order, the stamp of the
+  last change taken names it); `since[l] = from[l]` for every registered listener; `histories`
+  is the number of listeners between their `RegisterBegin` and `RegisterEnd`, and while one is,
+  nothing has been announced since it began (`Len(announcements) = from[l]`) and nothing has
+  been delivered to it (the change in flight at its registration is not above its `since`).
+  I-handed changes its order: the history is handed a place at a time in the order of the
+  places, not of the numbers, so what a listener was handed is the attaches of the places its
+  walk has passed, as the announced state stood at `from[l]`, then the changes delivered to it
+  after, in the order of their numbers. The step must show all of this of a registration from
+  inside a call too. Implies keeps its theorems; `AnnouncedByNumber` holds as before. Inductive
+  runs without `PauseForHistory`, `SinceFilter` and `RegisterInOneSpan` each fail the step,
+  replacing the three runs of the parts they replace. `Refines` stays TLC's: the mapping is to
+  read a listener between its two registration steps as not yet registered, so `RegisterEnd` is
+  the promise's registration (the pause is what keeps the count announced at it equal to
+  `since`), or the promise is to hand a history a place at a time; which one is the formal
+  track's choice.
 - **R7, the history's source.** A part `HistoryOfAnnounced`, whose removal reads a place's history
   from the changes made, not those announced (the code's `face_link_at` today). Expected without
   it, one run each: `AtMostOnce` (D1, an arrival held untold in the history and then handed out)
   and `InOrder` (D2, the detach of a face whose attach the history left out). This pins the
   defect class of section 2.3 to two runs, which go red on the code's shape and green on 3.1's.
+  *`IndInv`:* the code keeps no "already announced" mark (assumption 6), so `HistoryCall` reads
+  a place's announced state from what its slots hold and whether it is up, by section 3.1's five
+  rows, and `told` becomes a history variable read only by the proof. A new conjunct says the
+  two agree: for every place, the announced state read from its slots and `Up(p)` is standing
+  exactly when `told[p]` is an attach. It rests on R1's I-slots, I-last and I-order, and it is
+  what makes section 3.1's table a fact for every length of execution, not only at TLC's bounds.
+  An inductive run without `HistoryOfAnnounced` fails the step (I-handed, at a `HistoryCall`).
 - **R8, a close.** zenoh-pico's close tells its listeners nothing and drops them after the callbacks
   under way return (section 2.2, `src/session/utils.c:176-237`); wz's close does the same. Model
   it as `Close`, a step after which no step and no call happens: every listener is gone, what was
   held untold is dropped, and the promise ends there. `Delivered` and `DialReturns` are owed only
   to behaviours that do not close; `NothingAfterGone` covers every listener after the close. No
   part: a close that told the departures held would be a difference from zenoh-pico, not a
-  mechanism of this protocol.
+  mechanism of this protocol. `Close` is enabled only while no call is under way, which stands
+  for zenoh-pico's wait for the callbacks under way (`_z_sync_group_wait`); a close from inside a
+  callback is not modelled. It empties the slots and ends the deliverer's role, so `Quiet` holds
+  after it and stays possible. *`IndInv`:* a new conjunct: once closed, every listener is gone
+  with what it held recorded (R5), no thread delivers, attempts or calls, and the slots are
+  empty; every other action is enabled only while not closed. The step must show that `Close`
+  lands in a state that satisfies `IndInv`, I-handed of each listener frozen at what it held;
+  after it there is no step to show.
 
 **The parts after the request.** `TwoSlots`, `HoldUntilTaken`, `SeqOrder`, `OneDeliverer`,
 `LookAfterRelease`, `CallOutsideLock`, `PauseForHistory`, `SinceFilter`, `RegisterInOneSpan`,
@@ -415,10 +531,22 @@ lock and returns) now holds of a history callback too.
 scope with the off form), `InsertInLock` (into `RegisterInOneSpan`), `SnapshotAtTake` (replaced by
 `SinceFilter`), `DrainBeforeLeave` and `HoldUntilDelivered` (renamed with their new meaning). The
 checks: `InOrder`, `AtMostOnce`, `NothingAfterGone` and `Refines` of the promise; `SlotBound`,
-`InFlightBound` and `RefusedOnlyWhenHeld` of the protocol; progress `Delivered` and
-`DialReturns`; `Quiet` always possible. The holding runs' bounds stay those of today where the
-state count allows (two pool places and the dial's, two listeners, two threads, three changes; four
-for the `HoldUntilTaken` run), and each holding run records its count.
+`InFlightBound`, `RefusedOnlyWhenHeld`, `NoLostWakeUp` and `AnnouncedByNumber` of the protocol;
+progress `Delivered` and `DialReturns`; `Quiet` always possible. The holding runs' bounds stay
+those of today where the state count allows (two pool places and the dial's, two listeners, two
+threads, three changes; four for the `HoldUntilTaken` run), and each holding run records its
+count.
+
+**The inductive invariant after the request.** `IndInv` implies `SlotBound`, `InFlightBound`,
+`InOrder`, `AtMostOnce`, `AnnouncedByNumber`, `NothingAfterGone`, `RefusedOnlyWhenHeld` and
+`NoLostWakeUp`, and holds for base, step and implies at each size of its holding runs. It rests on
+eleven parts, each with an inductive run that takes it out and fails the step: `TwoSlots`,
+`HoldUntilTaken`, `SeqOrder`, `OneDeliverer`, `PauseForHistory`, `SinceFilter`,
+`RegisterInOneSpan`, `HistoryOfAnnounced`, `WaitForCall`, `CountApart` and `LookAfterRelease`.
+`CallOutsideLock` and `RetireOwnCall` keep progress only, and no inductive run takes them out.
+Where the step holds without one of the eleven, or fails without a part this list leaves out,
+that is a finding, and it comes back to this file. `Delivered`, `DialReturns`, `Quiet` and
+`Refines` stay bounded, TLC's.
 
 ## 5. What is not settled here
 
