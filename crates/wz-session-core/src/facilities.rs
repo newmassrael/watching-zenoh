@@ -30,7 +30,7 @@
 
 use alloc::collections::BTreeSet;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::locator::{parse_any_locator, AnyLocator, Proto};
@@ -354,10 +354,7 @@ pub fn read_any_endpoint(endpoint: &str) -> EndpointReading {
         Ok(AnyLocator::Named { proto, .. }) => Ok(Endpoint::Ip { proto, named: true }),
         Ok(AnyLocator::Unixsock(_)) => Ok(Endpoint::UnixSocket),
         Ok(AnyLocator::Unixpipe(_)) => Ok(Endpoint::UnixPipe),
-        Ok(AnyLocator::Serial(_)) => Err(reason_of(
-            endpoint,
-            ": a serial device is a request no facility of the vocabulary names",
-        )),
+        Ok(AnyLocator::Serial(_)) => serial_reading(endpoint),
         Ok(AnyLocator::Vsock(_)) => Err(reason_of(
             endpoint,
             ": a vsock socket is a request no facility of the vocabulary names",
@@ -366,6 +363,16 @@ pub fn read_any_endpoint(endpoint: &str) -> EndpointReading {
             "{endpoint}: not a locator this build reads ({error:?})"
         )),
     }
+}
+
+/// A serial line, `endpoint` the text it was read from: a request no facility of the vocabulary
+/// names, so the reading is the reason. A reader whose own grammar has read a serial line answers
+/// with this rather than reading the text again.
+pub fn serial_reading(endpoint: &str) -> EndpointReading {
+    Err(reason_of(
+        endpoint,
+        ": a serial device is a request no facility of the vocabulary names",
+    ))
 }
 
 /// What dialling or binding `endpoint` asks for.
@@ -772,6 +779,21 @@ mod tests {
             Err(
                 "serial//dev/ttyUSB0#baudrate=115200: a serial device is a request no facility \
                  of the vocabulary names"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// A reader's own reading of a serial line gives the reason the grammar of every scheme gives.
+    #[test]
+    fn a_serial_line_read_by_its_reader_is_the_same_reason() {
+        let text = "serial/12.13#baudrate=115200";
+        assert_eq!(serial_reading(text), read_any_endpoint(text));
+        assert_eq!(
+            serial_reading(text),
+            Err(
+                "serial/12.13#baudrate=115200: a serial device is a request no facility of the \
+                 vocabulary names"
                     .to_owned()
             )
         );
