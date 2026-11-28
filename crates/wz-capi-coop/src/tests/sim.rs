@@ -46,7 +46,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -2405,6 +2405,8 @@ fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
 #[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_dials_again_over_a_dial_answered_later() {
+    use wz_capi_port::PeerLists;
+
     let sim = Sim::new(0x5eed_d1a2);
     let dials = Dials::new();
     let router = sim.stand_in(CatchAll::None);
