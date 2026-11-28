@@ -293,6 +293,9 @@ Together about -7,300 to -12,000 (estimate). What remains past them is the proto
 sorted maps) and the cache's records (about 6,700 over its heap ring): the form of a kept sample,
 which 7.6 asks about before any step is planned on it.
 
+AS2 and AS3 rest on R2, which 7.7 reads false: a context keeps its count of the subscriber. What
+stands of the two, and the form AS4 to AS6 take with the counts kept, is written there.
+
 ### 7.6 Open, to read before a step
 
 - **One kept-sample form.** The ring writes a sample into a record (`RecordRing::write`) and reads
@@ -326,3 +329,48 @@ which 7.6 asks about before any step is planned on it.
 - **The tokio engine's L3.** Architecture section 3 has the tokio engine drive the same L2/L3; until
   it does, R1's tables are lent from its heap and R3's legs are counted in its own engine. A step
   of this section that cannot keep the tokio host green on its own is split there, not bridged.
+
+### 7.7 A premise read false: a callback's context keeps its count (AS2, AS3)
+
+R2 says a callback's context is the row's handle and that the drop of a context lets nothing go,
+because the undeclare of every session row waits for its running call (P11). That holds for an
+undeclare made outside a callback and not for one made inside one, which the doors admit:
+`free_advanced_subscriber` (`crates/wz-capi-pico/src/advanced.rs` @
+`unsafe fn free_advanced_subscriber(`) waits for the closures unless it is made from inside a
+callback, and the cooperative engine lets a subscriber row a call of which runs go once that call
+ends (`crates/wz-capi-coop/src/engine.rs` @ `fn undeclare_subscriber(&self, row: EntityRow) {`).
+The host calls the program's sample callback from inside `on_live`, `on_reply` and the flushes,
+with the machine's guard held (`shared.lock().handle_live(view, now)`). A program that undeclares
+the advanced subscriber there retracts the subscription, whose callback the engine lets go of at
+the end of the call, and returns; under R2 the row would be let go of then, with `on_live` still
+borrowing its machine, and a declaration made next in the same callback would be handed the same
+row. So the row may go only with the drop of the last callback that can still be running: that drop
+lets the row go, and the row needs a count of the callbacks that stand. That count is the
+subscriber's lodging now (`Strong<Shared>` in its place's `SubscriberCore`), and zenoh-pico keeps
+the same count for the same reason: each of its callbacks holds a count of the one state
+(`_ze_advanced_subscriber_state_rc_t`).
+
+What follows for the steps:
+
+- R1 holds as it stands: the subscriber's place is already a row of the session's region
+  (`Slot::<AdvSubPlace>::take_entity(.., Kind::AdvancedSubscriber)`, lent by `PlaceRows`). R2
+  does not: no step removes the contexts' counts, and the parts of AS2's and AS3's estimates that
+  counted `Strong<Shared>`, `own_sink` and the counts each context holds as going are withdrawn.
+- What stands of AS2: the place keeps several counted parts of one subscriber (the host's part with
+  the hold of the place, the miss set's lodging and keep, the forms' lodging and keep, the sample
+  closure counted in the place), where one count could stand for all of them, as zenoh-pico's one
+  count does. To read before a step is planned on it: the owned miss listeners' handles outlive
+  the subscriber's owner, which R6 bears on.
+- What stands of AS3: the get's `Finish` as a tag of the source's slot (R3's second half and the
+  word of 7.6) does not rest on R2.
+- R4 to R6 stand with each context a count of the subscriber (a weak one for a job, as now). AS4
+  writes a job as one static body per kind over that count, which the engine's table holds and
+  moves out for the job's run, so a run clones nothing (section 6).
+
+A finding of the same reading, not run: the teardown cancels the gets through the token, whose
+`cancel` waits until every registered fan is dropped (`crates/wz-capi-port/src/cancellation.rs` @
+`pub fn cancel(&self) {`), and a get's fan is dropped at its end, after its callback's drop
+(`GetSlot::end`). A program that undeclares the advanced subscriber from inside a sample the host
+delivers out of a recovered reply (`on_reply`, then `handle_recovered`) would wait there for the
+fan of the get whose callback is running. A test that undeclares from inside a recovered delivery
+is what would show it.
