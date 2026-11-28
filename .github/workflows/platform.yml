@@ -1468,15 +1468,16 @@ jobs:
           python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
-      # wz's own doors, which zenoh-pico has no switch of, on wz's side alone. The library without its
-      # doors is held to WIN, and each door over it to a size budget of its own: a ratchet at its
-      # reading until what it adds is within the budget, then a lock at the budget (D9 rule 10). The release profile
-      # without its doors (`configs/profiles/host-peer.conf`) and each door over it alone are built as
-      # the release DLL is, in its target directory, and each is held to its row against the reading
-      # the step above left, which is a same build of each while no door turns a switch of zenoh-pico's
-      # on (the judge holds it). It runs whatever the step above found, so a red release row still
+      # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
+      # (`configs/profiles/host-peer.conf`: the zenoh-pico preset with the switches of zenoh-pico's
+      # the release turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
+      # at its reading until what it adds is within the budget, then a lock at the budget; and each
+      # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone
+      # are built as the release DLL is, in its target directory, and each is held to its row against
+      # the reading the step above left, which is a same build of each while none of them turns a
+      # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
-      - name: the release DLL's zenoh-pico features and each door over them, held to their ceiling rows (gated)
+      - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
         env:

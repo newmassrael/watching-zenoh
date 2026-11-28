@@ -2337,7 +2337,7 @@ unless a feature brings `wz-capi-coop/runtime-plan` (`peer`, `multicast-transpor
 | `pico-peer-coop` | `os-host,link-udp,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-peer` | `PICO_BASE,peer` | cooperative | `Lent` | at open (D12) |
 | `pico-default` | the crate's defaults (`peer`, `multicast-transport`, `config-policy`, ...) | cooperative | `Lent` | at open (D12) |
-| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity) | cooperative | `Lent` | at open (D12) |
+| `pico-api-coop-nostd` | the `host-peer` profile's (the peer role, zenoh-pico's multicast transport, the advanced plane, the unstable API, connectivity; none of wz's own behaviours since D-API-1, `api-size.md` section 4.1) | cooperative | `Lent` | at open (D12) |
 | `capic-client` to `capic-default-lean` | `wz-capi-c`'s lists and defaults | tokio | `Heap` | as it grows, each limit bound at open (`binding_heap = "open"`) |
 
 Every pico case is the D12 form, and so is every case of the size ledger (C1cs:

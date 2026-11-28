@@ -484,19 +484,24 @@ derived from the declaration and never chosen by hand:
      (`zext_*`), which zenoh-pico has no switch of. A door's bytes therefore count on wz's side
      alone, and rule 8's row is the release DLL whole, held so that it does not grow, and no
      verdict of like against like. The verdict is `pico-api-windows-x64` and
-     `pico-api-windows-x86`: the release profile without its doors
-     (`configs/profiles/host-peer.conf`), built as the release DLL is (without `std`, the
+     `pico-api-windows-x86`: the release DLL's twin (`configs/profiles/host-peer.conf`), the
+     zenoh-pico preset with the four switches of zenoh-pico's the release turns on and none of
+     wz's own doors or behaviours (owner's delegated ruling of 2026-11-28, D-API-1 form (a),
+     `docs/c-abi-migration/api-size.md` section 4.1), built as the release DLL is (without `std`, the
      `capi-nostd` profile and configuration, the same link), against the same reading's
      zenoh-pico. Each door is held apart by a row of that library and the door alone,
      `pico-api-windows-<width>-with-<door>`, as Layer C1cs pairs a capability with the build
      without it; the judge prints the door's bytes over the library without it, and zenoh-pico's
-     are none; each door is held to a size budget of its own (rule 10), not to WIN.
+     are none; each door is held to a size budget of its own (rule 10), not to WIN. Each of wz's
+     own behaviours of every session that the release keeps and the zenoh-pico defconfig turns
+     off (`RELEASE_BEHAVIOURS`) is held apart the same way, by
+     `pico-api-windows-<width>-with-<behaviour>`, a ratchet (rule 10).
      `pico_windows_package.py --size-features` builds and grades them in the job that
      reads rule 8's row, against the reference that step built: it fails a library whose derived
      zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
      reference of its own), and fails when `host-peer-ext`'s features are not `host-peer`'s and
-     exactly the doors that have rows (`RELEASE_DOORS`), so a door added to the release has its
-     rows from the commit that adds it. The library with `std` is no release form (the release
+     exactly the doors and behaviours that have rows (`RELEASE_DOORS`, `RELEASE_BEHAVIOURS`), so
+     a feature added to the release has its rows from the commit that adds it. The library with `std` is no release form (the release
      workflow ships the one library without it, and `--release` refuses a set with `std`), so no
      row reads it: its sizes are printed by the package job and gate nothing. The rows start
      unfilled, as rule 7 says, and are filled from the hosted run that first reads them.
@@ -515,10 +520,12 @@ derived from the declaration and never chosen by hand:
      - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
-     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`): the
-       release DLL whole (rule 8), and the Linux library of the crate's default, which carries
-       every extension door and is no zenoh-pico bundle, so that holding it to WIN would contradict
-       the target's own definition. No win target, no debt and no condition of a release: the row
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`, and
+       `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
+       library of the crate's default, which carries every extension door and is no zenoh-pico
+       bundle, so that holding it to WIN would contradict the target's own definition, and each of
+       wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
+       not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row
        only refuses growth. A reading over `ratio_at_most` by more than the tolerance fails; a
        reading under it by more passes and prints the tighter row to commit; a reading that is a
        WIN passes and is not locked.

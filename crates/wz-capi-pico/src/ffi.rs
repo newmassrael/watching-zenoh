@@ -343,7 +343,9 @@ impl OpenClosures {
     /// One more held open here, or one more keep of the owner's place (`kept`), which no wait
     /// waits for. The place must stand: its owner holds it, or, once the owner let go of it, a hold
     /// or a keep counted before does (a background listener's place, which the session's table of
-    /// listeners holds and its fan holds again for each call).
+    /// listeners holds and its fan holds again for each call). One body, out of line, as every
+    /// hold and keep reaches it, as every let-go reaches `CountIn::let_go`'s.
+    #[inline(never)]
     fn count_one(&self, kept: bool) {
         let mut state = self.state.lock();
         debug_assert!(

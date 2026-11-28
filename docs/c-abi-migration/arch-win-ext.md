@@ -24,7 +24,8 @@ extends `docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, mig
 
 ### 2.1 The readings
 
-`pico-api-windows-x64` (the release profile without wz's doors, `LIKE_PROFILE = "host-peer"`), from
+`pico-api-windows-x64` (the release profile without wz's doors, `LIKE_PROFILE = "host-peer"`, as it
+was until D-API-1 of `api-size.md` section 4.1 made it the preset with the release's four switches), from
 the job log of each completed Platform run between the two rows (`gh api
 repos/{owner}/{repo}/actions/jobs/<job>/logs`, the lines `pico-api-windows-x64: text=`), with the
 size gate's client on the same host:
