@@ -101,8 +101,8 @@ impl EndpointAt {
         }
     }
 
-    /// The endpoint a dial reached or a link was taken on, as `endpoint` names it
-    /// ([`EndpointAt::from`]); none for `None`.
+    /// The endpoint a dial reached or a link was taken on, as `endpoint` names it (its `From`);
+    /// none for `None`.
     pub fn of_dial(endpoint: Option<&DialEndpoint>) -> Self {
         endpoint.map_or(Self::Unnamed, Self::from)
     }
