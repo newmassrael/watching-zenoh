@@ -298,7 +298,9 @@ lowest, a text read with no build:
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
   `tests/` or `benches/` directory, a file named `tests.rs` or `*_tests.rs`). The covered crates
-  are `wz-capi-coop`; another crate joins with its first table rows. Each file is read with its
+  are `wz-capi-coop`, `wz-capi-pico` and `wz-runtime-coop`; another crate joins with the rows of
+  every module of it that reaches a source that day, and each crate is read on its own (an import
+  resolves within its crate). A covered crate whose population reads as empty is a lost subject. Each file is read with its
   comments and the bodies of its literals blanked (`scripts/lib/rust_comments.py`).
 - **Reach**, derived: a module reaches a source when its text names one of the source's needles
   (section 4), or when it takes from another module of the population an item that reaches it:
@@ -323,7 +325,10 @@ lowest, a text read with no build:
   (47 rows of 50 modules: 40 `pending`, 7 `system`), so the gate is green on the day it lands
   and every migration deletes a row; a row is never added for a module that is unit-layer
   today. That last rule is the review's: the gate cannot tell a new system-layer module from a
-  unit module that went back to the host.
+  unit module that went back to the host. `wz-capi-pico` joined with the rows of the 55 of its
+  test modules that reached a source that day (40 `pending`, 15 `system`: a raw host stream, a
+  child process, a tty pair, threads at once or under load); `wz-runtime-coop` joined with none,
+  its five test modules reaching no source.
 - **Wiring**, beside the census coverage gate: the pre-push list (`.githooks/pre-push`, after
   `"logic_census_coverage_gate.py --check"`), and in Layer C0 of `scripts/run-ci.sh` the two legs
   `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the second
@@ -336,7 +341,12 @@ lowest, a text read with no build:
   declares them it is green; a module with its row taken out, a row for a missing file, a row
   with no reason, a stale source, a row for a module that reaches nothing, a source left out, an
   unknown kind or source, a row of three cells and a wrong header are each a finding; an empty
-  population and a table of no row are each refused.
+  population and a table of no row are each refused. A second and a third covered crate hold the
+  reading per crate: an import takes the item of its own crate and not one of the same name in
+  another, a `*_tests.rs` module and a file below an integration target's directory reach what
+  they name, a glob of the product module a test module sits in is no reach, a module of the
+  second crate with its row taken out is a finding, and a covered crate of no test module is
+  refused.
 
 What the gate does not see, by its construction: a source reached through a macro, a re-export,
 an impl block in another file than its type, or a product item; an integration test target

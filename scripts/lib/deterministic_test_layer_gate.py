@@ -23,7 +23,8 @@ nothing said which modules had not moved yet.
 The POPULATION is every tracked `.rs` file of a crate in `COVERED` whose path is a test's: in a
 `tests/` or `benches/` directory, or named `tests.rs` or `*_tests.rs`. Each is read with its
 comments and the bodies of its literals blanked (`rust_comments.py`), so a source named in prose
-or in a message is not a reach.
+or in a message is not a reach. Each crate is read on its own: an import resolves only within the
+crate of the file that makes it.
 
 A module REACHES a source when its text names one of the source's needles (`SOURCES`), or when it
 takes from another module of the population (a `use super::..` or `use crate::tests::..` import,
@@ -48,7 +49,8 @@ subject), the sources it reaches and the reason. A finding is
   which gives no reason;
 - a row that declares a source its module no longer reaches (the row is stale: take the source
   out, and the row once its module reaches nothing), or that leaves out a source it reaches;
-- a population of no module, or a table of no row: the gate lost its subject.
+- a population of no module, a covered crate with no test module, or a table of no row: the gate
+  lost its subject.
 
 The first table listed every module that reached a source on the day it landed. A migration
 deletes a row; a row is added only for a module whose subject is the host.
@@ -77,8 +79,9 @@ from rust_comments import strip_comments  # noqa: E402  -- after the path insert
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = "docs/deterministic-tests/system-layer.tsv"
 
-# The crates whose test modules are held to the layer rule.
-COVERED = ("wz-capi-coop",)
+# The crates whose test modules are held to the layer rule. A crate joins with the rows of every
+# module of it that reaches a source on the day it joins.
+COVERED = ("wz-capi-coop", "wz-capi-pico", "wz-runtime-coop")
 
 HEADER = ("path", "kind", "sources", "reason")
 KINDS = ("pending", "system")
@@ -396,13 +399,19 @@ def parse_table(text: str) -> tuple[list[tuple[str, str, str, str]], list[str]]:
     return rows, bad
 
 
-def judge(files: dict[str, str], table_text: str) -> tuple[list[str], dict[str, int]]:
+def judge(files: dict[str, str], table_text: str,
+          covered: tuple[str, ...] = COVERED) -> tuple[list[str], dict[str, int]]:
     """Every finding of a population (path to text) against the table's text, and the counts of
-    what is placed. Raises LostSubject on a population or a table that reads as empty."""
+    what is placed. Raises LostSubject on a population or a table that reads as empty, or on a
+    covered crate of which the population holds no module."""
     rows, found = parse_table(table_text)
     if not files or not rows:
         raise LostSubject(f"read {len(files)} test module(s) and {len(rows)} table row(s); the "
                           "gate lost its subject and must not pass over an empty population")
+    empty = [crate for crate in covered if not any(crate_of(path) == crate for path in files)]
+    if empty:
+        raise LostSubject(f"read no test module of {', '.join(empty)}; a covered crate whose "
+                          "population reads as empty is a lost subject, never a pass")
     reach = reach_of(files)
     seen: dict[str, int] = {}
     for path, _, _, _ in rows:
@@ -417,7 +426,7 @@ def judge(files: dict[str, str], table_text: str) -> tuple[list[str], dict[str, 
             found.append(f"`{path}` has {n} rows; give it one")
         if path not in reach:
             found.append(f"`{path}` has a row but is not a tracked test module of "
-                         f"{', '.join(COVERED)}")
+                         f"{', '.join(covered)}")
     for path, kind, cell, reason in rows:
         if kind not in KINDS:
             found.append(f"`{path}`: kind `{kind}` is not one of {', '.join(KINDS)}")
@@ -531,6 +540,22 @@ FIXTURES = {
                              "    let _ = UdpSocket::bind;\n}\n"),
 }
 
+# A second covered crate: a test root with an item of the name the first crate's root reaches the
+# clock by, which reaches nothing here; a module that imports it; a `*_tests.rs` module beside
+# the product; and an integration file below a directory of the target.
+SECOND_FIXTURES = {
+    "src/tests.rs": "pub(crate) fn host_open() -> u32 {\n    0\n}\n\nmod same_name;\n",
+    "src/tests/same_name.rs": "use super::host_open;\n\nfn t() {\n    host_open();\n}\n",
+    "src/view_tests.rs": "fn t() {\n    std::thread::spawn(|| {});\n}\n",
+    "tests/it/files/door.rs": ("fn t() {\n    std::thread::sleep(std::time::Duration::ZERO);"
+                               "\n}\n"),
+}
+
+# A third covered crate whose one test module takes a glob of the product module it sits in.
+THIRD_FIXTURES = {
+    "src/link/tests.rs": "use super::*;\n\n#[test]\nfn t() {\n    let _ = 1;\n}\n",
+}
+
 
 def selftest() -> int:
     failures: list[str] = []
@@ -541,9 +566,13 @@ def selftest() -> int:
         if not ok:
             failures.append(name)
 
-    crate = f"crates/{COVERED[0]}/"
+    crate, second, third = (f"crates/{name}/" for name in COVERED[:3])
     files = {crate + rel: text for rel, text in FIXTURES.items()}
-    reach = {path[len(crate):]: sources for path, sources in reach_of(files).items()}
+    files.update({second + rel: text for rel, text in SECOND_FIXTURES.items()})
+    files.update({third + rel: text for rel, text in THIRD_FIXTURES.items()})
+    reached = reach_of(files)
+    reach = {path[len(crate):]: sources for path, sources in reached.items()
+             if path.startswith(crate)}
     expect("a module that names a needle reaches its source", reach["src/tests/clocked.rs"],
            ["clock"])
     expect("an item imported from the test root brings what it reaches",
@@ -560,6 +589,14 @@ def selftest() -> int:
            [])
     expect("an integration target reaches what it names", reach["tests/integration.rs"],
            ["socket"])
+    expect("an import takes an item of its own crate, not one of the same name in another",
+           reached[second + "src/tests/same_name.rs"], [])
+    expect("a `*_tests.rs` module of a second crate reaches what it names",
+           reached[second + "src/view_tests.rs"], ["thread"])
+    expect("a file below an integration target's directory reaches what it names",
+           reached[second + "tests/it/files/door.rs"], ["clock"])
+    expect("a glob of the product module a test module sits in is no reach",
+           reached[third + "src/link/tests.rs"], [])
 
     header = "\t".join(HEADER)
     rows = {
@@ -572,6 +609,11 @@ def selftest() -> int:
         "src/tests/pathed.rs": "pending\tclock\tthrough the root",
         "tests/integration.rs": "system\tsocket\tthe host's sockets are its subject",
     }
+    second_rows = {
+        "src/view_tests.rs": "system\tthread\tthe host scheduler",
+        "tests/it/files/door.rs": "pending\tclock\twaits on the wall clock",
+    }
+    covered = tuple(COVERED[:3])
 
     def table(change: dict[str, str | None] | None = None, head: str = header) -> str:
         merged = dict(rows)
@@ -581,12 +623,17 @@ def selftest() -> int:
             else:
                 merged[path] = row
         lines = ["# a comment line", head] + [f"{crate}{p}\t{r}" for p, r in merged.items()]
+        lines += [f"{second}{p}\t{r}" for p, r in second_rows.items()
+                  if (change or {}).get(second + p, "") is not None]
         return "\n".join(lines) + "\n"
 
     def has(text: str, fragment: str) -> bool:
-        return any(fragment in f for f in judge(files, text)[0])
+        return any(fragment in f for f in judge(files, text, covered)[0])
 
-    expect("the declared tree is green", judge(files, table())[0], [])
+    expect("the declared tree is green", judge(files, table(), covered)[0], [])
+    expect("a module of a second crate that reaches a source with no row is a finding",
+           has(table({second + "src/view_tests.rs": None}),
+               "view_tests.rs` reaches thread and has no row"), True)
     expect("a module that reaches a source with no row is a finding",
            has(table({"src/tests/clocked.rs": None}), "clocked.rs` reaches clock and has no row"),
            True)
@@ -618,13 +665,16 @@ def selftest() -> int:
     for name, (population, text) in {
         "an empty population": ({}, table()),
         "a table of no row": (files, header + "\n"),
+        "a covered crate of no test module": (
+            {path: text for path, text in files.items() if not path.startswith(third)},
+            table()),
     }.items():
         try:
-            judge(population, text)
+            judge(population, text, covered)
         except LostSubject:
             lost.append(name)
-    expect("an empty population or table is refused, never a pass", lost,
-           ["an empty population", "a table of no row"])
+    expect("an empty population, crate or table is refused, never a pass", lost,
+           ["an empty population", "a table of no row", "a covered crate of no test module"])
 
     expect("a use tree expands to its paths",
            expand_use("super::{a, b::{c, d as e}, self}"),
