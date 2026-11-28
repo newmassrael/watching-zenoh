@@ -3,8 +3,8 @@
 
 //! A counted table of rows, each a value made in an allocation of its own at the row's first use
 //! and kept where it lies until the table is dropped ([`OnceRows`]): what the read slots of the
-//! faces past the dial role's and the places of the faces' rooms lie in where the session's tables
-//! take their memory on use. A row is read through a shared reference by every read, with no lock:
+//! faces and the places of the faces' rooms lie in where the session's tables take their memory on
+//! use. A row is read through a shared reference by every read, with no lock:
 //! its value is published whole, once, and never moved or let go of while the table stands, so a
 //! reader that sees the row made reads a value that stays. A table held under a lock of its own
 //! (the rooms') makes and changes its values with the table held alone instead.
@@ -13,7 +13,10 @@ use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::AtomicPtr;
-#[cfg(any(all(feature = "listen", not(wz_round)), all(test, feature = "std")))]
+#[cfg(any(
+    all(any(feature = "listen", feature = "group"), not(wz_round)),
+    all(test, feature = "std")
+))]
 use core::sync::atomic::Ordering;
 
 use wz_session_core::bounded::{BoundedVec, OnUse};
@@ -38,7 +41,10 @@ impl<T> OnceRow<T> {
     }
 
     /// The row's value, once it was made.
-    #[cfg(any(all(feature = "listen", not(wz_round)), all(test, feature = "std")))]
+    #[cfg(any(
+        all(any(feature = "listen", feature = "group"), not(wz_round)),
+        all(test, feature = "std")
+    ))]
     fn get(&self) -> Option<&T> {
         // SAFETY: a pointer is stored once, after the whole value was written in its allocation
         // (`OnceRows::made`, whose release this acquire reads), and the value is dropped only by
@@ -118,13 +124,16 @@ impl<T> OnceRows<T> {
     }
 
     /// The value of row `row`, once it was made; `None` past the rows or before.
-    #[cfg(all(feature = "listen", not(wz_round)))]
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
     pub(in crate::engine) fn get(&self, row: usize) -> Option<&T> {
         self.rows.get(row).and_then(OnceRow::get)
     }
 
     /// Every row in order, each its value once it was made.
-    #[cfg(any(all(feature = "listen", not(wz_round)), all(test, feature = "std")))]
+    #[cfg(any(
+        all(any(feature = "listen", feature = "group"), not(wz_round)),
+        all(test, feature = "std")
+    ))]
     pub(in crate::engine) fn rows(
         &self,
     ) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
@@ -132,8 +141,11 @@ impl<T> OnceRows<T> {
     }
 
     /// The values made, in the order of their rows.
-    #[cfg(any(all(feature = "listen", not(wz_round)), all(test, feature = "std")))]
-    pub(in crate::engine) fn iter(&self) -> impl Iterator<Item = &T> {
+    #[cfg(any(
+        all(any(feature = "listen", feature = "group"), not(wz_round)),
+        all(test, feature = "std")
+    ))]
+    pub(in crate::engine) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.rows().flatten()
     }
 
@@ -179,7 +191,7 @@ impl<T> OnceRows<T> {
     /// # Safety
     /// `write` leaves a whole `T` at the pointer it is handed, which is aligned for `T` and valid
     /// for writes of one, and does not unwind; the value is not moved from there.
-    #[cfg(all(feature = "listen", not(wz_round)))]
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
     pub(in crate::engine) unsafe fn made(
         &self,
         row: usize,

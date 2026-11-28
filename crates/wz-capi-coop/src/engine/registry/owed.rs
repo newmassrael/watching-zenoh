@@ -19,9 +19,9 @@
 //! peer declaration is such a relation over the face table; the on-use form's row
 //! (`FaceToken`) is that relation's row.
 
-use super::FaceId;
 #[cfg(wz_on_use)]
-use super::{names_face, DIAL_FACE};
+use super::names_face;
+use super::FaceId;
 #[cfg(wz_round)]
 use super::{App, RoundDelivery};
 #[cfg(wz_on_use)]
@@ -60,7 +60,7 @@ pub(super) struct Owed(OwedTokens<OWED_ROWS>);
 
 #[cfg(wz_lent)]
 impl Owed {
-    /// The table before the registry's walk lends it its rows (`RegistryOf::new`): of no row.
+    /// The table before the registry's walk lends it its rows (`Registry::new`): of no row.
     pub(super) fn rowless() -> Self {
         Self(BoundedVec::default())
     }
@@ -78,10 +78,10 @@ impl Owed {
         .counted(RowCount::OwedTokens)
     }
 
-    /// Whether a face may be admitted beside those `holders` names: always, the session's token
+    /// Whether a face may be admitted beside those `_past_dial` names: always, the session's token
     /// pool bounding what the faces hold and owe together.
     #[inline]
-    pub(super) fn admits_face(&mut self, _holders: &[FaceId]) -> bool {
+    pub(super) fn admits_face(&mut self, _past_dial: &[FaceId]) -> bool {
         true
     }
 
@@ -170,14 +170,14 @@ impl Owed {
         ))
     }
 
-    /// Whether a face may be admitted beside the faces `holders` names: the relation's rows left
-    /// hold the tokens of every face held but the dial role's, which never goes, and of the new
-    /// one, its rows taken now where they were not. A refusal is answered as a face past the
-    /// session's faces is.
-    pub(super) fn admits_face(&mut self, holders: &[FaceId]) -> bool {
-        let may_go = holders
+    /// Whether a face may be admitted beside the faces `past_dial`, the marks of the places past
+    /// the dial role's, names: the relation's rows left hold the tokens of every face held there,
+    /// the dial role's face never going, and of the new one, its rows taken now where they were
+    /// not. A refusal is answered as a face past the session's faces is.
+    pub(super) fn admits_face(&mut self, past_dial: &[FaceId]) -> bool {
+        let may_go = past_dial
             .iter()
-            .filter(|holder| names_face(**holder) && **holder != DIAL_FACE)
+            .filter(|holder| names_face(**holder))
             .count();
         self.0.admits_face(may_go)
     }

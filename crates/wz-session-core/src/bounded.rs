@@ -1758,7 +1758,8 @@ pub enum RowCount {
     WriteFilters,
     /// `MAX_MATCHING_LISTENERS`.
     MatchingListeners,
-    /// `MAX_PENDING_QUERIES`.
+    /// The pending gets' one table: `MAX_PENDING_QUERIES` and, with `liveliness-get`,
+    /// `MAX_PENDING_LIVELINESS_GETS`, every get of either kind a row of it.
     PendingGets,
     /// `MAX_PENDING_REPLIES`: the replies the consolidating gets hold back.
     HeldReplies,
@@ -1779,7 +1780,8 @@ pub enum RowCount {
     /// The sets of face tables an engine holds, one for each face its config admits.
     FaceSets,
     /// The rows of an engine's index of which face holds each of its sets of face tables, one for
-    /// each set: a table of its own beside the sets', so a plan reads each from its own lines.
+    /// each set past the dial role's, whose face holds its set for the engine's life and so has no
+    /// row: a table of its own beside the sets', so a plan reads each from its own lines.
     HeldSets,
     /// The tables of tokens the faces that went still owe the liveliness subscribers, one for each
     /// row of the session's pool of its peers' tokens.

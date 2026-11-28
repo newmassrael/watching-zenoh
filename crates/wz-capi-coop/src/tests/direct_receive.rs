@@ -78,6 +78,47 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     );
 }
 
+/// A get its Final ends is handed out by the delivery of the read that read the Final: what it
+/// held back, then its end, with no read after it. The get keeps the latest reply of each key, so
+/// its reply is held to its end and reaches the callback only as the end is handed out. The
+/// CONTROL is each read before the Final: the leg is open and handed nothing. Turned red by a
+/// Final whose dispatch leaves the engine's word of ended gets unset (`note_ended_gets` after
+/// `dispatch_reply` in `direct`), which leaves the end to a later read's sweep.
+#[cfg(all(feature = "query", not(wz_round)))]
+#[test]
+fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::reply_sink::ReplyKind;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    super::get::settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
+    let opts = super::get::remote_get().with_consolidation(ConsolidationMode::Latest);
+    let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None, None);
+    assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+    let before = engine.reply_dispatches();
+    // The Response and its Final, each counted as the read hands it to the gets.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine.reply_dispatches() - before < 2 {
+        {
+            let leg = leg.lock().unwrap();
+            assert!(
+                leg.replies.is_empty() && !leg.ended,
+                "CONTROL: nothing is handed before the Final"
+            );
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for the Final");
+        let _ = SessionDrive::read(&*engine, false);
+    }
+    let leg = leg.lock().unwrap();
+    assert_eq!(
+        leg.replies,
+        vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())],
+        "what the get held, handed out by the read that read its Final"
+    );
+    assert!(leg.ended, "the get's end, handed out by the same read");
+}
+
 /// A peer's query is handed to each queryable it reaches by the read itself, one call at a time in
 /// the table's order with the session free, nothing of it held in the round, and its Final follows
 /// the replies. Turned red by a query offered to the round (the read counts none), handed while the
@@ -580,7 +621,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// or not the read waited. Each such read reads the clock once, for that look, and none for a
 /// wait. The CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held
 /// input that leaves the look at the life or the pump's due work to the next read that waits
-/// (`CoopEngine::link_turn`), or that still reads the clock for its wait (`link_wait`).
+/// (`CoopEngine::face_turn`), or that still reads the clock for its wait (`link_wait`).
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -948,11 +989,11 @@ fn a_redeclare_inside_the_reads_step_is_told() {
 
 /// An operation reaches each face that is up through the wire its hold of that face's place
 /// holds, and none by a try: each face's record names its face by the flags its link's end shares
-/// with the read. Turned red by a hold that names another face's flags (`HeldSend::face`), a
-/// `FaceTx::held_of` that compares anything but those flags, a walk that holds no place
-/// (`CoopEngine::hold_faces_from`), or, where the dial role's face is the only face, a hold
-/// that hands the operation no wire (`DialHeld::parts`). A build whose faces share the session's
-/// lock as their one send place holds none (its twin is
+/// with the read. Turned red by a hold whose faces answer a wire for another mark than their own
+/// (`KeptSend::wire_for`), a `FacesMark::wire_of` that compares anything but those flags, a
+/// walk that holds no place (`CoopEngine::hold_faces`), or, where the dial role's face is the
+/// only face, a hold that hands the operation no wire (`DialHeld::parts`). A build whose faces
+/// share the session's lock as their one send place holds none (its twin is
 /// `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
 #[cfg(not(any(wz_round, wz_one_send_place)))]
 #[test]
@@ -969,7 +1010,7 @@ fn an_operation_reaches_each_face_through_the_wire_it_holds() {
 /// Inside an operation, the place of every face that holds a link is held, so a send to any
 /// face under the session's lock is made through a held wire and never finds a place another
 /// holder has. Turned red by a walk that takes the session's lock before the faces' places, or
-/// that skips a face whose place holds a link (`CoopEngine::hold_faces_from`), or by a hold of
+/// that skips a face whose place holds a link (`CoopEngine::hold_faces`), or by a hold of
 /// the dial role's face alone that takes no place (`CoopEngine::hold_dial`) or keeps it past
 /// the operation (`DialHeld`'s drop). A build whose faces share the session's lock as their one
 /// send place holds none (its twin is
@@ -1126,9 +1167,8 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// it rests beside another, `DirectFace::rests`), and each past it whose row holds a face, and no
 /// row that holds none. A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
-/// holds, or no face at all, as a walk that reads the dial role's row by the marks of the rows
-/// past it would (`CoopEngine::read_faces` over `DirectFaces::turned`, or
-/// `CoopEngine::read_dial` where the dial role's face is the only face).
+/// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
+/// would (`DirectFace::init_at`, `CoopEngine::read_faces` over `DirectFaces::turned`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_turns_every_face_once() {
@@ -1150,6 +1190,90 @@ fn a_read_turns_every_face_once() {
         faces,
         "one turn of each face"
     );
+}
+
+/// A client reads its one face through a table of one row: the read slots' table holds the dial
+/// role's row alone, and each read turns that row once, through the one turn body every build
+/// turns a face through. Turned red by a client read that turns its face in a body of its own
+/// (a turn the body's count does not see), by a read that turns the row twice, or by a client
+/// table of more than one row.
+#[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
+#[test]
+fn a_client_reads_its_one_face_through_a_table_of_one_row() {
+    const {
+        assert!(
+            !crate::arena::TAKES_FACES,
+            "CONTROL: the build takes no face beside its dial role's"
+        )
+    };
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    assert_eq!(
+        engine.direct_faces(),
+        (1, 1),
+        "one row, the dial role's, turned by every read"
+    );
+    for read in 1..=3 {
+        let before = engine.takes.face_turns.load(Ordering::SeqCst);
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            engine.takes.face_turns.load(Ordering::SeqCst) - before,
+            1,
+            "read {read} turns row 0 once"
+        );
+    }
+}
+
+/// The faces' table lies where the build's bound puts it: inline in the engine's place where the
+/// session has no place past the dial role's (neither `listen` nor `group`), its one row the
+/// dial role's, so a reach of that row is a constant offset of the engine; lent from the session's
+/// arena elsewhere, or made in an allocation of its own where the tables take their memory on use,
+/// the dial role's row the first of the table, so the engine holds no face of its own. Turned red by a table of one row lent from the arena (`FaceSlots`), by a build of groups
+/// without `listen` that keeps its one row inline, or by a build that keeps the dial role's row in
+/// the engine beside the rows past it (`DirectFaces::lent_in` laying the rows past it alone).
+#[cfg(not(wz_round))]
+#[test]
+fn the_dial_roles_row_lies_where_the_faces_table_does() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (rows, turned) = engine.direct_faces();
+    assert!(
+        rows >= 1 && turned >= 1,
+        "CONTROL: the table holds the dial role's row, which a read turns"
+    );
+    assert_eq!(
+        engine.dial_row_lies_in_the_engine(),
+        !crate::arena::TAKES_FACES,
+        "the dial role's row lies inline exactly where the session has no place past it"
+    );
+}
+
+/// A read takes the read slot of the face it turns once, and holds it across its wait, exactly
+/// where its table is the dial role's one row and no group is joined; elsewhere it tries the slot
+/// before the wait, lets it go so a read on another thread may turn a row this one does not, and
+/// takes it again to turn it. Turned red by a client read that lets its slot go before its wait
+/// (two tries a read), or by a read of a build that takes faces holding its slot across the wait
+/// (one), the choice `CoopEngine::read_faces` makes by the build (`crate::arena::TAKES_FACES`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    assert_eq!(
+        engine.direct_faces().1,
+        1,
+        "CONTROL: the dial role's face is the one face a read turns"
+    );
+    let tries = if crate::arena::TAKES_FACES { 2 } else { 1 };
+    for read in 1..=3 {
+        let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
+            tries,
+            "read {read} tries the slot as the build's table asks"
+        );
+    }
 }
 
 /// What a read waits for is the earliest due of the faces as their slots hold it: each turn of a

@@ -37,8 +37,8 @@ mod state;
 pub use state::GroupHalves;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RouterOf, StackLinkOf,
-    TransportFaces, TransportRouter, TransportState, WireMaking,
+    ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RouterOf,
+    StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
 /// An endpoint a session could not use, at its open or at a later dial: the endpoint as it was

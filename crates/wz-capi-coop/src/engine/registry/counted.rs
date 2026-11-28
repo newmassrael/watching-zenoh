@@ -17,18 +17,16 @@ use wz_session_core::bounded::BoundedVec;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::peer_tables::PeerRows;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::pending_get::DueRow;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
-use super::held::Holders;
+use super::held::HeldPlaces;
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
 use super::DeclWatches;
-use super::{App, FaceTables, Gets, RegistryOf};
+use super::{App, FaceTables, Gets, Registry};
 use crate::arena::{ArenaRefused, FacePeers, GetTables, MAX_FACE_SETS};
 use crate::engine::RoundDelivery;
 use crate::RowPolicy;
@@ -83,7 +81,7 @@ pub(super) fn count_set(
     Some(())
 }
 
-impl<H: Holders> RegistryOf<H> {
+impl Registry {
     /// A session that holds nothing and has been told nothing, with its dial face, made by value:
     /// the application's tables of the rows `tables` counts, a set for each face `peers` counts
     /// with `gets` rows of gets each and `peers`' rows of its peer's tables, and the session's own
@@ -108,7 +106,7 @@ impl<H: Holders> RegistryOf<H> {
             bytes: core::mem::size_of::<FaceTables>().saturating_mul(peers.sets()),
         };
         let mut sets = BoundedVec::<FaceTables, MAX_FACE_SETS, RowPolicy>::counted(peers.sets());
-        let holders = H::counted(peers.sets())?;
+        let holders = HeldPlaces::counted(peers.sets())?;
         // A session that dials nothing holds a set of no rows for its dial face, first, and every
         // other set is for the faces to come; otherwise the first set is the dial face's. That
         // face never has a peer, so each of its tables is counted to no row: a table's default
@@ -155,7 +153,7 @@ impl<H: Holders> RegistryOf<H> {
             not(wz_round)
         ))]
         let decl_watches = DeclWatches::under(limits).map_err(ArenaRefused::Lend)?;
-        let mut registry = Self {
+        Ok(Self {
             app: ManuallyDrop::new(app),
             delivery,
             sets: ManuallyDrop::new(sets),
@@ -168,8 +166,6 @@ impl<H: Holders> RegistryOf<H> {
             spares,
             #[cfg(feature = "local-queryable")]
             local,
-            #[cfg(feature = "local-queryable")]
-            local_due: DueRow::NEVER,
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
@@ -188,9 +184,7 @@ impl<H: Holders> RegistryOf<H> {
             replies_alone: 0,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             drains_within_frames: 0,
-        };
-        registry.index_dues();
-        Ok(registry)
+        })
     }
 }
 
@@ -265,12 +259,7 @@ mod tests {
     /// table of one row, and a row for a liveliness subscriber, which the tests of retractions
     /// declare.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn many(
-        limits: &SessionLimits,
-        keys: BudgetKeys,
-        faces: usize,
-        dial: bool,
-    ) -> RegistryOf<super::super::held::ManyHolders> {
+    fn many(limits: &SessionLimits, keys: BudgetKeys, faces: usize, dial: bool) -> Registry {
         let gets = GetTables {
             rows: RequesterRows {
                 queries: 1,
@@ -289,7 +278,7 @@ mod tests {
             pools: wz_session_core::peer_tables::PeerPoolRows::default(),
             dial,
         };
-        RegistryOf::counted(
+        Registry::counted(
             limits,
             keys,
             TableRows {
@@ -305,14 +294,10 @@ mod tests {
 
     /// Whether a subscriber the peer of face `id` declares on `key` is held in the face's set.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn declares_on(
-        registry: &mut RegistryOf<super::super::held::ManyHolders>,
-        id: super::super::FaceId,
-        key: &str,
-    ) -> bool {
+    fn declares_on(registry: &mut Registry, id: super::super::FaceId, key: &str) -> bool {
         use wz_session_core::declare_build::build_declare_subscriber;
         let at = registry.held_at(id).expect("the registry holds the face");
-        let RegistryOf { app, sets, .. } = registry;
+        let Registry { app, sets, .. } = registry;
         let peer = &mut sets[at].peer;
         let declare = build_declare_subscriber(1, 0, Some(key)).expect("a declaration");
         app.remote_subscribers.dispatch_declare(
@@ -348,7 +333,7 @@ mod tests {
             1,
             "CONTROL: the dial face's set alone is built at the open"
         );
-        assert_eq!(registry.holders.rows(), &[DIAL_FACE, NO_FACE, NO_FACE]);
+        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
         let face = registry.add_face(5).expect("a place is free");
         assert_eq!(face.at(), 1);
         assert_eq!(
@@ -368,7 +353,7 @@ mod tests {
         );
         let lies_at: *const FaceTables = &registry.sets[1];
         registry.remove_face(face);
-        assert_eq!(registry.holders.rows(), &[DIAL_FACE, NO_FACE, NO_FACE]);
+        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
         assert_eq!(registry.sets.len(), 2, "the set stays where it lies");
         let next = registry.add_face(6).expect("the place is free again");
         assert_eq!(next.at(), 1);
@@ -443,7 +428,7 @@ mod tests {
             "the dial face's place and the face to come"
         );
         assert_eq!(registry.sets.len(), 1);
-        assert_eq!(registry.holders.rows(), &[DIAL_FACE, NO_FACE]);
+        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE]));
         assert!(
             !registry.sets[0].peer.finals.has_room(),
             "the dial face's set has no rows"
@@ -520,7 +505,7 @@ mod tests {
             .expect("CONTROL: nothing is owed, so the face is admitted");
         for (id, tokens) in [(5, [3_u64, 1]), (6, [4, 2])] {
             let at = registry.held_at(id).expect("the registry holds the face");
-            let RegistryOf {
+            let Registry {
                 app,
                 delivery,
                 sets,
@@ -569,7 +554,7 @@ mod tests {
             Err(FacesFull),
             "the tokens owed hold the rows a new face would need"
         );
-        assert_eq!(registry.holders.rows(), &[DIAL_FACE, NO_FACE, NO_FACE]);
+        assert!(registry.holders.marks().eq([DIAL_FACE, NO_FACE, NO_FACE]));
         #[cfg(wz_round)]
         {
             assert!(registry.retract_owed(&mut || true), "every token retracted");

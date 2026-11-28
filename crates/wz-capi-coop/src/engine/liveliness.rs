@@ -52,6 +52,8 @@ pub(super) fn declare_token<C: ClockSource + 'static, D: ?Sized + DynSink>(
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Core<L, C> {
     /// Tell each group the session joined of the token `handle` names, as its row in the
     /// session's tables states it (`group`).
+    // Out of line, as a subscriber's is (`Core::announce_subscriber_to_groups`).
+    #[inline(never)]
     pub(super) fn announce_token_to_groups(
         &self,
         handle: wz_session_core::session_tables::TokenHandle,
@@ -140,7 +142,7 @@ impl LivelinessCall {
 
     /// Whether `other` is a call of the same row. Read by the round's token call (`calls`), and
     /// compiled where that module is.
-    #[cfg(any(wz_round, feature = "query", feature = "queryable"))]
+    #[cfg(any(wz_round, feature = "queryable"))]
     pub(crate) fn same_row(&self, other: &Self) -> bool {
         self.call.0 == other.call.0
     }

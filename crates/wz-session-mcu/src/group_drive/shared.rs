@@ -78,8 +78,10 @@ impl<X: ?Sized> GroupShared<X> {
         self.0.join_asked.set(true);
     }
 
-    /// Whether a JOIN was asked since the last look; the ask is answered by the look.
-    pub(super) fn take_join_ask(&self) -> bool {
+    /// Whether a JOIN was asked since the last look; the ask is answered by the look. Whatever
+    /// steps the session looks before each of its steps: this crate's pump, and a host that steps
+    /// the session's dispatcher itself.
+    pub fn take_join_ask(&self) -> bool {
         self.0.join_asked.replace(false)
     }
 
@@ -93,8 +95,9 @@ impl<X: ?Sized> GroupShared<X> {
         self.0.due_us.get()
     }
 
-    /// The session's step published when it is next due.
-    pub(super) fn publish_due(&self, due_us: u64) {
+    /// The session's step published when it is next due: what whatever steps the session says
+    /// after each step that leaves it running.
+    pub fn publish_due(&self, due_us: u64) {
         self.0.due_us.set(Some(due_us));
     }
 

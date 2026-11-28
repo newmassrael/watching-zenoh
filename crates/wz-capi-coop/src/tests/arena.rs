@@ -14,6 +14,8 @@ use crate::tests::host_links;
 use wz_capi_port::{SessionEngine, WireKey};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
+// The arena's spans and the lent tables' sizes are read where an open reserves an arena.
+#[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{BoundedVec, Lent};
 use wz_session_core::caps;
 use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
@@ -27,9 +29,9 @@ use super::entity_tables::{lowered, open_under};
 use super::{
     client_config, config, open, open_with, until, CatchAll, Command, Engine, Router, LOOPBACK,
 };
-use crate::arena::{
-    AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, SessionArena,
-};
+#[cfg(not(wz_on_use))]
+use crate::arena::SessionArena;
+use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
 #[cfg(wz_round)]
 use crate::round::RoundRowCounts;
 use crate::{CoopConfig, OpenError, OpenKeyIds};
@@ -165,7 +167,9 @@ fn row(plan: &ArenaPlan, part: &str) -> crate::arena::ArenaRow {
 
 /// The arena is the sum of its rows' spans, and lending every row from it brings its high-water
 /// mark to its size: the plan the open reserves by is exactly what the rows take. The client
-/// dials an endpoint, whose text is a row as every other part is.
+/// dials an endpoint, whose text is a row as every other part is. A session whose tables take
+/// their memory on use reserves no arena (`tests::on_use`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
     let plan = ArenaPlan::of(
@@ -211,7 +215,10 @@ fn an_open_reserves_the_arena_its_plan_lays_out() {
 /// An open asked to hold the ABI's handle reserves the plan the open lays out with the handle's
 /// place, and one asked for none the plan without it: the places are laid out on the one plan the
 /// open reserves by. Turned red by an open that reserves a plan other than the one it lends from,
-/// or lays the places out apart from it.
+/// or lays the places out apart from it. A session whose tables take their memory on use holds the
+/// handle's place in an allocation of its own and reserves no arena
+/// (`tests::an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena`).
+#[cfg(not(wz_on_use))]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
@@ -303,8 +310,9 @@ fn held_plan(
 }
 
 /// An open whose memory has none to give is refused with the bytes it asked for, before anything
-/// is dialled. The CONTROL is the same open with memory, which dials the probe (and fails, as
-/// nothing answers it).
+/// is dialled: its arena's (with its region's in the region's form), and on use its state's
+/// block. The CONTROL is the same open with memory, which dials the probe (and fails, as nothing
+/// answers it).
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
@@ -313,8 +321,13 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
         .expect("the build's limits lay an arena out");
     let bytes = plan.reserved_bytes().expect("within the address space");
     // A session of the region's form asks for its region and its arena as one block, the arena
-    // after the region on a span's alignment; one whose tables take their memory on use takes its
-    // state from the allocator apart, and asks the memory for its arena alone.
+    // after the region on a span's alignment; one whose tables take their memory on use reserves
+    // no arena, and the one block it asks the memory for is its state.
+    #[cfg(wz_on_use)]
+    let bytes = {
+        assert_eq!(bytes, 0, "CONTROL: an on-use plan reserves no arena");
+        core::mem::size_of::<crate::engine::OwnState>()
+    };
     #[cfg(not(any(feature = "runtime-plan", feature = "tables-on-use")))]
     let bytes = bytes
         + wz_session_core::bounded::Arena::span(core::mem::size_of::<crate::region::StateRegion>())
@@ -601,10 +614,11 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         assert_eq!(row(&plan, "room places").count, plan.peers().sets());
         #[cfg(not(wz_lent))]
         assert!(plan.rows().all(|laid| laid.part() != "room places"));
-        // The index of held sets is a row of a build that takes faces beside the dial role's and
-        // lends its tables; one whose tables take their memory on use counts it.
+        // The marks of the places are a row of a build that takes faces beside the dial role's
+        // and lends its tables, a mark for each place past the dial role's, whose place is its
+        // face's for the table's life; one whose tables take their memory on use counts them.
         if crate::arena::TAKES_FACES && cfg!(wz_lent) {
-            assert_eq!(row(&plan, "held faces").count, plan.peers().sets());
+            assert_eq!(row(&plan, "held faces").count, plan.peers().sets() - 1);
         } else {
             assert!(plan.rows().all(|laid| laid.part() != "held faces"));
         }
@@ -1757,10 +1771,11 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
         HeldPublishDrop::HeldFaces => caps::HANDED_LEG_BYTES / batch,
         HeldPublishDrop::EveryFace => 0,
     };
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
-    let mut lend = session.lender();
-    let mut handed = plan.transport().lent_from(&mut lend).handed;
+    let mut handed = plan
+        .transport()
+        .counted()
+        .expect("the allocator has the count")
+        .handed;
     // A publish whose key and payload fill a batch fits a place; one a byte longer does not.
     let whole = vec![0u8; batch - 1];
     let longer = vec![0u8; batch];
@@ -1807,6 +1822,7 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
 /// The faces whose reads stage their chains apart, a share of the reassembly table each: each set
 /// of face tables of a session that listens and reads each face where it lies, and one otherwise
 /// (`crate::arena::ArenaPlan::lay_out`).
+#[cfg(not(wz_on_use))]
 fn chain_shares(plan: &ArenaPlan) -> usize {
     if cfg!(wz_round) || !cfg!(feature = "listen") {
         1
@@ -1821,7 +1837,9 @@ fn chain_shares(plan: &ArenaPlan) -> usize {
 /// count and the length a session lowers them to, no buffer for a session that states none, and a
 /// value over the build's refuses the plan under its own name. A report reads the same count
 /// (`link_buffers`). Turned red by a table laid out at the build's count whatever the session
-/// states, or one that grows with the links.
+/// states, or one that grows with the links. A session whose tables take their memory on use is
+/// lent no table, each chain taking a buffer of its own (`tests::on_use`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
     let config = CoopConfig {
@@ -1995,11 +2013,15 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
     }
 }
 
-/// The ends of the session's legs and the rows of their callbacks are lent a row for each get
-/// every table of pending gets holds: a leg takes one of each, and none is held anywhere else.
+/// Each get the session holds pending, a query's or a liveliness snapshot's, is a row of the
+/// session's tables, and each reply a get holds back a row of the tables' held replies: the plan
+/// lends the tables a row of each for every get and reply the limits admit at once, and lays out no
+/// table of a get's own apart from them. Turned red by a plan that lends the tables no row of a
+/// get (the snapshots' left out), or that lays out the ends of legs, their callbacks or the held
+/// replies as parts of their own again.
 #[cfg(feature = "query")]
 #[test]
-fn the_plan_lends_a_row_for_the_end_of_each_get() {
+fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     let plan = ArenaPlan::of(
         &CoopConfig {
             max_faces: BESIDE_DIAL,
@@ -2008,46 +2030,25 @@ fn the_plan_lends_a_row_for_the_end_of_each_get() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    let gets = plan.gets();
-    let legs = gets.tables * (gets.rows.queries + gets.rows.liveliness_gets);
-    assert_eq!(gets.legs(), Some(legs));
-    // A build of the region's form keeps these rows in its region at the build's bound
-    // (`StatePlaces::tables`): its arena lays out none of them.
-    #[cfg(not(wz_lent))]
-    for part in ["ended legs", "leg callbacks", "held replies"] {
+    let tables = plan.tables();
+    let snapshots = if cfg!(feature = "liveliness-get") {
+        caps::MAX_PENDING_LIVELINESS_GETS
+    } else {
+        0
+    };
+    assert_eq!(
+        (tables.pending_queries, tables.pending_snapshots),
+        (caps::MAX_PENDING_QUERIES, snapshots),
+        "a row of the tables for each query and each snapshot pending at once, each kind its own"
+    );
+    assert_eq!(tables.held_replies, plan.session().held_replies());
+    assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
+    for part in ["ended legs", "leg callbacks", "held replies", "get plane"] {
         assert!(
             plan.rows().all(|laid| laid.part() != part),
-            "the region holds the {part}"
+            "no part of its own holds the {part}"
         );
     }
-    #[cfg(wz_lent)]
-    the_arena_lends_a_row_for_the_end_of_each_get(&plan, legs);
-}
-
-/// The rows of the ends of `legs` legs, their callbacks and the replies the gets hold, as `plan`
-/// lays them out where the arena lends them.
-#[cfg(all(feature = "query", wz_lent))]
-fn the_arena_lends_a_row_for_the_end_of_each_get(plan: &ArenaPlan, legs: usize) {
-    assert_eq!(row(plan, "ended legs").count, legs);
-    assert_eq!(
-        row(plan, "ended legs").entry_bytes,
-        core::mem::size_of::<crate::engine::Ended>()
-    );
-    assert_eq!(row(plan, "leg callbacks").count, legs);
-    assert_eq!(
-        row(plan, "leg callbacks").entry_bytes,
-        core::mem::size_of::<Option<crate::engine::LegRow>>()
-    );
-    // The replies held to their Finals are a row each, as many as the session holds at once, of
-    // the rows the engine lends them (`HeldReplies::lent`).
-    let held = row(plan, "held replies");
-    assert_eq!(held.count, plan.session().held_replies());
-    assert_eq!(
-        held.span(),
-        wz_session_core::reply_hold::HeldReplies::<crate::engine::LegId, Lent>::arena_bytes(
-            held.count
-        )
-    );
 }
 
 /// The queries held for their callbacks are the value of `MAX_PENDING_FINALS` the open resolved,
@@ -2446,17 +2447,18 @@ fn a_redial_takes_the_buffers_the_lost_link_held() {
     drop(router);
 }
 
-/// The two halves a link's actions hold (the link's own state and the session's kernel) lie in
-/// the link's cell of the session's table: the dial role's link holds one, and the link dialled
-/// again after the first is lost holds one, the lost link's given back first, so a link made
-/// after the open takes no memory of the heap for them. The arena holds one link, so a lost link
-/// whose cell is not given back leaves the next dial no cell. Turned red by halves held on the
-/// heap (`McuActions::build` in `start_wire`), which take no cell of the table. A session whose
-/// tables take their memory on use lends its links no table (`tests::on_use`).
+/// A link's actions and the two halves they hold (the link's own state and the session's kernel)
+/// lie in the link's one cell of the session's table of actions: the dial role's link holds one,
+/// and the link dialled again after the first is lost holds one, the lost link's given back first
+/// with its halves, so a link made after the open takes no memory of the heap for them. The arena
+/// holds one link, so a lost link whose cell is not given back leaves the next dial no cell.
+/// Turned red by actions held on the heap, which take no cell of the table, or by a cell too small
+/// for the halves beside the actions, which refuses the link.
+/// A session whose tables take their memory on use lends its links no table (`tests::on_use`).
 #[cfg(not(wz_on_use))]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_links_halves_lie_in_its_cell_across_a_redial() {
+fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
     let router = Router::start(CatchAll::None);
     let port = router.port;
     let engine = open_with(CoopConfig {
@@ -2467,9 +2469,9 @@ fn a_links_halves_lie_in_its_cell_across_a_redial() {
     });
     until(&engine, "the first link", || engine.faces_up() == 1);
     assert_eq!(
-        engine.link_halves_in_use(),
+        engine.link_actions_in_use(),
         Some(1),
-        "the dial role's link holds its halves in one cell"
+        "the dial role's link holds its actions and their halves in one cell"
     );
     router.send(Command::Close);
     drop(router);
@@ -2479,7 +2481,7 @@ fn a_links_halves_lie_in_its_cell_across_a_redial() {
     until(
         &engine,
         "the lost link's cell to go back and the link dialled again to hold one",
-        || engine.faces_up() == 1 && engine.link_halves_in_use() == Some(1),
+        || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
     );
     drop(router);
 }
@@ -2650,12 +2652,16 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         // The key arena's row and the advanced cache's ring are one area of the limit's bytes, a
         // pool's one area of the rows its faces share, the watchers' one row of the spans of their
         // lists, and the session's table set one area of its tables, not a row of each. The udp ports' slots and their queue are a listening
-        // session's, which the preset's client is not: it holds none whatever the limit.
+        // session's, which the preset's client is not: it holds none whatever the limit. The marks
+        // of the places past the dial role's are one for each face the config opens past it, which
+        // its basis bounds and the client has none of: their count is the faces' test's
+        // (`the_faces_a_config_opens_with_fit_the_sets_the_arena_lends`).
         if row.basis() == "KEY_ARENA_BYTES"
             || row.basis() == "ADVANCED_CACHE_BYTES"
             || row.basis() == "UDP_PORT_SLOTS"
             || row.basis() == "MAX_DECL_OBSERVERS"
             || row.part() == "session tables"
+            || row.part() == "held faces"
             || POOL_PARTS.contains(&row.part())
         {
             continue;
@@ -3095,9 +3101,14 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "peer tables" {
             ours.count * faces
-        } else if ["face tables", "held faces", "room places"].contains(&theirs.part()) {
+        } else if ["face tables", "room places"].contains(&theirs.part()) {
             // Its dial role's face holds a set of no rows all the same, first, beside the faces'.
             ours.count * (1 + faces)
+        } else if theirs.part() == "held faces" {
+            // The dial role's place is its face's for the table's life and has no mark of its own:
+            // a mark for each face past it, of which the client's one face has none.
+            assert_eq!(ours.count, 0, "the client's one place is the dial role's");
+            faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)
@@ -3341,6 +3352,9 @@ fn selecting(mut limits: SessionLimits, id: &str, value: usize) -> Option<Sessio
 /// of pending liveliness gets as many as its liveliness gets', each kind under its own limit; a
 /// build that asks no get, or no liveliness get, lays none of the kind. Turned red by places
 /// counted by another limit, or a kind laid out in a build that cannot ask for it.
+// The places are laid out where the arena holds them; on use each is counted by
+// `EntityPlaces::counted` (`arena::tests`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_places_of_pending_gets_are_the_rows_of_a_table_of_them() {
     use crate::arena::{EntityKind, HeldPlaces};
@@ -3374,6 +3388,9 @@ fn the_places_of_pending_gets_are_the_rows_of_a_table_of_them() {
 /// The ABI's places of matching listeners are as many as the rows of the engine's table of them,
 /// counted by `MAX_MATCHING_LISTENERS`, in every build. Turned red by places counted by another
 /// limit, or none laid out for the kind.
+// The places are laid out where the arena holds them; on use each is counted by
+// `EntityPlaces::counted` (`arena::tests`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_places_of_matching_listeners_are_the_rows_of_their_table() {
     use crate::arena::{EntityKind, HeldPlaces};
@@ -3396,6 +3413,9 @@ fn the_places_of_matching_listeners_are_the_rows_of_their_table() {
 /// The ABI's places of declaration watches are as many as `MAX_DECL_WATCHES` admits in a build
 /// with the watch, and none without it. Turned red by places counted by another limit, or laid
 /// out in a build that has no watch to hold.
+// The places are laid out where the arena holds them; on use each is counted by
+// `EntityPlaces::counted` (`arena::tests`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_places_of_declaration_watches_are_counted_by_their_limit() {
     use crate::arena::{EntityKind, HeldPlaces};
@@ -3425,6 +3445,9 @@ fn the_places_of_declaration_watches_are_counted_by_their_limit() {
 /// The ABI's places of transport events listeners are as many as
 /// `MAX_TRANSPORT_EVENTS_LISTENERS` admits in a build with `connectivity`, and none without it.
 /// Turned red by places counted by another limit, or laid out in a build with no listener to hold.
+// The places are laid out where the arena holds them; on use each is counted by
+// `EntityPlaces::counted` (`arena::tests`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_places_of_transport_events_listeners_are_counted_by_their_limit() {
     use crate::arena::{EntityKind, HeldPlaces};
@@ -3454,6 +3477,9 @@ fn the_places_of_transport_events_listeners_are_counted_by_their_limit() {
 /// The ABI's places of link events listeners are as many as `MAX_LINK_EVENTS_LISTENERS` admits in
 /// a build with `connectivity`, and none without it, apart from the transport events listeners'.
 /// Turned red by places counted by another limit, or laid out in a build with no listener to hold.
+// The places are laid out where the arena holds them; on use each is counted by
+// `EntityPlaces::counted` (`arena::tests`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn the_places_of_link_events_listeners_are_counted_by_their_limit() {
     use crate::arena::{EntityKind, HeldPlaces};
@@ -3536,13 +3562,13 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         driver: 64,
         gate: 64,
         actions: 64,
-        halves: 64,
     })
     .expect("the build's limits lay the cells out");
     plan.holding_rooms(64)
         .expect("the build's limits lay the rooms out");
     plan.holding(&held)
         .expect("the build's limits lay the places out");
+    #[cfg(not(wz_on_use))]
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
     plan.holding_engine(64)
@@ -3878,7 +3904,10 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
 /// lays out at the open, the links' cells, the rooms, the ABI's places, the runtime's span and the
 /// engine's place after the tables included, so an open by it takes the plan whole and lays out
 /// no row. Turned red by a region that leaves a place out (`OpenRegion::laid` laying none) or
-/// sizes one by anything but the engine's types and the ABI's constants.
+/// sizes one by anything but the engine's types and the ABI's constants. The forms that reserve
+/// an arena alone: on use neither plan lays out a row or a byte
+/// (`tests::on_use::an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime`).
+#[cfg(not(wz_on_use))]
 #[test]
 fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     use crate::arena::HeldPlaces;
@@ -4011,7 +4040,7 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
 /// red by a plane made on the heap apart from that state, or by one placed anywhere but where its
 /// build puts it.
 #[test]
-#[cfg(any(feature = "queryable", feature = "query", feature = "connectivity"))]
+#[cfg(any(feature = "queryable", feature = "connectivity"))]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_sessions_planes_lie_in_its_own_arena() {
     let router = Router::start(CatchAll::None);
@@ -4083,15 +4112,18 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
 
 /// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains
 /// apart: the reassembly table holds one face's share for each face read where it lies, and the
-/// faces past the dial role's are laid out a row each, of one face's read slot and send place.
-/// Only a session that listens reads a face past the dial role's where it lies: a build without
-/// `listen`, groups and all, has one share and no such row whatever its face table's places, a
-/// group's place being read through the group's own session. Turned red by a table of one share
-/// whatever the faces of a build that listens (`ArenaPlan::lay_out`), by a row or a share for
-/// each place of a build that does not (`read_faces`), or by a row for the dial role's face,
-/// which lies in the engine's place (`ArenaPlan::lay_direct_faces`). A session whose tables take
-/// their memory on use lays out no such row, each face being made at its place's first face, but
-/// keeps the shares: turned red there by a row laid out for them (`DIRECT_FACE_ROWS`).
+/// faces are laid out a row each, of one face's read slot and send place, the dial role's among
+/// them. Only a session that listens reads a face past the dial role's where it lies: a build
+/// without `listen` has one share whatever its face table's places. The table of read slots is
+/// lent wherever the face table has places past the dial role's (`TAKES_FACES`), a group's
+/// among them, whose row holds the group's session; a build of the dial role's face alone keeps
+/// its one row inline in the engine's place. Turned red by a table of one share whatever the faces
+/// of a build that listens (`ArenaPlan::lay_out`), by a share for each place of a build that does
+/// not (`read_faces`), by a build with groups and no `listen` that lends no table, or, where the
+/// table is lent, by a table without a row for each place (`ArenaPlan::lay_direct_faces`).
+/// A session whose tables take their memory on use lays out no such row, each face being made at
+/// its place's first face, but keeps the shares: turned red there by a row laid out for them
+/// (`DIRECT_FACE_ROWS`).
 #[cfg(not(wz_round))]
 #[test]
 fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
@@ -4108,20 +4140,28 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
         );
     }
     let read = if cfg!(feature = "listen") { sets } else { 1 };
+    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS * read);
+    // On use each chain takes a buffer of its own, so no table of them is laid out.
+    #[cfg(not(wz_on_use))]
     assert_eq!(
         row(&plan, "reassembly buffers").count,
         caps::REASSEMBLY_CHAINS * read
     );
+    #[cfg(wz_on_use)]
+    assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
     let direct = plan.rows().find(|row| row.part() == "direct faces");
     #[cfg(not(wz_on_use))]
-    if read > 1 {
-        let direct = direct.expect("a row of the faces past the dial role's");
-        assert_eq!(direct.count, read - 1);
+    if crate::arena::TAKES_FACES {
+        let direct = direct.expect("a row of the faces' table, the dial role's among them");
+        assert_eq!(
+            direct.count, sets,
+            "a row for each place, a group's among them"
+        );
         assert_eq!(direct.entry_bytes, Engine::DIRECT_FACE_BYTES);
         return;
     }
-    // The dial role's face lies in the engine's place, and on use each face past it is made at
-    // its place's first face.
+    // The table of one row lies in the engine's place, and on use each face is made at its
+    // place's first face.
     assert!(
         direct.is_none(),
         "no row is laid out for a face's read slot"
@@ -4130,8 +4170,9 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every
 /// layer's rows, and lists no row, so the open's frame holds no table of them; a listed plan taken
-/// on by an open's plan, as a region's is, is the same plan. Turned red by a walk whose sums depend
-/// on the list it keeps, or a `take_on` that leaves a sum or a layer's rows behind.
+/// on by an open's plan, as a region's is, is the same plan, in the lent form and on use. Turned
+/// red by a walk whose sums depend on the list it keeps, or a `take_on` that leaves a sum or a
+/// layer's rows behind.
 #[cfg(feature = "runtime-plan")]
 #[test]
 fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
@@ -4140,6 +4181,13 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
     let mut open = crate::arena::OpenPlan::blank();
     open.count(&config, &config.limits)
         .expect("lays an arena out");
+    assert!(
+        listed.reassembly().1 > 0,
+        "CONTROL: the listed plan counts the chains"
+    );
+    // On use no plan lists a row, each table taking its own memory, so the sums are all the two
+    // plans have to share.
+    #[cfg(not(wz_on_use))]
     assert!(
         listed.rows().count() > 0,
         "CONTROL: the listed plan lists its rows"

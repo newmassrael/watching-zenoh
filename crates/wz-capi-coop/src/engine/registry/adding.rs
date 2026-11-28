@@ -15,10 +15,9 @@
 //! set built later is counted in its row, each of its tables taking its memory at its first row.
 //! A set once built stays where it lies, emptied for the next face.
 
-use super::held::{Holders, ManyHolders};
 #[cfg(wz_lent)]
 use super::lend_set;
-use super::{names_face, FaceId, FaceTables, HeldFace, RegistryOf, NO_FACE};
+use super::{names_face, FaceId, FaceTables, HeldFace, Registry};
 use crate::arena::MAX_FACE_SETS;
 use crate::RowPolicy;
 use wz_session_core::bounded::BoundedVec;
@@ -141,7 +140,7 @@ impl SpareSets {
     }
 }
 
-impl RegistryOf<ManyHolders> {
+impl Registry {
     /// Tables for a face that has come: those at the first place no face holds and no tomb keeps,
     /// empty, as its peer has said nothing yet, built there first when no face took the place
     /// before; the key of the face, whose place its link and its room keep as well. [`FacesFull`]
@@ -149,38 +148,28 @@ impl RegistryOf<ManyHolders> {
     /// session refuses such a face before it comes.
     pub(in crate::engine) fn add_face(&mut self, id: FaceId) -> Result<HeldFace, FacesFull> {
         debug_assert!(names_face(id), "no face is numbered as a free or kept row");
-        // The index has a row for each place the open reserved, so its first free row is the first
-        // free place.
-        let at = self
-            .holders
-            .rows()
-            .iter()
-            .position(|holder| *holder == NO_FACE)
-            .ok_or(FacesFull)?;
+        // The table of places has a mark for each place the open reserved, so its first free mark
+        // is the first free place.
+        let at = self.holders.free().ok_or(FacesFull)?;
         // A face whose tokens would find no row to be owed in as it goes is refused here, before
         // anything is built for it.
         #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-        if !self.owed.admits_face(self.holders.rows()) {
+        if !self.owed.admits_face(self.holders.past_dial()) {
             return Err(FacesFull);
         }
         self.build_to(at)?;
-        let holder = self.holders.rows_mut().get_mut(at).ok_or(FacesFull)?;
+        let holder = self.holders.mark_mut(at).ok_or(FacesFull)?;
         *holder = id;
         self.writing();
         Ok(HeldFace::new(at, id))
     }
 
     /// Build the set of every place up to `at` that has none, in place order: a place a tomb kept
-    /// before any face took it is passed on the way. The index of the gets' deadlines is rebuilt
-    /// over the sets when any was built, a refused one among them.
+    /// before any face took it is passed on the way.
     fn build_to(&mut self, at: usize) -> Result<(), FacesFull> {
-        let before = self.sets.len();
         let mut built = Ok(());
         while built.is_ok() && self.sets.len() <= at {
             built = self.spares.build(&mut self.sets);
-        }
-        if self.sets.len() != before {
-            self.reindex_dues();
         }
         built
     }

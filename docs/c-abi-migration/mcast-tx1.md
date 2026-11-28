@@ -98,7 +98,7 @@ or the new walk to the old, wire by wire) and moves nothing on `pico-client-coop
 | T3 (as first designed, not taken: section 7; designed again as T3a to T3c, section 9) | the group's stage as a `BoxedLinkDriver` of a writer of its own, so its messages take the links' walk (S2) | -4,000 to -7,000 | read: the framer 6,559; estimate: the driver's lend and send over the lanes, 1,500 to 2,500 | the group's wire held to the link's for the same items; `push_tests` moved onto the driver |
 | T4 (with T3b, section 9.3) | the stage keeps D2 alone (S3) | -10,000 to -15,000 | read: the stage 19,458; estimate: what D2 keeps, 3,000 to 6,000 | the stage's tests of a held datagram, the beacon's order and the quota |
 | T5 | F6, the group's leg out of line | -3,000 to -4,500 | `feat-mcast.md` F6 | `direct::held_operation_tests` |
-| T6 | F4, one shell for a group | -15,000 to -25,000 | `feat-mcast.md` F4; read today: the shell's bodies of row D other than the open, 29,387 | the engine's group tests |
+| **T6 (landed, `feat-mcast.md` section 7)** | F4, one shell for a group | -15,000 to -25,000 | `feat-mcast.md` F4; read today: the shell's bodies of row D other than the open, 29,387 | the engine's group tests |
 | T7 | F5, the open in place | -5,000 to -12,000 | `feat-mcast.md` F5; read today: `Core::join_group` 18,325 | the engine's open tests with a group |
 
 T1 is first because it is certain without a measurement: the owned-item entry has, by address, no
@@ -1670,6 +1670,66 @@ Nothing was built. The tests that hold the two resolutions are main's and the la
 `links_lent_group_buffers_give_each_group_one`; in `raweth_group.rs`,
 `a_reth_group_opens_its_interface_and_another_is_the_wrapped_joiners` and
 `a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`.
+
+### 20.17 The lane onto integration k: one shell for a group over the lane's stage
+
+Integration k (`05e2911339`, landed on main as `b5a09705b1`) was merged into the lane, not
+rebased. Its peer-rows lane had already stepped a group's dispatcher and stage in the group's own
+place in the engine (`feat-mcast.md` F4, T6 above; `peer-rows.md` 7.11 to 7.13: the group's row
+in the face table, made at its join, stepped in the read's walk, its seat owed to that row), while
+this lane had made the group's stage one constructor over the transmit walk (`GroupTxStage::joined`),
+split the transport's halves, folded the join's cells into one value (`GroupShared`) and counted
+in one home. Both are kept: k's placement and walk, carrying the lane's stage and cells.
+
+- **The MCU crate** (`group_drive.rs`, `group_drive/shared.rs`, `stage.rs`).
+  `MulticastSessionPlace` and its two tests go, as k removed them: the engine steps its group in
+  its own place and nothing else held one. `JoinAsk` and `GroupDue` stay gone (the lane's
+  `GroupShared` holds both); the two calls k made public on them for the engine's shell are
+  public on the value instead (`GroupShared::take_join_ask`, `GroupShared::publish_due`), and
+  `perform_link_duties` is public as k made it. The stage is the lane's: no writer is left on it
+  for a shell to call (`on_wire`, `offer_held`, `write` of the old stage), since the driver
+  sends each frame on the thread that pushed it.
+- **The engine's group place** (`engine/group.rs`). k's `GroupPlace` and `GroupRun` stay, now
+  read as the MCU pump reads a stage: the run holds the join's cells as the session holds them
+  (`GroupShared`, unnamed) and the stage's answers (`GroupTxAnswers`, from `GroupTxStage::answers`),
+  taken from the join's seed. A step offers the driver's held frame first; the beacon flushes the
+  batch window and advertises `GroupTxAnswers::advertised` into conduits of the group's ring; the
+  stop flushes, offers the held frame and sends the Close; nothing else is written by the step.
+  Its counters are the stage's (`GroupTxAnswers::stats`), its meter the join's. The turn carries
+  the clock, the stop and the bounds alone.
+- **The face** (`GroupFace<W, C>`). The lane's typed stage (`GroupStage<W, C>`, the runtime named
+  by its driver object), `DriverPace`, the split halves (`GroupSide` in both forms, `RoundReceive`)
+  and `FaceCells` in `JoinCells` replace k's `Watched`, `ThroughCell` and its own cell of
+  the join; k's seat in the face (`take_seat`, `GroupSeat<W, C>`), `awaited_input`, `in_run` and
+  `run_entry` stay. One body makes a join's face and its session's parts (`GroupFace::made`, k's
+  `GroupParts`), `None` where the heap refuses the driver; the read form's `join` answers
+  `Option<Self>`, its seed built of those parts, and the round's form builds the MCU task's seed
+  with `with_shared` and `with_tx_stage` as the lane did.
+- **The hand** (`engine/direct.rs`). k's `GroupHand` trait stays and the lane's `StepHand` alias
+  goes; the trait is generic over the face's waits and clock (`GroupHand<W, C>`, records
+  `GroupRecords<W, C>`), and the row's pump and seat are named `GroupPump<L::Waits, C>`,
+  `GroupSeat<L::Waits, C>`.
+- **The engine's join** (`engine.rs`). The read slots' places moved to the face table's rows with
+  k, so the lane's `group_pumps` and `seat_group` on the core go, and with them the
+  `JoinedGroup` alias; `join_group` answers the face, refused as `HeapRefused` where the driver
+  is. The transport's `open_group` (`transport/state.rs`) keeps the lane's two halves beside
+  k's placed halves import.
+
+**Held by** the tests already standing, read against the merged code: `place_tests`' three of k
+(the beacon and an asked JOIN, the place kept across a leave, the Close and a lost link) and the
+Router's bound, now over a stage made by `GroupTxStage::joined` in the engine's own runtime that
+sends nothing (`idle_stage`), the join's cells shared as the session holds them; `side_tests`'
+`run_entry` and awaited-read tests; `split_tests`' reply inside the read; the stage's and
+driver's tests of this lane in `wz-session-mcu`; and the engine's group tests of both lanes
+(`tests::group`, `tests::one_thread`, `tests::group_congested`, `tests::host_group`).
+
+**Expected.** Bytes: the builds with `group` lose the MCU crate's place (`MulticastSessionPlace`
+and its pump instance in the engine were already gone in k) and k's old stage writer; the run's
+step reads the stage through one object, a handful of indirect calls a step. The zenoh-pico preset
+cases that join no group compile none of it. Receive Ir: none on the unicast paths; a group step
+does what k's did less its writes of the stage, which the driver now makes at the push.
+
+Nothing was built or run.
 
 ### Register: the MCU group loops take their transport by value
 
