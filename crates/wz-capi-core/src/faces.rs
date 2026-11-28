@@ -74,7 +74,7 @@ use crate::deliveries::Deliveries;
 use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
 use wz_capi_port::EngineDeliveries;
 #[cfg(feature = "peer")]
-use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceForwarder, FaceId};
+use wz_runtime_tokio::accept_loop::{DialIntentSender, FaceDrive, FaceForwarder, FaceId};
 use wz_runtime_tokio::declaration_aggregation::DeclarationAggregation;
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
 #[cfg(feature = "gossip")]
@@ -3415,6 +3415,17 @@ impl SharedSession {
         let _ = (id, outcome);
     }
 
+    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
+    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
+        if !self.has_policy() {
+            return;
+        }
+        #[cfg(feature = "interceptors")]
+        session.apply_acl_ingress(outcome);
+        #[cfg(not(feature = "interceptors"))]
+        let _ = (session, outcome);
+    }
+
     /// The next timestamp off this node's clock, or `None` when the node holds none (its role does
     /// not stamp, or the build has no clock): upstream's `runtime.hlc()` followed by
     /// `new_timestamp`, for a caller that reads the clock for itself. No stamping policy applies
@@ -4583,58 +4594,67 @@ impl SharedSession {
         // the lock released.
         let session = self.lock().faces.get(&id).map(|face| face.session.clone());
         if let Some(session) = session {
-            // R3074 -- a topology list that arrived on this face is gossip's, and what it
-            // answers (a node to be told of, a list to pass on) is sent on the faces it names.
-            // The plane decides under its own lock and returns, so this holds no lock across a
-            // send; the registry's is taken for the lookup of each target alone.
-            #[cfg(feature = "gossip")]
-            if let (
-                Some(gossip),
-                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-            ) = (&self.gossip, &event)
-            {
-                let outbound = gossip.inbound(id, messages);
-                if !outbound.is_empty() {
-                    let faces = self.lock();
-                    Self::send_gossip(&faces.faces, None, outbound);
-                }
-            }
-            // A query by an id of the shared dictionary is kept, so its replies mirror its key
-            // form (`shared-key-ids`).
-            #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
-            session.actions().note_requests(&event);
-            // Read before the event is handed on: of the events a face's drive reports, only
-            // the lease check of a wake is due the sweeps below.
-            let deadline_wake = matches!(event, IterationEvent::Lease(_));
-            session.dispatch_iteration_event(event);
-            if deadline_wake {
-                // The sweeps only STAGE what they expire; the one drain after them runs it.
-                #[cfg(feature = "query")]
-                session.sweep_expired_queries_staged();
-                // R311y533 — the LIVELINESS-GET table has the same deadline
-                // contract and, until this line, no enforcer under the C ABI.
-                // `z_liveliness_get` arms a 10 s default (pico's own rule for
-                // `timeout_ms == 0`), but the only host that ever swept the table
-                // was `wz-ap-demo`'s sweep ticker. Measured: upstream's
-                // `z_get_liveliness.c` on wz blocked in `z_recv` forever whenever
-                // the peer's snapshot did not terminate, because the C reply
-                // closure's `drop` — the thing that closes the channel — runs only
-                // when the pending entry's sink is dropped.
-                //
-                // Same thread and the same soundness argument as the query sweep
-                // directly above: firing a snapshot's synthetic timeout reply and
-                // its final invokes C callbacks, and this is the one thread on
-                // which that is allowed.
-                #[cfg(feature = "liveliness-get")]
-                session.sweep_expired_liveliness_gets_staged();
-                // What the sweeps staged. What a C thread staged on THIS face session (R311y554,
-                // the drive-task half of the local-delivery hand-off: a get's wire leg, a
-                // declaration's replay, staged under `LocalDeliveryDrain::DriveTask`, set in
-                // `face_up`) is run by the drain that ends every dispatch, in every feature
-                // subset; this one is for the sweeps alone.
-                session.drain_deferred_fires();
+            self.dispatch_on(&session, id, event);
+        }
+    }
+
+    /// [`Self::dispatch`] to face `id`'s own session, which the caller holds: looked up by the
+    /// id, or held by the face's drive ([`FaceHandle`]).
+    fn dispatch_on(&self, session: &TokioSession, id: u64, event: IterationEvent<'_, '_>) {
+        // R3074 -- a topology list that arrived on this face is gossip's, and what it
+        // answers (a node to be told of, a list to pass on) is sent on the faces it names.
+        // The plane decides under its own lock and returns, so this holds no lock across a
+        // send; the registry's is taken for the lookup of each target alone.
+        #[cfg(feature = "gossip")]
+        if let (
+            Some(gossip),
+            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
+        ) = (&self.gossip, &event)
+        {
+            let outbound = gossip.inbound(id, messages);
+            if !outbound.is_empty() {
+                let faces = self.lock();
+                Self::send_gossip(&faces.faces, None, outbound);
             }
         }
+        // A query by an id of the shared dictionary is kept, so its replies mirror its key
+        // form (`shared-key-ids`).
+        #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
+        session.actions().note_requests(&event);
+        // Read before the event is handed on: of the events a face's drive reports, only
+        // the lease check of a wake is due the sweeps below.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        session.dispatch_iteration_event(event);
+        if deadline_wake {
+            // The sweeps only STAGE what they expire; the one drain after them runs it.
+            #[cfg(feature = "query")]
+            session.sweep_expired_queries_staged();
+            // R311y533 — the LIVELINESS-GET table has the same deadline
+            // contract and, until this line, no enforcer under the C ABI.
+            // `z_liveliness_get` arms a 10 s default (pico's own rule for
+            // `timeout_ms == 0`), but the only host that ever swept the table
+            // was `wz-ap-demo`'s sweep ticker. Measured: upstream's
+            // `z_get_liveliness.c` on wz blocked in `z_recv` forever whenever
+            // the peer's snapshot did not terminate, because the C reply
+            // closure's `drop` — the thing that closes the channel — runs only
+            // when the pending entry's sink is dropped.
+            //
+            // Same thread and the same soundness argument as the query sweep
+            // directly above: firing a snapshot's synthetic timeout reply and
+            // its final invokes C callbacks, and this is the one thread on
+            // which that is allowed.
+            #[cfg(feature = "liveliness-get")]
+            session.sweep_expired_liveliness_gets_staged();
+            // What the sweeps staged. What a C thread staged on THIS face session (R311y554,
+            // the drive-task half of the local-delivery hand-off: a get's wire leg, a
+            // declaration's replay, staged under `LocalDeliveryDrain::DriveTask`, set in
+            // `face_up`) is run by the drain that ends every dispatch, in every feature
+            // subset; this one is for the sweeps alone.
+            session.drain_deferred_fires();
+        }
+        // The face's id names it to gossip alone.
+        #[cfg(not(feature = "gossip"))]
+        let _ = id;
     }
 
     /// When face `id`'s earliest pending `z_get` is due, or `None` if it has
@@ -4646,39 +4666,43 @@ impl SharedSession {
     /// nothing, so an idle session's cadence is unchanged.
     pub fn next_reply_deadline_ms(&self, id: u64) -> Option<u64> {
         let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-        session.and_then(|session| {
-            // R311y533 — the EARLIER of the two pending tables that carry
-            // deadlines. Sweeping on every event (above) bounds a snapshot's
-            // overrun to the next inbound message or keepalive tick; arming the
-            // wake is what makes it expire ON its deadline instead, and on a
-            // face with no other traffic it is the only thing that gets the
-            // drive loop back at all.
-            // R311y554 — a staged-but-undrained local fire makes this face due
-            // NOW. Without it the hand-off would still be correct but slow: the
-            // fires would wait for the next inbound message or the ~3333 ms
-            // keepalive tick, so an in-process `z_put` into an otherwise idle
-            // session would deliver seconds late. Reported as "now" on this
-            // session's own monotonic scale, so the `min` below and the
-            // driver's `saturating_sub` both read it as a zero-length sleep.
-            //
-            // It cannot hot-spin: `dispatch` drains before the loop re-reads
-            // this, so the second read finds the queue empty.
-            if session.has_pending_fires() {
-                use wz_runtime_core::TimeSource as _;
-                return Some(self.clock.now_monotonic_ms());
-            }
-            #[cfg(feature = "query")]
-            let reply = session.next_reply_deadline_ms();
-            // No get, no pending reply to expire.
-            #[cfg(not(feature = "query"))]
-            let reply: Option<u64> = None;
-            #[cfg(feature = "liveliness-get")]
-            let reply = match (reply, session.next_liveliness_get_deadline_ms()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (only, None) | (None, only) => only,
-            };
-            reply
-        })
+        session.and_then(|session| self.next_reply_deadline_on(&session))
+    }
+
+    /// [`Self::next_reply_deadline_ms`] of the face whose own session the caller holds: looked
+    /// up by its id, or held by the face's drive ([`FaceHandle`]).
+    fn next_reply_deadline_on(&self, session: &TokioSession) -> Option<u64> {
+        // R311y533 — the EARLIER of the two pending tables that carry
+        // deadlines. Sweeping on every event (above) bounds a snapshot's
+        // overrun to the next inbound message or keepalive tick; arming the
+        // wake is what makes it expire ON its deadline instead, and on a
+        // face with no other traffic it is the only thing that gets the
+        // drive loop back at all.
+        // R311y554 — a staged-but-undrained local fire makes this face due
+        // NOW. Without it the hand-off would still be correct but slow: the
+        // fires would wait for the next inbound message or the ~3333 ms
+        // keepalive tick, so an in-process `z_put` into an otherwise idle
+        // session would deliver seconds late. Reported as "now" on this
+        // session's own monotonic scale, so the `min` below and the
+        // driver's `saturating_sub` both read it as a zero-length sleep.
+        //
+        // It cannot hot-spin: `dispatch` drains before the loop re-reads
+        // this, so the second read finds the queue empty.
+        if session.has_pending_fires() {
+            use wz_runtime_core::TimeSource as _;
+            return Some(self.clock.now_monotonic_ms());
+        }
+        #[cfg(feature = "query")]
+        let reply = session.next_reply_deadline_ms();
+        // No get, no pending reply to expire.
+        #[cfg(not(feature = "query"))]
+        let reply: Option<u64> = None;
+        #[cfg(feature = "liveliness-get")]
+        let reply = match (reply, session.next_liveliness_get_deadline_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (only, None) | (None, only) => only,
+        };
+        reply
     }
 
     /// Publish to every connected peer (pico `z_put` / `z_publisher_put`
@@ -6717,6 +6741,21 @@ impl SharedSession {
         self.lock().faces.get(&id).map(|face| face.revised.clone())
     }
 
+    /// Face `id` as its drive holds it, from the moment it is registered until the drive ends
+    /// ([`FaceHandle`]); `None` for a face the registry does not hold.
+    pub fn face_handle(self: &Arc<Self>, id: u64) -> Option<FaceHandle> {
+        let session = self
+            .lock()
+            .faces
+            .get(&id)
+            .map(|face| face.session.clone())?;
+        Some(FaceHandle {
+            shared: Arc::clone(self),
+            session,
+            id,
+        })
+    }
+
     /// Allocate the next session-scope ENTITY id (R311y559).
     ///
     /// The `eid` half of the `(zid, eid)` global id `z_publisher_id` /
@@ -8014,6 +8053,49 @@ fn queryable_options(complete: bool, allowed_origin: Locality) -> QueryableOptio
         .with_allowed_origin(allowed_origin)
 }
 
+/// One face of the session as its drive holds it: the face's own session, resolved once when
+/// the drive starts ([`SharedSession::face_handle`]), so each event and each wake of the drive
+/// reaches it with no lock of the registry, no lookup by the face's id and no count taken on the
+/// session. A drive lets it go when it ends, before the face goes down, so the registry's entry
+/// stays the session's last holder, which is what lets the face's writer end with it.
+pub struct FaceHandle {
+    shared: Arc<SharedSession>,
+    session: TokioSession,
+    id: u64,
+}
+
+impl FaceHandle {
+    /// [`SharedSession::dispatch`] to this face.
+    pub fn dispatch(&self, event: IterationEvent<'_, '_>) {
+        self.shared.dispatch_on(&self.session, self.id, event);
+    }
+
+    /// [`SharedSession::next_reply_deadline_ms`] of this face.
+    pub fn next_reply_deadline_ms(&self) -> Option<u64> {
+        self.shared.next_reply_deadline_on(&self.session)
+    }
+
+    /// [`SharedSession::ingress`] of this face.
+    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
+        self.shared.ingress_on(&self.session, outcome);
+    }
+}
+
+#[cfg(feature = "peer")]
+impl FaceDrive for FaceHandle {
+    fn forward(&self, event: IterationEvent<'_, '_>) {
+        self.dispatch(event);
+    }
+
+    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
+        FaceHandle::ingress(self, outcome);
+    }
+
+    fn next_extra_deadline_ms(&self) -> Option<u64> {
+        self.next_reply_deadline_ms()
+    }
+}
+
 /// The [`FaceForwarder`] the accept loop threads its held faces through. The
 /// stock forwarders route BETWEEN faces (a router); this one instead lands
 /// each face in the C session's registry and dispatches its inbound events
@@ -8154,6 +8236,13 @@ impl FaceForwarder for CApiForwarder {
     /// and every get issued into an idle session would be that late.
     fn deadline_revised(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
         self.shared.deadline_revised(id.0 + self.base)
+    }
+
+    /// The face's own session, held by its drive: each event and each wake reaches it with no
+    /// lookup in the registry ([`FaceHandle`]).
+    fn face_drive(&self, id: FaceId) -> Option<Arc<dyn FaceDrive>> {
+        let face = self.shared.face_handle(id.0 + self.base)?;
+        Some(Arc::new(face))
     }
 }
 
@@ -12773,6 +12862,65 @@ mod dispatch_wake_tests {
             finals.load(Ordering::SeqCst),
             1,
             "the wake sweeps the get whose deadline passed"
+        );
+    }
+
+    /// The face as its drive holds it reaches the face's own session with no lock of the
+    /// registry: with the registry held by this thread, the handle reads the face's deadline and
+    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
+    /// up by the id, as `SharedSession::dispatch` does.
+    #[tokio::test]
+    async fn a_face_handle_reaches_its_session_with_the_registry_held() {
+        let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = Arc::new(
+            SharedSession::new(
+                TokioTime::new(),
+                [0x11; 16].into(),
+                SessionPolicy::defaults(),
+            )
+            .expect("test host entropy"),
+        );
+        let face = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(face, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let finals = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&finals);
+        session
+            .query(
+                "wz/handle/sweep",
+                QueryOptions::default()
+                    .with_timeout_ms(1)
+                    .with_allowed_destination(Locality::Remote),
+                |_reply: &dyn ReplyView| {},
+                move |_rid| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("the get is issued on the face");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let handle = shared.face_handle(face).expect("the face is registered");
+
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let registry = shared.lock();
+        let drive = std::thread::spawn(move || {
+            let deadline = handle.next_reply_deadline_ms();
+            handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+            let _ = done_tx.send(deadline);
+        });
+        let answered = done.recv_timeout(std::time::Duration::from_secs(5));
+        drop(registry);
+        drive.join().expect("the drive's thread does not panic");
+        assert!(
+            matches!(answered, Ok(Some(_))),
+            "the handle read the face's deadline with the registry held: {answered:?}"
+        );
+        assert_eq!(
+            finals.load(Ordering::SeqCst),
+            1,
+            "and swept the get whose deadline passed"
         );
     }
 
