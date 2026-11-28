@@ -27,7 +27,7 @@ use crate::link_storage::{RxOf, TxOf};
 use crate::session_drive::{
     InputWaiter, LinkOpenError, OpenedLink, SessionDatagramLink, SharedPump, WaitOn,
 };
-use crate::stream_link::StreamSocket;
+use crate::stream_link::{StreamLink, StreamSocket};
 #[cfg(feature = "udp-listen")]
 use crate::udp_link::LinkSocket;
 use crate::udp_link::{DatagramSocket, UdpDriver};
@@ -317,9 +317,17 @@ where
     N: CountKind,
     W: InputWaiter,
 {
+    // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
+    // variant's: the slot entries are reached as this type's, and no table of a variant is built
+    // for the send. Each variant checks the answer as its own send would.
     #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        on_variant!(self, link => link.send_blocking(bytes, reliability))
+        let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
+        match self {
+            IpLink::Udp(link) => link.check_copied(sent),
+            IpLink::Tcp(link) => link.copied(sent),
+            IpLink::Tls(link) => link.copied(sent),
+        }
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.

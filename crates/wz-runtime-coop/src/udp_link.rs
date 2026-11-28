@@ -768,6 +768,21 @@ where
             Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
         }
     }
+
+    /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
+    /// checked in a debug build against the slots the link lends: whether the send went through
+    /// this driver's table or through a closed set's own type (`crate::ip_link::IpLink`).
+    pub(crate) fn check_copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
+        // A datagram link keeps no slot past its send, so every slot out is with the session,
+        // which holds one for each of its conduits at most: a link that lends the slots its
+        // session needs has one more for this frame.
+        debug_assert!(
+            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+                || self.tx.slots() < SESSION_TX_SLOTS,
+            "a datagram link that lends its session's slots had none for a frame"
+        );
+        sent
+    }
 }
 
 // Where a stack's links are one closed type (`crate::ip_link::IpLink`), its tag test calls these
@@ -784,16 +799,12 @@ where
     // The bytes are copied into a slot the link lends and sent as one, so the socket's send has
     // one caller. UDP is unreliable; the session's reliable channel recovers a drop.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        let sent = crate::link_storage::copied_send(self, bytes, reliability, Priority::DEFAULT);
-        // A datagram link keeps no slot past its send, so every slot out is with the session,
-        // which holds one for each of its conduits at most: a link that lends the slots its
-        // session needs has one more for this frame.
-        debug_assert!(
-            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-                || self.tx.slots() < SESSION_TX_SLOTS,
-            "a datagram link that lends its session's slots had none for a frame"
-        );
-        sent
+        self.check_copied(crate::link_storage::copied_send(
+            self,
+            bytes,
+            reliability,
+            Priority::DEFAULT,
+        ))
     }
 
     // The session encodes a frame straight into the driver's own storage, and the socket reads it

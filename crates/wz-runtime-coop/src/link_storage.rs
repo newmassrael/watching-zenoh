@@ -1329,6 +1329,20 @@ pub fn copied_send(
     reliability: Reliability,
     priority: Priority,
 ) -> LinkSendOutcome {
+    send_copied(link, bytes, reliability, priority)
+}
+
+/// [`copied_send`] over a link of the type `D`: the send of a stack's links that are one closed
+/// type (`crate::ip_link::IpLink`), which reaches the slot entries as that type's own, so no table
+/// of one of its variants is built for the send. One body wherever it is called from: the table's
+/// send above, and the closed type's.
+#[inline]
+pub(crate) fn send_copied<D: BoxedLinkDriver + ?Sized>(
+    link: &D,
+    bytes: &[u8],
+    reliability: Reliability,
+    priority: Priority,
+) -> LinkSendOutcome {
     let Some(grant) = link.tx_slot_acquire(bytes.len(), priority) else {
         return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
     };
