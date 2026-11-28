@@ -1290,3 +1290,50 @@ fn a_lent_tables_lookup_finds_its_rows_by_their_stride() {
     assert_eq!(wide.unpin(pin), Some([1; 4]));
     assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
 }
+
+/// An insert into a lent table takes its slot through the one body every lent table shares: a
+/// freed slot before a new one, a new one added at the rows' stride while the rows lent last, and
+/// none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
+/// `is_full` answers what the next insert does at each step. Turned red by `take_lent_slot`
+/// adding a slot while one is free, adding one past the rows lent or the limit, or by
+/// `lent_is_full` answering other than the insert after it.
+#[test]
+fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+    assert!(!map.is_full());
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    assert_eq!(map.meta.len(), 2, "a slot is added only when none is free");
+    assert_eq!(map.remove(a), Some(Removal::Taken([1; 4])));
+    let c = map.insert([3; 4]).unwrap();
+    assert_eq!(c.place(), a.place(), "the freed slot is taken first");
+    assert_eq!(map.meta.len(), 2);
+
+    let vacant = map.vacant().expect("a third slot is added");
+    assert_eq!(vacant.handle.place(), 2);
+    drop(vacant);
+    assert!(!map.is_full(), "a slot dropped unwritten is free again");
+    let d = map.insert([4; 4]).unwrap();
+    assert_eq!(d.place(), 2, "the slot dropped unwritten is taken next");
+    assert_eq!(map.meta.len(), 3);
+    assert!(map.is_full());
+    assert!(map.vacant().is_none(), "no slot past the rows lent");
+    assert!(map.insert([5; 4]).is_err());
+    assert_eq!(
+        (map.get(b), map.get(c), map.get(d)),
+        (Some(&[2; 4]), Some(&[3; 4]), Some(&[4; 4]))
+    );
+
+    map.limit_to(2);
+    assert!(map.remove(d).is_some());
+    assert!(map.is_full(), "a slot is free and the limit holds");
+    assert!(map.insert([6; 4]).is_err());
+    assert!(map.remove(c).is_some());
+    assert!(!map.is_full());
+    assert_eq!(
+        map.insert([7; 4]).ok().map(|again| again.place()),
+        Some(c.place())
+    );
+}

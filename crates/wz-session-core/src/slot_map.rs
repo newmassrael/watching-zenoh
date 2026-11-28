@@ -45,8 +45,9 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
-    first_erased, push_erased, Arena, BoundedVec, CapacityFull, LaidOut, LendRefused, Lent,
-    LentSeq, Profile, SeqBacking, SeqPlace, Storage, TableLender, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
+    first_erased, has_room_erased, push_erased, Arena, BoundedVec, CapacityFull, LaidOut,
+    LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqPlace, Storage, TableLender, ZeroEmpty,
+    ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -1127,6 +1128,52 @@ unsafe fn add_free_lent_slot(
     core.adopt(meta.as_mut_slice(), at);
 }
 
+/// Take a free slot of a table whose two columns are lent tables, as [`SlotMap::vacant`] does: a
+/// slot added first when none is free ([`add_free_lent_slot`]), then taken off the free list
+/// ([`RawSlots::take`]). One body for every row type and bound, handed the rows' stride and the
+/// write of a free slot's empty row: its slot's handle and the place of its row, which holds `None`
+/// until the caller writes the row there.
+///
+/// # Safety
+/// As [`add_free_lent_slot`]'s, `meta` being the metadata column of the table whose rows column
+/// `rows` points at.
+#[inline(never)]
+unsafe fn take_lent_slot(
+    core: &mut Core,
+    meta: &mut LentSeq<Meta>,
+    rows: NonNull<LentSeq<u8>>,
+    stride: usize,
+    write_none: unsafe fn(NonNull<u8>),
+) -> Option<(RawHandle, NonNull<u8>)> {
+    if core.free == NIL {
+        // SAFETY: the caller's contract.
+        unsafe { add_free_lent_slot(core, meta, rows, stride, write_none) };
+    }
+    // SAFETY: the caller's contract.
+    let first = unsafe { first_erased(rows) };
+    RawSlots {
+        meta: meta.as_mut_slice(),
+        core,
+        rows: RowsAt::flat(first),
+        stride,
+    }
+    .take()
+}
+
+/// Whether an insert into a table whose two columns are lent tables would be refused for want of
+/// a slot, as [`SlotMap::is_full`] answers: at its bound, or with no slot free and none to add
+/// in either column. One body for every row type and bound.
+///
+/// # Safety
+/// `rows` points at the rows column of the table whose core is `core` and whose metadata column
+/// is `meta`, a [`LentSeq`].
+#[inline(never)]
+unsafe fn lent_is_full(core: &Core, meta: &LentSeq<Meta>, rows: NonNull<LentSeq<u8>>) -> bool {
+    // SAFETY: the caller's contract.
+    core.held >= core.limit()
+        || (core.free == NIL && (meta.free_slots() == 0 || !unsafe { has_room_erased(rows) }))
+}
+
 /// Write the empty row a free slot holds, a `None` of `Option<T>`, at `at`.
 ///
 /// # Safety
@@ -1223,8 +1270,13 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.core.held == 0
     }
 
-    /// Whether an insert would be refused for want of a slot.
+    /// Whether an insert would be refused for want of a slot. Where both columns are lent tables
+    /// the one body of every such table answers it ([`lent_is_full`]).
     pub fn is_full(&self) -> bool {
+        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
+            // SAFETY: `rows` is this table's rows column, a lent table.
+            return unsafe { lent_is_full(&self.core, meta, rows) };
+        }
         self.core.held >= self.core.limit()
             || (self.core.free == NIL && (self.meta.free_slots() == 0 || !self.rows.has_room()))
     }
@@ -1259,12 +1311,30 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// full: an insert in two steps, for a caller that refuses the row on more than the table's
     /// room and moves nothing the row would hold before it knows the row is kept.
     pub fn vacant(&mut self) -> Option<Vacant<'_, K, T, N, P>> {
-        let (handle, place) = self.raw_for_insert().take()?;
+        let (handle, place) = self.take_slot()?;
         Some(Vacant {
             table: self,
             handle,
             place,
         })
+    }
+
+    /// A free slot taken for one row, made live, and the place of its row, which holds `None`.
+    /// Where both columns are lent tables the one body of every such table adds the slot when none
+    /// is free and takes it ([`take_lent_slot`]), so an insert inlined in its caller is the call
+    /// alone; elsewhere the slot is added by the columns' own type ([`Self::raw_for_insert`]).
+    fn take_slot(&mut self) -> Option<(RawHandle, NonNull<u8>)> {
+        if let Some(rows) = self.rows.lent_rows() {
+            if let Some(meta) = self.meta.as_lent() {
+                // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
+                // stride is `STRIDE`, reached by nothing else while the table is borrowed, and
+                // `write_none::<T>` writes a `None` of that type.
+                return unsafe {
+                    take_lent_slot(&mut self.core, meta, rows, Self::STRIDE, write_none::<T>)
+                };
+            }
+        }
+        self.raw_for_insert().take()
     }
 
     /// The bytes of one row's place in the rows column.

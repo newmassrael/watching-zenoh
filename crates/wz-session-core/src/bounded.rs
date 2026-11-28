@@ -2081,6 +2081,17 @@ pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
     }
 }
 
+/// Whether the lent table at `seq`, whatever its row type, has a row it was lent and holds no
+/// value in: what [`push_erased`] would put the next row in.
+///
+/// # Safety
+/// `seq` points at a live [`LentSeq`] of rows of some type.
+pub(crate) unsafe fn has_room_erased(seq: NonNull<LentSeq<u8>>) -> bool {
+    let seq = seq.as_ptr();
+    // SAFETY: the caller's contract; read through the raw pointer, as in `first_erased`.
+    unsafe { (*seq).len != (*seq).room }
+}
+
 impl<T> Drop for LentSeq<T> {
     fn drop(&mut self) {
         self.drop_from(0);
