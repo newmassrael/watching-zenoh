@@ -84,6 +84,18 @@ impl SessionLinks<LinkCount> for SlowDials {
         self.inner.lend_buffers(tables);
     }
 
+    // So do the cells the session lays out for the links' drivers, which are of the tables it
+    // lent and of nothing else: a link of the host's opened in none would be refused.
+    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+    fn link_cell_bytes(&self) -> usize {
+        self.inner.link_cell_bytes()
+    }
+
+    fn lend_cells(&mut self, cells: <LinkCount as CountKind>::Cells) {
+        self.inner.lend_cells(cells);
+    }
+
     fn open_initiator(
         &self,
         to: Locator,

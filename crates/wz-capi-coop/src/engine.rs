@@ -7508,10 +7508,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         links
             .lend_ports(lent.transport.ports)
             .map_err(heap_refused)?;
-        // Where the tables take their memory on use, every part of a link is made on the heap as
-        // the link opens: the plan laid out no table of cells, and the links' kind names none.
+        // Where the tables are lent at the open, every part of a link is made of a table the plan
+        // laid out and of nothing else: a part of a kind the plan laid out no table for is refused,
+        // never made on the heap (`OnLent`'s cells). Where the tables take their memory on use,
+        // every part of a link is made on the heap as the link opens: the plan laid out no table of
+        // cells, and the links' kind names none.
         #[cfg(not(wz_on_use))]
-        let cells = lent.transport.cells;
+        let cells: LinkCells<GateCells> = {
+            let laid = lent.transport.cells;
+            LinkCells {
+                driver: laid.driver.into(),
+                gate: laid.gate.into(),
+                actions: laid.actions.into(),
+            }
+        };
         #[cfg(wz_on_use)]
         let cells = LinkCells {
             driver: wz_runtime_coop::link_cells::HeapCells,
