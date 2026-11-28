@@ -12373,7 +12373,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         }
     }
 
+    // Out of line, as the table operations below are: every place an entity's periodic job is
+    // let go of calls this one body rather than holding the table's walk of its own.
     #[cfg(feature = "ticker")]
+    #[inline(never)]
     fn stop_ticker(&self, id: TickerId) {
         if let Some(mut core) = self.live() {
             core.0.tickers.stop(id);
