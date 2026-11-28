@@ -51,6 +51,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
+use super::redial_heap::uncounted;
 use super::{client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_ZID};
 use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
@@ -75,6 +76,10 @@ const TURN_PASSES: usize = 1_024;
 /// The passes in a row that move nothing, after which the stand-in has done what it can with
 /// what it holds.
 const QUIET_PASSES: usize = 8;
+
+/// The steps that bring a session to rest: past the first, which moves the links once, every one
+/// of them finds the links settled.
+const QUIET_STEPS: usize = 4;
 
 /// The waits in a row on a world that moved nothing, after which the session is waiting for
 /// something the script never sends: a test that would otherwise spin for ever fails.
@@ -287,6 +292,11 @@ impl Net {
     /// `bytes` from `from` to the end at `to`; a datagram for an end nobody bound is lost, as
     /// UDP loses it.
     fn deliver(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
+        uncounted(|| self.deliver_counted_by_none(from, to, bytes));
+    }
+
+    /// [`Self::deliver`], whose allocations are the world's.
+    fn deliver_counted_by_none(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         let mut state = self.state();
         *state.sent.entry(from).or_default() += 1;
         let (lost, ahead) = match state.disorder.as_mut() {
@@ -572,7 +582,21 @@ impl LinkWaits for SimWaits {
         self.wait_ready(&mut on, timeout_ms);
     }
 
+    // A wait's work is the world's: what it allocates is not the session's.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+        uncounted(|| self.ready_after_turn(on, timeout_ms))
+    }
+
+    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        let _ = (on, timeout_us);
+        true
+    }
+}
+
+impl SimWaits {
+    /// Turn the world if the schedule says so, then sort the ready waits of `on` to its front:
+    /// how many are ready.
+    fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         WORLD.with(|world| world.asked(timeout_ms));
         let moved = WORLD.with(World::turns_now) && turn_world();
         let ready = {
@@ -582,11 +606,6 @@ impl LinkWaits for SimWaits {
         };
         WORLD.with(|world| world.waited(moved || ready > 0));
         ready
-    }
-
-    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        let _ = (on, timeout_us);
-        true
     }
 }
 
@@ -1053,6 +1072,21 @@ impl Sim {
         self.steps(engine, step_ms, u64::from(step_ms), what, done);
     }
 
+    /// Step `engine` and turn the world until the session rests: its links settled, nothing
+    /// waiting at its ends, and a turn of the world brings it nothing more, the clock standing
+    /// still. What a test counts after it is the test's own doing, and what it finds absent then
+    /// was never coming.
+    pub(super) fn rest<L: CoopLinks + 'static>(&self, engine: &CoopEngine<L, SetClock>) {
+        for _ in 0..QUIET_STEPS {
+            SessionDrive::step_once(engine, 0).expect("a session without its read task steps");
+            self.turn();
+        }
+        self.steps_until(engine, 0, "the session to rest", || {
+            self.turn();
+            self.waiting_for_the_session() == 0
+        });
+    }
+
     /// Read `engine` (`SessionDrive::read`, with no bound of its own) until `done`, the clock
     /// standing still: the waits of the reads turn the world. What a read answers is not looked
     /// at, as a program that reads in a loop does not look at it.
@@ -1399,6 +1433,7 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
         sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
             router.seen(|s| s.declares >= 1)
         });
+        sim.rest(&engine);
 
         router.send(Command::PushBatch("demo/batch", 3));
         assert_eq!(

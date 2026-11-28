@@ -91,6 +91,16 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
+/// What `f` returns, with what it allocates on this thread left out of the count of a
+/// [`counted`] around it: the work of the simulated world (`tests::sim`), which stands in for a
+/// network and a peer, is not the work of the session a test counts.
+pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let was = COUNTING.with(|on| on.replace(false));
+    let out = f();
+    COUNTING.with(|on| on.set(was));
+    out
+}
+
 /// The host's links, whose dials, once `refusing` is set, are each refused at once, and counted.
 struct Refusals {
     inner: PosixLinks,
