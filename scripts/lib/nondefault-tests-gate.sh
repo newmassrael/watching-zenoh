@@ -502,6 +502,9 @@ object-pool|files::ext_handles_across_threads::"
     # the tests behind `config-document`) and the key ids a config states (`key_ids`, its tests
     # behind `shared-key-ids`). The filter is each module path.
     "wz-capi-pico|hook|app-transport|app_transport::tests::"
+    # A listener's history over the simulated world behind the ABI (`sim_world`), whose sessions
+    # open over the program's transport and are stepped from the test's thread.
+    "wz-capi-pico|hook|app-transport|connectivity::history_tests::"
     "wz-capi-pico|hook|config-document|config_policy::tests::"
     # The refusal of an open whose document asks for the program's transport while the config is
     # handed none: it needs the document reader and the program's transport together.

@@ -12,8 +12,8 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-use super::entity_tables::{lowered, open_under};
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::entity_tables::lowered;
+use super::{open, open_under, until, CatchAll, Command, Engine, Router};
 use crate::{EngineHandle, EngineHold};
 
 /// A Push the router sends is read in place and reaches the subscriber with its key and payload.
@@ -154,13 +154,14 @@ fn a_batch_of_more_samples_than_the_round_holds_reaches_the_subscriber_in_order(
 #[cfg(feature = "query")]
 #[test]
 fn a_reply_read_in_place_answers_its_get() {
-    use super::get::{ask, remote_get, settle};
+    use super::get::{ask, remote_get};
+    use super::settle;
     use wz_session_core::reply_sink::ReplyKind;
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None, None);
+    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     until(&engine, "the leg to end", || leg.lock().unwrap().ended);
     assert_eq!(

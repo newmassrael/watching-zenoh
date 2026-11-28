@@ -4,6 +4,10 @@
 //! The tables of the session's own declarations, lent from its arena at open: each holds as many
 //! rows as the limit the open resolved, and the declaration past them is refused before an id is
 //! taken, a callback minted or anything sent; a row given back takes the next declaration.
+//!
+//! Each test that opens a session runs in the simulated world (`tests::sim`) under each seed of
+//! its list: the router is the world's stand-in, and what a test finds was not sent it finds once
+//! the session rests (`Sim::rest`), where nothing more is coming.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,7 +22,9 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-use super::{client_config, config, open_with, until, CatchAll, Engine, Router};
+use super::client_config;
+use super::sim::{each_seed, Sim, SimEngine};
+use super::CatchAll;
 use crate::arena::{ArenaPlan, EntityKind};
 use crate::CoopConfig;
 use crate::EngineHold;
@@ -37,19 +43,12 @@ pub(super) fn lowered(
     limits
 }
 
-/// A session open to `router` under `limits`.
-pub(super) fn open_under(router: &Router, limits: SessionLimits) -> EngineHold<Engine> {
-    open_with(CoopConfig {
+/// A session of `sim` open to its stand-in under `limits`.
+pub(super) fn open_under(sim: &Sim, limits: SessionLimits) -> EngineHold<SimEngine> {
+    sim.open(CoopConfig {
         limits,
-        ..config(router)
+        ..sim.config()
     })
-}
-
-/// Step `engine` a few times, so whatever it would send has been sent.
-fn settle(engine: &Engine) {
-    for _ in 0..20 {
-        let _ = SessionDrive::read(engine, false);
-    }
 }
 
 /// Counts its own drop.
@@ -71,7 +70,7 @@ fn subscriber_sink(dropped: &Arc<AtomicUsize>) -> SubscriberSink {
 }
 
 fn declare_subscriber(
-    engine: &Engine,
+    engine: &SimEngine,
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
@@ -90,7 +89,7 @@ fn declare_subscriber(
 /// queries alone.
 #[cfg(feature = "queryable")]
 fn declare_queryable(
-    engine: &Engine,
+    engine: &SimEngine,
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
@@ -112,7 +111,7 @@ fn declare_queryable(
 /// history.
 #[cfg(feature = "liveliness")]
 fn declare_liveliness_subscriber(
-    engine: &Engine,
+    engine: &SimEngine,
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
@@ -129,7 +128,7 @@ fn declare_liveliness_subscriber(
 }
 
 /// A write filter that asks for `key`, on `plane`.
-fn filter(engine: &Engine, plane: FilterPlane, key: &str) -> Result<FilterId, Refusal> {
+fn filter(engine: &SimEngine, plane: FilterPlane, key: &str) -> Result<FilterId, Refusal> {
     engine
         .declare_write_filter(
             plane,
@@ -149,55 +148,61 @@ fn filter(engine: &Engine, plane: FilterPlane, key: &str) -> Result<FilterId, Re
 /// no id taken. The CONTROL is the same declarations while the session is open.
 #[test]
 fn a_declaration_on_a_closed_session_is_refused_as_closed() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let minted = Arc::new(AtomicUsize::new(0));
-    assert!(
-        declare_subscriber(&engine, "demo/c/s", &minted).is_ok(),
-        "CONTROL"
-    );
-    assert!(engine.acquire_keyexpr("demo/c/k").is_ok(), "CONTROL");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let minted = Arc::new(AtomicUsize::new(0));
+        assert!(
+            declare_subscriber(&engine, "demo/c/s", &minted).is_ok(),
+            "CONTROL"
+        );
+        assert!(engine.acquire_keyexpr("demo/c/k").is_ok(), "CONTROL");
+        SessionDrive::close(&*engine);
 
-    let sink = subscriber_sink(&minted);
-    let dropped_before = minted.load(Ordering::SeqCst);
-    assert_eq!(
-        engine.declare_subscriber_on_wire(
-            "demo/c/s2",
-            WireKey::literal(),
-            Locality::Any,
-            None,
-            sink,
-        ),
-        Err(Refusal::Closed)
-    );
-    assert_eq!(
-        minted.load(Ordering::SeqCst),
-        dropped_before + 1,
-        "the refused sink is let go of"
-    );
-    assert_eq!(engine.acquire_keyexpr("demo/c/k2"), Err(Refusal::Closed));
-    #[cfg(feature = "liveliness")]
-    assert_eq!(
-        engine.declare_liveliness_token_on_wire("demo/c/t", WireKey::literal(), None),
-        Err(Refusal::Closed)
-    );
+        let sink = subscriber_sink(&minted);
+        let dropped_before = minted.load(Ordering::SeqCst);
+        assert_eq!(
+            engine.declare_subscriber_on_wire(
+                "demo/c/s2",
+                WireKey::literal(),
+                Locality::Any,
+                None,
+                sink,
+            ),
+            Err(Refusal::Closed)
+        );
+        assert_eq!(
+            minted.load(Ordering::SeqCst),
+            dropped_before + 1,
+            "the refused sink is let go of"
+        );
+        assert_eq!(engine.acquire_keyexpr("demo/c/k2"), Err(Refusal::Closed));
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            engine.declare_liveliness_token_on_wire("demo/c/t", WireKey::literal(), None),
+            Err(Refusal::Closed)
+        );
+    });
 }
 
 /// A write filter asked of a closed session is refused as closed: no id stands for it.
 #[test]
 fn a_write_filter_on_a_closed_session_is_refused_as_closed() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    assert!(
-        filter(&engine, FilterPlane::Subscribers, "demo/c/1").is_ok(),
-        "CONTROL: the open session declares"
-    );
-    SessionDrive::close(&*engine);
-    assert_eq!(
-        filter(&engine, FilterPlane::Subscribers, "demo/c/2"),
-        Err(Refusal::Closed)
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        assert!(
+            filter(&engine, FilterPlane::Subscribers, "demo/c/1").is_ok(),
+            "CONTROL: the open session declares"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            filter(&engine, FilterPlane::Subscribers, "demo/c/2"),
+            Err(Refusal::Closed)
+        );
+    });
 }
 
 /// The plan lends each table of the session's own declarations the value of its limit the open
@@ -312,36 +317,39 @@ fn the_plan_lends_each_declaration_table_its_limit() {
 /// refusal, nothing sent. Undeclaring one gives its row back, and the next declaration takes it.
 #[test]
 fn a_subscriber_past_its_table_is_refused_and_sends_nothing() {
-    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let before = router.seen(|s| s.declares);
-    let first = declare_subscriber(&engine, "demo/s/1", &dropped).expect("a row is free");
-    declare_subscriber(&engine, "demo/s/2", &dropped).expect("the last row is free");
-    until(&engine, "the router to see both subscribers", || {
-        router.seen(|s| s.declares) >= before + 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        let first = declare_subscriber(&engine, "demo/s/1", &dropped).expect("a row is free");
+        declare_subscriber(&engine, "demo/s/2", &dropped).expect("the last row is free");
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        let seen = router.seen(|s| s.declares);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "both callbacks are held");
+
+        assert_eq!(
+            declare_subscriber(&engine, "demo/s/3", &dropped),
+            Err(Refusal::TableFull)
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused callback goes with the refusal"
+        );
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+
+        engine.undeclare_subscriber(first);
+        assert!(
+            declare_subscriber(&engine, "demo/s/3", &dropped).is_ok(),
+            "the row the undeclaration gave back takes the next one"
+        );
     });
-    let seen = router.seen(|s| s.declares);
-    assert_eq!(dropped.load(Ordering::SeqCst), 0, "both callbacks are held");
-
-    assert_eq!(
-        declare_subscriber(&engine, "demo/s/3", &dropped),
-        Err(Refusal::TableFull)
-    );
-    settle(&engine);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused callback goes with the refusal"
-    );
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-
-    engine.undeclare_subscriber(first);
-    assert!(
-        declare_subscriber(&engine, "demo/s/3", &dropped).is_ok(),
-        "the row the undeclaration gave back takes the next one"
-    );
 }
 
 /// A key expression takes a row only while no declaration holds it: a second hold on a held key
@@ -349,67 +357,73 @@ fn a_subscriber_past_its_table_is_refused_and_sends_nothing() {
 /// when the last hold goes.
 #[test]
 fn a_key_expression_past_its_table_is_refused_and_sends_nothing() {
-    let limits = lowered(|l| l.select_max_declared_keyexprs(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let before = router.seen(|s| s.declares);
-    let first = engine.acquire_keyexpr("demo/k/a").expect("a row is free");
-    let again = engine
-        .acquire_keyexpr("demo/k/a")
-        .expect("a held key is held again");
-    assert_eq!(
-        (again.mapping_id(), again.row()),
-        (first.mapping_id(), first.row()),
-        "a held key is held again, in its row"
-    );
-    until(&engine, "the router to see the key", || {
-        router.seen(|s| s.declares) > before
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_declared_keyexprs(Quota::at_most(1)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let before = router.seen(|s| s.declares);
+        let first = engine.acquire_keyexpr("demo/k/a").expect("a row is free");
+        let again = engine
+            .acquire_keyexpr("demo/k/a")
+            .expect("a held key is held again");
+        assert_eq!(
+            (again.mapping_id(), again.row()),
+            (first.mapping_id(), first.row()),
+            "a held key is held again, in its row"
+        );
+        sim.reads_until(&engine, "the router to see the key", || {
+            router.seen(|s| s.declares) > before
+        });
+        let seen = router.seen(|s| s.declares);
+
+        assert_eq!(engine.acquire_keyexpr("demo/k/b"), Err(Refusal::TableFull));
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+        assert_eq!(engine.keyexpr_declarations().len(), 1);
+
+        first.release(&*engine);
+        assert_eq!(
+            engine.acquire_keyexpr("demo/k/b"),
+            Err(Refusal::TableFull),
+            "one hold is left on the first key"
+        );
+        again.release(&*engine);
+        assert!(
+            engine.acquire_keyexpr("demo/k/b").is_ok(),
+            "the last hold gone, its row takes the next key"
+        );
     });
-    let seen = router.seen(|s| s.declares);
-
-    assert_eq!(engine.acquire_keyexpr("demo/k/b"), Err(Refusal::TableFull));
-    settle(&engine);
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-    assert_eq!(engine.keyexpr_declarations().len(), 1);
-
-    first.release(&*engine);
-    assert_eq!(
-        engine.acquire_keyexpr("demo/k/b"),
-        Err(Refusal::TableFull),
-        "one hold is left on the first key"
-    );
-    again.release(&*engine);
-    assert!(
-        engine.acquire_keyexpr("demo/k/b").is_ok(),
-        "the last hold gone, its row takes the next key"
-    );
 }
 
 /// The engine is handed a key as the caller's borrow and keeps its own copy in its row: a key read
 /// out of a buffer the caller then writes over is declared, listed and held again as it was.
 #[test]
 fn a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let mut buffer = *b"demo/k/borrowed";
-    let key = core::str::from_utf8(&buffer).expect("the key is text");
-    let id = engine
-        .acquire_keyexpr(key)
-        .expect("a row is free")
-        .mapping_id();
-    buffer.copy_from_slice(b"xxxx/x/xxxxxxxx");
-    assert_eq!(
-        engine.keyexpr_declarations(),
-        vec![(id, "demo/k/borrowed".to_owned())],
-        "the row holds its own copy of the key"
-    );
-    assert_eq!(
-        engine
-            .acquire_keyexpr("demo/k/borrowed")
-            .map(|hold| hold.mapping_id()),
-        Ok(id),
-        "the held key is held again by its text"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let mut buffer = *b"demo/k/borrowed";
+        let key = core::str::from_utf8(&buffer).expect("the key is text");
+        let id = engine
+            .acquire_keyexpr(key)
+            .expect("a row is free")
+            .mapping_id();
+        buffer.copy_from_slice(b"xxxx/x/xxxxxxxx");
+        assert_eq!(
+            engine.keyexpr_declarations(),
+            vec![(id, "demo/k/borrowed".to_owned())],
+            "the row holds its own copy of the key"
+        );
+        assert_eq!(
+            engine
+                .acquire_keyexpr("demo/k/borrowed")
+                .map(|hold| hold.mapping_id()),
+            Ok(id),
+            "the held key is held again by its text"
+        );
+    });
 }
 
 /// A publisher's write filter is held to MAX_PUBLISHERS and a querier's to MAX_QUERIERS: one past
@@ -417,51 +431,54 @@ fn a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row() {
 /// its own.
 #[test]
 fn a_write_filter_past_its_planes_count_is_refused_and_asks_nothing() {
-    let limits = lowered(|l| {
-        l.select_max_publishers(Quota::at_most(1))?;
-        l.select_max_queriers(Quota::at_most(1))
-    });
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let publisher =
-        filter(&engine, FilterPlane::Subscribers, "demo/p/1").expect("a publisher's row is free");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
-    });
-    let asked = router.seen(|s| s.interests);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| {
+            l.select_max_publishers(Quota::at_most(1))?;
+            l.select_max_queriers(Quota::at_most(1))
+        });
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let publisher = filter(&engine, FilterPlane::Subscribers, "demo/p/1")
+            .expect("a publisher's row is free");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        let asked = router.seen(|s| s.interests);
 
-    assert_eq!(
-        filter(&engine, FilterPlane::Subscribers, "demo/p/2"),
-        Err(Refusal::TableFull)
-    );
-    settle(&engine);
-    assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
-
-    let querier = FilterPlane::Queryables {
-        complete_required: false,
-    };
-    if cfg!(any(feature = "query", feature = "queryable")) {
-        assert!(
-            filter(&engine, querier, "demo/q/1").is_ok(),
-            "a querier's row is its own"
-        );
         assert_eq!(
-            filter(&engine, querier, "demo/q/2"),
+            filter(&engine, FilterPlane::Subscribers, "demo/p/2"),
             Err(Refusal::TableFull)
         );
-    } else {
-        assert_eq!(
-            filter(&engine, querier, "demo/q/1"),
-            Err(Refusal::NotBuilt),
-            "a build without the queryables plane holds no querier's filter"
-        );
-    }
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
 
-    engine.undeclare_write_filter(publisher);
-    assert!(
-        filter(&engine, FilterPlane::Subscribers, "demo/p/2").is_ok(),
-        "the row the undeclaration gave back takes the next publisher"
-    );
+        let querier = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        if cfg!(any(feature = "query", feature = "queryable")) {
+            assert!(
+                filter(&engine, querier, "demo/q/1").is_ok(),
+                "a querier's row is its own"
+            );
+            assert_eq!(
+                filter(&engine, querier, "demo/q/2"),
+                Err(Refusal::TableFull)
+            );
+        } else {
+            assert_eq!(
+                filter(&engine, querier, "demo/q/1"),
+                Err(Refusal::NotBuilt),
+                "a build without the queryables plane holds no querier's filter"
+            );
+        }
+
+        engine.undeclare_write_filter(publisher);
+        assert!(
+            filter(&engine, FilterPlane::Subscribers, "demo/p/2").is_ok(),
+            "the row the undeclaration gave back takes the next publisher"
+        );
+    });
 }
 
 /// A write filter that asks the peers nothing spends an entity id of its own: one that finds none
@@ -470,32 +487,35 @@ fn a_write_filter_past_its_planes_count_is_refused_and_asks_nothing() {
 /// full table.
 #[test]
 fn a_filter_that_finds_no_id_left_gives_its_row_back() {
-    let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    fn quiet(engine: &Engine) -> Result<FilterId, Refusal> {
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/quiet/1",
-                &WireKey::literal(),
-                None,
-                false,
-            )
-            .map(|declared| declared.id)
-    }
-    engine.entity_ids_from(None);
-    assert_eq!(quiet(&engine), Err(Refusal::NoEntityId));
-    engine.entity_ids_from(Some(7));
-    assert!(
-        quiet(&engine).is_ok(),
-        "the refused filter gave its row back"
-    );
-    assert_eq!(
-        quiet(&engine),
-        Err(Refusal::TableFull),
-        "CONTROL: the table holds one filter"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        fn quiet(engine: &SimEngine) -> Result<FilterId, Refusal> {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/quiet/1",
+                    &WireKey::literal(),
+                    None,
+                    false,
+                )
+                .map(|declared| declared.id)
+        }
+        engine.entity_ids_from(None);
+        assert_eq!(quiet(&engine), Err(Refusal::NoEntityId));
+        engine.entity_ids_from(Some(7));
+        assert!(
+            quiet(&engine).is_ok(),
+            "the refused filter gave its row back"
+        );
+        assert_eq!(
+            quiet(&engine),
+            Err(Refusal::TableFull),
+            "CONTROL: the table holds one filter"
+        );
+    });
 }
 
 /// A subscriber that finds no entity id left is refused for it, its sink let go of with the
@@ -503,25 +523,28 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
 /// the sink, or answers it as a closed session's.
 #[test]
 fn a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let dropped = Arc::new(AtomicUsize::new(0));
-    engine.entity_ids_from(None);
-    assert_eq!(
-        declare_subscriber(&engine, "demo/n/1", &dropped),
-        Err(Refusal::NoEntityId)
-    );
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused sink is let go of"
-    );
-    engine.entity_ids_from(Some(7));
-    assert!(
-        declare_subscriber(&engine, "demo/n/1", &dropped).is_ok(),
-        "CONTROL: with ids again the subscriber is declared"
-    );
-    assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink is held");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        engine.entity_ids_from(None);
+        assert_eq!(
+            declare_subscriber(&engine, "demo/n/1", &dropped),
+            Err(Refusal::NoEntityId)
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused sink is let go of"
+        );
+        engine.entity_ids_from(Some(7));
+        assert!(
+            declare_subscriber(&engine, "demo/n/1", &dropped).is_ok(),
+            "CONTROL: with ids again the subscriber is declared"
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "its sink is held");
+    });
 }
 
 /// One kind of the session's own declarations with a callback, as the tests of its id and of the
@@ -529,15 +552,15 @@ fn a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go() {
 /// counts its drop, and its undeclaration by the row the declaration answered.
 struct CalledKind {
     limit: fn(&mut SessionLimits, Quota) -> Result<(), OutsideLimitDomain>,
-    declare: fn(&Engine, &str, &Arc<AtomicUsize>) -> Result<EntityRow, Refusal>,
-    undeclare: fn(&Engine, EntityRow),
+    declare: fn(&SimEngine, &str, &Arc<AtomicUsize>) -> Result<EntityRow, Refusal>,
+    undeclare: fn(&SimEngine, EntityRow),
 }
 
 /// The subscriber, as [`CalledKind`].
 const SUBSCRIBER: CalledKind = CalledKind {
     limit: SessionLimits::select_max_subscriptions,
     declare: declare_subscriber,
-    undeclare: <Engine as SessionEngine>::undeclare_subscriber,
+    undeclare: <SimEngine as SessionEngine>::undeclare_subscriber,
 };
 
 /// The queryable, as [`CalledKind`].
@@ -545,7 +568,7 @@ const SUBSCRIBER: CalledKind = CalledKind {
 const QUERYABLE: CalledKind = CalledKind {
     limit: SessionLimits::select_max_queryables,
     declare: declare_queryable,
-    undeclare: <Engine as SessionEngine>::undeclare_queryable,
+    undeclare: <SimEngine as SessionEngine>::undeclare_queryable,
 };
 
 /// The liveliness subscriber, as [`CalledKind`]: undeclared as a subscriber, its row naming its
@@ -554,7 +577,7 @@ const QUERYABLE: CalledKind = CalledKind {
 const LIVELINESS_SUBSCRIBER: CalledKind = CalledKind {
     limit: SessionLimits::select_max_liveliness_subscriptions,
     declare: declare_liveliness_subscriber,
-    undeclare: <Engine as SessionEngine>::undeclare_subscriber,
+    undeclare: <SimEngine as SessionEngine>::undeclare_subscriber,
 };
 
 /// A declaration of `kind` answers its row, whose id is the one the tables numbered it by, and
@@ -563,42 +586,46 @@ const LIVELINESS_SUBSCRIBER: CalledKind = CalledKind {
 /// own. The first declaration's row, of an earlier generation of that slot, then names nothing:
 /// undeclared by it again, the second stands. `keys` are the two declarations' keys.
 fn answers_the_id_its_row_was_numbered_by(kind: &CalledKind, keys: [&str; 2]) {
-    let limits = lowered(|l| (kind.limit)(l, Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    engine.entity_ids_from(Some(7));
-    let first = (kind.declare)(&engine, keys[0], &dropped).expect("a row is free");
-    let first_id = engine.entity_id_of(first).expect("the row stands");
-    assert!(first_id >= 7, "numbered by the ids handed out from 7 on");
-    (kind.undeclare)(&engine, first);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the undeclaration found the row the declaration answered"
-    );
-    assert_eq!(engine.entity_id_of(first), None, "the row went with it");
-    let second = (kind.declare)(&engine, keys[1], &dropped).expect("the row given back is free");
-    assert_ne!(
-        second, first,
-        "the slot given back is taken at a later generation"
-    );
-    let second_id = engine.entity_id_of(second).expect("the row stands");
-    assert!(
-        second_id > first_id,
-        "the next declaration takes an id of its own"
-    );
-    (kind.undeclare)(&engine, first);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "a row of an earlier generation names nothing: the second's sink is held"
-    );
-    assert_eq!(
-        engine.entity_id_of(second),
-        Some(second_id),
-        "and it stands"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| (kind.limit)(l, Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        engine.entity_ids_from(Some(7));
+        let first = (kind.declare)(&engine, keys[0], &dropped).expect("a row is free");
+        let first_id = engine.entity_id_of(first).expect("the row stands");
+        assert!(first_id >= 7, "numbered by the ids handed out from 7 on");
+        (kind.undeclare)(&engine, first);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the undeclaration found the row the declaration answered"
+        );
+        assert_eq!(engine.entity_id_of(first), None, "the row went with it");
+        let second =
+            (kind.declare)(&engine, keys[1], &dropped).expect("the row given back is free");
+        assert_ne!(
+            second, first,
+            "the slot given back is taken at a later generation"
+        );
+        let second_id = engine.entity_id_of(second).expect("the row stands");
+        assert!(
+            second_id > first_id,
+            "the next declaration takes an id of its own"
+        );
+        (kind.undeclare)(&engine, first);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "a row of an earlier generation names nothing: the second's sink is held"
+        );
+        assert_eq!(
+            engine.entity_id_of(second),
+            Some(second_id),
+            "and it stands"
+        );
+    });
 }
 
 /// The tables answer a declaration of `kind` its refusals in one order, room first: one that
@@ -606,36 +633,39 @@ fn answers_the_id_its_row_was_numbered_by(kind: &CalledKind, keys: [&str; 2]) {
 /// finds a row free and no id left is refused for the id; each one's sink goes with its refusal.
 /// `keys` are the declared one's key and the refused one's.
 fn answers_a_full_table_before_an_id_is_asked_for(kind: &CalledKind, keys: [&str; 2]) {
-    let limits = lowered(|l| (kind.limit)(l, Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let first = (kind.declare)(&engine, keys[0], &dropped).expect("a row is free");
-    engine.entity_ids_from(None);
-    assert_eq!(
-        (kind.declare)(&engine, keys[1], &dropped),
-        Err(Refusal::TableFull)
-    );
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the sink refused for the room is let go of"
-    );
-    (kind.undeclare)(&engine, first);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        2,
-        "CONTROL: the undeclaration gave the row back"
-    );
-    assert_eq!(
-        (kind.declare)(&engine, keys[1], &dropped),
-        Err(Refusal::NoEntityId)
-    );
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        3,
-        "the sink refused for the id is let go of"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| (kind.limit)(l, Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let first = (kind.declare)(&engine, keys[0], &dropped).expect("a row is free");
+        engine.entity_ids_from(None);
+        assert_eq!(
+            (kind.declare)(&engine, keys[1], &dropped),
+            Err(Refusal::TableFull)
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the sink refused for the room is let go of"
+        );
+        (kind.undeclare)(&engine, first);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "CONTROL: the undeclaration gave the row back"
+        );
+        assert_eq!(
+            (kind.declare)(&engine, keys[1], &dropped),
+            Err(Refusal::NoEntityId)
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            3,
+            "the sink refused for the id is let go of"
+        );
+    });
 }
 
 /// A subscriber's declaration answers the id the tables numbered its row by
@@ -698,113 +728,126 @@ fn a_full_liveliness_subscribers_table_is_answered_before_an_id_is_asked_for() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_matching_listener_past_its_table_is_refused_and_asks_nothing() {
-    let limits = lowered(|l| l.select_max_matching_listeners(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let first_sink: MatchingSink = MatchingSink::shared(|_matching: bool| {});
-    let first = engine
-        .declare_matching_listener(FilterPlane::Subscribers, "demo/m/1", first_sink, false)
-        .expect("a row is free");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
-    });
-    let asked = router.seen(|s| s.interests);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_matching_listeners(Quota::at_most(1)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let first_sink: MatchingSink = MatchingSink::shared(|_matching: bool| {});
+        let first = engine
+            .declare_matching_listener(FilterPlane::Subscribers, "demo/m/1", first_sink, false)
+            .expect("a row is free");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        let asked = router.seen(|s| s.interests);
 
-    // The sink holds the one strong count of the token the weak one reads.
-    let token = Arc::new(());
-    let held = Arc::downgrade(&token);
-    let refused_sink: MatchingSink = MatchingSink::shared(move |_matching: bool| {
-        let _ = &token;
-    });
-    let refused =
-        engine.declare_matching_listener(FilterPlane::Subscribers, "demo/m/2", refused_sink, false);
-    assert_eq!(refused, Err(Refusal::TableFull));
-    assert!(
-        held.upgrade().is_none(),
-        "the refused listener's sink is let go"
-    );
-    settle(&engine);
-    assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
+        // The sink holds the one strong count of the token the weak one reads.
+        let token = Arc::new(());
+        let held = Arc::downgrade(&token);
+        let refused_sink: MatchingSink = MatchingSink::shared(move |_matching: bool| {
+            let _ = &token;
+        });
+        let refused = engine.declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/m/2",
+            refused_sink,
+            false,
+        );
+        assert_eq!(refused, Err(Refusal::TableFull));
+        assert!(
+            held.upgrade().is_none(),
+            "the refused listener's sink is let go"
+        );
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
 
-    engine.undeclare_matching_listener(first);
-    let again: MatchingSink = MatchingSink::shared(|_matching: bool| {});
-    assert!(
-        engine
-            .declare_matching_listener(FilterPlane::Subscribers, "demo/m/2", again, false)
-            .is_ok(),
-        "the row the undeclaration gave back takes the next listener"
-    );
+        engine.undeclare_matching_listener(first);
+        let again: MatchingSink = MatchingSink::shared(|_matching: bool| {});
+        assert!(
+            engine
+                .declare_matching_listener(FilterPlane::Subscribers, "demo/m/2", again, false)
+                .is_ok(),
+            "the row the undeclaration gave back takes the next listener"
+        );
+    });
 }
 
 /// The queryables' table at its limit refuses one more: its callback let go at once, nothing sent.
 #[cfg(feature = "queryable")]
 #[test]
 fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
-    let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let let_go = Arc::new(AtomicUsize::new(0));
-    let before = router.seen(|s| s.declares);
-    let first = declare_queryable(&engine, "demo/qbl/1", &let_go).expect("a row is free");
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) > before
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let let_go = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        let first = declare_queryable(&engine, "demo/qbl/1", &let_go).expect("a row is free");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) > before
+        });
+        let seen = router.seen(|s| s.declares);
+
+        assert_eq!(
+            let_go.load(Ordering::SeqCst),
+            0,
+            "the declared one's callback is held"
+        );
+        assert_eq!(
+            declare_queryable(&engine, "demo/qbl/2", &let_go),
+            Err(Refusal::TableFull)
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            let_go.load(Ordering::SeqCst),
+            1,
+            "a refusal lets its callback go at once"
+        );
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+
+        engine.undeclare_queryable(first);
+        assert!(
+            declare_queryable(&engine, "demo/qbl/2", &let_go).is_ok(),
+            "the row given back takes it"
+        );
     });
-    let seen = router.seen(|s| s.declares);
-
-    assert_eq!(
-        let_go.load(Ordering::SeqCst),
-        0,
-        "the declared one's callback is held"
-    );
-    assert_eq!(
-        declare_queryable(&engine, "demo/qbl/2", &let_go),
-        Err(Refusal::TableFull)
-    );
-    settle(&engine);
-    assert_eq!(
-        let_go.load(Ordering::SeqCst),
-        1,
-        "a refusal lets its callback go at once"
-    );
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-
-    engine.undeclare_queryable(first);
-    assert!(
-        declare_queryable(&engine, "demo/qbl/2", &let_go).is_ok(),
-        "the row given back takes it"
-    );
 }
 
 /// The tokens' table at its limit refuses one more, sending nothing.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_token_past_its_table_is_refused_and_sends_nothing() {
-    let limits = lowered(|l| l.select_max_local_tokens(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let first = engine
-        .declare_liveliness_token_on_wire("demo/t/1", WireKey::literal(), None)
-        .expect("a row is free");
-    until(&engine, "the router to see the token", || {
-        router.seen(|s| s.tokens.len()) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_local_tokens(Quota::at_most(1)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let first = engine
+            .declare_liveliness_token_on_wire("demo/t/1", WireKey::literal(), None)
+            .expect("a row is free");
+        sim.reads_until(&engine, "the router to see the token", || {
+            router.seen(|s| s.tokens.len()) == 1
+        });
+        let seen = router.seen(|s| s.declares);
+
+        assert_eq!(
+            engine.declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None),
+            Err(Refusal::TableFull)
+        );
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+        assert_eq!(router.seen(|s| s.tokens.len()), 1);
+
+        engine.undeclare_liveliness_token(first);
+        assert!(
+            engine
+                .declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None)
+                .is_ok(),
+            "the row given back takes it"
+        );
     });
-    let seen = router.seen(|s| s.declares);
-
-    assert_eq!(
-        engine.declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None),
-        Err(Refusal::TableFull)
-    );
-    settle(&engine);
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-    assert_eq!(router.seen(|s| s.tokens.len()), 1);
-
-    engine.undeclare_liveliness_token(first);
-    assert!(
-        engine
-            .declare_liveliness_token_on_wire("demo/t/2", WireKey::literal(), None)
-            .is_ok(),
-        "the row given back takes it"
-    );
 }
 
 /// The liveliness subscribers' table at its limit refuses one more: its callback let go of with
@@ -812,34 +855,37 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_liveliness_subscriber_past_its_table_is_refused_and_asks_nothing() {
-    let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let first =
-        declare_liveliness_subscriber(&engine, "demo/ls/1", &dropped).expect("a row is free");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(1)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let first =
+            declare_liveliness_subscriber(&engine, "demo/ls/1", &dropped).expect("a row is free");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        let asked = router.seen(|s| s.interests);
+
+        assert_eq!(
+            declare_liveliness_subscriber(&engine, "demo/ls/2", &dropped),
+            Err(Refusal::TableFull)
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused callback goes with the refusal, the declared one is held"
+        );
+        assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
+
+        engine.undeclare_subscriber(first);
+        assert!(
+            declare_liveliness_subscriber(&engine, "demo/ls/2", &dropped).is_ok(),
+            "the row given back takes it"
+        );
     });
-    let asked = router.seen(|s| s.interests);
-
-    assert_eq!(
-        declare_liveliness_subscriber(&engine, "demo/ls/2", &dropped),
-        Err(Refusal::TableFull)
-    );
-    settle(&engine);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused callback goes with the refusal, the declared one is held"
-    );
-    assert_eq!(router.seen(|s| s.interests), asked, "nothing was asked");
-
-    engine.undeclare_subscriber(first);
-    assert!(
-        declare_liveliness_subscriber(&engine, "demo/ls/2", &dropped).is_ok(),
-        "the row given back takes it"
-    );
 }
 
 /// A subscriber and a liveliness subscriber hold the first row of their own tables, whose handles'
@@ -850,38 +896,41 @@ fn a_liveliness_subscriber_past_its_table_is_refused_and_asks_nothing() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let plain = Arc::new(AtomicUsize::new(0));
-    let live = Arc::new(AtomicUsize::new(0));
-    let subscriber = declare_subscriber(&engine, "demo/r/s", &plain).expect("a row is free");
-    let liveliness =
-        declare_liveliness_subscriber(&engine, "demo/r/l", &live).expect("a row is free");
-    assert_eq!(
-        subscriber.bits() as u32,
-        liveliness.bits() as u32,
-        "CONTROL: the two tables' first rows hold the same handle's bits"
-    );
-    assert_ne!(subscriber, liveliness, "the rows name their tables");
-    let dropped = || (plain.load(Ordering::SeqCst), live.load(Ordering::SeqCst));
-    #[cfg(feature = "queryable")]
-    {
-        engine.undeclare_queryable(subscriber);
-        engine.undeclare_queryable(liveliness);
-        assert_eq!(dropped(), (0, 0), "no queryable's row is named");
-    }
-    engine.undeclare_subscriber(liveliness);
-    assert_eq!(
-        dropped(),
-        (0, 1),
-        "the liveliness subscriber's own row went"
-    );
-    assert!(
-        engine.entity_id_of(subscriber).is_some(),
-        "the subscriber stands"
-    );
-    engine.undeclare_subscriber(subscriber);
-    assert_eq!(dropped(), (1, 1), "CONTROL: the subscriber's row names it");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let plain = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(AtomicUsize::new(0));
+        let subscriber = declare_subscriber(&engine, "demo/r/s", &plain).expect("a row is free");
+        let liveliness =
+            declare_liveliness_subscriber(&engine, "demo/r/l", &live).expect("a row is free");
+        assert_eq!(
+            subscriber.bits() as u32,
+            liveliness.bits() as u32,
+            "CONTROL: the two tables' first rows hold the same handle's bits"
+        );
+        assert_ne!(subscriber, liveliness, "the rows name their tables");
+        let dropped = || (plain.load(Ordering::SeqCst), live.load(Ordering::SeqCst));
+        #[cfg(feature = "queryable")]
+        {
+            engine.undeclare_queryable(subscriber);
+            engine.undeclare_queryable(liveliness);
+            assert_eq!(dropped(), (0, 0), "no queryable's row is named");
+        }
+        engine.undeclare_subscriber(liveliness);
+        assert_eq!(
+            dropped(),
+            (0, 1),
+            "the liveliness subscriber's own row went"
+        );
+        assert!(
+            engine.entity_id_of(subscriber).is_some(),
+            "the subscriber stands"
+        );
+        engine.undeclare_subscriber(subscriber);
+        assert_eq!(dropped(), (1, 1), "CONTROL: the subscriber's row names it");
+    });
 }
 
 /// A key longer than a row holds (`MAX_KEYEXPR_BYTES`) is refused, before an id is taken, its
@@ -890,33 +939,36 @@ fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
 fn a_key_past_its_row_is_refused_and_sends_nothing() {
     use wz_session_core::caps::MAX_KEYEXPR_BYTES;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let past = "k".repeat(MAX_KEYEXPR_BYTES + 1);
-    let before = router.seen(|s| s.declares);
-    assert_eq!(
-        declare_subscriber(&engine, &past, &dropped),
-        Err(Refusal::KeyTooLong)
-    );
-    assert_eq!(engine.acquire_keyexpr(&past), Err(Refusal::KeyTooLong));
-    assert_eq!(
-        filter(&engine, FilterPlane::Subscribers, &past),
-        Err(Refusal::KeyTooLong)
-    );
-    settle(&engine);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused callback goes with the refusal"
-    );
-    assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let past = "k".repeat(MAX_KEYEXPR_BYTES + 1);
+        let before = router.seen(|s| s.declares);
+        assert_eq!(
+            declare_subscriber(&engine, &past, &dropped),
+            Err(Refusal::KeyTooLong)
+        );
+        assert_eq!(engine.acquire_keyexpr(&past), Err(Refusal::KeyTooLong));
+        assert_eq!(
+            filter(&engine, FilterPlane::Subscribers, &past),
+            Err(Refusal::KeyTooLong)
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused callback goes with the refusal"
+        );
+        assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
 
-    let at = "k".repeat(MAX_KEYEXPR_BYTES);
-    assert!(
-        declare_subscriber(&engine, &at, &dropped).is_ok(),
-        "a key of the bound itself is taken"
-    );
+        let at = "k".repeat(MAX_KEYEXPR_BYTES);
+        assert!(
+            declare_subscriber(&engine, &at, &dropped).is_ok(),
+            "a key of the bound itself is taken"
+        );
+    });
 }
 
 /// A key past the session's own `MAX_KEYEXPR_BYTES`, lowered under the build's, is refused as one
@@ -924,45 +976,48 @@ fn a_key_past_its_row_is_refused_and_sends_nothing() {
 /// session's bound is taken.
 #[test]
 fn a_key_past_the_sessions_bound_is_refused_and_sends_nothing() {
-    let limits = lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let past = "demo/k/10";
-    let before = router.seen(|s| s.declares);
-    assert_eq!(
-        declare_subscriber(&engine, past, &dropped),
-        Err(Refusal::KeyTooLong)
-    );
-    assert_eq!(engine.acquire_keyexpr(past), Err(Refusal::KeyTooLong));
-    assert_eq!(
-        filter(&engine, FilterPlane::Subscribers, past),
-        Err(Refusal::KeyTooLong)
-    );
-    // A listener on the key, in a build that keeps such listeners.
-    #[cfg(feature = "key-matching-listener")]
-    assert_eq!(
-        engine.declare_matching_listener(
-            FilterPlane::Subscribers,
-            past,
-            MatchingSink::shared(|_matching: bool| {}),
-            false
-        ),
-        Err(Refusal::KeyTooLong),
-        "a listener on the key is refused for its length"
-    );
-    settle(&engine);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused callback goes with the refusal"
-    );
-    assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_keyexpr_bytes(Quota::at_most(8)));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let past = "demo/k/10";
+        let before = router.seen(|s| s.declares);
+        assert_eq!(
+            declare_subscriber(&engine, past, &dropped),
+            Err(Refusal::KeyTooLong)
+        );
+        assert_eq!(engine.acquire_keyexpr(past), Err(Refusal::KeyTooLong));
+        assert_eq!(
+            filter(&engine, FilterPlane::Subscribers, past),
+            Err(Refusal::KeyTooLong)
+        );
+        // A listener on the key, in a build that keeps such listeners.
+        #[cfg(feature = "key-matching-listener")]
+        assert_eq!(
+            engine.declare_matching_listener(
+                FilterPlane::Subscribers,
+                past,
+                MatchingSink::shared(|_matching: bool| {}),
+                false
+            ),
+            Err(Refusal::KeyTooLong),
+            "a listener on the key is refused for its length"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused callback goes with the refusal"
+        );
+        assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
 
-    assert!(
-        declare_subscriber(&engine, "demo/k/9", &dropped).is_ok(),
-        "a key of the session's bound is taken"
-    );
+        assert!(
+            declare_subscriber(&engine, "demo/k/9", &dropped).is_ok(),
+            "a key of the session's bound is taken"
+        );
+    });
 }
 
 /// A matching listener's criterion holds its key in place, so a key longer than that is refused
@@ -970,25 +1025,28 @@ fn a_key_past_the_sessions_bound_is_refused_and_sends_nothing() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_listener_on_a_key_past_the_criterion_is_refused_for_its_length() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let before = router.seen(|s| s.declares);
-    let past = format!(
-        "demo/{}",
-        "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
-    );
-    let token = Arc::new(());
-    let held = Arc::clone(&token);
-    let listener = MatchingSink::shared(move |_matching: bool| {
-        let _ = &held;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let before = router.seen(|s| s.declares);
+        let past = format!(
+            "demo/{}",
+            "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES)
+        );
+        let token = Arc::new(());
+        let held = Arc::clone(&token);
+        let listener = MatchingSink::shared(move |_matching: bool| {
+            let _ = &held;
+        });
+        assert_eq!(
+            engine.declare_matching_listener(FilterPlane::Subscribers, &past, listener, false),
+            Err(Refusal::KeyTooLong)
+        );
+        sim.rest(&engine);
+        assert_eq!(Arc::strong_count(&token), 1, "the refused sink is let go");
+        assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
     });
-    assert_eq!(
-        engine.declare_matching_listener(FilterPlane::Subscribers, &past, listener, false),
-        Err(Refusal::KeyTooLong)
-    );
-    settle(&engine);
-    assert_eq!(Arc::strong_count(&token), 1, "the refused sink is let go");
-    assert_eq!(router.seen(|s| s.declares), before, "nothing was sent");
 }
 
 /// The keyed rows of the session keep their keys in one key arena of `KEY_ARENA_BYTES`: a key
@@ -999,52 +1057,55 @@ fn a_listener_on_a_key_past_the_criterion_is_refused_for_its_length() {
 fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
     use wz_session_core::key_arena::block_bytes;
 
-    // Room for exactly two subscribers of eight-byte keys: each is one row of the session core's
-    // table, which keeps its key in one block.
-    let room = 2 * block_bytes("demo/k/1".len()).expect("a short key");
-    let limits = lowered(|l| l.select_key_arena_bytes(room));
-    let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
-    assert_eq!(plan.key_bytes(), room);
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let before = router.seen(|s| s.declares);
-    let first = declare_subscriber(&engine, "demo/k/1", &dropped).expect("room for a key");
-    declare_subscriber(&engine, "demo/k/2", &dropped).expect("room for the second key");
-    until(&engine, "the router to see both subscribers", || {
-        router.seen(|s| s.declares) >= before + 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // Room for exactly two subscribers of eight-byte keys: each is one row of the session core's
+        // table, which keeps its key in one block.
+        let room = 2 * block_bytes("demo/k/1".len()).expect("a short key");
+        let limits = lowered(|l| l.select_key_arena_bytes(room));
+        let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+        assert_eq!(plan.key_bytes(), room);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        let first = declare_subscriber(&engine, "demo/k/1", &dropped).expect("room for a key");
+        declare_subscriber(&engine, "demo/k/2", &dropped).expect("room for the second key");
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        let seen = router.seen(|s| s.declares);
+
+        assert_eq!(
+            declare_subscriber(&engine, "demo/k/3", &dropped),
+            Err(Refusal::TableFull)
+        );
+        // A listener on the key, in a build that keeps such listeners.
+        #[cfg(feature = "key-matching-listener")]
+        assert_eq!(
+            engine.declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/k/3",
+                MatchingSink::shared(|_matching: bool| {}),
+                false
+            ),
+            Err(Refusal::TableFull),
+            "a key of the bound with no room left in the arena is refused as a full table"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the refused callback goes with the refusal, the two declared are held"
+        );
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+
+        engine.undeclare_subscriber(first);
+        assert!(
+            declare_subscriber(&engine, "demo/k/3", &dropped).is_ok(),
+            "the key given back takes it"
+        );
     });
-    let seen = router.seen(|s| s.declares);
-
-    assert_eq!(
-        declare_subscriber(&engine, "demo/k/3", &dropped),
-        Err(Refusal::TableFull)
-    );
-    // A listener on the key, in a build that keeps such listeners.
-    #[cfg(feature = "key-matching-listener")]
-    assert_eq!(
-        engine.declare_matching_listener(
-            FilterPlane::Subscribers,
-            "demo/k/3",
-            MatchingSink::shared(|_matching: bool| {}),
-            false
-        ),
-        Err(Refusal::TableFull),
-        "a key of the bound with no room left in the arena is refused as a full table"
-    );
-    settle(&engine);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the refused callback goes with the refusal, the two declared are held"
-    );
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-
-    engine.undeclare_subscriber(first);
-    assert!(
-        declare_subscriber(&engine, "demo/k/3", &dropped).is_ok(),
-        "the key given back takes it"
-    );
 }
 
 /// A wild key reaches the router as any other: the tables lent at open canonize it in a working
@@ -1052,19 +1113,23 @@ fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
 /// that was never announced.
 #[test]
 fn a_wild_key_is_declared_and_reaches_the_router() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let before = router.seen(|s| s.declares);
-    declare_subscriber(&engine, "demo/wild/**", &dropped).expect("a wild subscriber is declared");
-    until(&engine, "the router to see the wild subscriber", || {
-        router.seen(|s| s.declares) > before
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        declare_subscriber(&engine, "demo/wild/**", &dropped)
+            .expect("a wild subscriber is declared");
+        sim.reads_until(&engine, "the router to see the wild subscriber", || {
+            router.seen(|s| s.declares) > before
+        });
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            0,
+            "the declared callback is held"
+        );
     });
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        0,
-        "the declared callback is held"
-    );
 }
 
 /// A key expression declaration the link refuses is not made: nothing is sent for it, the session
@@ -1074,33 +1139,36 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
 /// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
 #[test]
 fn a_key_expression_the_link_refuses_is_not_declared() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let used = engine.key_counts().used;
-    let seen = router.seen(|s| s.declares);
-    // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
-    // refuses to send its declaration where the build has the gate.
-    let aborting = engine.acquire_keyexpr("**/a/*");
-    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-        let _held = aborting.expect("a build without the gate declares the key as it is held");
-        until(&engine, "the router to see the declaration", || {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let used = engine.key_counts().used;
+        let seen = router.seen(|s| s.declares);
+        // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
+        // refuses to send its declaration where the build has the gate.
+        let aborting = engine.acquire_keyexpr("**/a/*");
+        if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+            let _held = aborting.expect("a build without the gate declares the key as it is held");
+            sim.reads_until(&engine, "the router to see the declaration", || {
+                router.seen(|s| s.declares) > seen
+            });
+            return;
+        }
+        assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
+        assert_eq!(
+            engine.key_counts().used,
+            used,
+            "the refused key keeps no block"
+        );
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
+        let _held = engine
+            .acquire_keyexpr("demo/kx/ok")
+            .expect("CONTROL: a key the link takes");
+        sim.reads_until(&engine, "the router to see the declaration", || {
             router.seen(|s| s.declares) > seen
         });
-        return;
-    }
-    assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
-    assert_eq!(
-        engine.key_counts().used,
-        used,
-        "the refused key keeps no block"
-    );
-    settle(&engine);
-    assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-    let _held = engine
-        .acquire_keyexpr("demo/kx/ok")
-        .expect("CONTROL: a key the link takes");
-    until(&engine, "the router to see the declaration", || {
-        router.seen(|s| s.declares) > seen
     });
 }
 
@@ -1109,33 +1177,36 @@ fn a_key_expression_the_link_refuses_is_not_declared() {
 /// writes back until a peer declares. Turned red by an id that names a slot without its generation.
 #[test]
 fn an_undeclared_write_filters_id_names_no_later_filter() {
-    let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, limits);
-    let first = filter(&engine, FilterPlane::Subscribers, "demo/g/1").expect("a row is free");
-    assert!(
-        engine.write_filter_active(first),
-        "CONTROL: a filter no peer answers holds its writes back"
-    );
-    engine.undeclare_write_filter(first);
-    let second =
-        filter(&engine, FilterPlane::Subscribers, "demo/g/2").expect("the row was given back");
-    assert_ne!(first, second, "the later filter is named apart");
-    assert!(engine.write_filter_active(second));
-    assert!(
-        !engine.write_filter_active(first),
-        "the undeclared filter's id holds nothing back"
-    );
-    engine.undeclare_write_filter(first);
-    assert!(
-        engine.write_filter_active(second),
-        "the undeclared filter's id left the later filter standing"
-    );
-    assert_eq!(
-        filter(&engine, FilterPlane::Subscribers, "demo/g/3"),
-        Err(Refusal::TableFull),
-        "the later filter still holds the publishers' one row"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_publishers(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let first = filter(&engine, FilterPlane::Subscribers, "demo/g/1").expect("a row is free");
+        assert!(
+            engine.write_filter_active(first),
+            "CONTROL: a filter no peer answers holds its writes back"
+        );
+        engine.undeclare_write_filter(first);
+        let second =
+            filter(&engine, FilterPlane::Subscribers, "demo/g/2").expect("the row was given back");
+        assert_ne!(first, second, "the later filter is named apart");
+        assert!(engine.write_filter_active(second));
+        assert!(
+            !engine.write_filter_active(first),
+            "the undeclared filter's id holds nothing back"
+        );
+        engine.undeclare_write_filter(first);
+        assert!(
+            engine.write_filter_active(second),
+            "the undeclared filter's id left the later filter standing"
+        );
+        assert_eq!(
+            filter(&engine, FilterPlane::Subscribers, "demo/g/3"),
+            Err(Refusal::TableFull),
+            "the later filter still holds the publishers' one row"
+        );
+    });
 }
 
 /// Each write filter on one key of one plane asks an Interest of its own, as zenoh-pico's
@@ -1146,55 +1217,60 @@ fn an_undeclared_write_filters_id_names_no_later_filter() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let first = filter(&engine, FilterPlane::Subscribers, "demo/one/key").expect("a row is free");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
-    });
-    let asked = router.seen(|s| s.interests);
-    let second = filter(&engine, FilterPlane::Subscribers, "demo/one/key").expect("a row is free");
-    until(&engine, "the second filter's own Interest", || {
-        router.seen(|s| s.interests) == asked + 1
-    });
-    let on_filter = engine
-        .declare_filter_matching_listener(first, MatchingSink::shared(|_matching: bool| {}))
-        .expect("a row is free");
-    settle(&engine);
-    assert_eq!(
-        router.seen(|s| s.interests),
-        asked + 1,
-        "the filter's listener asks nothing"
-    );
-    let on_key = engine
-        .declare_matching_listener(
-            FilterPlane::Subscribers,
-            "demo/one/key",
-            MatchingSink::shared(|_matching: bool| {}),
-            false,
-        )
-        .expect("a row is free");
-    until(&engine, "the key's listener's own Interest", || {
-        router.seen(|s| s.interests) == asked + 2
-    });
-    engine.undeclare_matching_listener(on_filter);
-    settle(&engine);
-    assert_eq!(
-        router.seen(|s| s.interests),
-        asked + 2,
-        "no Final for a listener that asked nothing"
-    );
-    engine.undeclare_write_filter(first);
-    until(&engine, "the first filter's Final", || {
-        router.seen(|s| s.interests) == asked + 3
-    });
-    engine.undeclare_matching_listener(on_key);
-    until(&engine, "the key's listener's Final", || {
-        router.seen(|s| s.interests) == asked + 4
-    });
-    engine.undeclare_write_filter(second);
-    until(&engine, "the second filter's Final", || {
-        router.seen(|s| s.interests) == asked + 5
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let first =
+            filter(&engine, FilterPlane::Subscribers, "demo/one/key").expect("a row is free");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        let asked = router.seen(|s| s.interests);
+        let second =
+            filter(&engine, FilterPlane::Subscribers, "demo/one/key").expect("a row is free");
+        sim.reads_until(&engine, "the second filter's own Interest", || {
+            router.seen(|s| s.interests) == asked + 1
+        });
+        let on_filter = engine
+            .declare_filter_matching_listener(first, MatchingSink::shared(|_matching: bool| {}))
+            .expect("a row is free");
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked + 1,
+            "the filter's listener asks nothing"
+        );
+        let on_key = engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/one/key",
+                MatchingSink::shared(|_matching: bool| {}),
+                false,
+            )
+            .expect("a row is free");
+        sim.reads_until(&engine, "the key's listener's own Interest", || {
+            router.seen(|s| s.interests) == asked + 2
+        });
+        engine.undeclare_matching_listener(on_filter);
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked + 2,
+            "no Final for a listener that asked nothing"
+        );
+        engine.undeclare_write_filter(first);
+        sim.reads_until(&engine, "the first filter's Final", || {
+            router.seen(|s| s.interests) == asked + 3
+        });
+        engine.undeclare_matching_listener(on_key);
+        sim.reads_until(&engine, "the key's listener's Final", || {
+            router.seen(|s| s.interests) == asked + 4
+        });
+        engine.undeclare_write_filter(second);
+        sim.reads_until(&engine, "the second filter's Final", || {
+            router.seen(|s| s.interests) == asked + 5
+        });
     });
 }
 
@@ -1205,44 +1281,48 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
 /// lose count of the quiet filter, so the asking filter's Interest or its Final is not sent.
 #[test]
 fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let quiet = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/quiet",
-            &WireKey::literal(),
-            None,
-            false,
-        )
-        .expect("a row is free")
-        .id;
-    let asking = filter(&engine, FilterPlane::Subscribers, "demo/asking").expect("a row is free");
-    until(&engine, "the asking filter's Interest", || {
-        router.seen(|s| s.interests) >= 1
-    });
-    settle(&engine);
-    let asked = router.seen(|s| s.interests);
-    assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
-    until(&engine, "the asking filter's Interest told again", || {
-        router.seen(|s| s.interests) == asked + 1
-    });
-    settle(&engine);
-    assert_eq!(
-        router.seen(|s| s.interests),
-        asked + 1,
-        "the quiet filter is told nothing"
-    );
-    engine.undeclare_write_filter(quiet);
-    settle(&engine);
-    assert_eq!(
-        router.seen(|s| s.interests),
-        asked + 1,
-        "no Final for a filter that asked nothing"
-    );
-    engine.undeclare_write_filter(asking);
-    until(&engine, "the asking filter's Final", || {
-        router.seen(|s| s.interests) == asked + 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let quiet = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/quiet",
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a row is free")
+            .id;
+        let asking =
+            filter(&engine, FilterPlane::Subscribers, "demo/asking").expect("a row is free");
+        sim.reads_until(&engine, "the asking filter's Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        sim.rest(&engine);
+        let asked = router.seen(|s| s.interests);
+        assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+        sim.reads_until(&engine, "the asking filter's Interest told again", || {
+            router.seen(|s| s.interests) == asked + 1
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked + 1,
+            "the quiet filter is told nothing"
+        );
+        engine.undeclare_write_filter(quiet);
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked + 1,
+            "no Final for a filter that asked nothing"
+        );
+        engine.undeclare_write_filter(asking);
+        sim.reads_until(&engine, "the asking filter's Final", || {
+            router.seen(|s| s.interests) == asked + 2
+        });
     });
 }
 
@@ -1251,28 +1331,34 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
 #[cfg(not(feature = "key-matching-listener"))]
 #[test]
 fn a_build_without_key_listeners_refuses_one_as_not_built() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_under(&router, SessionLimits::defaults());
-    let held = Arc::new(AtomicUsize::new(0));
-    let guard = Dropped(held.clone());
-    let sink = MatchingSink::shared(move |_matching: bool| {
-        let _held = &guard;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let held = Arc::new(AtomicUsize::new(0));
+        let guard = Dropped(held.clone());
+        let sink = MatchingSink::shared(move |_matching: bool| {
+            let _held = &guard;
+        });
+        assert_eq!(
+            engine.declare_matching_listener(FilterPlane::Subscribers, "demo/k/none", sink, false),
+            Err(Refusal::NotBuilt)
+        );
+        assert_eq!(
+            held.load(Ordering::SeqCst),
+            1,
+            "the refused sink is let go of"
+        );
+        let publisher =
+            filter(&engine, FilterPlane::Subscribers, "demo/k/none").expect("a row is free");
+        assert!(
+            engine
+                .declare_filter_matching_listener(
+                    publisher,
+                    MatchingSink::shared(|_matching: bool| {})
+                )
+                .is_ok(),
+            "CONTROL: a listener on an entity's filter"
+        );
     });
-    assert_eq!(
-        engine.declare_matching_listener(FilterPlane::Subscribers, "demo/k/none", sink, false),
-        Err(Refusal::NotBuilt)
-    );
-    assert_eq!(
-        held.load(Ordering::SeqCst),
-        1,
-        "the refused sink is let go of"
-    );
-    let publisher =
-        filter(&engine, FilterPlane::Subscribers, "demo/k/none").expect("a row is free");
-    assert!(
-        engine
-            .declare_filter_matching_listener(publisher, MatchingSink::shared(|_matching: bool| {}))
-            .is_ok(),
-        "CONTROL: a listener on an entity's filter"
-    );
 }

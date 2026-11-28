@@ -8,6 +8,8 @@
 //! faces of [`crate::faces`] answers its program with these refusals, inside its own refusal of
 //! an open where the open has reasons of its own (an identity, an arena).
 
+#[cfg(feature = "group")]
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use wz_session_core::bounded::push_text;
@@ -22,6 +24,8 @@ use wz_session_core::response_sink::ResponseSink;
 
 use crate::executor::SpawnRefusal;
 use crate::faces::{DialEndpoint, FaceId, FaceSession, HandshakeEnd};
+#[cfg(feature = "group")]
+use crate::group_transport::{GroupReceive, GroupTransport};
 use crate::link_cells::{CellRc, CountKind};
 use crate::locator_text::DialRefused;
 use crate::session_drive::{DynLink, LinkOpenError, LinkWait, SessionDatagramLink};
@@ -33,8 +37,6 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
-#[cfg(all(feature = "reassembly", feature = "group"))]
-pub use state::GroupHalves;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RouterOf,
@@ -377,6 +379,17 @@ pub trait GroupRecord {
     fn member_snapshots(&self) -> Vec<FaceSnapshot> {
         Vec::new()
     }
+}
+
+/// A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
+// Here and not beside the state that opens it: the module that names it is where its path is, so
+// the one feature that gates it is the one that gates the path.
+#[cfg(feature = "group")]
+pub struct GroupHalves {
+    /// The half that sends: the transport its receive was taken out of.
+    pub transport: Box<dyn GroupTransport>,
+    /// The half that receives.
+    pub receive: Box<dyn GroupReceive>,
 }
 
 #[cfg(test)]

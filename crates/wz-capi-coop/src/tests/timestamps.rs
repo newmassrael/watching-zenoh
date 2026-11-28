@@ -90,7 +90,8 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::ReplyView;
 
-    use super::get::{remote_get, settle};
+    use super::get::remote_get;
+    use super::settle;
 
     for (opt_in, shown) in CASES {
         let router = Router::start(CatchAll::None);

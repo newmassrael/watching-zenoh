@@ -17,8 +17,8 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-use super::entity_tables::{lowered, open_under};
-use super::{open, CatchAll, Router};
+use super::entity_tables::lowered;
+use super::{open, open_under, CatchAll, Router};
 
 /// Counts its own drop.
 struct Dropped(Arc<AtomicUsize>);
