@@ -1137,12 +1137,17 @@ fn door_judges(pico_any: bool, row_accepts: ReplyKeyExpr) -> bool {
 /// any of them later would leak it and leave the caller's owned struct non-null. A payload or an
 /// attachment the program moved out of a callback's sample is copied here, and with no room for
 /// the copy the get is refused once its closure is adopted ([`Self::adopt`]).
+///
+/// The one value the get carries for the length of the call: taken where the door's frame keeps
+/// it, read there by the adoption and lent from there as the get's ask ([`Self::ask`]), so what
+/// the options moved in is moved once.
 pub(crate) struct GetMoved {
     payload: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
     attachment: Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>,
     encoding: Option<crate::encoding::OwnedEncoding>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
-    token: Option<Strong<CancellationToken>>,
+    /// The token the program handed the get, which the door takes before it asks.
+    pub(crate) token: Option<Strong<CancellationToken>>,
 }
 
 impl GetMoved {
@@ -1177,51 +1182,32 @@ impl GetMoved {
         }
     }
 
-    /// The get's closure, adopted and nulled at its source as pico does, with what the get
-    /// carries. A null `callback` is `Z_ERR_NULL`, what was taken let go of. A payload or an
-    /// attachment that had no room to be copied refuses the get with its code once the closure is
-    /// adopted, so the closure's drop reports the get over. One body for `z_get` and
-    /// `z_querier_get`, out of line so that neither door holds a copy of it.
+    /// The get's closure, adopted and nulled at its source as pico does. A null `callback` is
+    /// `Z_ERR_NULL`. A payload or an attachment that had no room to be copied refuses the get with
+    /// its code once the closure is adopted, so the closure's drop reports the get over. What was
+    /// taken stays where it lies, let go of with it on a refusal and lent as the ask otherwise. One
+    /// body for `z_get` and `z_querier_get`, out of line so that neither door holds a copy of it.
     ///
     /// # Safety
     /// `callback` must be null or a valid moved reply closure.
     #[inline(never)]
     pub(crate) unsafe fn adopt(
-        self,
+        &self,
         callback: *mut z_moved_closure_reply_t,
-    ) -> Result<(GetHeld, CReplyClosure), ZResult> {
+    ) -> Result<CReplyClosure, ZResult> {
         if callback.is_null() {
             return Err(Z_ERR_NULL);
         }
         let closure = adopt_reply_closure(callback);
-        let (payload, attachment) = match (self.payload, self.attachment) {
-            (Ok(payload), Ok(attachment)) => (payload, attachment),
-            (Err(no_room), _) | (_, Err(no_room)) => return Err(no_room.code()),
-        };
-        let held = GetHeld {
-            payload,
-            attachment,
-            encoding: self.encoding,
-            source_info: self.source_info,
-            token: self.token,
-        };
-        Ok((held, closure))
+        if let (Err(no_room), _) | (_, Err(no_room)) = (&self.payload, &self.attachment) {
+            return Err(no_room.code());
+        }
+        Ok(closure)
     }
-}
 
-/// What a get carries for the length of the call, its closure adopted ([`GetMoved::adopt`]).
-pub(crate) struct GetHeld {
-    payload: Option<crate::bytes::ByteBuf>,
-    attachment: Option<crate::bytes::ByteBuf>,
-    encoding: Option<crate::encoding::OwnedEncoding>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The token the program handed the get, which the door takes before it asks.
-    pub(crate) token: Option<Strong<CancellationToken>>,
-}
-
-impl GetHeld {
     /// The ask of a get shaped `shape` with `parameters`, lending what the get carries. A get
-    /// with no encoding of its own sends its value with `fallback`, a querier's.
+    /// with no encoding of its own sends its value with `fallback`, a querier's. Asked once its
+    /// closure was adopted, which refused a payload or an attachment that had no room.
     pub(crate) fn ask<'a>(
         &'a mut self,
         parameters: &'a [u8],
@@ -1236,8 +1222,8 @@ impl GetHeld {
             consolidation: shape.consolidation,
             timeout_ms: shape.timeout_ms,
             accept_replies: shape.accept_replies,
-            payload: held.payload.as_ref(),
-            attachment: held.attachment.as_ref(),
+            payload: held.payload.as_ref().ok().and_then(Option::as_ref),
+            attachment: held.attachment.as_ref().ok().and_then(Option::as_ref),
             qos: shape.qos,
             value_meta: PicoQueryValueMeta {
                 encoding: held
@@ -1336,7 +1322,7 @@ pub(crate) unsafe fn get_inner(
     options: *mut z_get_options_t,
     addressed: Result<Option<Vec<u8>>, ZResult>,
 ) -> ZResult {
-    let moved = if options.is_null() {
+    let mut moved = if options.is_null() {
         GetMoved::none()
     } else {
         GetMoved::take(
@@ -1349,7 +1335,7 @@ pub(crate) unsafe fn get_inner(
     };
     // From here the adopted closure owns the C `drop(context)`, so every early return below frees
     // it, and, because the drop IS the completion signal, reports the get over.
-    let (mut held, mut cclosure) = match moved.adopt(callback) {
+    let mut cclosure = match moved.adopt(callback) {
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
@@ -1382,8 +1368,8 @@ pub(crate) unsafe fn get_inner(
     // `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`).
     let engine = crate::session::engine_held(handle);
     let wire = wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine));
-    let token = held.token.take().map(TokenRef::shared);
-    let ask = held.ask(params_in, shape, None);
+    let token = moved.token.take().map(TokenRef::shared);
+    let ask = moved.ask(params_in, shape, None);
     issue_get(engine, ke, wire, &ask, cclosure, token, target_peer)
 }
 
@@ -2923,9 +2909,10 @@ mod tests {
 
         let before = DROPS.load(Ordering::SeqCst);
         let mut owned = closure();
+        let mut held = GetMoved::none();
         // SAFETY: `owned` is a valid closure moved into the call.
-        let adopted = unsafe { GetMoved::none().adopt(z_closure_reply_move(&mut owned)) };
-        let (mut held, cclosure) = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
+        let adopted = unsafe { held.adopt(z_closure_reply_move(&mut owned)) };
+        let cclosure = adopted.unwrap_or_else(|_| panic!("a get with room adopts"));
         assert!(owned.drop.is_none(), "the caller's closure was taken");
         assert!(held.token.is_none());
         let ask = held.ask(b"p=1", GetShape::defaults(), None);
