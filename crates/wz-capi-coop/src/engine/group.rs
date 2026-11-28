@@ -338,8 +338,12 @@ pub(super) type FaceDriver<W> = GroupDriver<alloc::boxed::Box<dyn GroupTransport
 
 /// A group's stage, in the runtime the engine's links run on, over its typed driver: one instance
 /// of the walk a build holds, as its links send with, and no call through an object on a send.
-pub(super) type GroupStage<W, C> =
-    GroupTxStage<super::LinkRuntime<C>, CellRc<FaceDriver<W>, super::LinkCount>>;
+/// Its transmit state's sink is the driver as the session's driver object, as
+/// `GroupTxStage::joined` hands it over: a group is no link of the stack's typed set (`SinkOf`).
+pub(super) type GroupStage<W, C> = GroupTxStage<
+    super::LinkRuntime<C, dyn wz_session_core::link::BoxedLinkDriver>,
+    CellRc<FaceDriver<W>, super::LinkCount>,
+>;
 
 /// What a group's dispatch hands what it answers to: the group's stage, which sends it at once.
 pub(super) type GroupReplies<W, C> = MulticastReplySink<GroupStage<W, C>>;
