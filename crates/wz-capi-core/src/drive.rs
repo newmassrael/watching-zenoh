@@ -3613,6 +3613,12 @@ impl FaceExecutor for GateFaces {
     fn wrap(&self, drive: SpawnedDrive) -> SpawnedDrive {
         run_on_own_thread(self.gate.clone(), drive)
     }
+
+    /// The face's thread has a reactor of its own ([`run_on_own_thread`]), so the accepted face
+    /// gives its socket to it, as a dialled face does in [`drive_face_on`].
+    fn polls_on_its_own_reactor(&self) -> bool {
+        true
+    }
 }
 
 /// The [`FaceExecutor`] of a [`FaceDrive::Serial`] node: every face's drive is a local task of
@@ -5150,6 +5156,17 @@ mod tests {
             SessionLimits::BUILD,
             "the handed snapshot is not the build's"
         );
+    }
+
+    /// A face of a per-face node is polled on a thread with a reactor of its own, so an accepted
+    /// face gives its socket to that reactor; a serial node polls its faces on the drive thread,
+    /// in the runtime the faces were accepted in, and keeps them registered there.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn only_a_per_face_node_moves_an_accepted_faces_socket_to_the_faces_thread() {
+        let gate = Arc::new(ReadGate::new(true));
+        assert!(GateFaces { gate: gate.clone() }.polls_on_its_own_reactor());
+        assert!(!SerialFaces { gate }.polls_on_its_own_reactor());
     }
 
     /// The session runtime is the drive thread's alone only for a serial drive,
