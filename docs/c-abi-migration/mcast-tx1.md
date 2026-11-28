@@ -1505,3 +1505,49 @@ Next: T3d over a one-place construction of a group's link, driver and stage.
   `returned` 0 (red if a frame is tried in a class too small for it first).
 
 Expected: 0 bytes in every build that compiled before; the group-only core build compiles.
+
+### 20.13 T3d: a group's link, driver and stage made in one place; the stageless pump read
+
+- **One constructor for a joined group** (36dd6e750e). `GroupTxStage::joined`
+  (`wz_session_mcu::group_drive`) takes the group's transport, its parameters, the session's
+  limits and a pace made from the link's weak handle, and returns the link the session opens and
+  the holder keeps, with the stage over a counted driver that reaches the link weakly. It reads the
+  transport's datagram budget once (`MulticastParams::framed_to`): a transport that carries less
+  than the group's batch has the stage's frames and the driver's slots cut to it, where the coop
+  face read it itself before. The driver's count kind is the runtime's (`LinkSink` names it), so
+  the coop engine's driver is still counted against its links and a test's on the heap. The coop
+  face's join (`GroupFace::made`) and the stage's tests make the group through it; the face keeps
+  only its pace (`DriverPace`), the one part that is the host's.
+- **Tests.** `stage::tests::a_transport_that_carries_less_than_the_batch_has_its_frames_cut_to_it`
+  (red if the stage is framed by the group's batch where the transport names less: the long put
+  would leave whole, past the budget); every other stage test makes its group through the
+  constructor, so one whose driver held the link strongly turns
+  `a_rejoin_after_a_leave_takes_the_stacks_table_again` red.
+- **The stageless pump does not take it, and why (the premise of T3d's second half does not
+  hold).** A driver must reach the group's transport while the pump holds it, so the transport
+  has to be shared (`GroupLink`, an `Rc`) and the driver erased into a `'static` sink. Only the
+  task forms own their transport (`multicast_session_task`, its seeded form and
+  `MulticastSessionPlace`); `run_multicast_session`, its shutdown form and `MulticastPump::new`
+  borrow it (`&mut T`), and `run_multicast_session_rejoining` lends it to the shutdown form at
+  each join. The lwIP crate's loops (`wz_session_lwip::multicast_drive::run_multicast_session` and
+  its shutdown and rejoining forms) and the multicast end-to-end image drive their group through
+  the borrowing forms. A stage made by the task forms alone would leave the framer
+  (`multicast_tx_emit_offer` and `TxBacklog`) compiled in every heap build with `codec-push`,
+  add a second walk and driver beside it, and give one pump two transmit disciplines by entry
+  point: its pull seam's items kept for the next step when the socket is full through a borrowing
+  form, dropped as a reply at once through an owning one. That is two facts where there was one,
+  for no byte saved in any image. The heap without `codec-push` has no stage at all (its items
+  are replies, `multicast_tx_emit` frames them), and the slot profile frames with no allocator.
+- **What would make it true**: the borrowing entry points taking their transport by value (the
+  rejoining form already does, for the lwIP bind it must drop), so that every heap pump owns what
+  its stage's driver reaches; then the pump makes its stage with `GroupTxStage::joined` when its
+  holder attaches none, and the framer leaves the heap builds with `codec-push`. It changes the
+  lwIP crate's public loop and its end-to-end image, and no zenoh-pico preset case carries that
+  pump, so it is left to the register as an item of its own and not taken here.
+
+Expected: the coop face's join compiles the same calls in the same order (the budget read, the
+link, the driver, the stage), now in one generic function instantiated once per runtime and driver
+the build holds: 0 bytes in the zenoh-pico preset cases that carry the coop group, up to the few
+bytes of a call not inlined; those with no group 0. Receive Ir none (no receive path is touched).
+
+Next: the tokio group's counters in one home (20.7).
