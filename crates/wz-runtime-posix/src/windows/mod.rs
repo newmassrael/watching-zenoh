@@ -7,8 +7,8 @@
 //! 1. [`WindowsClock`] -- a [`ClockSource`] over the performance counter
 //!    (`QueryPerformanceCounter`), which never steps back, as the host's locks read it
 //!    (`wz_host_sync::monotonic_ns`).
-//! 2. [`WindowsEntropy`] -- the session core's `EntropySource`, over the system's preferred
-//!    generator (`BCryptGenRandom`).
+//! 2. [`WindowsEntropy`] -- the session core's `EntropySource`, over the process's generator
+//!    (`ProcessPrng`).
 //! 3. [`WindowsEpoch`] -- the session core's `EpochSource`, over the precise system time
 //!    (`GetSystemTimePreciseAsFileTime`).
 //! 4. [`net`] -- UDP over Winsock ([`net::WindowsUdpSocket`]), with the group membership a member
@@ -75,8 +75,10 @@ impl ClockSource for WindowsClock {
 }
 
 /// The session core's [`EntropySource`](wz_session_core::entropy::EntropySource) over the
-/// system's preferred random number generator. A refusal fails the fill: the cookie nonce and
-/// the signing key must never be made of whatever the buffer held.
+/// process's random number generator, `ProcessPrng` (`bcryptprimitives.dll`): the generator
+/// `BCryptGenRandom` and `RtlGenRandom` draw from themselves, called with no layer between, so
+/// the process loads no `bcrypt.dll` for it. A refusal fails the fill: the cookie nonce and the
+/// signing key must never be made of whatever the buffer held.
 #[derive(Clone, Copy, Default)]
 pub struct WindowsEntropy;
 
@@ -85,26 +87,13 @@ impl wz_session_core::entropy::EntropySource for WindowsEntropy {
         &mut self,
         buf: &mut [u8],
     ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
-        use windows_sys::Win32::Security::Cryptography::{
-            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        // SAFETY: `buf` is live and writable for the length passed, which is its own.
+        let filled = unsafe {
+            windows_sys::Win32::Security::Cryptography::ProcessPrng(buf.as_mut_ptr(), buf.len())
         };
-        // The call takes a 32-bit length, so a larger buffer is filled a piece at a time.
-        for piece in buf.chunks_mut(u32::MAX as usize) {
-            // SAFETY: `piece` is live and writable for its length, which fits the `u32` passed;
-            // a null algorithm handle with the system-preferred flag names the system's
-            // generator.
-            let status = unsafe {
-                BCryptGenRandom(
-                    core::ptr::null_mut(),
-                    piece.as_mut_ptr(),
-                    piece.len() as u32,
-                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-                )
-            };
-            // An `NTSTATUS` below zero is a failure.
-            if status < 0 {
-                return Err(wz_session_core::entropy::EntropyUnavailable);
-            }
+        // Documented to return `TRUE` always; a `FALSE` is still a fill that did not happen.
+        if filled == 0 {
+            return Err(wz_session_core::entropy::EntropyUnavailable);
         }
         Ok(())
     }

@@ -1167,12 +1167,14 @@ libc = "0.2"
 # (the async runtime reaches it), so this adds no new third-party crate; each feature
 # below is one namespace the file calls into, and nothing else is enabled.
 # `System_Memory` is the process heap the library's own memory comes from in a build
-# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`).
+# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
+# the process's random number generator `random_fill` draws from (`ProcessPrng`).
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
