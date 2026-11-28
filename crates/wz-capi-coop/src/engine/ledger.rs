@@ -75,7 +75,14 @@ impl Ledger {
     /// Whether the bookkeeping is owed at `now_us`, the counts standing at `seen`.
     #[inline]
     pub(super) fn owes(&self, now_us: u64, seen: Seen) -> bool {
-        self.owed || now_us >= self.next_due_us || seen != self.seen
+        self.owed || now_us >= self.next_due_us || self.counts_moved(seen)
+    }
+
+    /// Whether a count the bookkeeping follows stands elsewhere than the last service left it, at
+    /// `seen`: owed whatever the time.
+    #[inline]
+    pub(super) fn counts_moved(&self, seen: Seen) -> bool {
+        seen != self.seen
     }
 
     /// The bookkeeping is owed at the next step, whatever the time and the counts.
@@ -209,6 +216,39 @@ mod tests {
         );
         assert!(
             ledger.owes(0, written),
+            "a write of the faces' tables was missed"
+        );
+    }
+
+    /// The counts are read apart from the time and from the owing a service left: a ledger past
+    /// its due time and told it is owed has no count moved while the counts stand, and a move of
+    /// the faces' table or a write of their tables is one whatever the time. Turned red by a
+    /// reading of the counts that reads the due time or the owing told, or that misses a count.
+    #[test]
+    fn the_counts_moved_are_read_apart_from_the_time() {
+        let mut ledger = Ledger::new();
+        ledger.settle(links(1_000), SEEN);
+        ledger.owe();
+        assert!(
+            ledger.owes(1_000, SEEN),
+            "CONTROL: owed by its time and told"
+        );
+        assert!(
+            !ledger.counts_moved(SEEN),
+            "the time or the owing told read as a count"
+        );
+        assert!(
+            ledger.counts_moved(Seen {
+                moves: SEEN.moves + 1,
+                ..SEEN
+            }),
+            "a move of the faces' table was missed"
+        );
+        assert!(
+            ledger.counts_moved(Seen {
+                written: SEEN.written + 1,
+                ..SEEN
+            }),
             "a write of the faces' tables was missed"
         );
     }

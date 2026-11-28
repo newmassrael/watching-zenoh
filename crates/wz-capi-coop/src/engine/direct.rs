@@ -2703,6 +2703,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let beside = None;
             let woken_by = beside.map(|wait: LinkWait| wait.on);
             let now_us = core.now_us();
+            // The step after the look may have moved a count the bookkeeping follows (a peer's
+            // declaration it read): the run is entered owing nothing, as each of its passes asks,
+            // and not after a first wait that may last the session's whole bound.
+            if core.ledger.counts_moved(core.seen()) {
+                #[cfg(test)]
+                self.takes.end_quiet(super::QuietEnd::Owed);
+                return;
+            }
             #[cfg(feature = "group")]
             for group in &core.transport.groups {
                 let Some((input, due_us)) = group.in_run(now_us) else {

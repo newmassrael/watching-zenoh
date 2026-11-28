@@ -1215,16 +1215,14 @@ fn ask_in_a_quiet_wait(
 }
 
 /// What the run a get was asked in came to, `asked_us` being when on the world's clock: it ended
-/// at its deadline within the get's 300 ms and 1 ms of the world's clock, the get still open, and
-/// the reads after it end the get by its deadline with zenoh's timeout reply.
+/// at its deadline within the get's 300 ms and 1 ms of the world's clock, the get still open.
 #[cfg(not(wz_round))]
-fn the_run_ended_by_the_gets_deadline(
+fn the_run_ended_at_the_gets_deadline(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
     asked_us: u64,
     leg: &Arc<Mutex<Leg>>,
 ) {
-    const DEADLINE_US: u64 = 300_000;
     let ran_us = sim.clock().now_us() - asked_us;
     // The hook ran in the quiet read of the last read, its only one: the end it noted is that
     // run's.
@@ -1238,9 +1236,15 @@ fn the_run_ended_by_the_gets_deadline(
         "CONTROL: the get open as the run ends"
     );
     assert!(
-        ran_us <= DEADLINE_US + 1_000,
+        ran_us <= 301_000,
         "the run went on {ran_us} us past the get asked with 300 ms"
     );
+}
+
+/// The reads after the run a get was asked in end the get by its deadline with zenoh's timeout
+/// reply.
+#[cfg(not(wz_round))]
+fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg: &Arc<Mutex<Leg>>) {
     sim.reads_until(listener, "the get's deadline", || leg.lock().unwrap().ended);
     let replies = leg.lock().unwrap().replies.clone();
     assert_eq!(replies.len(), 1, "{replies:?}");
@@ -1254,10 +1258,10 @@ fn the_run_ended_by_the_gets_deadline(
 /// handed to the world, and the world spends each wait that finds it at rest, so the run reaches
 /// its deadline on the world's clock; inside the first wait of a quiet read the get is asked and
 /// the client puts, whose batch ends that wait as it would on a host. The client keeps the query
-/// and never answers. CONTROL: the face is found quiet, the put is heard, the run ends at a
-/// deadline with the get still open, and the get then ends by its deadline. Turned red by a run
-/// whose deadline stays the one its entry read (`CoopEngine::read_quiet`), which waits the
-/// session's bound of 10 s past the get's 300 ms. Run under each seed of `SEEDS`.
+/// and never answers. CONTROL: the face is found quiet, the run ends at a deadline with the get
+/// still open, the put was heard within that run, and the get then ends by its deadline. Turned
+/// red by a run whose deadline stays the one its entry read (`CoopEngine::read_quiet`), which
+/// waits the session's bound of 10 s past the get's 300 ms. Run under each seed of `SEEDS`.
 #[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
@@ -1268,8 +1272,12 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
         let (asked_us, leg) = ask_in_a_quiet_wait(&sim, &listener, move || {
             put(&putting, "demo/quiet/x", b"q");
         });
-        assert!(heard.load(Ordering::SeqCst) > 0, "CONTROL: the put heard");
-        the_run_ended_by_the_gets_deadline(&sim, &listener, asked_us, &leg);
+        the_run_ended_at_the_gets_deadline(&sim, &listener, asked_us, &leg);
+        assert!(
+            heard.load(Ordering::SeqCst) > 0,
+            "CONTROL: the put heard within the run"
+        );
+        the_get_ends_by_its_deadline(&sim, &listener, &leg);
     });
 }
 
@@ -1291,7 +1299,8 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
         let (listener, _client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
         let (asked_us, leg) = ask_in_a_quiet_wait(&sim, &listener, || {});
         assert_eq!(heard.load(Ordering::SeqCst), 0, "CONTROL: nothing put");
-        the_run_ended_by_the_gets_deadline(&sim, &listener, asked_us, &leg);
+        the_run_ended_at_the_gets_deadline(&sim, &listener, asked_us, &leg);
+        the_get_ends_by_its_deadline(&sim, &listener, &leg);
     });
 }
 
@@ -1337,5 +1346,42 @@ fn a_get_asked_during_a_programs_read_ends_its_wait() {
             !leg.lock().unwrap().ended,
             "CONTROL: the get open after the read"
         );
+    });
+}
+
+/// A peer's declaration the step after the look reads keeps the read task's read out of its quiet
+/// run: the declaration moves a count the bookkeeping follows after the look found the face quiet,
+/// so the run, entered owing it, would first wait out the session's bound of 10 s before its pass
+/// found it owed. The client declares a subscriber while the listener is quiet, which lands in
+/// the listener's link at once; one read as its read task reads it then waits on nothing, looks,
+/// steps the declaration and comes to the run. CONTROL: the read's look found the face quiet.
+/// Turned red by a run entered with a count moved (`CoopEngine::read_quiet`), which makes a wait
+/// that spends the bound and ends at its deadline. Run under each seed of `SEEDS`.
+#[cfg(not(wz_round))]
+#[test]
+fn a_declaration_read_after_the_look_keeps_the_read_out_of_its_quiet_run() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let begun = listener.takes.quiet_waits_begun.load(Ordering::Acquire);
+        let before = sim.clock().now_us();
+        let _late = counting(&client, "demo/late/**");
+        listener.read_as_task().expect("the session is open");
+        assert_eq!(
+            listener.quiet_faces(),
+            1,
+            "CONTROL: the read's look found the face quiet"
+        );
+        assert_eq!(
+            listener.takes.quiet_ended(),
+            Some(QuietEnd::Owed),
+            "the run was entered owing the bookkeeping"
+        );
+        assert_eq!(
+            listener.takes.quiet_waits_begun.load(Ordering::Acquire),
+            begun,
+            "the run made a wait owing the bookkeeping"
+        );
+        assert_eq!(sim.clock().now_us(), before, "a wait spent its bound");
     });
 }
