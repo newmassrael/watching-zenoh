@@ -392,6 +392,34 @@ Three things the merged tree's runs and gates refused, each fixed where it lies:
   joins to every `__init__` of the modules the file imports, `capability_cost_gate.Builds`'s thread pool
   among them; the two call `Lost.__init__`, which the gate resolves to `parity.py`.
 
+### 2.1j The zenoh-c family's W arm in the layout its programs were compiled for
+
+`subprofile-c` read W (wz-capi-c) `NOT-MEASURED`, "the larger run did not receive more than the smaller
+one", while P (zenoh-c) measured. Neither run had received anything: in every W run (strace and the three
+callgrind counts, three tries each) paced_pub dumped core before its ready line, with nothing on its output
+but timeout(1)'s report, and count_sub, ready, waited for a publisher that never came. The readiness lines
+were not reached, so z_info_peers_zid, z_closure_zid and the matching status had no part in it.
+
+The cause is the build, not the library's answers. `parity_build_c` compiles every program, the benches
+included, against the headers of zenoh-c's default arm (`install-zenoh-c-arm.sh nounstable`, no
+`Z_FEATURE_UNSTABLE_API`), and built wz-capi-c from `configs/zenoh-c_defconfig` alone
+(`wz_config.py --resolve-build c`). The defconfig states capabilities; the layout arm is none, so the
+library came out as the unstable arm. There `z_publisher_options_t` carries `reliability` and is 32 bytes,
+where the default header's is 24 (`zenoh_commons.h`, the field under `#if defined(Z_FEATURE_UNSTABLE_API)`;
+`crates/wz-capi-c/src/publisher.rs`, the same field under `not(feature = "zenoh-c-no-unstable-api")`).
+paced_pub's `z_publisher_options_default(&opts)` wrote past its struct on its own stack, and
+`z_declare_publisher` read an `allowed_destination` from beyond it. count_sub declares no publisher and
+so lived. A zenoh-c of the unstable arm called from a program of the default header would write past the same
+struct; the product's answer to these calls is not in question, its build was. The arm rule was already
+derived (`wz_config.py --drop-in-features c` over the original's `zenoh_configure.h`, the rule Layer C1cc
+builds its oracle's library by), but only written into `record.txt` and not given to cargo.
+
+The structure now: `parity_c_cargo_words` gives cargo the preset's words and the arm of the header the
+programs are compiled against, and refuses, saying why, a header absent or one the rule cannot read, where
+the run used to record "not derived" and build anyway. `parity c` takes the same build, so its text, heap
+and resident-set cells of W are of the arm P is: the unstable surface (the doors and the fields under that
+gate) leaves W's library.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -657,7 +685,7 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | file | what |
 |---|---|
 | `scripts/host-bench/op_stages.py`, `op_stages.tsv` | the stage reader and the get's rules (section 2.1) |
-| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial` and `subprofile_window_trial`: runs started on readiness by the shared `bench_*` helpers (sections 2.1b, 2.1c); the build dispatch names `rtt` and `thr`; every other mode's dialer on its listener (`bench_ready`, `bench_listening`, 2.1e) |
+| `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial` and `subprofile_window_trial`: runs started on readiness by the shared `bench_*` helpers (sections 2.1b, 2.1c); the build dispatch names `rtt` and `thr`; every other mode's dialer on its listener (`bench_ready`, `bench_listening`, 2.1e); the zenoh-c family's W in its programs' layout arm (`parity_c_cargo_words`, 2.1j) |
 | `scripts/host-bench/bench_window.h`, `count_sub.c`, `paced_pub.c` | the start on readiness: the ready line, the instant and the end line (2.1c); count_sub's line said always (2.1e); the line `now`, count_sub's member heard and its end on the line and the publisher's leave (2.1f) |
 | `scripts/host-bench/readiness.py`, `parity.py`, `perf_matrix.py`, `fanin.py` | the server side's socket listed by the kernel, per transport, which the client side starts on (2.1f); the wait's clock handed (2.1h) |
 | `docs/deterministic-tests/python-system-layer.tsv` | the row of `readiness.py`, kind `system`, `socket` (2.1h) |
@@ -906,3 +934,4 @@ store gone from each of three arms, bytes down or level.
 | `80290f972f` | 2.1i | `subprofile_words` and `subprofile_refusal`; `subprofile` reports a refused tool `NOT-MEASURED` before its runs | two selftest arms over a PATH of stand-ins: a perf that says "Error:" and the paranoid line and exits 255 answers 1 with its first two lines (red if the probe reads the exit only, or the awk takes a blank line), a valgrind that exits 0 is no refusal (red if the probe reads output as refusal) |
 | `e72dc8cd20` | 2.1i | `massif_sites.py` split from `heap_sites.py`, the Layer C0 leg moved | `massif_sites.py --selftest`, the arms of 3.2 unchanged; the layer gate's `--check` with no row for either file |
 | `e5180fa7e2` | 2.1i | `Undelivered` and `NotOffered` call `Lost.__init__` | `perf_matrix.py --selftest` unchanged; the layer gate's `--check` with the row `clock,random,process` |
+| `80dd88c867` | 2.1j | `parity_c_cargo_words`; `parity_build_c` builds wz-capi-c with the preset's words and the arm of the original's `zenoh_configure.h`, and refuses a header it cannot read | three arms of `pico-compare.sh selftest`: a header without the unstable API adds `wz-capi-c/zenoh-c-no-unstable-api` to the preset's words (red if the arm is dropped or the rule's inverse sense flips), a header of the unstable arm leaves them as they are (red if the arm is added whatever the header says), a header absent is refused with its reason (red if the build goes on unread); the programs by main's `subprofile-c` (W measured beside P) and `parity c` |
