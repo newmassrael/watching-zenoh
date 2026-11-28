@@ -142,7 +142,8 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
   debt and no lock. Each door over the like-for-like library has none either: it is held to a size
   budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
-  reading until it is within the budget and then by a lock at the budget
+  reading until it is within the budget and then by a lock at the budget; and each of wz's
+  behaviours over it is a ratchet that only refuses growth, as the release DLL whole is
   (`pico_windows_package.CASE_TARGETS`, docs/upstream-parity.md D9 rule 10).
 
 ## The builds at once
@@ -1275,15 +1276,18 @@ CASES: tuple[Case, ...] = (
               "session nothing between its handshake and the decision (+888), the budget "
               "moved to that reading and 5,500 again"),
     # The like-for-like library of the Windows release (`pico_windows_package.LIKE_PROFILE`, the
-    # release profile without wz's own doors, whose rows are `pico-api-windows-<width>`) built on
-    # Linux in the release client's form, so its bytes are read area by area by the size ledger,
-    # where a DLL's are not. Its features are that profile's, resolved when it is built:
-    # zenoh-pico's default build (the peer role, the multicast transport, the multi-threaded arm)
-    # with the advanced plane, the unstable API and connectivity, so its planes are held as
-    # pico-default's are.
+    # release's twin, whose rows are `pico-api-windows-<width>`) built on Linux in the release
+    # client's form, so its bytes are read area by area by the size ledger, where a DLL's are not.
+    # Its features are that profile's, resolved when it is built: zenoh-pico's default build (the
+    # peer role, the multicast transport, the multi-threaded arm) with the advanced plane, the
+    # unstable API and connectivity, and none of wz's own doors or behaviours (the owner's
+    # delegated ruling of 2026-11-28, docs/c-abi-migration/api-size.md section 4.1), so it is
+    # zenoh-pico's preset bundle and its planes are held as pico-default's are.
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
+         # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
+         # as zenoh-pico's peer holds it, so no cookie MAC is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME,
+                 STD_RUNTIME, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
