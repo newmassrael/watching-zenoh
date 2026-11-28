@@ -1321,6 +1321,14 @@ impl FragmentSpan {
         }
     }
 
+    /// The fragments that follow this one in the chain of a `len`-byte message,
+    /// each a chunk of this one's width but the last: what a chain measured by its
+    /// first fragment has left past it, asked before the plan is told `len`.
+    pub fn fragments_after(&self, len: usize) -> usize {
+        len.saturating_sub(self.end)
+            .div_ceil(self.end.saturating_sub(self.start).max(1))
+    }
+
     /// The most bytes this fragment can take on the wire: the conservative
     /// header budget, the two one-byte markers, a possible `ext_qos`, and the
     /// chunk. What a slot is asked for before the fragment is written into it.
@@ -1361,6 +1369,29 @@ impl FragmentPlan {
             sn_mask,
             done: false,
         }
+    }
+
+    /// The plan of a message whose length its first fragment's write measures
+    /// (`write_fragment` reads the whole message whatever the fragment keeps): the
+    /// first span is cut as every message past one chunk is cut, one chunk with more
+    /// to follow, and the walk past it waits for [`Self::measure`]. What a sender
+    /// that has the message only as its encoder cuts it by, so nothing counts the
+    /// message before it is written.
+    pub fn measured_by_first(
+        mtu: usize,
+        base_sn: crate::sn::Sn,
+        sn_mask: crate::sn::Sn,
+        ext_qos: Option<Priority>,
+    ) -> Self {
+        Self::new(usize::MAX, mtu, base_sn, sn_mask, ext_qos)
+    }
+
+    /// Tell a plan measured by its first fragment the message's length, which
+    /// that fragment's write answered. It is past the first span's end:
+    /// `write_fragment` refuses a fragment that says more follow of a message
+    /// that ends inside it.
+    pub fn measure(&mut self, len: usize) {
+        self.len = len;
     }
 
     /// Fragments not yet yielded.
@@ -1437,6 +1468,13 @@ pub type BodyEncoder<'f> = dyn crate::tx_buf::WireWrite + 'f;
 /// fragment's bytes for the heap chain and the lent chain alike, so the two put
 /// the same bytes on the wire.
 ///
+/// Answers the length of the message the fragment was cut from: the encoder runs
+/// to its end whatever the fragment keeps, so a fragment's write measures the
+/// message, and a plan measured by its first fragment
+/// ([`FragmentPlan::measured_by_first`]) is told the length by it. A fragment that
+/// carries none of the message (the stop fragment) reads none of it and answers
+/// its span's end.
+///
 /// On a fixed buffer (a lent slot) a fragment that does not fit is an
 /// `Err(CodecError::BufferOverflow)` and the caller gives the slot back.
 #[cfg(feature = "transport-fragmentation")]
@@ -1446,7 +1484,7 @@ pub fn write_fragment(
     body: FragmentBody<'_>,
     reliable: bool,
     ext_qos: Option<Priority>,
-) -> Result<(), CodecError> {
+) -> Result<usize, CodecError> {
     write_fragment_head(
         buf,
         crate::sn::to_wire(span.sn),
@@ -1456,32 +1494,42 @@ pub fn write_fragment(
         span.drop_marker,
         ext_qos,
     )?;
-    match body {
-        FragmentBody::Bytes(bytes) => TxBuf::append(
-            buf,
-            bytes
-                .get(span.start..span.end)
-                .ok_or(CodecError::BufferOverflow)?,
-        ),
+    if span.start == span.end {
+        return Ok(span.end);
+    }
+    let reached = match body {
+        FragmentBody::Bytes(bytes) => {
+            TxBuf::append(
+                buf,
+                bytes
+                    .get(span.start..span.end)
+                    .ok_or(CodecError::BufferOverflow)?,
+            )?;
+            bytes.len()
+        }
         #[cfg(feature = "transport-tx-lend")]
         FragmentBody::Encoded(encode) => {
-            if span.start == span.end {
-                return Ok(());
-            }
             let mut window = BodyWindow::new(&mut *buf, span.start, span.end);
             {
                 let mut sink = TxSink::new(&mut window);
                 encode.write_body(&mut sink)?;
             }
-            // An encoder that wrote less than the plan was cut from is not the
-            // message the plan measured: refuse rather than send a short
-            // fragment.
-            if window.reached() < span.end {
-                return Err(CodecError::BufferOverflow);
-            }
-            Ok(())
+            window.reached()
         }
+    };
+    // The message reaches the fragment's end, and passes it when more follow. An
+    // encoder that wrote less is not the message the plan was cut from, and a
+    // message that ends at a fragment saying more follow would leave a chain no
+    // fragment ends: refused rather than sent.
+    let short = if span.more {
+        reached <= span.end
+    } else {
+        reached < span.end
+    };
+    if short {
+        return Err(CodecError::BufferOverflow);
     }
+    Ok(reached)
 }
 
 /// A destination that keeps only the bytes of `[start, end)` of what is written
@@ -3420,6 +3468,59 @@ mod qos_wire_tests {
             write_fragment(&mut slot, &span, FragmentBody::Encoded(encode), true, None),
             Err(CodecError::BufferOverflow)
         );
+    }
+
+    /// A plan told the message's length by its first fragment's write cuts the chain the plan of
+    /// the known length cuts, for the message in either form, with and without `ext_qos`, at
+    /// every length past one chunk: the write answers the whole message whatever it keeps. A
+    /// message of one chunk or less is no chain, and its first fragment, which says more follow,
+    /// is refused. Turned red by a measured first span cut otherwise than one chunk with more to
+    /// follow, by `write_fragment` answering the bytes it kept rather than the message's length,
+    /// by a fragment saying more follow written over a message that ends inside it, or by a first
+    /// span that counts the fragments after it otherwise than the plan cuts them.
+    #[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
+    #[test]
+    fn a_plan_measured_by_its_first_fragment_is_the_plan_of_the_known_length() {
+        use crate::tx_buf::SliceTxBuf;
+        let mtu = 40usize;
+        let mask = crate::sn::mask_from_res(0x02);
+        for ext_qos in [None, Some(Priority::InteractiveHigh)] {
+            for len in 1..=150usize {
+                let body: Vec<u8> = (0..len).map(|i| (i * 11 + 1) as u8).collect();
+                let encode = |sink: &mut TxSink<'_>| sink.write_bytes(&body);
+                let encode: &BodyEncoder<'_> = &encode;
+                for form in [FragmentBody::Bytes(&body), FragmentBody::Encoded(encode)] {
+                    let mut known = FragmentPlan::new(len, mtu, 9, mask, ext_qos);
+                    let mut measured = FragmentPlan::measured_by_first(mtu, 9, mask, ext_qos);
+                    let first = measured.next_span().expect("a measured plan opens a span");
+                    let known_first = known.next_span().expect("a known plan opens a span");
+                    let mut storage = [0u8; 64];
+                    let mut slot = SliceTxBuf::new(&mut storage);
+                    let written = write_fragment(&mut slot, &first, form, true, ext_qos);
+                    if !known_first.more {
+                        assert_eq!(
+                            written,
+                            Err(CodecError::BufferOverflow),
+                            "a message of {len} bytes fits one chunk"
+                        );
+                        continue;
+                    }
+                    assert_eq!(written, Ok(len), "the write answers the whole message");
+                    assert_eq!(first, known_first, "the first span of {len} bytes");
+                    measured.measure(len);
+                    let rest: Vec<FragmentSpan> =
+                        core::iter::from_fn(|| measured.next_span()).collect();
+                    let want: Vec<FragmentSpan> =
+                        core::iter::from_fn(|| known.next_span()).collect();
+                    assert_eq!(rest, want, "the spans past the first of {len} bytes");
+                    assert_eq!(
+                        first.fragments_after(len),
+                        want.len(),
+                        "the fragments the first counts after it for {len} bytes"
+                    );
+                }
+            }
+        }
     }
 
     /// R311y215 regression (3-agent review finding) — re-fragmenting an OVERSIZE

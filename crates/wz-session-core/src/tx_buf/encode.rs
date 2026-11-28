@@ -67,8 +67,9 @@ pub fn encoded_len(encode: &dyn WireWrite) -> usize {
     try_encoded_len(encode).unwrap_or(0)
 }
 
-/// [`encoded_len`] with the encoder's refusal kept: the length a lent fragment chain is planned
-/// over, where a message its encoder refuses is answered with that error and not cut at all.
+/// [`encoded_len`] with the encoder's refusal kept: the length a chain's frames are counted from
+/// before it is sent (`frame_encode::chain_frames`), where a message its encoder refuses is
+/// answered with that error.
 ///
 /// Kept out of line: it is the one count both forms share, and inlined it would be compiled
 /// again into each.
