@@ -3707,9 +3707,11 @@ mod bound_tests {
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
     /// owned constructor, while a view of it and the judgement alone answer what the canon walk
-    /// answers of it on this profile; the view carries no mark, so the outbound gate still refuses
-    /// it. Turned red by the view or the judgement held to the bound of a stored key, which
-    /// answers them out of memory, and by a view past the bound marked as proved.
+    /// answers of it on this profile; the view carries no mark, so the outbound gate, in a build
+    /// that has it, still refuses it, and a build without it reads the key as the view holds it,
+    /// as zenoh-pico sends a view's text. Turned red by the view or the judgement held to the bound
+    /// of a stored key, which answers them out of memory, by a view past the bound marked as
+    /// proved, and by the gate's answer in a build without the gate.
     #[test]
     fn a_key_past_the_bound_is_refused_only_where_it_is_stored() {
         let past = key_of(MAX_KEYEXPR_BYTES + 1);
@@ -3735,7 +3737,11 @@ mod bound_tests {
             if walked {
                 assert_eq!(
                     outbound_keyexpr(z_view_keyexpr_loan(&view)),
-                    Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                    if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+                        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                    } else {
+                        Ok(past.as_str())
+                    }
                 );
             }
             assert_eq!(
