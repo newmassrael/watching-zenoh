@@ -30,7 +30,9 @@
 //!   last chunk (section 20.1).
 //! - **history, with its control**: a token that existed before a subscriber's session did is
 //!   replayed to a subscriber that asked for history, and is NOT shown to one that did not. Without
-//!   the second half the first could be a router that pushes every token to everyone.
+//!   the second half the first could be a router that pushes every token to everyone. The second
+//!   half is a session opened as a library, so that a subscriber with history on a key no token
+//!   holds can follow the one without on the same link: the end of its history is the fence.
 //! - **a machine that goes is reported**: the process holding a machine's token is killed, and the
 //!   hub's liveliness subscriber prints the token as ended.
 //!
@@ -109,9 +111,6 @@ use wz_session_core::sink::SampleView;
 
 /// How long to wait for something that must happen.
 const WITHIN: Duration = Duration::from_secs(30);
-/// How long to wait to see that something does NOT happen. It is a window and not a proof, and the
-/// arm that uses it says so.
-const QUIET: Duration = Duration::from_secs(4);
 
 fn demo_binary() -> PathBuf {
     let demo = std::env::var_os("WZ_AP_DEMO_BIN")
@@ -404,43 +403,96 @@ fn wz_router_hat_replays_a_token_that_was_there_first_only_to_a_subscriber_that_
         "bob declared his token: {:#?}",
         bob.lines.all()
     );
-    // Let the router take the token in before anyone asks about it.
-    thread::sleep(Duration::from_secs(1));
 
-    let without = start_machine(
-        &demo,
-        &dir,
-        "without",
-        0x4000,
-        port,
-        "{ role: \"liveliness_subscribe\", key: \"sce-mesh/1/up/*\" }",
-    );
-    let with = start_machine(
-        &demo,
-        &dir,
-        "with",
-        0x5000,
-        port,
-        SEES_EVERYONE_WITH_HISTORY,
-    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let local = tokio::task::LocalSet::new();
+    let with = local.block_on(&runtime, async {
+        // The router holds bob's token once a session of its own is told of it, by the replay or
+        // by the push of a token that came after the session asked: either is the router's.
+        let (witness, witness_drive) = open_as_a_library(port, 0x30).await;
+        let held: Seen = Seen::default();
+        let held_seen = Arc::clone(&held);
+        let _bob_held = witness
+            .declare_liveliness_subscriber(
+                "sce-mesh/1/up/bob",
+                LivelinessSubscriberOptions::default().with_history(true),
+                move |sample| {
+                    held_seen
+                        .lock()
+                        .expect("the seen lock")
+                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
+                },
+            )
+            .expect("the witness's subscriber is declared");
+        assert!(
+            seen_within(&held, "presence sce-mesh/1/up/bob Put", WITHIN).await,
+            "the router never told a subscriber of bob's token: {:#?}",
+            held.lock().expect("the seen lock")
+        );
+
+        let with = start_machine(
+            &demo,
+            &dir,
+            "with",
+            0x5000,
+            port,
+            SEES_EVERYONE_WITH_HISTORY,
+        );
+
+        // The control, the half that makes the other mean something: a router that told every
+        // subscriber about every token would pass it too. Its fence is a second subscriber on the
+        // same session, with history, on a key no token holds: the two interests leave on one
+        // link in order and the router reads them in that order, so the end of the second's
+        // history (the router's final for it) comes after anything it sent the first.
+        let (without, without_drive) = open_as_a_library(port, 0x40).await;
+        let without_seen: Seen = Seen::default();
+        let told = Arc::clone(&without_seen);
+        let _no_history = without
+            .declare_liveliness_subscriber(
+                "sce-mesh/1/up/*",
+                LivelinessSubscriberOptions::default(),
+                move |sample| {
+                    told.lock()
+                        .expect("the seen lock")
+                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
+                },
+            )
+            .expect("the subscriber without history is declared");
+        let fence = without
+            .declare_liveliness_subscriber(
+                "sce-mesh/1/fence/*",
+                LivelinessSubscriberOptions::default().with_history(true),
+                |_sample| {},
+            )
+            .expect("the fence subscriber is declared");
+        let deadline = Instant::now() + WITHIN;
+        while !fence.history_complete() {
+            assert!(
+                Instant::now() < deadline,
+                "STALL: the router never ended the history of the fence subscriber"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !seen_has(&without_seen, "presence sce-mesh/1/up/bob Put"),
+            "the subscriber that did not ask for history was shown a token that was there before \
+             it: {:#?}",
+            without_seen.lock().expect("the seen lock")
+        );
+
+        without_drive.abort();
+        witness_drive.abort();
+        with
+    });
 
     assert!(
         with.lines
             .wait_for(&["sample key=sce-mesh/1/up/bob", "kind=Put"], WITHIN),
         "the subscriber that asked for history was shown the token that was there first: {:#?}",
         with.lines.all()
-    );
-
-    // The control. It is a window and not a proof of absence, and the half that makes the first
-    // half mean something: a router that told every subscriber about every token would pass the
-    // assertion above too.
-    thread::sleep(QUIET);
-    assert!(
-        !without
-            .lines
-            .holds(&["sample key=sce-mesh/1/up/bob", "kind=Put"]),
-        "the subscriber that did not ask for history was shown a token that was there before it: {:#?}",
-        without.lines.all()
     );
     let _ = fs::remove_dir_all(&dir);
 }
