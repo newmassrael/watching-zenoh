@@ -93,6 +93,8 @@ row and reverted when they do not move by its expectation.
 
 ### 3.1 Shape, this lane
 
+What landed of these, and what replaced B3 and B4 (landed before as D3 and D5), is section 5.5.
+
 | step | change | expected (estimate) | receive | basis |
 |------|--------|--------------------:|---------|-------|
 | **B1 S-KEY (carried here)** | a key's last-holder release (`used` and the merge walk of `give_back`) is one cold body, `KeyStore::release`; `KeyRef`'s drop keeps only the count's exchange in line. Cherry-picked from branch `sz-sessions2` (`2e3073bc1f`, Change-Id `Icc89ee80e84a`), which was not on `main` | -300 to -800 | expected 0: a drop whose block keeps a holder takes no call, and a sample's receive is not expected to drop a block's last holder | `key_arena`'s lines in 25 bodies, 3,142 bytes, against its own bodies of about 840 |
@@ -219,3 +221,27 @@ Invariants each table keeps:
 | D-ENTRY | admit and put (C1, C4); `Declaring::declare` an adapter over them, so every kind takes the one path | -200 to -450 | 0: no body of the receive changes |
 | D-OWN | the own declaration named across the port by its row (`KeyexprRef`), found with no walk (C2) | -20 to -60 | 0 |
 | D-HOLD | the door's hold of the own declaration moves into the row (C3): one count, no retain and release pair | -100 to -250 | 0 |
+
+### 5.5 Landed in this lane (branch `sessions-shape-1128`), not built or measured by it
+
+Every figure is an estimate the main session reads on the explain document of
+`pico-client-coop-nostd` and `pico-api-coop-nostd` after the merge; a step that does not move by
+its expectation is reverted. None changes a body of the receive, the delivery or the put.
+
+| step | commit | what it did | tests that hold it | expected |
+|------|--------|-------------|--------------------|---------:|
+| B1 S-KEY | `ad9776068c` (cherry-pick of `2e3073bc1f`, same Change-Id) | a key's last-holder release is one cold body, `KeyStore::release` | `key_arena::tests::only_the_last_holder_of_a_block_gives_it_back` | -300 to -800 |
+| S-UND | `753e6012f2` | `undeclare_entity` hands its reading and the row to one closure, so the undeclaration's answer is built once; the tables hand a subscriber's (un)declaration back as made | `session_tables::tests::only_a_change_of_the_subscribers_moves_their_epoch`; the retraction tests of `session_tables/tests.rs` unchanged | -150 to -350 |
+| B2 (W1) | `1885dd6391` | `FilterOwner` names a write filter's owner; the key listener's variant, `MatchingRow::owns_filter`, `PlaneBounds`'s listeners' bound and `declare_matching_listener_on` only under `wz-session-core/key-matching-listener` (on by default), which `wz-capi-coop/key-matching-listener` names and the pico ABI leaves off | `session_tables::tests::a_listener_on_a_filter_leaves_the_filter_standing` (its size assertion in a build without the feature); the two key-listener tests under the feature; `entity_tables::a_build_without_key_listeners_refuses_one_as_not_built` unchanged | -150 to -300 |
+| design | `4187dcd17b` | sections 5.1 to 5.4 | | |
+| D-ENTRY | `745a356f9c` | `SlotMap::vacant` and `Vacant`; `Declaring::admit` and `EntityPlace::put`; `SessionTables::admit_subscriber` and `SubscriberPlace::put`; `Declaring::declare` and `declare_subscriber` adapters over them; the engine admits, then takes the wire key and the sink out of its frame and puts (`refused_row` gone) | `slot_map::tests::a_slot_taken_and_dropped_unwritten_is_free_again`, `session_tables::tests::a_subscriber_admitted_and_dropped_unput_declares_nothing`; every declaration test of `session_tables/tests.rs` and `wz-capi-coop` unchanged | -200 to -450 |
+| D-OWN | `4b8c2e37ae` | `WireKey` names the own declaration as a `KeyexprRef` (`with_own`, `own_declared`); the engine reads it at its row (`keyexpr_at`), and the queryable's and liveliness entities' declarations, whose own id is `0`, no longer walk the declarations for it | `wz-capi-port` `a_key_names_its_entitys_own_declaration_apart_from_the_wire`; `wz-capi-pico` `a_prefix_declaration_names_the_rest_of_the_key_as_suffix` (the row named); `held_keys` unchanged | -20 to -60 |
+
+Next, not started: D-HOLD (C3). The door's `EntityKey` holds the own declaration
+(`taken: Option<KeyHold>`) through the declaration and gives it back after the row took its own;
+the step hands that hold to the row (a `KeyForm` that names a declaration already held, which
+`Declaring::entity_key` neither checks for room nor `EntityPlace::put` holds again) and the door
+gives back nothing on success, its hold still given back on a refusal. Read first: `EntityKey`'s
+drop in `wz-capi-pico/src/keyexpr.rs`, `KeyHold` in `wz-capi-port`, and every door that
+declares through `EntityKey` (subscriber, queryable, liveliness subscriber, token, publisher,
+querier).
