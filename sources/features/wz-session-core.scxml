@@ -58,6 +58,7 @@
   <sce:feature name="handshake-regions"/>
   <sce:feature name="initial-sn-compact"/>
   <sce:feature name="interest-answer"/>
+  <sce:feature name="key-matching-listener"/>
   <sce:feature name="key-set-closed"/>
   <sce:feature name="keyexpr-dollar-star"/>
   <sce:feature name="keyexpr-includes"/>

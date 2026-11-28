@@ -82,6 +82,30 @@ fn a_row_built_in_its_slot_is_not_built_when_the_table_is_full() {
     assert_eq!(map.len(), 2);
 }
 
+/// A slot taken for a row and dropped unwritten is free again, at its next generation: the table
+/// holds no row more and refuses nothing more, and the next row takes the slot, written where its
+/// handle finds it. Turned red by a dropped `Vacant` that leaves its slot counted (`len`,
+/// `is_full`), or frees it at the generation it was taken at (the handle compared last).
+#[test]
+fn a_slot_taken_and_dropped_unwritten_is_free_again() {
+    let mut map = Map::<1>::new();
+    let vacant = map.vacant().expect("a table of one has a slot");
+    drop(vacant);
+    assert_eq!(map.len(), 0);
+    assert!(!map.is_full());
+    let (first, row) = map.vacant().expect("the slot is free again").insert(7);
+    assert_eq!(*row, 7);
+    assert_eq!(map.get(first), Some(&7));
+    assert!(map.vacant().is_none(), "a full table has no slot to take");
+    let mut fresh = Map::<1>::new();
+    let unskipped = fresh.insert(7).unwrap();
+    assert_eq!(first.place(), unskipped.place());
+    assert_ne!(
+        first, unskipped,
+        "the dropped slot came back at its next generation"
+    );
+}
+
 #[test]
 fn a_limit_under_the_build_bound_refuses_at_the_limit() {
     let mut map = Map::<4>::new();

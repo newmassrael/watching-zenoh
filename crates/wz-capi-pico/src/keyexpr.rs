@@ -1188,11 +1188,14 @@ impl<'a> EntityKey<'a> {
         }
     }
 
-    /// The id of the declaration, `0` for none: what an entity announced on another key states
-    /// as its own key's declaration, which the session's record of it holds
-    /// (`WireKey::with_own`).
-    pub(crate) fn declaration_id(&self) -> wz_session_core::wire_id::ExprId {
-        self.mapping
+    /// The declaration, with the row it lies in, id `0` for none: what an entity announced on
+    /// another key states as its own key's declaration, which the session's record of it holds
+    /// and finds at that row (`WireKey::with_own`).
+    pub(crate) fn declaration(&self) -> wz_session_core::session_tables::KeyexprRef {
+        wz_session_core::session_tables::KeyexprRef {
+            id: self.mapping,
+            row: self.row,
+        }
     }
 
     /// This key as a retraction names it: its declaration and the rest of the key, or the
@@ -3315,7 +3318,11 @@ mod tests {
         let declarations = shared.keyexpr_declarations();
         assert_eq!(declarations.len(), 1);
         assert_eq!(declarations[0].1, "demo/kd/qbl");
-        assert_eq!(key.declaration_id(), declarations[0].0);
+        assert_eq!(key.declaration().id, declarations[0].0);
+        assert!(
+            key.declaration().row.is_some(),
+            "named with the row it lies in, which an engine reads with no search"
+        );
         assert_eq!(key.wire().names_in(text), (declarations[0].0, Some("/*/x")));
         drop(key);
         assert!(
@@ -3342,7 +3349,7 @@ mod tests {
         let text = "**/x";
         let key = EntityKey::non_wild_prefix(&engine, text, None).expect("nothing to declare");
         assert!(shared.keyexpr_declarations().is_empty(), "nothing declared");
-        assert_eq!(key.declaration_id(), 0);
+        assert_eq!(key.declaration().id, 0);
         assert!(key.wire().is_literal());
         assert_eq!(key.retraction_key().names(text), (0, text));
         assert!(key.retraction_naming_in(WhatAmI::Client).is_none());
@@ -4621,7 +4628,7 @@ mod arena_key_tests {
             .expect("the caller's declaration");
         assert_eq!(count.holds(), holds, "no hold of the caller's declaration");
         assert_eq!(
-            entity.declaration_id(),
+            entity.declaration().id,
             program
                 .wire(crate::session::EngineHold::as_ref(&engine))
                 .mapping_id

@@ -108,6 +108,7 @@ default = [
     "publish-statements",
     "ext-body-rules",
     "outbound-key-canon",
+    "key-matching-listener",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -171,6 +172,15 @@ ext-body-rules = []
 # preset leaves off. A C ABI's doors read `keyexpr_canon::OUTBOUND_KEY_GATE`, so their up-front
 # refusal is this switch too.
 outbound-key-canon = []
+
+# `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
+# filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of
+# its own, held to the key listeners' rows apart from the publishers' and the queriers' bounds, and
+# taken with it. zenoh-pico's listener is a callback of its entity's filter alone. Without it a
+# filter's row and a listener's keep no column for such an owner, and neither the bound nor the
+# undeclaration of its filter is linked. On by default; the cooperative engine names it through its
+# own `key-matching-listener`, which the pico C ABI leaves off.
+key-matching-listener = []
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
