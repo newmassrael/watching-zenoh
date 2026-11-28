@@ -3830,7 +3830,17 @@ impl ArenaMemory for AllocatorMemory {
 /// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
 /// value lent from it: what a test of the round lends from where no session's arena is at hand, in
 /// every form, a session whose tables take their memory on use reserving none.
-#[cfg(all(test, wz_round))]
+// Built where `crate::round::leaked_placed` is, the one other reader being the round's host tests.
+#[cfg(all(
+    test,
+    wz_round,
+    any(
+        feature = "std",
+        wz_lent,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
     let layout =
         Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN).expect("a test's arena");
