@@ -596,27 +596,31 @@ object-pool|files::ext_handles_across_threads::"
     # above leave out: the scouting window of the program's time runs with it, over the build of
     # the `time_base_accept` row.
     "wz-capi-pico|hook|time-base,object-pool|files::open_scouts_for_a_locator::"
-    # The code a refused open of the cooperative engine answers (`coop_open_refusal_tests`, behind
-    # the engine the default build does not name): an arena the memory cannot give is pico's out of
-    # memory, a session limit over the build's value an invalid value.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::coop_open_refusal_tests::"
+    # The library of the peer build on the cooperative engine with none of the behaviours of wz's own
+    # that the zenoh-pico preset turns off, its unit tests whole (`--lib`): every test that reads one
+    # of those switches holds the form this build has, and no other row builds the library so. The
+    # whole library and not a filter per test, so a test that reads a switch the preset turns off
+    # runs here the day it is written, without a row of its own. Among them: the code a refused open
+    # of the cooperative engine answers (`session::coop_open_refusal_tests::`, behind the engine the
+    # default build does not name), an arena the memory cannot give pico's out of memory and a
+    # session limit over the build's value an invalid value; the limits key recorded unread and a
+    # session opened at the preset's bound (`config::tests::`, `session::opening_limits_tests::`,
+    # gated `not(feature = "config-limits")`); and the doors without the outbound key gate
+    # (`outbound-key-canon`), which read the session core's switch, so a key not in canon form or
+    # one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held
+    # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
+    # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
+    # as the whole-crate legs leave it, so the library is tested in the form that ships.
+    # NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|--lib"
     # The same build is a library without the send's behaviours zenoh-pico's transport does not
     # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
     # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
     # capability the preset leaves out (`config-limits`), so the row names it.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,config-limits|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
-    # The same build without the key, as the zenoh-pico preset builds it: the insert records the key
-    # as any other and the open reads none of it, and a session of the peer build opens each table
-    # at the preset's bound, each test gated `not(feature = "config-limits")` and named by its path,
-    # since a name both share would cover whatever test next takes it. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config::tests::a_build_without_the_limits_key_records_it_unread"
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::opening_limits_tests::a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound"
-    # The same build without the outbound key gate (`outbound-key-canon`), as the zenoh-pico
-    # preset builds it: the doors read the session core's switch, so a key not in canon form or one
-    # a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it is held. The door
-    # tests (`keyexpr::door_reading_tests::`) and the files of `it` that drive the doors read the
-    # switch and hold the form the build has. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|keyexpr::door_reading_tests::"
+    # The files of `it` that drive the doors in the same build without the outbound key gate, with
+    # the pools' door the target requires: each reads the switch and holds the form the build has.
+    # NOT YET MEASURED.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::noncanon_keys_refused::"
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,object-pool|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,

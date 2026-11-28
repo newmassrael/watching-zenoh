@@ -3707,9 +3707,11 @@ mod bound_tests {
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
     /// owned constructor, while a view of it and the judgement alone answer what the canon walk
-    /// answers of it on this profile; the view carries no mark, so the outbound gate still refuses
-    /// it. Turned red by the view or the judgement held to the bound of a stored key, which
-    /// answers them out of memory, and by a view past the bound marked as proved.
+    /// answers of it on this profile; the view carries no mark, so the outbound gate, in a build
+    /// that has it, still refuses it, and a build without it reads the key as the view holds it,
+    /// as zenoh-pico sends a view's text. Turned red by the view or the judgement held to the bound
+    /// of a stored key, which answers them out of memory, by a view past the bound marked as
+    /// proved, and by the gate's answer in a build without the gate.
     #[test]
     fn a_key_past_the_bound_is_refused_only_where_it_is_stored() {
         let past = key_of(MAX_KEYEXPR_BYTES + 1);
@@ -3735,7 +3737,11 @@ mod bound_tests {
             if walked {
                 assert_eq!(
                     outbound_keyexpr(z_view_keyexpr_loan(&view)),
-                    Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                    if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+                        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                    } else {
+                        Ok(past.as_str())
+                    }
                 );
             }
             assert_eq!(
@@ -4170,16 +4176,19 @@ mod arena_key_tests {
             "the declaration takes the last block"
         );
         let shared = key.share().expect("a share");
-        let wire = key.wire(crate::session::EngineHold::as_ref(&engine));
-        assert_ne!(wire.mapping_id, 0, "the wire names the declaration");
-        drop(key);
-        assert!(!room_for(&engine, text.len()), "the share holds it");
-        drop(shared);
-        assert!(
-            room_for(&engine, text.len()),
-            "the last holder retracts it and its key's block goes back; the wire key held nothing"
-        );
-        drop(wire);
+        {
+            // The wire key stands across every let-go below, so whether it holds the declaration
+            // is read; a build whose wire key keeps nothing gives it no drop of its own.
+            let wire = key.wire(crate::session::EngineHold::as_ref(&engine));
+            assert_ne!(wire.mapping_id, 0, "the wire names the declaration");
+            drop(key);
+            assert!(!room_for(&engine, text.len()), "the share holds it");
+            drop(shared);
+            assert!(
+                room_for(&engine, text.len()),
+                "the last holder retracts it and its key's block goes back; the wire key held nothing"
+            );
+        }
         give_back(&engine, held);
         close(session);
     }
@@ -4221,14 +4230,14 @@ mod arena_key_tests {
         unsafe { z_keyexpr_drop(z_keyexpr_move(&mut key)) };
         assert!(!room_for(&engine, text.len()), "the copy holds it");
         // SAFETY: `copy` is a live owned key, loaned for the call on the session it names.
-        let wire = unsafe {
+        let named = unsafe {
             wire_key_of(
                 z_keyexpr_loan(&copy),
                 crate::session::EngineHold::as_ref(&engine),
             )
-        };
-        assert_eq!(wire.mapping_id, id, "named by the row's id");
-        drop(wire);
+        }
+        .mapping_id;
+        assert_eq!(named, id, "named by the row's id");
         // SAFETY: `copy` holds the owned key cloned above, moved out once here.
         unsafe { z_keyexpr_drop(z_keyexpr_move(&mut copy)) };
         assert!(
@@ -4308,18 +4317,17 @@ mod arena_key_tests {
             "the record's declaration, one count more"
         );
         // SAFETY: the loans are live for the calls, on the session they name.
-        let (lent_wire, copied_wire) = unsafe {
+        let named = unsafe {
             (
-                wire_key_of(&loan, EngineHold::as_ref(&engine)),
-                wire_key_of(z_keyexpr_loan(&from_record), EngineHold::as_ref(&engine)),
+                wire_key_of(&loan, EngineHold::as_ref(&engine)).mapping_id,
+                wire_key_of(z_keyexpr_loan(&from_record), EngineHold::as_ref(&engine)).mapping_id,
             )
         };
         assert_eq!(
-            (lent_wire.mapping_id, copied_wire.mapping_id),
+            named,
             (declaration.mapping_id(), declaration.mapping_id()),
             "the loan and its copy are named by the record's declaration"
         );
-        drop((lent_wire, copied_wire));
 
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
@@ -4454,14 +4462,17 @@ mod arena_key_tests {
         let text = "demo/hold/named";
         let held = fill_leaving(&engine, text.len(), 1);
         let key = DeclaredKeyexpr::declare(&engine, text, None).expect("declared");
-        let named = key.wire(crate::session::EngineHold::as_ref(&engine));
-        assert_ne!(named.mapping_id, 0, "the key names the declaration");
-        drop(key);
-        assert!(
-            room_for(&engine, text.len()),
-            "the named key held nothing, so the declaration went with the key"
-        );
-        drop(named);
+        {
+            // The named key stands across the key's let-go, so whether it holds the declaration
+            // is read; a build whose wire key keeps nothing gives it no drop of its own.
+            let named = key.wire(crate::session::EngineHold::as_ref(&engine));
+            assert_ne!(named.mapping_id, 0, "the key names the declaration");
+            drop(key);
+            assert!(
+                room_for(&engine, text.len()),
+                "the named key held nothing, so the declaration went with the key"
+            );
+        }
         give_back(&engine, held);
         close(session);
     }
