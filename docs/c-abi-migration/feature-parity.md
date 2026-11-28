@@ -1,7 +1,8 @@
 # Feature parity: what wz does inside a feature the API twin shares with zenoh-pico (feature-parity)
 
-Status: the reading of section 1, the tables of sections 2 to 7, and the steps of section 8; step
-FP-M1a landed beside this note (section 9), FP-M1b and FP-T1 are next. The owner's principle of 2026-11-27 is the frame:
+Status: the reading of section 1, the tables of sections 2 to 7, and the steps of section 8; steps
+FP-M1a and FP-M1b landed beside this note (section 9); FP-T1 is read (section 9.3) and its off
+form is the next step, FP-T1b. The owner's principle of 2026-11-27 is the frame:
 every behaviour zenoh-pico does not do is a switch the zenoh-pico preset turns off. D-API-1
 (`api-size.md` section 4.1) turned off, in the like-for-like twin `pico-api-coop-nostd`
 (`configs/profiles/host-peer.conf`), the behaviours wz has beside zenoh-pico's features; this note
@@ -73,7 +74,7 @@ row and its steps F1 to F9 took out the form that had no ruling. The rows below 
 | M12 | what a departed member declared retracted when it leaves | not done (`src/transport/multicast/rx.c` @ `TODO: cleanup here should also be done on mappings/subs/etc...`); the session's interests are told the connection dropped (`src/transport/multicast/lease.c` @ `_z_interest_peer_disconnected(s, &peer->common);`) | `hand_member_retractions` 769, `multicast_member_scope.rs` 1,446 | **kept by the owner's ruling (`feat-mcast.md` 4.1, D3)**: wz's write filters forget a departed member by its retraction, where zenoh-pico's forget it by the dropped connection |
 | M13 | a group send that never blocks the session on a full socket | a blocking send (`src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL)`) | 0 of the hold in the twin | switched: `multicast-send-hold` (D2), off in the preset |
 | M14 | a liveliness subscriber's and a write filter's Interests asked of the group, and ended | `src/net/filtering.c` @ `uint8_t flags = interest_flag \| _Z_INTEREST_FLAG_RESTRICTED \| _Z_INTEREST_FLAG_CURRENT;`, `src/net/liveliness.c` @ `uint8_t mode = history ?` | `GroupFace::ask_liveliness` 425, `ask_filter` 285, `end_filter` 186, `ask_keyexprs` 92 | the same work |
-| **M15** | a member's Interest in what is declared FROM NOW ON kept, and answered each time the session's declarations change | none: the Interest is answered for what is declared now and not kept (`src/session/interest.c` @ `z_result_t _z_interest_process_interest(`, which has no branch for `_Z_INTEREST_FLAG_FUTURE`); every later declaration reaches the group as M10 sends it | the group's leg of `CoopEngine::settle_faces` (`engine.rs` @ `.settle(HeldFace::new(group.at(), group.id()), group.replies());`), the peer's Interest rows and their reconcile (`pubsub.rs` `InterestSide` 1,180 and `SubscriberPeer`'s Interest half 814, `slot_observer.rs` `drain_declare_replies` 799, `Registry::reconcile_subscribers` and `reconcile_face` 195), shared with M16 | **no ruling: step FP-M1b** (section 8) |
+| **M15** | a member's Interest in what is declared FROM NOW ON kept, and answered each time the session's declarations change | none: the Interest is answered for what is declared now and not kept (`src/session/interest.c` @ `z_result_t _z_interest_process_interest(`, which has no branch for `_Z_INTEREST_FLAG_FUTURE`); every later declaration reaches the group as M10 sends it | the group's leg of `CoopEngine::settle_faces` (`engine.rs` @ `.settle(HeldFace::new(group.at(), group.id()), group.replies());`), the peer's Interest rows and their reconcile (`pubsub.rs` `InterestSide` 1,180 and `SubscriberPeer`'s Interest half 814, `slot_observer.rs` `drain_declare_replies` 799, `Registry::reconcile_subscribers` and `reconcile_face` 195), shared with M16 | **switched: `interest-future` (FP-M1b, section 9.2)**, off in the preset |
 | **M16** | a link's peer's Interest answered, in a build that joins groups | none on unicast (`src/session/interest.c` @ `// Nothing to do on unicast`) | `settle_faces`' links 353 and M15's rows; it is the release behaviour `interest-answer` (`feat-peer.md` W4), which the twin's profile leaves off, turned on again in the twin by `wz-capi-coop`'s `group = ["interest-answer", ...]` and `wz-session-core`'s `session-multicast = [..., "interest-answer"]` | **no ruling, and against D-API-1: step FP-M1a** (section 8) |
 
 What is left of the feature's excess beside M15 and M16 is form, each with its lane:
@@ -147,8 +148,9 @@ a test that the off build carries none of it, or the premise read false and said
 | step | change | bytes, expected (`pico-api-coop-nostd`) | receive Ir | held by |
 |---|---|---|---|---|
 | **FP-M1a (landed)** | M16: a link's peer's Interest is answered only where the capability `interest-answer` is on, not wherever the build joins a group: `group` stops implying `wz-capi-coop`'s `interest-answer`; the engine's answer on its links (`settle_faces`' links, a link's Interest handed to the core's answer) reads that crate's feature, where it now reads the core's statement (`wz_interest_answer`), and a link's Interest is dropped before the core's dispatch where the feature is off, as zenoh-pico drops it on unicast | -300 to -800: `settle_faces`' link loop and its two calls, less the drop's compare | a link's Interest: one compare, then dropped; a data record: none | a twin-form test that a link's Interest is not answered while a group's member's is; the off build's absence of the link loop (`nm`) |
-| FP-M1b | M15: a member's Interest is answered for what is declared now and not kept, as zenoh-pico's multicast answers it; keeping it (the future half) a capability of its own, off in the preset, on in the release | with FP-M1a, the peer's Interest rows and their reconcile leave the twin: -3,000 to -4,000 (section 2's M15 bodies) | none: the answer is a control record's | the group's tests of an Interest of each kind, current and future, in both builds |
-| FP-T1 | T-1, once read: `threads` stops implying `wz_face_places` | to be read | to be read | the engine's congestion tests in the threads form |
+| **FP-M1b (landed)** | M15: a member's Interest is answered for what is declared now and not kept, as zenoh-pico's multicast answers it; keeping it (the future half) a capability of its own, off in the preset, on in the release | with FP-M1a, the peer's Interest rows and their reconcile leave the twin: -3,000 to -4,000 (section 2's M15 bodies) | none: the answer is a control record's | the group's tests of an Interest of each kind, current and future, in both builds |
+| FP-T1 (read, section 9.3) | T-1: `threads` need not imply `wz_face_places`; the off form in a threaded library is one send lock of the session | - | - | - |
+| FP-T1b | T-1's off form built: `threads` stops implying `wz_face_places`, and `face-send-places` off in a threaded library sends every face under one lock `S` (`feat-peer.md` W6, second arm) | -4,000 to -7,000 (`feat-threads.md` section 2, the publish's legs per face) | none: no receive reaches a send place | the engine's congestion tests and `one_thread`'s put tests in the threads form, both forms |
 
 FP-M1a is first: it holds the twin to D-API-1's profile (the twin was to carry no wz behaviour),
 touches the engine alone, and FP-M1b reads its rows only once no link keeps them. The core's
@@ -187,3 +189,59 @@ engine then answers its groups and drops its links' Interests.
   compare in the link's dispatch); the client cases link no group and are unchanged to the byte.
   Receive Ir: a link's data record none (the drop is one compare on a non-Push record, after the
   Push test), and `pico-client-coop-nostd` compiles none of it.
+
+### 9.2 FP-M1b: a member's Interest is kept only with `interest-future`
+
+- The session core's answer is split in two features. `interest-answer` answers a CURRENT
+  Interest with one declaration for each subscription it reaches and its `DeclareFinal`, one chain
+  staged whole or counted (`InterestSide::stage_concrete_chain`), and keeps nothing: a FUTURE-only
+  Interest and a cancellation stage nothing, and an AGGREGATE one is answered by subscription, as
+  zenoh-pico's multicast answer reads neither flag. `interest-future` (implies `interest-answer`,
+  in the core's default) keeps the row: the FUTURE pushes (`push_registered`, `reconcile`), the
+  AGGREGATE reply (`SubInterestReply::Aggregate`) and its retraction, the retire on a cancellation,
+  the rows' pools (`InterestRows`, `KEEPS_INTEREST_ROWS`) and their quotas. A group's
+  `session-multicast` turns on `interest-answer` alone; every crate that names the answer for a
+  node's links (`wz-session-lwip`, `wz-session-mcu`, `wz-runtime-tokio`, `wz-runtime-coop`, and
+  `wz-capi-coop`'s `interest-answer`) names `interest-future`, since a client's write filter asks an
+  AGGREGATE Interest whose answer resolves through the kept row.
+- The core states `interest_future` beside `interest_answer` (`links = "wz_session_core"`), read by
+  `wz-capi-coop`'s build script as the cfg `wz_interest_future`, which gates the registry's
+  reconcile of a face's kept Interests (`Registry::reconcile_subscribers`, `reconcile_face`).
+  `capability_cost_gate.py` forbids `reconcile_face` in `pico-api-coop-nostd`, its control pending
+  as `settle_links`' is.
+- The capability `interest-future` (`deploy/wz-config.toml`, `Kconfig.capabilities`, the
+  zenoh-pico defconfig `n`, `host-peer-ext` and `host-peer-raweth` `y`, `host-client-tcp-query`
+  `n`), `interest-answer` implying it; `wz-capi-pico`, `wz-capi-core` and `wz-fuzz/pico-ext` name it,
+  `RELEASE_BEHAVIOURS` and two rows of `deploy/pico_host_ceiling.json` hold it, and
+  `contract-switches.md` C73 is its row. The generated `statement_vectors.json` is left to
+  `wz_config.py --write`; `Kconfig.capabilities`, the defconfig and `items_generated.rs` were
+  written as the generator writes them.
+- Tests: `pubsub::current_answer_tests` (a build with `interest-answer` and without
+  `interest-future`): `a_current_interest_is_answered_by_subscription_and_keeps_nothing` (an
+  AGGREGATE CURRENT and FUTURE Interest answered by its one matching subscription and the `Final`,
+  and a later subscription staging nothing; red on a future push staged in that build) and
+  `a_future_only_interest_and_its_cancellation_stage_nothing` (control: a CURRENT Interest asked
+  after them is answered). Every test that reads a kept row (the FUTURE pushes, the AGGREGATE form,
+  `interest_count`, the rows' pools and key arena) is gated on `interest-future`; the arena test
+  `the_peers_interest_pool_is_laid_out_only_where_the_build_keeps_their_rows` reads
+  `wz_interest_future`. In the twin's form (a group without `interest-answer`) the group suites of
+  `wz-capi-coop` run the CURRENT answer alone (`a_write_filter_asks_the_group_and_a_members_answer_opens_it`).
+- Bytes, expected and not measured: `pico-api-coop-nostd` -1,500 to -2,500 (section 2's M15
+  bodies: `InterestSide`'s rows and reconcile, `SubscriberPeer`'s kept half, `reconcile_face`, the
+  AGGREGATE arms of the drain; the CURRENT chain and `drain_declare_replies` stay); the client cases
+  link no group and are unchanged. Receive Ir: none, or lower where a run of Pushes settles its face
+  (`Registry::settle` no longer reconciles in the twin).
+
+### 9.3 FP-T1: whether `threads` must give each face its send place
+
+Read: it need not. `crates/wz-capi-coop/build.rs` gives `wz_face_places` wherever `threads` is set
+because the threaded off form was not built, not because a threaded library needs a place per face.
+`feat-peer.md` W6 (the second arm) argues the threaded off form: one send lock of the session, `S`,
+taken before the session's lock by every operation and put, and by the read before it carries out
+an owed change of a face's place; every wait is then in the order read slot, `S`, session's lock,
+so no cycle and no deadlock, and a put waits behind another send and never behind a read, as
+zenoh-pico's put waits for its transmit lock (`src/transport/common/tx.c` @
+`_z_transport_tx_mutex_lock(`). The owner's principle of 2026-11-27 puts it in the zenoh-pico
+preset off; `contract-switches.md` section 2.1 names it. Building it moves the threaded read's
+waits on a face's place under `S` and is step FP-T1b (section 8), with the threaded read's tests in
+both forms; until it lands the preset's library keeps each face's place (C26 in effect on).
