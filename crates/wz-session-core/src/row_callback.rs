@@ -568,6 +568,30 @@ impl<F> Clone for ArcCallback<F> {
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl<F> ArcCallback<F> {
+    /// A handle that keeps neither the closure nor its latch alive ([`WeakCallback`]).
+    pub fn downgrade(&self) -> WeakCallback<F> {
+        WeakCallback(alloc::sync::Arc::downgrade(&self.0))
+    }
+}
+
+/// A handle on an [`ArcCallback`] that keeps neither its closure nor its latch alive: what a call
+/// owed for a later time holds, so the closure is let go of with the row and the entity's holder
+/// and not with the last of the calls nobody has begun yet.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+pub struct WeakCallback<F>(alloc::sync::Weak<Shared<F>>);
+
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl<F> WeakCallback<F> {
+    /// Begin a call: `None` once every handle on the closure is gone or the row is retired. The
+    /// call is ended as one [`RowCallback::begin`] began.
+    pub fn begin(&self) -> Option<alloc::sync::Arc<Shared<F>>> {
+        let shared = self.0.upgrade()?;
+        shared.latch.begin().then_some(shared)
+    }
+}
+
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl<F> RowCallback for ArcCallback<F> {
     type Call = alloc::sync::Arc<Shared<F>>;
 
@@ -726,6 +750,28 @@ mod tests {
         assert!(!moved.drained());
         assert!(ended(&moved, call));
         assert!(moved.drained());
+    }
+
+    /// A weak handle begins a call while the row stands, none once it is retired, and none once
+    /// every handle on the closure is gone, whose closure it does not keep alive.
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    #[test]
+    fn a_weak_rust_closure_begins_a_call_only_while_its_row_stands() {
+        let row = ArcCallback::new(|x: u32| x + 1);
+        let weak = row.downgrade();
+        let call = weak.begin().expect("the row stands");
+        assert_eq!((call.callback())(1), 2);
+        assert!(!ended(&row, call), "a live row is let go of by nobody");
+        assert!(row.retire(), "no call runs");
+        assert!(weak.begin().is_none(), "a retired row begins no call");
+
+        let gone = ArcCallback::new(|x: u32| x);
+        let weak = gone.downgrade();
+        drop(gone);
+        assert!(
+            weak.begin().is_none(),
+            "every handle is gone, and the closure with them"
+        );
     }
 
     /// A clone of the Rust form names the same row: a call begun on one is counted on the other,

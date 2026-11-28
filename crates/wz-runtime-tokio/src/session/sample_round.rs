@@ -40,11 +40,9 @@ pub(super) type SharedSampleCallback = ArcCallback<SharedSampleFn>;
 struct Begun(core::mem::ManuallyDrop<<SharedSampleCallback as RowCallback>::Call>);
 
 impl Begun {
-    /// A call of `callback`, or `None` once its subscriber is undeclared.
-    fn of(callback: &SharedSampleCallback) -> Option<Self> {
-        callback
-            .begin()
-            .map(|call| Self(core::mem::ManuallyDrop::new(call)))
+    /// A call begun by `begin`, or `None` once its subscriber is undeclared.
+    fn of(begin: Option<<SharedSampleCallback as RowCallback>::Call>) -> Option<Self> {
+        begin.map(|call| Self(core::mem::ManuallyDrop::new(call)))
     }
 
     /// Hand `sample` to the callback, unless its subscriber was undeclared since the call was
@@ -325,12 +323,14 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
     }
 
     /// Stage `view` on the queue, as a call begun when a drainer runs it: one the subscriber's
-    /// undeclare finds staged is not begun, and is no call the undeclare waits for.
+    /// undeclare finds staged is not begun, and is no call the undeclare waits for. The job holds
+    /// the callback weakly, so a subscriber undeclared lets its closure go with its row and its
+    /// handle, and not when a drain reaches the job.
     fn stage(&self, view: &dyn SampleView) {
-        let callback = self.callback.clone();
+        let callback = self.callback.downgrade();
         let sample = crate::sample::Sample::from_view(view);
         self.queue.stage(Box::new(move || {
-            if let Some(call) = Begun::of(&callback) {
+            if let Some(call) = Begun::of(callback.begin()) {
                 call.hand(&sample);
             }
         }));
@@ -356,7 +356,7 @@ fn owe_frame(callback: &SharedSampleCallback, sample: &PlainSample<'_>) -> Optio
     ROUND.with(|round| {
         let mut round = round.borrow_mut();
         let span = round.open?;
-        let Some(call) = Begun::of(callback) else {
+        let Some(call) = Begun::of(callback.begin()) else {
             return Some(FrameRoute::Dropped);
         };
         let owing = &mut round.owing;
@@ -397,7 +397,7 @@ fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn Sam
         if span.is_some_and(|span| span != open) {
             return false;
         }
-        let Some(call) = Begun::of(callback) else {
+        let Some(call) = Begun::of(callback.begin()) else {
             return true;
         };
         let owing = &mut round.owing;
@@ -585,6 +585,41 @@ mod tests {
         assert!(callback.retire(), "a staged sample is no call running");
         assert_eq!(drain(&queue), 1);
         assert!(entries(&log).is_empty());
+    }
+
+    /// A staged sample holds its callback weakly: a subscriber whose row and handle are gone lets
+    /// its closure go before a drain reaches the job, which then hands nothing. Red on a job that
+    /// holds the callback itself.
+    #[test]
+    fn a_staged_sample_does_not_keep_its_callback_alive() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        /// Set when the closure that owns it is let go of.
+        struct Flag(Arc<AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Flag(Arc::clone(&dropped));
+        let heard = Arc::new(AtomicUsize::new(0));
+        let heard_cb = Arc::clone(&heard);
+        let callback: SharedSampleFn = Box::new(move |_view: &dyn SampleView| {
+            assert!(!flag.0.load(Ordering::SeqCst));
+            heard_cb.fetch_add(1, Ordering::SeqCst);
+        });
+        let callback = ArcCallback::new(callback);
+        let (mut sink, queue) = sink(&callback);
+        let frame = RxBytes::from(b"ab".to_vec());
+        offer(&mut sink, &frame, &[("k/a", (0, 2), false)]);
+        drop(sink);
+        drop(callback);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the closure went with its row and its handle"
+        );
+        assert_eq!(drain(&queue), 1);
+        assert_eq!(heard.load(Ordering::SeqCst), 0);
     }
 
     /// A frame offered while the queue holds what was staged before it is staged behind it, so
