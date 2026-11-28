@@ -370,6 +370,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A: RecordActions>
     for DirectSink<'_, L, C, A>
 {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
+        #[cfg(test)]
+        if matches!(
+            event,
+            IterationEvent::KeepAlive(wz_session_core::lease::KeepAliveCheckOutcome::Emitted)
+        ) {
+            self.engine
+                .takes
+                .keep_alives
+                .fetch_add(1, Ordering::Relaxed);
+        }
         // A verdict of the link's own timers (its lease, its keep-alive) and a unit that only
         // stamped the lease (a peer's keep-alive) carry no record, and no plane reads one:
         // dispatched, each would count as a write of the peers' tables (`Registry::split`) and
@@ -2744,7 +2754,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .unwrap_or(u32::MAX);
                 #[cfg(test)]
                 self.takes.polls.fetch_add(1, Ordering::Relaxed);
+                #[cfg(test)]
+                self.takes.quiet_wait(left_ms);
                 let ready = self.rooms.waits().wait_ready(waits, left_ms);
+                #[cfg(test)]
+                self.takes.quiet_waits_ended.fetch_add(1, Ordering::Release);
                 let Some(found) = waits.get(..ready) else {
                     return;
                 };
@@ -2752,6 +2766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .iter()
                     .any(|wait| !owns.contains(&Some(wait.on)) && !of_group(wait))
                 {
+                    #[cfg(test)]
+                    self.takes.quiet_ends_ready.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 Some(found)
@@ -2766,6 +2782,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
                 let core = &held.0;
                 now_us = core.now_us();
+                #[cfg(test)]
+                if now_us >= until_us {
+                    self.takes
+                        .quiet_ends_at_deadline
+                        .fetch_add(1, Ordering::Relaxed);
+                }
                 if now_us >= until_us
                     || core.ledger.owes(now_us, core.seen())
                     || core.jobs_due_at(now_us).is_some()

@@ -1682,6 +1682,47 @@ pub(crate) struct Takes {
     /// The bound, in milliseconds, of the last wait for an outbound slot.
     #[cfg(feature = "listen")]
     pub(crate) slot_wait_bound_ms: core::sync::atomic::AtomicUsize,
+    /// The waits the read task's quiet read began, each counted once its bound is noted in
+    /// [`Self::quiet_wait_bound_ms`] (`direct`): the read task waits in one now while these
+    /// are more than [`Self::quiet_waits_ended`].
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_waits_begun: core::sync::atomic::AtomicUsize,
+    /// The waits of a quiet read that came back, whatever ended them.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_waits_ended: core::sync::atomic::AtomicUsize,
+    /// The bound, in milliseconds, of the last wait a quiet read began.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_wait_bound_ms: core::sync::atomic::AtomicUsize,
+    /// The quiet reads that ended at a wait that found a port, or the clock's wake, ready.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_ends_ready: core::sync::atomic::AtomicUsize,
+    /// The quiet reads that ended at their deadline.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
+    /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
+    /// in (`direct`).
+    #[cfg(not(wz_round))]
+    pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look
     /// lets go of the session's lock (`direct`).
@@ -1738,6 +1779,19 @@ impl Takes {
             .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
         // Released after the two notes, so a reader that acquires the count reads them.
         self.slot_waits_made.fetch_add(1, Ordering::Release);
+    }
+
+    /// Note the wait a quiet read is about to make, for at most `ms` milliseconds.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn quiet_wait(&self, ms: u32) {
+        self.quiet_wait_bound_ms
+            .store(usize::try_from(ms).unwrap_or(usize::MAX), Ordering::Relaxed);
+        // Released after the note, so a reader that acquires the count reads it.
+        self.quiet_waits_begun.fetch_add(1, Ordering::Release);
     }
 
     /// Count the wait a read is about to make.

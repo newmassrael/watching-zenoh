@@ -3,18 +3,25 @@
 
 //! What a listening session's read task does on a thread of its own: the quiet read it enters
 //! once every face it turns was found quiet, which waits on every face's link and the port at
-//! once until the looks' deadline, and the keep-alives that read sends on time. The read task, the
-//! host's wait that ends it and the wall clock it is timed by are the subject, which the simulated
-//! world, whose sessions are stepped on the test's thread, does not run (`tests::listen` holds
-//! every other test of the listener). The peers are the engine itself in its client role over
-//! loopback, each stepped by its read task.
+//! once until the looks' deadline, and the keep-alives that read sends on time. The read task and
+//! the host's wait that ends it are the subject, which the simulated world, whose sessions are
+//! stepped on the test's thread, does not run (`tests::listen` holds every other test of the
+//! listener). The peers are the engine itself in its client role over loopback, each stepped by
+//! its read task.
+//!
+//! Every verdict is read off what the read task counts of itself (`Takes`): the waits its quiet
+//! read began and the bound of each, how each quiet read ended, the KeepAlives its faces sent,
+//! the faces it turned and the takes of its pump. A wait is for the event the step before brought
+//! about (a peer's write filter opened by the listener's subscriber, a put heard, a quiet wait
+//! begun, a KeepAlive sent), and [`STALL`] only names one that never comes.
 
 use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
@@ -48,14 +55,68 @@ impl Drop for Stepped {
     }
 }
 
-/// Wait, for at most five seconds, until `done`: every session is stepped by its own thread, so
-/// the test only looks.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+/// How long a wait for an event of the read tasks may take before the test calls the run
+/// stalled: a guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
+
+/// Wait until `done`, which the step before brought about; past [`STALL`] the run stalled. Every
+/// session is stepped by its own thread, so the test only looks.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let stalled = Instant::now() + STALL;
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(2));
+        assert!(Instant::now() < stalled, "STALL: waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The key the listeners' subscribers hear and the clients put on.
+const QUIET: &str = "demo/quiet/x";
+
+/// Wait until `peer` knows the listener's subscriber on [`QUIET`]: a write filter of the peer's on
+/// the key opens once the subscriber's declaration has reached it, so a put made after is sent.
+fn until_known(peer: &Engine) {
+    let filter = peer
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            QUIET,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(QUIET),
+                aggregate: false,
+            }),
+            false,
+        )
+        .expect("the peer declares a write filter")
+        .id;
+    until("the peer to know the listener's subscriber", || {
+        !peer.write_filter_active(filter)
+    });
+    peer.undeclare_write_filter(filter);
+}
+
+/// One put on [`QUIET`] from `peer`.
+fn put(peer: &Engine) {
+    peer.publish_on_wire_all(
+        QUIET,
+        &WireKey::literal(),
+        b"q",
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+    .expect("a put the link carries");
+}
+
+/// Whether the read task of `session` waits in a quiet read now.
+fn in_quiet_wait(session: &Engine) -> bool {
+    // The begun ones read first: a wait counted in them and not yet in the ended ones read after
+    // was still under way when those were read.
+    let begun = session.takes.quiet_waits_begun.load(Ordering::Acquire);
+    begun > session.takes.quiet_waits_ended.load(Ordering::Acquire)
+}
+
+/// How many KeepAlives the faces of `session` sent.
+fn keep_alives(session: &Engine) -> usize {
+    session.takes.keep_alives.load(Ordering::SeqCst)
 }
 
 /// A session that listens on a loopback port the kernel picks and dials nothing, stepped by its
@@ -106,24 +167,13 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
         })
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
-    let put = |peer: &Stepped| {
-        peer.publish_on_wire_all(
-            "demo/quiet/x",
-            &WireKey::literal(),
-            b"q",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    };
     for peer in &peers {
+        until_known(peer);
         let before = heard.load(Ordering::SeqCst);
-        eventually("a put heard once the client knows the subscriber", || {
-            put(peer);
-            std::thread::sleep(Duration::from_millis(10));
-            heard.load(Ordering::SeqCst) > before
-        });
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > before);
     }
-    eventually("both faces found quiet", || listener.quiet_faces() == 2);
+    until("both faces found quiet", || listener.quiet_faces() == 2);
     let from = heard.load(Ordering::SeqCst);
     let (turns, takes) = (
         listener.takes.face_turns.load(Ordering::SeqCst),
@@ -131,7 +181,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     );
     for n in 1..=PUTS {
         put(&peers[n % 2]);
-        eventually("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
@@ -163,21 +213,10 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         })
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc1);
-    let put = || {
-        peer.publish_on_wire_all(
-            "demo/quiet/x",
-            &WireKey::literal(),
-            b"q",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    };
-    eventually("a put heard once the client knows the subscriber", || {
-        put();
-        std::thread::sleep(Duration::from_millis(10));
-        heard.load(Ordering::SeqCst) > 0
-    });
-    eventually("the listener's face found quiet", || {
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
     });
     let from = heard.load(Ordering::SeqCst);
@@ -186,8 +225,8 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
         listener.takes.pump_reads.load(Ordering::SeqCst),
     );
     for n in 1..=PUTS {
-        put();
-        eventually("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
@@ -199,11 +238,13 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 }
 
 /// A connection that arrives while the listener reads its one face quietly ends that read at
-/// once: the port is in what the quiet read waits on, so the connection is taken long before the
-/// read's own deadline. The first client's lease is long, so the listener's keep-alive to it is
-/// due past that deadline too, and the puts it makes are what the listener reads. CONTROL: the
-/// first face was found quiet. Turned red by a quiet read that waits on its face's link alone
-/// (`LinkSupervisor::run_waits` leaving the port out).
+/// once: the port is in what the quiet read waits on, so the quiet read under way when the client
+/// dials ends at a wait that found the port ready, and none ends at its deadline before the
+/// second face stands. The first client's lease is long, so the listener's keep-alive to it is
+/// due past that deadline too. CONTROL: the first face was found quiet and its quiet read was
+/// waiting. Turned red by a quiet read that waits on its face's link alone
+/// (`LinkSupervisor::run_waits` leaving the port out), which takes the connection only at its
+/// deadline.
 #[test]
 fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
     let (listener, endpoint) = listening(|config| {
@@ -226,31 +267,31 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
         lease_ms: 60_000,
         ..client_config()
     }));
-    eventually("the first client's face", || listener.faces_up() == 1);
-    eventually("a put heard once the client knows the subscriber", || {
-        first
-            .publish_on_wire_all(
-                "demo/quiet/x",
-                &WireKey::literal(),
-                b"q",
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the link carries");
-        std::thread::sleep(Duration::from_millis(10));
-        heard.load(Ordering::SeqCst) > 0
-    });
-    eventually("CONTROL: the face found quiet", || {
+    until("the first client's face", || listener.faces_up() == 1);
+    until_known(&first);
+    put(&first);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("CONTROL: the face found quiet", || {
         listener.quiet_faces() == 1
     });
-    // The quiet read is under way once its pass has waited at least once.
-    std::thread::sleep(Duration::from_millis(50));
-    let started = Instant::now();
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let ends = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (ready, at_deadline) = (
+        ends(&listener.takes.quiet_ends_ready),
+        ends(&listener.takes.quiet_ends_at_deadline),
+    );
     let second = client(&endpoint, 0xc2);
-    eventually("the second client's face", || listener.faces_up() == 2);
-    let took = started.elapsed();
+    until("the second client's face", || listener.faces_up() == 2);
+    assert_eq!(
+        ends(&listener.takes.quiet_ends_at_deadline),
+        at_deadline,
+        "a quiet read ran to its deadline before the connection was taken"
+    );
     assert!(
-        took < Duration::from_secs(3),
-        "the connection waited for the quiet read's deadline: {took:?}"
+        ends(&listener.takes.quiet_ends_ready) > ready,
+        "the quiet read under way did not end at the port's readiness"
     );
     drop(second);
     drop(first);
@@ -258,8 +299,10 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
-/// lies. CONTROL: the face was found quiet. Turned red by a deadline without that bound
-/// (`CoopEngine::quiet_until`), whose read would wait for the pump's keep-alive.
+/// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
+/// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
+/// by a deadline without that bound (`CoopEngine::quiet_until`), whose wait would be asked the
+/// time to the pump's keep-alive.
 #[test]
 fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
     let (listener, endpoint) = listening(|config| {
@@ -267,25 +310,31 @@ fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
         config.lease_ms = 60_000;
     });
     let peer = client(&endpoint, 0xc1);
-    eventually("the client's face", || listener.faces_up() == 1);
-    eventually("CONTROL: the face found quiet", || {
+    until("the client's face", || listener.faces_up() == 1);
+    until("CONTROL: the face found quiet", || {
         listener.quiet_faces() == 1
     });
-    std::thread::sleep(Duration::from_millis(50));
-    let started = Instant::now();
-    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
-    let took = started.elapsed();
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let bound = listener.takes.quiet_wait_bound_ms.load(Ordering::SeqCst);
     assert!(
-        took < Duration::from_secs(2),
-        "the stop waited past one wait bound: {took:?}"
+        bound <= 300,
+        "the quiet read waits {bound} ms, past the session's wait bound of 300"
+    );
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    assert!(
+        !in_quiet_wait(&listener),
+        "the read task's stop returned while its quiet read still waited"
     );
     drop(peer);
 }
 
 /// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
 /// a listener whose one client holds it to a short lease sends that client a keep-alive at each
-/// third of the lease, and runs its bookkeeping at none of them. CONTROL: the bookkeeping ran as
-/// the client's face came up, and the client's link is still up after several of its leases.
+/// third of the lease, and runs its bookkeeping at none of the eight KeepAlives counted after the
+/// bring-up's. CONTROL: the bookkeeping ran as the client's face came up, and the client's link
+/// is still up after them.
 /// Turned red by a ledger due by a face's own deadline (`Core::settle_ledger`), which the look
 /// reads before its step moves it, or by a keep-alive's verdict dispatched to the face's tables
 /// (`DirectSink`), which counts as a write of them: either has each keep-alive's look run the
@@ -303,17 +352,23 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
         lease_ms: 900,
         ..client_config()
     }));
-    eventually("the client's face", || {
+    until("the client's face", || {
         listener.faces_up() == 1 && peer.faces_up() == 1
     });
     assert!(
         listener.services() > before_up,
         "CONTROL: the bookkeeping ran as the face came up"
     );
-    // Whatever the bring-up left owed is served by the looks right after it.
-    std::thread::sleep(Duration::from_millis(500));
-    let before = listener.services();
-    std::thread::sleep(Duration::from_millis(2_700));
+    // Whatever the bring-up left owed is served by the looks before the second KeepAlive, a
+    // whole tick of the line after the first.
+    let sent = keep_alives(&listener);
+    until("two KeepAlives past the bring-up", || {
+        keep_alives(&listener) >= sent + 2
+    });
+    let (before, sent) = (listener.services(), keep_alives(&listener));
+    until("eight KeepAlives more, or a face lost", || {
+        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
+    });
     assert_eq!(
         (listener.faces_up(), peer.faces_up()),
         (1, 1),
@@ -327,10 +382,12 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 }
 
 /// A quiet read leaves at its pump's keep-alive, however long the session's wait bound: a listener
-/// whose lease is short and whose wait bound is long keeps its one client's link up while
-/// nothing but keep-alives crosses it. CONTROL: the face was found quiet. Turned red by a quiet
-/// read whose deadline leaves out the pump's due (`CoopEngine::quiet_until`, or the run's own
-/// after each step), which would wait past the lease the client holds the listener to.
+/// whose lease is short and whose wait bound is long keeps its one client's link up across eight
+/// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
+/// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
+/// leaves out the pump's due (`CoopEngine::quiet_until`, or the run's own after each step),
+/// which would wait past the lease the client holds the listener to, and so lose the link before
+/// the KeepAlives are sent.
 #[test]
 fn a_quiet_read_sends_the_keep_alive_on_time() {
     let (listener, endpoint) = listening(|config| {
@@ -338,16 +395,26 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
         config.lease_ms = 1_000;
     });
     let peer = client(&endpoint, 0xc1);
-    eventually("the client's face", || {
+    until("the client's face", || {
         listener.faces_up() == 1 && peer.faces_up() == 1
     });
-    eventually("CONTROL: the face found quiet", || {
+    until("CONTROL: the face found quiet", || {
         listener.quiet_faces() == 1
     });
-    std::thread::sleep(Duration::from_millis(3_000));
+    let (sent, quiet) = (
+        keep_alives(&listener),
+        listener.takes.quiet_waits_begun.load(Ordering::SeqCst),
+    );
+    until("eight KeepAlives, or a face lost", || {
+        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
+    });
     assert_eq!(
         (listener.faces_up(), peer.faces_up()),
         (1, 1),
         "the link went while the listener read it quietly"
+    );
+    assert!(
+        listener.takes.quiet_waits_begun.load(Ordering::SeqCst) > quiet,
+        "CONTROL: the listener read quietly between the KeepAlives"
     );
 }
