@@ -1884,11 +1884,10 @@ impl Registry {
     }
 
     /// Admit `reply`, read by [`Self::lend_reply`] or projected by [`Self::project_reply`], to
-    /// the get its leg on face `face` names (`GetLegs::reply_to`: the face's key gate, then one
-    /// look at the row the id carries), under the get's standing, gate and consolidation
-    /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through,
-    /// to make once the session is let go of. A reply held back, dropped, or of a face the session
-    /// no longer holds begins none.
+    /// the get its id names, past the key gate of its face, under the get's kind, standing, gate and
+    /// consolidation (`SessionTables::admit_reply`, the one look at the get's row): the call begun
+    /// on the get's row for a reply let through, to make once the session is let go of. A reply
+    /// held back, dropped, or of a face the session no longer holds begins none.
     #[cfg(feature = "query")]
     pub(super) fn admit_reply(
         &mut self,
@@ -1896,12 +1895,13 @@ impl Registry {
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
         let Split { app, face, .. } = self.split_unwritten(self.place(face))?;
-        // The face's key gate, then the get the id names in the tables: every leg to a peer
-        // carries its get's one id, so no face's table of legs is read for a reply.
+        // The face's key gate, then the get the id names: every leg to a peer carries its get's
+        // one id, so no face's table of legs is read for a reply, and the handle is read off the
+        // id, the row looked at by the admission alone.
         if !face.gets.legs.receive_mut().admits_key(reply) {
             return None;
         }
-        let get = app.tables.pending_query(reply.rid())?;
+        let get = wz_session_core::session_tables::get_of_request(reply.rid())?;
         admit_to(&mut app.tables, get, reply)
     }
 

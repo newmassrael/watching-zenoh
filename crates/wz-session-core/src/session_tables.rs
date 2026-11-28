@@ -1948,6 +1948,13 @@ pub fn request_of(handle: PendingGetHandle) -> RequestId {
     handle.to_bits().get()
 }
 
+/// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
+/// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
+/// row's to say ([`SessionTables::admit_reply`], [`SessionTables::pending_get`]).
+pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
+    PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
+}
+
 /// A get begun: its row and the request id its query carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetBegun {
@@ -3756,7 +3763,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The get whose legs carry `request`: one look at the row the id names, its generation
     /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
-        let handle = PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)?;
+        let handle = get_of_request(request)?;
         let row = self.kept_pending_gets()?.get(handle)?;
         Some((handle, row))
     }
@@ -3790,32 +3797,41 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     #[cfg(feature = "storage-profile")]
-    /// Hand `reply` to the get `handle` names, with the tables held: refused unless the get
-    /// stands and its gate admits the reply; then its mode's consolidation holds it back, drops it
-    /// as stale, or lets it through, with a call of the get's callback begun for the caller to
-    /// make once the tables are let go, as a subscriber's call is begun. An Err and every reply of
-    /// a get that does not consolidate are let through; one `Latest` has no room to hold is let
-    /// through at once and counted ([`Self::held_refused`]). The rule is
+    /// Hand `reply` to the get `handle` names, with the tables held: refused unless the get is a
+    /// query's, stands and its gate admits the reply; then its mode's consolidation holds it back,
+    /// drops it as stale, or lets it through, with a call of the get's callback begun for the
+    /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
+    /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
+    /// is let through at once and counted ([`Self::held_refused`]). The rule is
     /// [`crate::reply_hold::consolidate`]'s, the one every consolidating get applies, over every
     /// leg of the get.
+    ///
+    /// The row is looked at once, for its kind, its standing, its gate, its mode and the call: it
+    /// is read where the gets' table keeps it, beside the replies held back, so the hold of a reply
+    /// does not end the look. A liveliness snapshot's row is answered by tokens and its Final, never
+    /// by a reply, as [`Self::pending_query`] reads it.
     pub fn admit_reply(
         &mut self,
         handle: PendingGetHandle,
         reply: &dyn crate::reply_sink::ReplyView,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
-        let Some(row) = self.kept_pending_gets().and_then(|gets| gets.get(handle)) else {
+        const {
+            assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        let Some(row) = <F::GetPresence as Presence>::get::<PendingGets<F, P>>(&self.pending_gets)
+            .and_then(|gets| gets.get(handle))
+        else {
             return ReplyAdmitted::Dropped;
         };
-        if row.end != GetEnd::Standing || !row.admits(reply) {
+        if !row.is_query() || row.end != GetEnd::Standing || !row.admits(reply) {
             return ReplyAdmitted::Dropped;
         }
-        let mode = row.mode;
         let consolidated =
-            crate::reply_hold::consolidate(mode, &mut self.held.of(handle), reply, &mut |_| {});
+            crate::reply_hold::consolidate(row.mode, &mut self.held.of(handle), reply, &mut |_| {});
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
             | crate::reply_hold::Consolidated::Refused(_) => {
-                ReplyAdmitted::Passed(self.begin_reply(handle))
+                ReplyAdmitted::Passed(row.callback.begin())
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,

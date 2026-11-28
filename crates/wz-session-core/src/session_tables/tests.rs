@@ -2059,6 +2059,71 @@ fn a_responses_id_never_names_a_snapshot() {
     assert_eq!(tables.pending_query(snapshot.request), None);
 }
 
+/// A reply is admitted by one look at the row its id names: the handle is read off the id with no
+/// look (`get_of_request`), and the admission drops a reply to a snapshot's row and to another
+/// generation of the query's row. The CONTROL is the query's reply, passed with its call begun.
+/// Turned red by an `admit_reply` that reads no kind, or a `get_of_request` that reads the id
+/// past its generation.
+#[cfg(all(feature = "liveliness-get", feature = "storage-profile"))]
+#[test]
+fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
+    use crate::reply_sink::{BorrowedReply, ReplyKind};
+    let reply = BorrowedReply {
+        rid: 0,
+        keyexpr: "a/b",
+        kind: ReplyKind::Put,
+        payload: &[],
+        err_encoding: None,
+        attachment: None,
+        put_encoding: None,
+    };
+    let mut tables = latched_tables();
+    let query = tables
+        .begin_get(
+            GetKind::Query,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            10,
+            latched(4),
+        )
+        .unwrap();
+    let snapshot = tables
+        .begin_get(
+            GetKind::Snapshot,
+            ReplyAcceptance::Any,
+            ConsolidationMode::None,
+            1,
+            10,
+            latched(5),
+        )
+        .unwrap();
+    assert_eq!(get_of_request(query.request), Some(query.handle));
+    assert_eq!(get_of_request(0), None, "no handle makes the id zero");
+    match tables.admit_reply(query.handle, &reply) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert_eq!(call.call, 4);
+            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+        }
+        _ => panic!("CONTROL: the query's reply passes, its call begun"),
+    }
+    assert!(
+        matches!(
+            tables.admit_reply(snapshot.handle, &reply),
+            ReplyAdmitted::Dropped
+        ),
+        "a snapshot takes no reply"
+    );
+    let stale = query.request ^ (1 << 16);
+    assert!(
+        get_of_request(stale).is_none_or(|handle| matches!(
+            tables.admit_reply(handle, &reply),
+            ReplyAdmitted::Dropped
+        )),
+        "another generation of the row is no get"
+    );
+}
+
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
 /// callback is handed back.
 #[test]
