@@ -24,7 +24,8 @@
 //! A group whose sends are paced by a queue sends through its transmit state
 //! (`transport_tx::GroupTx`), which frames with the walk a unicast session
 //! writes with; what this module keeps for it is how an item is framed
-//! (`MulticastTxMeta`) and written (`multicast_tx_item_body`).
+//! (`MulticastTxMeta`), written (`multicast_tx_item_body`) and handed on as a message lent for the
+//! call (`multicast_tx_item_encoded`).
 
 // Only the boxed variants (Push / Response / DeclareReply) name Box; a build
 // with only the unboxed ResponseFinal (or no data codec) must not import it.
@@ -878,6 +879,25 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
             MulticastTxItem::Interest { interest } => interest.encode(sink),
         }
     }
+}
+
+/// `f` handed `item` as a message lent for the call: framed as the item reads
+/// ([`MulticastTxFraming::of_item`]), bounded by what the item counts for ([`multicast_tx_bytes`]),
+/// written by its one writer and tallied by its own band and class. A holder that is handed only
+/// lent messages, behind one body for every type of its group's stage, takes an owned item as
+/// this, so the item's encoders are compiled where an owned item is pulled, with that caller, and
+/// not with the holder's methods.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+pub fn multicast_tx_item_encoded<R>(
+    item: &MulticastTxItem,
+    f: impl FnOnce(&MulticastTxEncoded<'_>) -> R,
+) -> R {
+    f(&MulticastTxEncoded {
+        framing: MulticastTxFraming::of_item(item),
+        size: multicast_tx_bytes(item),
+        body: &ItemBody(item),
+        tally: MulticastTxTally::of(item),
+    })
 }
 
 /// The bytes `body` encodes to, or `None` when its encoder refuses the message.
@@ -2506,6 +2526,51 @@ mod push_tests {
             ),
             by_owned
         );
+    }
+
+    /// An owned item handed as a message lent for the call is handed as the item: the same
+    /// framing, bound and body bytes, and the same tally, a publication on either channel, a
+    /// declaration and a terminator where the build has them. Turned red by a lent message of
+    /// another size, framing or tally than the item's own (`multicast_tx_item_encoded`).
+    #[test]
+    fn an_item_handed_as_a_lent_message_is_handed_as_the_item() {
+        let params = params(512);
+        let check = |item: &MulticastTxItem| {
+            let by_owned = multicast_tx_item_body(item, |encode| {
+                handed(
+                    MulticastTxMeta::of_item(item, &params),
+                    multicast_tx_bytes(item),
+                    encode,
+                )
+            });
+            assert!(!by_owned.1.is_empty(), "CONTROL: the item has bytes");
+            #[cfg(feature = "transport-stats")]
+            let of_item = MulticastTxTally::of(item);
+            let by_lent = multicast_tx_item_encoded(item, |lent| {
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(
+                    (lent.tally.priority(), *lent.tally.class()),
+                    (of_item.priority(), *of_item.class())
+                );
+                handed(
+                    MulticastTxMeta::of_encoded(lent, &params),
+                    lent.size,
+                    lent.body,
+                )
+            });
+            assert_eq!(by_lent, by_owned);
+        };
+        check(&put(true, b"lent"));
+        check(&put(false, b"best effort"));
+        #[cfg(feature = "codec-declare")]
+        check(&MulticastTxItem::Declare {
+            declare: Box::new(crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap()),
+        });
+        #[cfg(feature = "codec-response-final")]
+        check(&MulticastTxItem::ResponseFinal {
+            request_id: 7,
+            qos: crate::sample::QosLevel::DEFAULT,
+        });
     }
 
     /// The final of a query's replies written from its two numbers is handed to a group's

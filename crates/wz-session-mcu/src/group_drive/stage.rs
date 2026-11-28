@@ -36,8 +36,8 @@ use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 use wz_session_core::multicast_tx::{
-    multicast_tx_bytes, multicast_tx_item_body, MulticastTxEncoded, MulticastTxItem,
-    MulticastTxMeta, MulticastTxTally,
+    multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxItem, MulticastTxMeta,
+    MulticastTxTally,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
@@ -90,8 +90,11 @@ pub trait GroupTxAnswers {
     /// Whether a reply would be admitted now.
     fn has_reply_slot(&self) -> bool;
 
-    /// Send `item`, a reply, at once: admitted by the quota, or dropped and counted.
-    fn admit_reply(&self, item: MulticastTxItem);
+    /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
+    /// counted. An owned reply is handed as one
+    /// ([`multicast_tx_item_encoded`](wz_session_core::multicast_tx::multicast_tx_item_encoded)),
+    /// so this table of methods reaches no encoder of an owned message.
+    fn admit_reply(&self, message: &MulticastTxEncoded<'_>);
 
     /// Hand every conduit's open frame to the driver, keeping the batch window open.
     #[cfg(feature = "transport-batching")]
@@ -338,17 +341,6 @@ impl<R: SessionRuntime, D: HeldFrame> Inner<R, D> {
             Ok(PushOutcome::Refused(_)) | Err(_) => {}
         }
     }
-
-    /// [`Self::admit_reply_body`] of a reply written from its parts and lent for the call.
-    #[cfg(any(feature = "liveliness-token", feature = "codec-response-final"))]
-    fn admit_lent_reply(&self, message: &MulticastTxEncoded<'_>) {
-        self.admit_reply_body(
-            MulticastTxMeta::of_encoded(message, &self.params),
-            message.size,
-            message.body,
-            message.tally,
-        );
-    }
 }
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
@@ -385,11 +377,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
         self.reply_slot()
     }
 
-    fn admit_reply(&self, item: MulticastTxItem) {
-        let meta = MulticastTxMeta::of_item(&item, &self.params);
-        let size = multicast_tx_bytes(&item);
-        let tally = MulticastTxTally::of(&item);
-        multicast_tx_item_body(&item, |body| self.admit_reply_body(meta, size, body, tally));
+    fn admit_reply(&self, message: &MulticastTxEncoded<'_>) {
+        self.admit_reply_body(
+            MulticastTxMeta::of_encoded(message, &self.params),
+            message.size,
+            message.body,
+            message.tally,
+        );
     }
 
     #[cfg(feature = "transport-batching")]
@@ -405,7 +399,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for Inner<R, D> {
 
 impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, D> {
     fn enqueue(&self, item: MulticastTxItem) {
-        self.inner.admit_reply(item);
+        multicast_tx_item_encoded(&item, |message| self.inner.admit_reply(message));
     }
 
     // Written from where the reply lies into the frame: no copy of it is made on the heap.
@@ -446,7 +440,7 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
             token_id,
             keyexpr,
             interest_id,
-            |message| self.inner.admit_lent_reply(message),
+            |message| self.inner.admit_reply(message),
         );
     }
 
@@ -457,7 +451,7 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         reply: wz_session_core::multicast_tx::DeclarationReply<'_>,
     ) {
         let _ = wz_session_core::multicast_tx::multicast_tx_declaration_reply(reply, |message| {
-            self.inner.admit_lent_reply(message)
+            self.inner.admit_reply(message)
         });
     }
 
@@ -471,7 +465,7 @@ impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<R, 
         let _ = wz_session_core::multicast_tx::multicast_tx_response_final(
             request_id,
             qos,
-            |message| self.inner.admit_lent_reply(message),
+            |message| self.inner.admit_reply(message),
         );
     }
 }
@@ -901,6 +895,38 @@ mod tests {
             .collect();
         assert_eq!(joins, [3]);
         assert_eq!(pump.tx_lost(), 0);
+    }
+
+    /// What the pump pulls from its seam while a stage is attached is sent through the stage as a
+    /// reply, numbered by the stage's walk: it leaves after the step's JOIN, which advertised the
+    /// number before it, and the stage advertises the number past it. Turned red by a pump that
+    /// drops what it pulls, or frames it with numbers of its own.
+    #[test]
+    fn a_reply_the_pump_pulls_is_sent_through_the_stage() {
+        let wire = wire(8);
+        let (stage, mut link) = joined(&wire, &SessionLimits::defaults());
+        let params = params();
+        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let mut pulled = Some(put("first"));
+        let mut seam = || pulled.take();
+        let mut pump = MulticastPump::new(
+            &mut dispatcher,
+            MulticastDriveConfig {
+                params: &params,
+                tick_ms: 5,
+                max_iters: None,
+            },
+            &SessionPolicy::defaults(),
+            &runtime,
+            &mut link,
+        );
+        pump.attach_tx_stage(stage.answers());
+        assert!(pump.step(&mut quiet, &mut seam, None).is_none());
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert_eq!(advertised(&stage), 1);
+        assert_eq!(stage.dropped(), 0);
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver

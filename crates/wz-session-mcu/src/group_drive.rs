@@ -1726,12 +1726,16 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         ))]
         let staged_tx = match staged.as_ref() {
             Some(stage) => {
-                // Pulled while the stage has a reply slot for it; the rest waits on the seam.
+                // Pulled while the stage has a reply slot for it; the rest waits on the seam. Each is
+                // handed on lent, so the encoders of an owned message are compiled with this seam,
+                // and with none for a seam that yields nothing, not with the stage's methods.
                 while stage.has_reply_slot() {
                     let Some(offer) = next_tx() else {
                         break;
                     };
-                    stage.admit_reply(offer);
+                    wz_session_core::multicast_tx::multicast_tx_item_encoded(&offer, |message| {
+                        stage.admit_reply(message)
+                    });
                 }
                 true
             }
