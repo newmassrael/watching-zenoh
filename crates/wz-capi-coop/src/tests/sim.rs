@@ -45,6 +45,7 @@ use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Wake, Waker};
 
 use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
@@ -53,7 +54,7 @@ use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionLinks, SessionRole, WaitOn,
+    PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
     LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
@@ -291,6 +292,9 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) woken since a wait last found
+    /// them ready, by their handles.
+    woken: BTreeSet<usize>,
 }
 
 impl NetState {
@@ -312,6 +316,7 @@ impl NetState {
                         .get(&id)
                         .is_some_and(|listening| !listening.backlog.is_empty())
             }
+            WaitOn::Wake(id) => self.woken.contains(&id),
             _ => false,
         }
     }
@@ -900,6 +905,38 @@ impl LinkWaits for SimWaits {
         }
         room
     }
+
+    // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
+    // wait's is.
+    fn wake(&self) -> Option<StackWake> {
+        uncounted(|| {
+            let id = self.net.state().handle();
+            Some(StackWake {
+                on: WaitOn::Wake(id),
+                waker: Waker::from(Arc::new(SimWake {
+                    net: self.net.clone(),
+                    id,
+                })),
+            })
+        })
+    }
+}
+
+/// A wake of the world's stack ([`SimWaits`]): woken from any thread, the next wait that names
+/// it finds it ready, once.
+struct SimWake {
+    net: Net,
+    id: usize,
+}
+
+impl Wake for SimWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.net.state().woken.insert(self.id);
+    }
 }
 
 impl SimWaits {
@@ -920,16 +957,23 @@ impl SimWaits {
 
     /// Sort the ready waits of `on` to its front: how many are ready.
     fn found_ready(&self, on: &mut [LinkWait]) -> usize {
-        let state = self.net.state();
+        let mut state = self.net.state();
         on.sort_by_key(|wait| !state.finds_ready(wait));
-        on.iter().take_while(|wait| state.finds_ready(wait)).count()
+        let ready = on.iter().take_while(|wait| state.finds_ready(wait)).count();
+        // A wake found ready is quiet again, as a host's wait drains it.
+        for wait in on.iter().take(ready) {
+            if let WaitOn::Wake(id) = wait.on {
+                state.woken.remove(&id);
+            }
+        }
+        ready
     }
 
     /// A wait of `on` for `timeout_ms` that turned the world and found it at rest, where the test
     /// has such waits spent (`Sim::spend_idle_waits`): the test's hook for such a wait runs first
-    /// once its moment holds, and the wait finds ready what it brought about; else the wait spends
-    /// its bound of the clock and finds nothing, as a host's wait that nothing ends does. A wait
-    /// with no bound spends nothing. How many it found ready, and whether it moved anything.
+    /// once its moment holds, and the wait finds ready what it brought about; where it brought
+    /// nothing about, or no hook ran, the wait spends its bound of the clock and finds nothing, as
+    /// a host's wait that nothing ends does. A wait with no bound spends nothing. How many it found ready, and whether it moved anything.
     fn at_rest(&self, on: &mut [LinkWait], timeout_ms: u32) -> (usize, bool) {
         if !WORLD.with(|world| world.spends_idle.get()) {
             return (0, false);
@@ -944,7 +988,10 @@ impl SimWaits {
         });
         if let Some(IdleHook { run, .. }) = hook {
             run();
-            return (self.found_ready(on), true);
+            let ready = self.found_ready(on);
+            if ready > 0 {
+                return (ready, true);
+            }
         }
         if timeout_ms == u32::MAX {
             return (0, false);
@@ -1889,7 +1936,8 @@ impl Sim {
     /// at rest once `when` holds, before that wait would spend its bound
     /// ([`Self::spend_idle_waits`], without which no wait runs it): what a test does beside a read
     /// that waits with nothing of its session held, the one interleaving a second thread would
-    /// reach only by its schedule. The wait then finds ready what `run` brought about.
+    /// reach only by its schedule. The wait then finds ready what `run` brought about, or, where
+    /// it brought nothing about, spends its bound as a host's wait nothing ends does.
     pub(super) fn beside_idle_wait(
         &self,
         when: impl Fn() -> bool + 'static,
@@ -2730,6 +2778,74 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
         "the hook ran in a wait at rest once its moment held"
     );
     assert_eq!(found, 1, "the wait found the datagram the hook sent");
+    assert_eq!(clock.now_us(), before, "the hook's wait spent nothing");
+}
+
+/// A wake of the world's stack (`LinkWaits::wake`), once its waker wakes it, is found ready by
+/// the next wait that names it and by none after; a hook that brings nothing about leaves its wait
+/// at rest to spend its bound, and a hook that wakes the wake ends its wait with nothing spent. The
+/// CONTROL is the wake no one woke: no wait finds it, and the waits at rest spend whole bounds.
+/// Turned red by a wake no wait finds, one found twice for one waking, or a hook's wait that found
+/// nothing and spent nothing.
+#[test]
+fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait() {
+    let sim = Sim::new(0x5eed_3a6e);
+    let clock = sim.clock();
+    let waits = SimWaits::default();
+    let wake = waits.wake().expect("the world's stack makes a wake");
+    let mut asked = [LinkWait::input(wake.on)];
+    sim.spend_idle_waits();
+    let before = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50),
+            0,
+            "CONTROL: a wake no one woke"
+        );
+    }
+    let spent = clock.now_us() - before;
+    assert!(
+        [50_000, 100_000, 150_000].contains(&spent),
+        "CONTROL: the waits at rest spent whole bounds: {spent} us"
+    );
+    wake.waker.wake_by_ref();
+    let before = clock.now_us();
+    assert_eq!(waits.wait_ready(&mut asked, 50), 1, "the woken wake found");
+    assert_eq!(
+        clock.now_us(),
+        before,
+        "a wait that found the wake spent nothing"
+    );
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 0), 0, "one waking found twice");
+    }
+    let ran = Rc::new(Cell::new(0));
+    let runs = ran.clone();
+    sim.beside_idle_wait(|| true, move || runs.set(runs.get() + 1));
+    let before = clock.now_us();
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "the hook woke nothing");
+        if ran.get() > 0 {
+            break;
+        }
+    }
+    assert_eq!(ran.get(), 1, "the hook ran in a wait at rest");
+    assert_eq!(
+        clock.now_us() - before,
+        50_000,
+        "the hook's wait, finding nothing, spent its bound"
+    );
+    let waker = wake.waker.clone();
+    sim.beside_idle_wait(|| true, move || waker.wake_by_ref());
+    let before = clock.now_us();
+    let mut found = 0;
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        found = waits.wait_ready(&mut asked, 50);
+        if found != 0 {
+            break;
+        }
+    }
+    assert_eq!(found, 1, "the wait found the wake its hook woke");
     assert_eq!(clock.now_us(), before, "the hook's wait spent nothing");
 }
 

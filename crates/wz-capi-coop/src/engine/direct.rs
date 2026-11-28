@@ -2627,7 +2627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Read the faces the read that calls this turned, each of which its look found quiet
     /// (`Self::quiet_until`), and the session's groups, until the earliest of the looks' and the
     /// groups' deadlines, as the read task's one read: each pass waits on what the run keeps for
-    /// its whole length (every face's link, each group's input, each port, the clock's wake;
+    /// its whole length (every face's link, each group's input, each port, the session's wake;
     /// `LinkSupervisor::run_waits`) with nothing held, reads the clock and asks whether the
     /// session owes anything under one take of its lock, then steps the pump of each face whose
     /// link the wait found ready, or which holds input, with that face's slot held alone and no
@@ -2637,12 +2637,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// keep-alive's, each pump's) are read by one walk at the run's start and each step's own
     /// after it, as zenoh-pico's lease and keep-alive tasks walk their list of peers. The run is
     /// entered only where every face a read turns but those at rest was found quiet and every
-    /// group owes a whole read nothing (`GroupFace::in_run`), and ends at the deadline, at a wait
-    /// that found a port or the wake ready, where a face owes a write, holds input it cannot read,
-    /// ended or is due by its pump, where a chain is staged in a face's Router, where a group
-    /// comes to owe a whole read, where the session owes its bookkeeping, a job or a retraction,
-    /// where another read holds a face's slot, and where the session closed or the read task's
-    /// run moved on: the next read is a whole one, which serves each of these.
+    /// group owes a whole read nothing (`GroupFace::in_run`). A wait the session's wake ended (a
+    /// moved clock's word, or a get asked from another thread that lowered the bookkeeping's due,
+    /// `Ledger::owe_leg_due`) goes on to the pass that reads both again. The run ends at the
+    /// deadline, at a wait that found a port ready, where a face owes a write, holds input it
+    /// cannot read, ended or is due by its pump, where a chain is staged in a face's Router, where
+    /// a group comes to owe a whole read, where the session owes its bookkeeping, a job or a
+    /// retraction, where another read holds a face's slot, and where the session closed or the
+    /// read task's run moved on: the next read is a whole one, which serves each of these.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn read_quiet(&self) {
         // A test that has every read find input held reads each through a whole turn.
@@ -2670,7 +2672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut groups = BoundedVec::<_, QUIET_RUN, Static>::new_static();
         // Each face's row is read off its slot, taken before the session's lock as a read takes
         // them, one slot at a time, and what the run waits on is gathered once under that lock.
-        let (mut kept, mut now_us) = {
+        let (mut kept, mut now_us, woken_by) = {
             for &(_, face) in faces {
                 let Some(held) = <CoopForm as LockForm>::try_lock(&face.slot) else {
                     return;
@@ -2686,16 +2688,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return;
             };
             let core = &core.0;
-            #[cfg(feature = "time-base")]
-            let beside = match (core.config.clock_moves.as_ref(), core.clock_wake.as_ref()) {
-                (None, _) => None,
-                (Some(_), Some(wake)) => Some(LinkWait::input(wake.on)),
+            // The session's wake, which a moved clock's word and a get that lowered the
+            // bookkeeping's due wake: the pass after the wait it ends reads both again.
+            #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+            let beside = match core.wake.as_ref() {
+                Some(wake) => Some(LinkWait::input(wake.on)),
                 // A clock the program moves with no wake to end a wait on is looked at after
                 // each wait of a millisecond, which only a whole read makes.
-                (Some(_), None) => return,
+                #[cfg(feature = "time-base")]
+                None if core.config.clock_moves.is_some() => return,
+                None => None,
             };
-            #[cfg(not(feature = "time-base"))]
+            #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
             let beside = None;
+            let woken_by = beside.map(|wait: LinkWait| wait.on);
             let now_us = core.now_us();
             #[cfg(feature = "group")]
             for group in &core.transport.groups {
@@ -2715,7 +2721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(kept) = core.transport.links.run_waits(rows, inputs, beside) else {
                 return;
             };
-            (kept, now_us)
+            (kept, now_us, woken_by)
         };
         // Whether an entry of the kept set is a group's.
         #[cfg(feature = "group")]
@@ -2769,17 +2775,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.takes.quiet_waits_ended.fetch_add(1, Ordering::Release);
                 let Some(found) = waits.get(..ready) else {
                     #[cfg(test)]
-                    self.takes.end_quiet(super::QuietEnd::PortOrWake);
+                    self.takes.end_quiet(super::QuietEnd::Port);
                     return;
                 };
-                if found
-                    .iter()
-                    .any(|wait| !owns.contains(&Some(wait.on)) && !of_group(wait))
-                {
+                if found.iter().any(|wait| {
+                    !owns.contains(&Some(wait.on)) && !of_group(wait) && Some(wait.on) != woken_by
+                }) {
                     #[cfg(test)]
                     self.takes.quiet_ends_ready.fetch_add(1, Ordering::Relaxed);
                     #[cfg(test)]
-                    self.takes.end_quiet(super::QuietEnd::PortOrWake);
+                    self.takes.end_quiet(super::QuietEnd::Port);
                     return;
                 }
                 Some(found)
@@ -4486,6 +4491,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "threads"
     ))]
     pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
+        // The session's wake, as the task's start gives it.
+        self.wake_reads();
         self.read_on_task()
     }
 
