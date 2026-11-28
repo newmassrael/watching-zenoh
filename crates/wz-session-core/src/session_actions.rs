@@ -9193,6 +9193,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::with_mutex_mut(&self.link.pending_batch, |slot| slot.take())
     }
 
+    /// Whether a remainder is parked ([`Self::park_pending_unit`]): input the session took from
+    /// its link and has not read through, which its next step reads before the link. Read only.
+    #[cfg(feature = "alloc")]
+    pub fn holds_pending_batch(&self) -> bool {
+        R::with_mutex_mut(&self.link.pending_batch, |slot| slot.is_some())
+    }
+
     /// R2678 (`session-close-ingress`) — ask this session to close.
     ///
     /// Sets the request; it is the drive loop that acts on it, through

@@ -2953,6 +2953,12 @@ impl<
             .any(|face| face.link().wire().is_some_and(FaceWire::holds_input))
     }
 
+    /// Whether a face's link owes its stack the rest of a frame it was handed.
+    pub fn owes_write(&self) -> bool {
+        self.faces()
+            .any(|face| face.link().wire().is_some_and(FaceWire::owes_write))
+    }
+
     /// What the face at `at`, numbered `id`, holds: its role, and what its link came to since it
     /// was last read at `now_us`, as the input its life takes. The answer of a dial under way is
     /// asked here; once it answers, the dial is let go of, its answer written to `answer` and the
@@ -4304,6 +4310,34 @@ mod tests {
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
         faces.end_faces(|_| {});
         assert_eq!(aborted.get(), 1, "the handle ended the link");
+    }
+
+    /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
+    /// the link there owes nothing. The CONTROL is the dial role's link before, which owes nothing.
+    /// Turned red by a write owed read off anything but the faces' links.
+    #[test]
+    fn the_faces_owe_a_write_while_a_faces_link_owes_one() {
+        let aborted = Rc::new(Cell::new(0));
+        let apart = |owes| ApartWire {
+            holds: false,
+            owes,
+            finished: false,
+            aborted: Rc::clone(&aborted),
+            ended: alloc::sync::Arc::default(),
+        };
+        let dial = ApartFace {
+            id: 100,
+            link: Link::Wire(apart(false)),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, ApartFace> =
+            LinkSupervisor::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert!(!faces.owes_write(), "CONTROL: a link that owes nothing");
+        faces.put_link(0, Link::Wire(apart(true)));
+        assert!(faces.owes_write(), "the link's write owed read");
+        faces.put_link(0, Link::Wire(apart(false)));
+        assert!(!faces.owes_write(), "a link that owes nothing again");
+        faces.end_faces(|_| {});
     }
 
     /// A supervisor made over a wait room reserved before it holds that room, empty, and reserves
