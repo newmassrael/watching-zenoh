@@ -3,20 +3,19 @@
 
 //! Two sessions that hold one dictionary of key ids name a key by its id with no declaration
 //! first: a put, a subscriber's declaration and a get, each by an id the other end was never
-//! declared, reach that end over loopback. The CONTROL of the put and of the declaration is the
-//! same id sent to a session that holds no dictionary, which drops it as upstream does. The ids
-//! and keys are synthetic.
+//! declared, reach that end over a stream of the simulated world (`tests::sim`). The CONTROL of
+//! the put and of the declaration is the same id sent to a session that holds no dictionary, which
+//! drops it as upstream does. Every test runs under each seed of its list: each session is handed
+//! to the world and stepped by its turns, or, facing the world's stand-in, read on the test's
+//! thread. The ids and keys are synthetic.
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use crate::tests::host_links;
 use wz_capi_port::{
     FilterPlane, FilteredPut, QueryHolder, QueryableSink, ReplyCallback, SessionEngine,
     SubscriberSink, WireKey,
 };
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -30,8 +29,9 @@ use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
 use super::get::{count_end, ignore_reply, remote_get};
-use super::listen::{eventually, Stepped};
-use super::{client_config, config_zid, Engine, LOOPBACK};
+use super::listen::host;
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+use super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
@@ -52,64 +52,61 @@ fn policy_of(form: KeyWireForm) -> SessionPolicy {
     policy
 }
 
+/// The session `config` opens on the session's host of `sim`, holding `ids` under `policy`.
 fn open_keyed(
+    sim: &Sim,
     config: CoopConfig,
     ids: Option<SharedKeyIds>,
     policy: SessionPolicy,
-) -> Result<EngineHold<Engine>, OpenError> {
-    open_with_keys(
+) -> Result<EngineHold<IpEngine>, OpenError> {
+    sim.open_ip_keyed(
+        SESSION_HOST,
         config,
+        policy,
         ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
-        policy,
     )
 }
 
-fn open_with_keys(
-    config: CoopConfig,
-    key_ids: OpenKeyIds,
-    policy: SessionPolicy,
-) -> Result<EngineHold<Engine>, OpenError> {
-    Engine::open_with_key_ids(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
-        config,
-        policy,
-        key_ids,
-    )
+/// The endpoint every listener here is configured with: a `tcp/` port the world's stack picks on
+/// the session's host. A link it takes is the one a form stated for this text names.
+fn listen_at() -> String {
+    format!("tcp/{SESSION_HOST}:0")
 }
 
-/// The endpoint every listener here is configured with: a loopback port the kernel picks. A link
-/// it takes is the one a form stated for this text names.
-const LISTEN: &str = "tcp/127.0.0.1:0";
-
-/// A peer listening on [`LISTEN`], holding `ids`, stepped by its read task, with the endpoint it
+/// A peer listening on [`listen_at`], holding `ids`, handed to the world, with the endpoint it
 /// is bound to.
-fn listener(ids: Option<SharedKeyIds>, form: KeyWireForm) -> (Stepped, String) {
-    listener_with(ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared), form)
+fn listener(sim: &Sim, ids: Option<SharedKeyIds>, form: KeyWireForm) -> (HandedSession, String) {
+    listener_with(
+        sim,
+        ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
+        form,
+    )
 }
 
 /// [`listener`] opened with `key_ids`, which may state the form of its endpoint apart.
-fn listener_with(key_ids: OpenKeyIds, form: KeyWireForm) -> (Stepped, String) {
-    let engine = open_with_keys(
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![LISTEN.to_owned()],
-            ..client_config()
-        },
-        key_ids,
-        policy_of(form),
-    )
-    .expect("the listener opens");
+fn listener_with(sim: &Sim, key_ids: OpenKeyIds, form: KeyWireForm) -> (HandedSession, String) {
+    let engine = sim
+        .open_ip_keyed(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                listen: vec![listen_at()],
+                ..client_config()
+            },
+            policy_of(form),
+            key_ids,
+        )
+        .expect("the listener opens");
     let endpoint = engine.listening().pop().expect("one port is bound");
-    (Stepped::new(engine), endpoint)
+    (sim.hand(engine), endpoint)
 }
 
-/// A client that dials `endpoint` holding the dictionary, under `shared`, once its face is up at
-/// `listener`.
-fn dialler(listener: &Stepped, endpoint: &str) -> Stepped {
+/// A client on the host `10.0.0.3` that dials `endpoint` holding the dictionary, under `shared`,
+/// handed to the world once its face is up at `listener`.
+fn dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
     dialler_with(
+        sim,
         listener,
         endpoint,
         OpenKeyIds::shared(dictionary()),
@@ -119,31 +116,33 @@ fn dialler(listener: &Stepped, endpoint: &str) -> Stepped {
 
 /// [`dialler`] opened with `key_ids` under `form`.
 fn dialler_with(
-    listener: &Stepped,
+    sim: &Sim,
+    listener: &HandedSession,
     endpoint: &str,
     key_ids: OpenKeyIds,
     form: KeyWireForm,
-) -> Stepped {
-    let client = Stepped::new(
-        open_with_keys(
+) -> HandedSession {
+    let client = sim.hand(
+        sim.open_ip_keyed(
+            host(3),
             CoopConfig {
                 endpoints: vec![endpoint.to_owned()],
                 zid: config_zid(0xc1),
                 ..client_config()
             },
-            key_ids,
             policy_of(form),
+            key_ids,
         )
         .expect("the client opens"),
     );
-    eventually("the listener to hold the client's face", || {
+    sim.turns_until("the listener to hold the client's face", || {
         listener.faces_up() == 1
     });
     client
 }
 
 /// A subscriber of `engine` on `pattern`, declared as `wire` names it, and the keys it hears.
-fn hear(engine: &Engine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String>>> {
+fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String>>> {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let into = heard.clone();
     engine
@@ -163,63 +162,73 @@ fn remote() -> PublishOptions<'static> {
 
 #[test]
 fn a_put_by_a_shared_id_reaches_a_session_that_holds_the_dictionary() {
-    let (listener, endpoint) = listener(Some(dictionary()), KeyWireForm::Shared);
-    let heard = hear(&listener, "lab/**", WireKey::literal());
-    let client = dialler(&listener, &endpoint);
-    client
-        .publish_on_wire_all(
-            "lab/rig/alpha",
-            &WireKey::aliased(41, None),
-            b"one",
-            &remote(),
-        )
-        .expect("a put the link carries");
-    client
-        .publish_on_wire_all(
-            "lab/rig/gamma",
-            &WireKey::aliased(40, Some("/gamma".to_owned())),
-            b"two",
-            &remote(),
-        )
-        .expect("a put the link carries");
-    eventually("the listener to hear both puts", || {
-        heard.lock().unwrap().len() == 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+        let heard = hear(&listener, "lab/**", WireKey::literal());
+        let client = dialler(&sim, &listener, &endpoint);
+        client
+            .publish_on_wire_all(
+                "lab/rig/alpha",
+                &WireKey::aliased(41, None),
+                b"one",
+                &remote(),
+            )
+            .expect("a put the link carries");
+        client
+            .publish_on_wire_all(
+                "lab/rig/gamma",
+                &WireKey::aliased(40, Some("/gamma".to_owned())),
+                b"two",
+                &remote(),
+            )
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear both puts", || {
+            heard.lock().unwrap().len() == 2
+        });
+        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/rig/gamma"]);
     });
-    assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/rig/gamma"]);
 }
 
 #[test]
 fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
-    let (listener, endpoint) = listener(None, KeyWireForm::Declared);
-    let heard = hear(&listener, "lab/**", WireKey::literal());
-    let client = dialler(&listener, &endpoint);
-    client
-        .publish_on_wire_all(
-            "lab/rig/alpha",
-            &WireKey::aliased(41, None),
-            b"one",
-            &remote(),
-        )
-        .expect("a put the link carries");
-    // The literal put after it on the same reliable link is the mark that the first has arrived.
-    client
-        .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
-        .expect("a put the link carries");
-    eventually("the listener to hear the literal put", || {
-        !heard.lock().unwrap().is_empty()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, None, KeyWireForm::Declared);
+        let heard = hear(&listener, "lab/**", WireKey::literal());
+        let client = dialler(&sim, &listener, &endpoint);
+        client
+            .publish_on_wire_all(
+                "lab/rig/alpha",
+                &WireKey::aliased(41, None),
+                b"one",
+                &remote(),
+            )
+            .expect("a put the link carries");
+        // The literal put after it on the same reliable link is the mark that the first has arrived.
+        client
+            .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear the literal put", || {
+            !heard.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            ["lab/mark"],
+            "an id the session was never declared, with no dictionary, names nothing"
+        );
     });
-    assert_eq!(
-        *heard.lock().unwrap(),
-        ["lab/mark"],
-        "an id the session was never declared, with no dictionary, names nothing"
-    );
 }
 
 /// Whether the listener counts a subscriber the client declares by the dictionary's id. A write
 /// filter on the key is open once a peer's subscriber matches it; a second subscriber declared
 /// as the literal after it, and the filter on its key, are the mark that the first has arrived.
-fn counts_a_subscriber_declared_by_id(ids: Option<SharedKeyIds>, form: KeyWireForm) -> bool {
-    let (listener, endpoint) = listener(ids, form);
+fn counts_a_subscriber_declared_by_id(
+    sim: &Sim,
+    ids: Option<SharedKeyIds>,
+    form: KeyWireForm,
+) -> bool {
+    let (listener, endpoint) = listener(sim, ids, form);
     let filter = |key: &str| {
         listener
             .declare_write_filter(
@@ -237,10 +246,10 @@ fn counts_a_subscriber_declared_by_id(ids: Option<SharedKeyIds>, form: KeyWireFo
         listener.write_filter_active(by_id) && listener.write_filter_active(mark),
         "CONTROL: no peer has declared anything yet"
     );
-    let client = dialler(&listener, &endpoint);
+    let client = dialler(sim, &listener, &endpoint);
     let _by_id = hear(&client, "lab/rig/alpha", WireKey::aliased(41, None));
     let _mark = hear(&client, "lab/mark", WireKey::literal());
-    eventually("the literal declaration to count", || {
+    sim.turns_until("the literal declaration to count", || {
         !listener.write_filter_active(mark)
     });
     !listener.write_filter_active(by_id)
@@ -248,77 +257,90 @@ fn counts_a_subscriber_declared_by_id(ids: Option<SharedKeyIds>, form: KeyWireFo
 
 #[test]
 fn a_subscriber_declared_by_a_shared_id_counts_where_the_dictionary_is_held() {
-    assert!(counts_a_subscriber_declared_by_id(
-        Some(dictionary()),
-        KeyWireForm::Shared
-    ));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert!(counts_a_subscriber_declared_by_id(
+            &sim,
+            Some(dictionary()),
+            KeyWireForm::Shared
+        ));
+    });
 }
 
 #[test]
 fn a_subscriber_declared_by_a_shared_id_counts_nowhere_else() {
-    assert!(!counts_a_subscriber_declared_by_id(
-        None,
-        KeyWireForm::Declared
-    ));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert!(!counts_a_subscriber_declared_by_id(
+            &sim,
+            None,
+            KeyWireForm::Declared
+        ));
+    });
 }
 
 #[test]
 fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() {
-    let (listener, endpoint) = listener(Some(dictionary()), KeyWireForm::Shared);
-    let client = dialler(&listener, &endpoint);
-    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-    let into = asked.clone();
-    client
-        .declare_queryable_on_wire(
-            "lab/q/**",
-            WireKey::literal(),
-            false,
-            Locality::Any,
-            None,
-            QueryableSink::shared(
-                move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    into.lock().unwrap().push(query.keyexpr().to_owned());
-                    out.reply_keyed(query.keyexpr(), b"answer")
-                        .expect("a reply on the query's own key");
-                },
-            ),
-        )
-        .expect("the engine has queryables in this build");
-    let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let ended = Arc::new(Mutex::new(0usize));
-    struct End(Arc<Mutex<usize>>);
-    impl Drop for End {
-        fn drop(&mut self) {
-            *self.0.lock().unwrap() += 1;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+        let client = dialler(&sim, &listener, &endpoint);
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = asked.clone();
+        client
+            .declare_queryable_on_wire(
+                "lab/q/**",
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                None,
+                QueryableSink::shared(
+                    move |query: &dyn QueryView,
+                          out: &mut dyn ReplyOut,
+                          _holder: &dyn QueryHolder| {
+                        into.lock().unwrap().push(query.keyexpr().to_owned());
+                        out.reply_keyed(query.keyexpr(), b"answer")
+                            .expect("a reply on the query's own key");
+                    },
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let ended = Arc::new(Mutex::new(0usize));
+        struct End(Arc<Mutex<usize>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() += 1;
+            }
         }
-    }
-    let issued = listener.get_on_wire(
-        "lab/q/x",
-        &WireKey::aliased(43, Some("/x".to_owned())),
-        &remote_get(),
-        None,
-        &mut || {
-            let end = End(ended.clone());
-            let into = replies.clone();
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
-                let _held = &end;
-                into.lock()
-                    .unwrap()
-                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
-            })
-        },
-    );
-    assert_eq!(issued, Ok(1), "one leg for the one face");
-    eventually("the leg to end", || *ended.lock().unwrap() == 1);
-    assert_eq!(
-        *asked.lock().unwrap(),
-        ["lab/q/x"],
-        "the queryable read the dictionary's prefix and the rest"
-    );
-    assert_eq!(
-        *replies.lock().unwrap(),
-        [("lab/q/x".to_owned(), b"answer".to_vec())]
-    );
+        let issued = listener.get_on_wire(
+            "lab/q/x",
+            &WireKey::aliased(43, Some("/x".to_owned())),
+            &remote_get(),
+            None,
+            &mut || {
+                let end = End(ended.clone());
+                let into = replies.clone();
+                ReplyCallback::shared(move |view: &dyn ReplyView| {
+                    let _held = &end;
+                    into.lock()
+                        .unwrap()
+                        .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                })
+            },
+        );
+        assert_eq!(issued, Ok(1), "one leg for the one face");
+        sim.turns_until("the leg to end", || *ended.lock().unwrap() == 1);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["lab/q/x"],
+            "the queryable read the dictionary's prefix and the rest"
+        );
+        assert_eq!(
+            *replies.lock().unwrap(),
+            [("lab/q/x".to_owned(), b"answer".to_vec())]
+        );
+    });
 }
 
 /// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
@@ -333,69 +355,80 @@ static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
 /// in `wz_capi_port::wire_on_link`).
 #[test]
 fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
-    assert_eq!(
-        key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
-        KeyWire::Shared {
-            id: 43,
-            suffix: Some("/x")
-        },
-        "CONTROL: the link names the key by the dictionary's prefix and the rest"
-    );
-    let (listener, endpoint) = listener(Some(dictionary()), KeyWireForm::Shared);
-    let _client = dialler(&listener, &endpoint);
-    let context = core::ptr::from_ref(&SHARED_GET_ENDS)
-        .cast_mut()
-        .cast::<core::ffi::c_void>();
-    let opts = remote_get();
-    let mut issued = Ok(0);
-    let allocations = super::redial_heap::counted(|| {
-        issued = listener.get_on_wire("lab/q/x", &WireKey::literal(), &opts, None, &mut || {
-            // SAFETY: the counter is a static, which outlives every leg.
-            unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
+            KeyWire::Shared {
+                id: 43,
+                suffix: Some("/x")
+            },
+            "CONTROL: the link names the key by the dictionary's prefix and the rest"
+        );
+        let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+        let _client = dialler(&sim, &listener, &endpoint);
+        let context = core::ptr::from_ref(&SHARED_GET_ENDS)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        let opts = remote_get();
+        let mut issued = Ok(0);
+        let allocations = super::redial_heap::counted(|| {
+            issued = listener.get_on_wire("lab/q/x", &WireKey::literal(), &opts, None, &mut || {
+                // SAFETY: the counter is a static, which outlives every leg.
+                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) }
+            });
         });
+        assert_eq!(issued, Ok(1), "one leg for the one face");
+        assert_eq!(
+            allocations, 0,
+            "a get by a shared id and the rest is asked with no allocation"
+        );
     });
-    assert_eq!(issued, Ok(1), "one leg for the one face");
-    assert_eq!(
-        allocations, 0,
-        "a get by a shared id and the rest is asked with no allocation"
-    );
 }
 
 #[test]
 fn a_session_says_when_its_links_may_name_keys_their_own_way() {
-    let (shared, _) = listener(Some(dictionary()), KeyWireForm::Shared);
-    assert!(shared.names_keys_by_link());
-    let (literal, _) = listener(None, KeyWireForm::Literal);
-    assert!(literal.names_keys_by_link());
-    let (declared, _) = listener(None, KeyWireForm::Declared);
-    assert!(
-        !declared.names_keys_by_link(),
-        "upstream's form with no dictionary names every key as the ABI does"
-    );
-    let stated = OpenKeyIds::new(KeyIdsAtOpen {
-        ids: None,
-        links: vec![(LISTEN.to_owned(), KeyWireForm::Literal)],
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (shared, _) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+        assert!(shared.names_keys_by_link());
+        let (literal, _) = listener(&sim, None, KeyWireForm::Literal);
+        assert!(literal.names_keys_by_link());
+        let (declared, _) = listener(&sim, None, KeyWireForm::Declared);
+        assert!(
+            !declared.names_keys_by_link(),
+            "upstream's form with no dictionary names every key as the ABI does"
+        );
+        let stated = OpenKeyIds::new(KeyIdsAtOpen {
+            ids: None,
+            links: vec![(listen_at(), KeyWireForm::Literal)],
+        });
+        let (apart, _) = listener_with(&sim, stated, KeyWireForm::Declared);
+        assert!(
+            apart.names_keys_by_link(),
+            "one link stated apart is enough"
+        );
     });
-    let (apart, _) = listener_with(stated, KeyWireForm::Declared);
-    assert!(
-        apart.names_keys_by_link(),
-        "one link stated apart is enough"
-    );
 }
 
 /// What a client that holds no dictionary hears of a put on `lab/rig/alpha`, which the listener's
 /// ABI names as `alpha` says, from a listener whose session form is `shared`, when the listener's
 /// endpoint is stated `endpoint_form` or not stated, followed by a put on `lab/mark`, which no
 /// dictionary entry covers and which every form sends as the literal.
-fn heard_from_a_shared_listener(endpoint_form: Option<KeyWireForm>, alpha: WireKey) -> Vec<String> {
+fn heard_from_a_shared_listener(
+    sim: &Sim,
+    endpoint_form: Option<KeyWireForm>,
+    alpha: WireKey,
+) -> Vec<String> {
     let at_open = KeyIdsAtOpen {
         ids: Some(dictionary()),
         links: endpoint_form
-            .map(|form| vec![(LISTEN.to_owned(), form)])
+            .map(|form| vec![(listen_at(), form)])
             .unwrap_or_default(),
     };
-    let (listener, endpoint) = listener_with(OpenKeyIds::new(at_open), KeyWireForm::Shared);
+    let (listener, endpoint) = listener_with(sim, OpenKeyIds::new(at_open), KeyWireForm::Shared);
     let client = dialler_with(
+        sim,
         &listener,
         &endpoint,
         OpenKeyIds::none(),
@@ -407,7 +440,7 @@ fn heard_from_a_shared_listener(endpoint_form: Option<KeyWireForm>, alpha: WireK
             .publish_on_wire_all(key, &wire, b"value", &remote())
             .expect("a put the link carries");
     }
-    eventually("the client to hear the literal put", || {
+    sim.turns_until("the client to hear the literal put", || {
         heard.lock().unwrap().iter().any(|key| key == "lab/mark")
     });
     let heard = heard.lock().unwrap().clone();
@@ -416,29 +449,42 @@ fn heard_from_a_shared_listener(endpoint_form: Option<KeyWireForm>, alpha: WireK
 
 #[test]
 fn a_link_stated_literal_names_its_keys_whole_under_a_shared_session() {
-    assert_eq!(
-        heard_from_a_shared_listener(Some(KeyWireForm::Literal), WireKey::literal()),
-        ["lab/rig/alpha", "lab/mark"]
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            heard_from_a_shared_listener(&sim, Some(KeyWireForm::Literal), WireKey::literal()),
+            ["lab/rig/alpha", "lab/mark"]
+        );
+    });
 }
 
 #[test]
 fn a_link_left_to_the_shared_session_names_its_keys_by_the_dictionary() {
-    assert_eq!(
-        heard_from_a_shared_listener(None, WireKey::literal()),
-        ["lab/mark"],
-        "CONTROL: the shared form sent the dictionary's id, which a client without it drops"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            heard_from_a_shared_listener(&sim, None, WireKey::literal()),
+            ["lab/mark"],
+            "CONTROL: the shared form sent the dictionary's id, which a client without it drops"
+        );
+    });
 }
 
 /// A link stated `declared` sends what a build without the dictionary sends, so a key the ABI names
 /// by the dictionary's id goes as the literal there, which a client without the dictionary reads.
 #[test]
 fn a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole() {
-    assert_eq!(
-        heard_from_a_shared_listener(Some(KeyWireForm::Declared), WireKey::aliased(41, None)),
-        ["lab/rig/alpha", "lab/mark"]
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            heard_from_a_shared_listener(
+                &sim,
+                Some(KeyWireForm::Declared),
+                WireKey::aliased(41, None)
+            ),
+            ["lab/rig/alpha", "lab/mark"]
+        );
+    });
 }
 
 /// The CONTROL of [`a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole`]: a
@@ -446,10 +492,13 @@ fn a_link_stated_declared_names_a_key_the_abi_named_by_a_shared_id_whole() {
 /// without the dictionary drops.
 #[test]
 fn a_link_left_to_the_shared_session_names_a_key_the_abi_named_by_a_shared_id_by_it() {
-    assert_eq!(
-        heard_from_a_shared_listener(None, WireKey::aliased(41, None)),
-        ["lab/mark"]
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            heard_from_a_shared_listener(&sim, None, WireKey::aliased(41, None)),
+            ["lab/mark"]
+        );
+    });
 }
 
 /// A plain put a write filter lets through names its key as the link's key-wire form says, as the
@@ -458,120 +507,135 @@ fn a_link_left_to_the_shared_session_names_a_key_the_abi_named_by_a_shared_id_by
 /// CONTROL is the put on a key no entry covers, which every form sends whole.
 #[test]
 fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
-    let at_open = KeyIdsAtOpen {
-        ids: Some(dictionary()),
-        links: vec![(LISTEN.to_owned(), KeyWireForm::Literal)],
-    };
-    let (listener, endpoint) = listener_with(OpenKeyIds::new(at_open), KeyWireForm::Shared);
-    let client = dialler_with(
-        &listener,
-        &endpoint,
-        OpenKeyIds::none(),
-        KeyWireForm::Declared,
-    );
-    let heard = hear(&client, "lab/**", WireKey::literal());
-    let filter = listener
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "lab/**",
-            &WireKey::literal(),
-            None,
-            false,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    eventually("the client's subscriber to open the filter", || {
-        !listener.write_filter_active(filter)
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    for (key, mapping) in [("lab/rig/alpha", 41), ("lab/mark", 0)] {
-        assert!(
-            matches!(
-                listener.put_plain_filtered(
-                    filter,
-                    key,
-                    wz_session_core::session_tables::KeyexprRef::by_id(mapping),
-                    b"value",
-                    &params
-                ),
-                FilteredPut::Sent(Ok(_))
-            ),
-            "{key} goes plain"
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at_open = KeyIdsAtOpen {
+            ids: Some(dictionary()),
+            links: vec![(listen_at(), KeyWireForm::Literal)],
+        };
+        let (listener, endpoint) =
+            listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Shared);
+        let client = dialler_with(
+            &sim,
+            &listener,
+            &endpoint,
+            OpenKeyIds::none(),
+            KeyWireForm::Declared,
         );
-    }
-    eventually("the client to hear the literal put", || {
-        heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+        let heard = hear(&client, "lab/**", WireKey::literal());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "lab/**",
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the client's subscriber to open the filter", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        for (key, mapping) in [("lab/rig/alpha", 41), ("lab/mark", 0)] {
+            assert!(
+                matches!(
+                    listener.put_plain_filtered(
+                        filter,
+                        key,
+                        wz_session_core::session_tables::KeyexprRef::by_id(mapping),
+                        b"value",
+                        &params
+                    ),
+                    FilteredPut::Sent(Ok(_))
+                ),
+                "{key} goes plain"
+            );
+        }
+        sim.turns_until("the client to hear the literal put", || {
+            heard.lock().unwrap().iter().any(|key| key == "lab/mark")
+        });
+        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/mark"]);
     });
-    assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/mark"]);
 }
 
 #[test]
 fn a_dialled_link_stated_declared_keeps_the_abis_form_under_a_shared_session() {
-    let (listener, endpoint) = listener(None, KeyWireForm::Declared);
-    let heard = hear(&listener, "lab/**", WireKey::literal());
-    let at_open = KeyIdsAtOpen {
-        ids: Some(dictionary()),
-        links: vec![(endpoint.clone(), KeyWireForm::Declared)],
-    };
-    let client = dialler_with(
-        &listener,
-        &endpoint,
-        OpenKeyIds::new(at_open),
-        KeyWireForm::Shared,
-    );
-    client
-        .publish_on_wire_all("lab/rig/alpha", &WireKey::literal(), b"value", &remote())
-        .expect("a put the link carries");
-    eventually("the listener to hear the put", || {
-        !heard.lock().unwrap().is_empty()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, None, KeyWireForm::Declared);
+        let heard = hear(&listener, "lab/**", WireKey::literal());
+        let at_open = KeyIdsAtOpen {
+            ids: Some(dictionary()),
+            links: vec![(endpoint.clone(), KeyWireForm::Declared)],
+        };
+        let client = dialler_with(
+            &sim,
+            &listener,
+            &endpoint,
+            OpenKeyIds::new(at_open),
+            KeyWireForm::Shared,
+        );
+        client
+            .publish_on_wire_all("lab/rig/alpha", &WireKey::literal(), b"value", &remote())
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear the put", || {
+            !heard.lock().unwrap().is_empty()
+        });
+        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha"]);
     });
-    assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha"]);
 }
 
 #[test]
 fn an_endpoint_stated_twice_is_refused_at_the_open() {
-    let at_open = KeyIdsAtOpen {
-        ids: Some(dictionary()),
-        links: vec![
-            (LISTEN.to_owned(), KeyWireForm::Literal),
-            (LISTEN.to_owned(), KeyWireForm::Shared),
-        ],
-    };
-    assert_eq!(
-        open_with_keys(
-            client_config(),
-            OpenKeyIds::new(at_open),
-            policy_of(KeyWireForm::Declared)
-        )
-        .err(),
-        Some(OpenError::KeyWireForm(KeyWireFormRefused::LinkStatedTwice))
-    );
-    let shared_without = KeyIdsAtOpen {
-        ids: None,
-        links: vec![(LISTEN.to_owned(), KeyWireForm::Shared)],
-    };
-    assert_eq!(
-        open_with_keys(
-            client_config(),
-            OpenKeyIds::new(shared_without),
-            policy_of(KeyWireForm::Declared)
-        )
-        .err(),
-        Some(OpenError::KeyWireForm(KeyWireFormRefused::NoDictionary)),
-        "an endpoint stated shared needs the dictionary as the session does"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at_open = KeyIdsAtOpen {
+            ids: Some(dictionary()),
+            links: vec![
+                (listen_at(), KeyWireForm::Literal),
+                (listen_at(), KeyWireForm::Shared),
+            ],
+        };
+        assert_eq!(
+            sim.open_ip_keyed(
+                SESSION_HOST,
+                client_config(),
+                policy_of(KeyWireForm::Declared),
+                OpenKeyIds::new(at_open),
+            )
+            .err(),
+            Some(OpenError::KeyWireForm(KeyWireFormRefused::LinkStatedTwice))
+        );
+        let shared_without = KeyIdsAtOpen {
+            ids: None,
+            links: vec![(listen_at(), KeyWireForm::Shared)],
+        };
+        assert_eq!(
+            sim.open_ip_keyed(
+                SESSION_HOST,
+                client_config(),
+                policy_of(KeyWireForm::Declared),
+                OpenKeyIds::new(shared_without),
+            )
+            .err(),
+            Some(OpenError::KeyWireForm(KeyWireFormRefused::NoDictionary)),
+            "an endpoint stated shared needs the dictionary as the session does"
+        );
+    });
 }
 
 /// How the reply to a query a peer asks by the dictionary's id 43 and the rest `/x` names its key
 /// on the wire, when the session that answers is opened under `form`: the peer is a stand-in that
 /// records each Response as it arrived.
 fn reply_key_under(
+    sim: &Sim,
     form: KeyWireForm,
 ) -> Vec<(wz_session_core::wire_id::ExprId, Option<String>, bool)> {
-    let router = super::Router::start_peer();
-    let engine = open_keyed(super::config(&router), Some(dictionary()), policy_of(form))
+    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
         .expect("the session opens");
     engine
         .declare_queryable_on_wire(
@@ -588,8 +652,8 @@ fn reply_key_under(
             ),
         )
         .expect("the engine has queryables in this build");
-    router.send(super::Command::QueryById(9, 43, "/x"));
-    super::until(&engine, "the peer to hear the reply", || {
+    router.send(Command::QueryById(9, 43, "/x"));
+    sim.reads_until(&engine, "the peer to hear the reply", || {
         router.seen(|seen| seen.reply_keys.len()) == 1
     });
     router.seen(|seen| seen.reply_keys.clone())
@@ -597,50 +661,62 @@ fn reply_key_under(
 
 #[test]
 fn a_reply_to_a_query_by_a_shared_id_repeats_its_form_with_the_bit_turned() {
-    assert_eq!(
-        reply_key_under(KeyWireForm::Shared),
-        [(43, Some("/x".to_owned()), false)]
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            reply_key_under(&sim, KeyWireForm::Shared),
+            [(43, Some("/x".to_owned()), false)]
+        );
+    });
 }
 
 #[test]
 fn a_reply_under_the_declared_form_names_its_key_whole() {
-    assert_eq!(
-        reply_key_under(KeyWireForm::Declared),
-        [(0, Some("lab/q/x".to_owned()), true)],
-        "CONTROL: the same query and reply under upstream's form"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            reply_key_under(&sim, KeyWireForm::Declared),
+            [(0, Some("lab/q/x".to_owned()), true)],
+            "CONTROL: the same query and reply under upstream's form"
+        );
+    });
 }
 
 #[test]
 fn the_session_declares_no_key_expression_under_an_id_of_the_dictionary() {
-    let held = Arc::new(KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid"));
-    let (with, _) = listener(Some(held), KeyWireForm::Shared);
-    let id = |hold: wz_capi_port::KeyHold| hold.mapping_id();
-    assert_eq!(with.acquire_keyexpr("lab/x").map(id), Ok(3));
-    assert_eq!(with.acquire_keyexpr("lab/y").map(id), Ok(4));
-    let (without, _) = listener(None, KeyWireForm::Declared);
-    assert_eq!(
-        without.acquire_keyexpr("lab/x").map(id),
-        Ok(1),
-        "CONTROL: without a dictionary the first id is 1"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let held = Arc::new(KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid"));
+        let (with, _) = listener(&sim, Some(held), KeyWireForm::Shared);
+        let id = |hold: wz_capi_port::KeyHold| hold.mapping_id();
+        assert_eq!(with.acquire_keyexpr("lab/x").map(id), Ok(3));
+        assert_eq!(with.acquire_keyexpr("lab/y").map(id), Ok(4));
+        let (without, _) = listener(&sim, None, KeyWireForm::Declared);
+        assert_eq!(
+            without.acquire_keyexpr("lab/x").map(id),
+            Ok(1),
+            "CONTROL: without a dictionary the first id is 1"
+        );
+    });
 }
 
 #[test]
 fn a_shared_form_without_a_dictionary_is_refused_before_anything_is_dialled() {
-    assert_eq!(
-        open_keyed(client_config(), None, policy_of(KeyWireForm::Shared)).err(),
-        Some(OpenError::KeyWireForm(KeyWireFormRefused::NoDictionary))
-    );
-    // The other forms need no dictionary: the open goes on, and fails for the endpoint the
-    // config does not name.
-    for form in [KeyWireForm::Literal, KeyWireForm::Declared] {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
         assert_eq!(
-            open_keyed(client_config(), None, policy_of(form)).err(),
-            Some(OpenError::NoEndpoint)
+            open_keyed(&sim, client_config(), None, policy_of(KeyWireForm::Shared)).err(),
+            Some(OpenError::KeyWireForm(KeyWireFormRefused::NoDictionary))
         );
-    }
+        // The other forms need no dictionary: the open goes on, and fails for the endpoint the
+        // config does not name.
+        for form in [KeyWireForm::Literal, KeyWireForm::Declared] {
+            assert_eq!(
+                open_keyed(&sim, client_config(), None, policy_of(form)).err(),
+                Some(OpenError::NoEndpoint)
+            );
+        }
+    });
 }
 
 /// The dictionary is held to the session's `MAX_SHARED_KEY_IDS` the config states: one entry past
@@ -648,29 +724,44 @@ fn a_shared_form_without_a_dictionary_is_refused_before_anything_is_dialled() {
 /// endpoint the config does not name).
 #[test]
 fn a_dictionary_over_the_configs_limit_is_refused_at_the_open() {
-    let stated = |most: usize| {
-        let mut config = client_config();
-        config
-            .limits
-            .select_max_shared_key_ids(Quota::at_most(most))
-            .map(|()| config)
-    };
-    let Ok(two) = stated(2) else {
-        // A build that keeps the build's value alone states no other.
-        return;
-    };
-    assert_eq!(
-        open_keyed(two, Some(dictionary()), policy_of(KeyWireForm::Declared)).err(),
-        Some(OpenError::KeyIdsOverLimit {
-            stated: 3,
-            limit: 2
-        })
-    );
-    let three = stated(3).expect("inside the domain");
-    assert_eq!(
-        open_keyed(three, Some(dictionary()), policy_of(KeyWireForm::Declared)).err(),
-        Some(OpenError::NoEndpoint)
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let stated = |most: usize| {
+            let mut config = client_config();
+            config
+                .limits
+                .select_max_shared_key_ids(Quota::at_most(most))
+                .map(|()| config)
+        };
+        let Ok(two) = stated(2) else {
+            // A build that keeps the build's value alone states no other.
+            return;
+        };
+        assert_eq!(
+            open_keyed(
+                &sim,
+                two,
+                Some(dictionary()),
+                policy_of(KeyWireForm::Declared)
+            )
+            .err(),
+            Some(OpenError::KeyIdsOverLimit {
+                stated: 3,
+                limit: 2
+            })
+        );
+        let three = stated(3).expect("inside the domain");
+        assert_eq!(
+            open_keyed(
+                &sim,
+                three,
+                Some(dictionary()),
+                policy_of(KeyWireForm::Declared)
+            )
+            .err(),
+            Some(OpenError::NoEndpoint)
+        );
+    });
 }
 
 /// The key every Interest below asks about: an entry of the dictionary of its own (id 41).
@@ -685,26 +776,26 @@ type InterestKey = (ExprId, Option<String>);
 /// [`ASKED`], which it names the key by, as a pico ABI does for a declared key. Answers that id
 /// and what the stand-in recorded.
 fn interest_keys_under(
+    sim: &Sim,
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
-    ask: impl FnOnce(&Engine, ExprId),
+    ask: impl FnOnce(&IpEngine, ExprId),
 ) -> (ExprId, Vec<InterestKey>) {
-    let router = super::Router::start_peer();
-    let engine =
-        open_keyed(super::config(&router), ids, policy_of(form)).expect("the session opens");
+    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
     let declared = engine
         .acquire_keyexpr(ASKED)
         .expect("a session with ids left declares")
         .mapping_id();
     ask(&engine, declared);
-    super::until(&engine, "the peer to see the Interest", || {
+    sim.reads_until(&engine, "the peer to see the Interest", || {
         router.seen(|seen| seen.interest_keys.len()) == 1
     });
     (declared, router.seen(|seen| seen.interest_keys.clone()))
 }
 
 /// A write filter on [`ASKED`] that asks by the declaration `declared`, as a pico publisher asks.
-fn filter_by(engine: &Engine, declared: ExprId) {
+fn filter_by(engine: &IpEngine, declared: ExprId) {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -722,29 +813,39 @@ fn filter_by(engine: &Engine, declared: ExprId) {
 
 #[test]
 fn a_write_filters_interest_on_a_literal_link_names_its_key_whole() {
-    let (_, keys) = interest_keys_under(None, KeyWireForm::Literal, filter_by);
-    assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, keys) = interest_keys_under(&sim, None, KeyWireForm::Literal, filter_by);
+        assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
+    });
 }
 
 #[test]
 fn a_write_filters_interest_on_a_shared_link_names_the_dictionary_id() {
-    let (_, keys) = interest_keys_under(Some(dictionary()), KeyWireForm::Shared, filter_by);
-    assert_eq!(keys, [(41, None)]);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, keys) =
+            interest_keys_under(&sim, Some(dictionary()), KeyWireForm::Shared, filter_by);
+        assert_eq!(keys, [(41, None)]);
+    });
 }
 
 #[test]
 fn a_write_filters_interest_on_a_declared_link_names_the_declaration() {
-    let (declared, keys) = interest_keys_under(None, KeyWireForm::Declared, filter_by);
-    assert_eq!(
-        keys,
-        [(declared, None)],
-        "CONTROL: upstream's form keeps the key as the ABI named it"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (declared, keys) = interest_keys_under(&sim, None, KeyWireForm::Declared, filter_by);
+        assert_eq!(
+            keys,
+            [(declared, None)],
+            "CONTROL: upstream's form keeps the key as the ABI named it"
+        );
+    });
 }
 
 /// A liveliness subscriber on [`ASKED`], declared by the declaration `declared`.
 #[cfg(feature = "liveliness")]
-fn tokens_by(engine: &Engine, declared: ExprId) {
+fn tokens_by(engine: &IpEngine, declared: ExprId) {
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
     let sink = wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {});
@@ -756,15 +857,18 @@ fn tokens_by(engine: &Engine, declared: ExprId) {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_liveliness_subscribers_interest_follows_the_links_form() {
-    let (_, keys) = interest_keys_under(None, KeyWireForm::Literal, tokens_by);
-    assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
-    let (declared, keys) = interest_keys_under(None, KeyWireForm::Declared, tokens_by);
-    assert_eq!(keys, [(declared, None)], "CONTROL: upstream's form");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, keys) = interest_keys_under(&sim, None, KeyWireForm::Literal, tokens_by);
+        assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
+        let (declared, keys) = interest_keys_under(&sim, None, KeyWireForm::Declared, tokens_by);
+        assert_eq!(keys, [(declared, None)], "CONTROL: upstream's form");
+    });
 }
 
 /// A liveliness get on [`ASKED`], asked by the declaration `declared`.
 #[cfg(feature = "liveliness-get")]
-fn alive_by(engine: &Engine, declared: ExprId) {
+fn alive_by(engine: &IpEngine, declared: ExprId) {
     let issued = engine.liveliness_get_on_wire(
         ASKED,
         &WireKey::aliased(declared, None),
@@ -778,10 +882,13 @@ fn alive_by(engine: &Engine, declared: ExprId) {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_gets_interest_follows_the_links_form() {
-    let (_, keys) = interest_keys_under(None, KeyWireForm::Literal, alive_by);
-    assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
-    let (declared, keys) = interest_keys_under(None, KeyWireForm::Declared, alive_by);
-    assert_eq!(keys, [(declared, None)], "CONTROL: upstream's form");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, keys) = interest_keys_under(&sim, None, KeyWireForm::Literal, alive_by);
+        assert_eq!(keys, [(0, Some(ASKED.to_owned()))]);
+        let (declared, keys) = interest_keys_under(&sim, None, KeyWireForm::Declared, alive_by);
+        assert_eq!(keys, [(declared, None)], "CONTROL: upstream's form");
+    });
 }
 
 /// A publisher's bare put on a session that holds the dictionary goes the plain way: where its one
@@ -793,68 +900,72 @@ fn a_liveliness_gets_interest_follows_the_links_form() {
 /// key by the declaration, or by a head or a plan taken over one that names it whole.
 #[test]
 fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declaration() {
-    use std::sync::atomic::Ordering::SeqCst;
-    for (stated, by_head) in [(KeyWireForm::Declared, true), (KeyWireForm::Literal, false)] {
-        let at_open = KeyIdsAtOpen {
-            ids: Some(dictionary()),
-            links: vec![(LISTEN.to_owned(), stated)],
-        };
-        let (listener, endpoint) = listener_with(OpenKeyIds::new(at_open), KeyWireForm::Declared);
-        let client = dialler_with(
-            &listener,
-            &endpoint,
-            OpenKeyIds::none(),
-            KeyWireForm::Declared,
-        );
-        let heard = hear(&client, "lab/**", WireKey::literal());
-        let hold = listener
-            .acquire_keyexpr("lab/p")
-            .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-        let filter = listener
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "lab/p",
-                &WireKey::literal(),
-                None,
-                false,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        eventually("the client's subscriber to open the filter", || {
-            !listener.write_filter_active(filter)
-        });
-        let params = PublishOptions::put()
-            .plain_put_params()
-            .expect("a plain put");
-        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
-        let (plans, heads) = (
-            listener.takes.plans.load(SeqCst),
-            listener.takes.planned.load(SeqCst),
-        );
-        for _ in 0..4 {
-            assert!(
-                matches!(
-                    listener.publish_filtered(filter, "lab/p", &wire, b"v", None),
-                    FilteredPut::Sent(Ok(_))
-                ),
-                "the bare put goes plain"
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use std::sync::atomic::Ordering::SeqCst;
+        for (stated, by_head) in [(KeyWireForm::Declared, true), (KeyWireForm::Literal, false)] {
+            let at_open = KeyIdsAtOpen {
+                ids: Some(dictionary()),
+                links: vec![(listen_at(), stated)],
+            };
+            let (listener, endpoint) =
+                listener_with(&sim, OpenKeyIds::new(at_open), KeyWireForm::Declared);
+            let client = dialler_with(
+                &listener,
+                &endpoint,
+                OpenKeyIds::none(),
+                KeyWireForm::Declared,
             );
+            let heard = hear(&client, "lab/**", WireKey::literal());
+            let hold = listener
+                .acquire_keyexpr("lab/p")
+                .expect("a session with ids left declares");
+            let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+            let filter = listener
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "lab/p",
+                    &WireKey::literal(),
+                    None,
+                    false,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            sim.turns_until("the client's subscriber to open the filter", || {
+                !listener.write_filter_active(filter)
+            });
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+            let (plans, heads) = (
+                listener.takes.plans.load(SeqCst),
+                listener.takes.planned.load(SeqCst),
+            );
+            for _ in 0..4 {
+                assert!(
+                    matches!(
+                        listener.publish_filtered(filter, "lab/p", &wire, b"v", None),
+                        FilteredPut::Sent(Ok(_))
+                    ),
+                    "the bare put goes plain"
+                );
+            }
+            let (plans, heads) = (
+                listener.takes.plans.load(SeqCst) - plans,
+                listener.takes.planned.load(SeqCst) - heads,
+            );
+            if by_head {
+                assert_eq!(heads, 4, "a declared link is sent every put from the head");
+                assert!(plans >= 1, "and a put after the first from the plan");
+            } else {
+                assert_eq!(heads, 0, "a literal link is sent the put's parts");
+                assert_eq!(plans, 0, "and no plan names the key its way");
+            }
+            sim.turns_until("the client to hear every put", || {
+                heard.lock().unwrap().len() == 4
+            });
+            assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
         }
-        let (plans, heads) = (
-            listener.takes.plans.load(SeqCst) - plans,
-            listener.takes.planned.load(SeqCst) - heads,
-        );
-        if by_head {
-            assert_eq!(heads, 4, "a declared link is sent every put from the head");
-            assert!(plans >= 1, "and a put after the first from the plan");
-        } else {
-            assert_eq!(heads, 0, "a literal link is sent the put's parts");
-            assert_eq!(plans, 0, "and no plan names the key its way");
-        }
-        eventually("the client to hear every put", || {
-            heard.lock().unwrap().len() == 4
-        });
-        assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
-    }
+    });
 }

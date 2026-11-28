@@ -906,7 +906,7 @@ impl SimWaits {
     /// Turn the world if the schedule says so, then sort the ready waits of `on` to its front:
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        WORLD.with(|world| world.asked(timeout_ms));
+        WORLD.with(|world| world.asked(timeout_ms, on.len()));
         let moved = WORLD.with(|world| !world.turning.get() && world.turns_now()) && turn_world();
         let ready = {
             let state = self.net.state();
@@ -1364,7 +1364,7 @@ struct World {
     /// The network of the simulation on this thread, which a socket bound here reaches.
     net: RefCell<Option<Net>>,
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
-    waits: RefCell<Vec<u32>>,
+    waits: RefCell<Vec<AskedWait>>,
     quiet: Cell<u32>,
     /// The draws of the schedule the seed gives the world's turns.
     draws: Cell<u64>,
@@ -1391,9 +1391,12 @@ impl World {
             .expect("a socket of the world is bound on the thread of a simulation")
     }
 
-    fn asked(&self, timeout_ms: u32) {
+    fn asked(&self, timeout_ms: u32, inputs: usize) {
         if self.live.get() && !self.turning.get() {
-            self.waits.borrow_mut().push(timeout_ms);
+            self.waits.borrow_mut().push(AskedWait {
+                bound_ms: timeout_ms,
+                inputs,
+            });
         }
     }
 
@@ -1450,6 +1453,15 @@ std::thread_local! {
 struct Handed {
     id: usize,
     step: Rc<dyn Fn()>,
+}
+
+/// A wait a session asked of its links, as the world records it (`Sim::take_asked_waits`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AskedWait {
+    /// The bound it was asked with, in milliseconds.
+    pub(super) bound_ms: u32,
+    /// How many inputs the one wait names: each link's, each port's, each group's.
+    pub(super) inputs: usize,
 }
 
 /// What a turn of the world turns: a stand-in, or an engine handed to the world.
@@ -1565,15 +1577,31 @@ impl Sim {
     /// a session it dials answers its handshake once the test hands that one to the world
     /// (`Self::beside`).
     pub(super) fn open_ip_on(&self, host: IpAddr, config: CoopConfig) -> EngineHold<IpEngine> {
-        CoopEngine::open(
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
+    /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
+    /// (`CoopEngine::open_with_key_ids`): its answer handed back, so a test holds an open to its
+    /// refusal as well as to the session it opens.
+    pub(super) fn open_ip_keyed(
+        &self,
+        host: IpAddr,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+        CoopEngine::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner(),
             self.clock(),
             self.entropy_on(host),
             config,
+            policy,
+            key_ids,
         )
-        .expect("the session opens")
     }
 
     /// The links of a session on the simulated network.
@@ -1692,6 +1720,18 @@ impl Sim {
     /// A router stand-in that is the node `zid` (four bytes of it), accepting at `at`: a node
     /// beside [`Self::stand_in`]'s, which a session dials as a face of its own.
     pub(super) fn stand_in_as(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
+        self.stand_in_announcing(at, zid, WhatAmI::Router, catch_all)
+    }
+
+    /// [`Self::stand_in_as`], announcing itself as `whatami`: a peer is told what a router is not
+    /// (the key form of the shared key ids, whose rule sends a router the declared form).
+    pub(super) fn stand_in_announcing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
         let OpenedLink { sink, pump } = self
             .net
             .bind::<OneTask>(Claim::At(at), None, false)
@@ -1699,7 +1739,7 @@ impl Sim {
         let session = StandInSession::start(
             sink,
             pump,
-            router_node(zid, catch_all),
+            stand_in_node(zid, whatami, catch_all),
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
             self.clock(),
@@ -1722,7 +1762,7 @@ impl Sim {
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: router_node(zid, catch_all),
+            node: stand_in_node(zid, WhatAmI::Router, catch_all),
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
@@ -1853,6 +1893,15 @@ impl Sim {
 
     /// The bounds of the waits the session asked of its links since the last take, in order.
     pub(super) fn take_waits(&self) -> Vec<u32> {
+        self.take_asked_waits()
+            .into_iter()
+            .map(|wait| wait.bound_ms)
+            .collect()
+    }
+
+    /// The waits the session asked of its links since the last take, in order, each with the
+    /// inputs it named: what a test of what one wait covers reads.
+    pub(super) fn take_asked_waits(&self) -> Vec<AskedWait> {
         WORLD.with(|world| core::mem::take(&mut *world.waits.borrow_mut()))
     }
 
@@ -1924,16 +1973,17 @@ impl Sim {
 
     /// Read `engine` (`SessionDrive::read`, with no bound of its own) until `done`, the clock
     /// standing still: the waits of the reads turn the world. What a read answers is not looked
-    /// at, as a program that reads in a loop does not look at it.
+    /// at, as a program that reads in a loop does not look at it. How many reads it took, which
+    /// a test of what one read hands out counts.
     pub(super) fn reads_until<L: CoopLinks + 'static>(
         &self,
         engine: &CoopEngine<L, SetClock>,
         what: &str,
         mut done: impl FnMut() -> bool,
-    ) {
-        for _ in 0..STEPS {
+    ) -> usize {
+        for reads in 0..STEPS {
             if done() {
-                return;
+                return reads;
             }
             let _ = SessionDrive::read(engine, false);
         }
@@ -1942,6 +1992,7 @@ impl Sim {
             "{what} did not come within {STEPS} reads (seed {:#x})",
             self.seed
         );
+        STEPS
     }
 
     fn steps<L: CoopLinks + 'static>(
@@ -2067,12 +2118,12 @@ impl StandIn {
     }
 }
 
-/// Who a router stand-in of the world is: the node `zid`, a router at the accepting end of its
-/// link, with the router's catch-all subscriber or without it.
-fn router_node(zid: u8, catch_all: CatchAll) -> StandInNode {
+/// Who a stand-in of the world is: the node `zid`, announcing itself as `whatami` at the accepting
+/// end of its link, with the router's catch-all subscriber or without it.
+fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode {
     StandInNode {
         zid,
-        whatami: WhatAmI::Router,
+        whatami,
         role: SessionRole::Acceptor,
         catch_all,
     }
@@ -2814,6 +2865,39 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
         assert!(
             SessionDrive::is_closed(&*watched),
             "a session let go of is closed"
+        );
+    });
+}
+
+/// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
+/// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
+/// stand-in. The CONTROL is the waits of the open and of the steps that brought the session to
+/// rest, taken before the read. Turned red by a record that leaves out a wait a read asks, or one
+/// that counts its inputs otherwise than the set the wait is given.
+#[test]
+fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            idle_wait_ms: 100,
+            lease_ms: 60_000,
+            ..sim.config()
+        });
+        sim.rest(&engine);
+        assert!(
+            !sim.take_asked_waits().is_empty(),
+            "CONTROL: the open and the steps to rest asked waits"
+        );
+        let _ = SessionDrive::read(&*engine, false);
+        let waits = sim.take_asked_waits();
+        let lone = AskedWait {
+            bound_ms: 100,
+            inputs: 1,
+        };
+        assert!(
+            !waits.is_empty() && waits.iter().all(|wait| *wait == lone),
+            "the read waits on its one link for the idle wait: {waits:?}"
         );
     });
 }
