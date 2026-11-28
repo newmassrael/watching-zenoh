@@ -1145,20 +1145,10 @@ fn own_link_buffers(
     Ok((rx_bytes, tx))
 }
 
-/// `len` zero bytes on the heap, or `None` when the heap has no room for them: `vec![0; len]`
-/// with no path that ends the program.
+/// `len` zero bytes on the heap, or `None` when the heap has no room for them; the session
+/// core's one body, which a kept publish's place is taken by too.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub fn zeroed_bytes(len: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).ok()?;
-    // SAFETY: room for `len` bytes was reserved above, and each is written before the length
-    // covers it.
-    unsafe {
-        core::ptr::write_bytes(bytes.as_mut_ptr(), 0, len);
-        bytes.set_len(len);
-    }
-    Some(bytes)
-}
+pub use wz_session_core::byte_cells::zeroed_bytes;
 
 /// The most slots a link lends: what a session needs of it (`SESSION_TX_SLOTS`), and never fewer
 /// than eight.

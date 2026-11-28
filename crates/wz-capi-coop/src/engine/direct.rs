@@ -866,7 +866,7 @@ pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
 /// A send on a group is marked at this place (`CoopEngine::publish_to_groups`), so a droppable
 /// leg to the groups behind one is dropped as a face's leg behind a send on its face is
 /// (`LinkRooms::for_held`): its mark is below those of a holder that sends on no face
-/// (`NOT_SENDING`, `WAITING`, `PUBLISHING`), which the last places' marks are.
+/// (`Holder::Step`, `Holder::Waiting`, `Holder::Publish`), which the last places' marks are.
 #[cfg(feature = "group")]
 pub(super) const GROUPS_LEG: usize = usize::MAX - 3;
 
@@ -2733,7 +2733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 // Marked as a read working out its wait, which holds no send: a droppable publish
                 // that finds the session held tries it again at once (`LinkRooms::for_held`).
-                let _waiting = SendingOn::enter(&self.sending_on, WAITING);
+                let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
                 let core = &held.0;
                 now_us = core.now_us();
                 if now_us >= until_us
@@ -3203,7 +3203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // Marked as a holder that holds no send, so a droppable publish that finds the session
         // held for the wait tries it again at once (`LinkRooms::for_held`).
-        let _waiting = SendingOn::enter(&self.sending_on, WAITING);
+        let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         let wait = held.0.idle_wait(most_ms);
         #[cfg(feature = "group")]
         if let (Some(awaits), IdleWait::Input { on, ms }) = (awaits, &wait) {
