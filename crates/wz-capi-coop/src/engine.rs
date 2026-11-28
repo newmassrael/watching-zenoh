@@ -12793,7 +12793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         params: &PlainPutParams,
     ) -> FilteredPut {
         // The declaration names the whole key, as a group is sent it too.
-        let wire = WireKey::aliased(declared.id, None).at_row(declared.row);
+        let wire = WireKey::aliased_whole(declared.id).at_row(declared.row);
         self.put_on_links(&PutOn {
             keyexpr,
             wire: &wire,

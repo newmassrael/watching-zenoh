@@ -602,9 +602,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "declare-queryable",
 ] }
 # The tests hand the engine their own closures as callbacks (`shared-sinks`), which the C library
-# over this engine never does, and keys that keep an object of their own (`key-anchors`), as the
-# advanced plane's do.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors"] }
+# over this engine never does, keys that keep an object of their own (`key-anchors`), as the
+# advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 
 [lints]
 workspace = true

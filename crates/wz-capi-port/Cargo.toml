@@ -82,8 +82,15 @@ shared-sinks = []
 # of an ABI whose declarations are retracted by an object of its own rather than by the session's
 # count of holders, the advanced subscriber's host (`wz-ext-pubsub`'s `engine-host`, which the
 # pico ABI's advanced plane and the zenoh-c ABI run) and the Rust API. A build without it keeps
-# nothing beside a key's name, and an anchor is of no size in every row of an entity.
-key-anchors = []
+# nothing beside a key's name, and an anchor is of no size in every row of an entity. A kept key
+# that is kept something else copies its rest first, so it names `owned-key-rests`.
+key-anchors = ["owned-key-rests"]
+# The rest of a key past its declaration as a copy the key owns (`WireKey::aliased`): the form of
+# an ABI whose rest lies in no key the engine is handed beside it, the Rust API's publication and
+# the advanced subscriber's host. A C library over the cooperative engine names a rest by its
+# length in the key it hands with it (`WireKey::aliased_tail`), so a build without it holds no
+# text in a key and a key has no drop.
+owned-key-rests = []
 
 [dependencies]
 # The lock of a build without `std` (src/sync.rs): the image links the implementation, as it does
