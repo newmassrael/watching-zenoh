@@ -2570,8 +2570,14 @@ mod unicast_endpoint_tests {
     }
 }
 
-/// The shape of the dial role's session: one that dials at most the endpoints the build admits
-/// (`MAX_STATIC_CONNECT`), advertising the preset's batch and admitting no face besides its dial,
+/// The endpoints a region the build lays out when it is compiled holds a text row for: as many as
+/// the build dials at most (`MAX_STATIC_CONNECT`), so a session of the region's shape that dials
+/// fewer leaves rows unwritten and one that dials more is refused at its open by that limit.
+#[cfg(not(feature = "engine-tokio"))]
+const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
+
+/// The shape of the dial role's session: one that dials at most the endpoints its region holds
+/// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
 /// under the build's policies, as `open_on_coop` makes the config of a session that listens on
 /// nothing and joins no group, a client's and a peer's alike.
 #[cfg(not(feature = "engine-tokio"))]
@@ -2579,7 +2585,7 @@ const fn dial_role_shape(
     limits: &SessionLimits,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(wz_capi_coop::arena::PlanShape::dial_only(
-        wz_session_core::caps::MAX_STATIC_CONNECT,
+        REGION_DIALS,
         pico_unicast_batch(limits),
         &SessionPolicy::defaults(),
     ))
@@ -2603,11 +2609,7 @@ const fn listener_shape(
         Err(refused) => return Err(refused),
     };
     Ok(wz_capi_coop::arena::PlanShape::listening(
-        if dials {
-            wz_session_core::caps::MAX_STATIC_CONNECT
-        } else {
-            0
-        },
+        if dials { REGION_DIALS } else { 0 },
         faces_besides_dial(Some(faces), dials),
         handshakes,
         pico_unicast_batch(limits),

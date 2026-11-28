@@ -464,15 +464,18 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "lends and `tests::arena` holds to the lent rows; "
         "`resource-snapshot` gates `CoopEngine::message_reading`, what the receive paths of the "
         "session's links and groups counted, which `tests::congestion` and `tests::group` read; "
-        "`tables-on-use` gates off `region`, the state of a session whose shape the build fixes, "
-        "which a session whose tables take their memory on use holds apart instead "
-        "(`engine::state_places::OwnState`), and the crate's own tests run both forms: "
-        "`tests::region` the region and `tests::on_use` the on-use form, through the leg "
-        "`nondefault-tests-gate.sh` gives `tables-on-use`",
+        "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the "
+        "shapes of a session that listens on `udp/` and of a group's member, by which the pico "
+        "ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those "
+        "sessions when they are compiled (`session::preset_shapes`), and which the crate's own "
+        "`tests::arena` holds to the shape of the config each stands for "
+        "(`a_listeners_shape_is_the_shape_of_its_config`, "
+        "`a_group_members_shape_is_the_shape_of_its_config`)",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "group",
                 "group-host",
                 "listen",
                 "query",
@@ -482,10 +485,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "scout",
                 "scout-datagram",
                 "shared-key-ids",
-                "tables-on-use",
                 "time-base",
                 "tls-mbedtls",
                 "transport-stats",
+                "udp-listen",
             }
         ),
     ),

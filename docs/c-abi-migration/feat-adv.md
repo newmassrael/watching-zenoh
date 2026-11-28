@@ -458,7 +458,9 @@ The api-size lane read the listing and found no copies in the advanced plane
 (`api-size.md` section 4.4): `declare_subscriber_state` 9,265 (the host's `declare_in` 5,745,
 `declare_over` 3,607) and `ze_declare_advanced_publisher` 6,743 (the composite's `declare_in`
 4,285) are each one declaration's work. This section reads each declaration beside zenoh-pico
-1.10.2's (`vendor/zenoh-pico/src/api/advanced_publisher.c`, `advanced_subscriber.c`) and splits
+1.10.2's (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`z_result_t ze_declare_advanced_publisher(`, `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(`) and splits
 the difference into what wz does that pico does not (behaviour, which goes to the feature-parity
 lane as switch candidates) and what pico does in fewer bytes (shape, stepped here).
 

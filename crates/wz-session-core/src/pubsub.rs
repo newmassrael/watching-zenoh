@@ -4379,8 +4379,9 @@ impl<P: Storage> InterestSide<P> {
     /// one declaration for each subscription it reaches and its `Final`, and nothing of it is
     /// kept, so its FUTURE half and its cancellation stage nothing. An AGGREGATE interest is
     /// answered by subscription as well, as zenoh-pico's answer reads no AGGREGATE flag
-    /// (`vendor/zenoh-pico/src/session/interest.c` @ `static z_result_t
-    /// _z_interest_send_decl_subscriber(`). How many declarations the chain stages.
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `static z_result_t _z_interest_send_decl_subscriber(`). How many declarations the chain
+    /// stages.
     #[cfg(not(feature = "interest-future"))]
     fn answer<L: LocalSubscribers + ?Sized>(
         &mut self,

@@ -228,7 +228,7 @@ fn kept_text<'a>(
     // A text with no config and no metadata is its own kept text: nothing is left out or put in
     // order, so it is answered where it lies, held to the bound `kept` holds a text to.
     if read.locator.len() == endpoint.len() {
-        return if endpoint.len() <= wz_session_core::caps::MAX_LOCATOR_LEN {
+        return if endpoint.len() <= kept.capacity() {
             Ok(endpoint)
         } else {
             Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
