@@ -80,7 +80,6 @@ use crate::round::RoundRows;
 use crate::round::{Round, RoundCounts};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::Shared;
-#[cfg(wz_on_use)]
 use wz_runtime_coop::kept::SharedClaim;
 #[cfg(any(
     wz_lent,
@@ -879,10 +878,6 @@ struct LentApart {
     /// lies inline in the engine's place; a table of the arena's rows makes each row's own.
     #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
     router: SessionReassembly,
-    /// The place the engine is written at; none where it lies in an allocation of its own
-    /// (`SharedClaim`).
-    #[cfg(not(wz_on_use))]
-    engine: EnginePlace,
     handle_place: Option<HandlePlace>,
     lodgings: LodgingPlaces,
     #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -1993,24 +1988,30 @@ struct Confined<T>(T);
 struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static>(StateLock<Confined<Core<L, C>>>);
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
-    /// `core` behind the lock, made in `at` with the state written in the lock's own place, its
-    /// key arena guarded by it from now on.
+    /// The lock made in `at`, nobody holding it, and the place of the state it guards handed back,
+    /// for the open to write a whole `Core` in where it stays, part by part
+    /// ([`LockForm::init_lock_at`]); its key arena is then guarded by the lock
+    /// ([`Self::guard_keys`]).
     ///
     /// # Safety
-    /// As for [`LockForm::init_at`], of a `Self`.
-    unsafe fn init_at(at: NonNull<Self>, core: Core<L, C>) {
-        // Named by the address each hold marks its thread with (`Self::lock`): the lock lies here
-        // from now on.
+    /// As for [`LockForm::init_lock_at`], of a `Self`.
+    unsafe fn init_lock_at(at: NonNull<Self>) -> NonNull<Core<L, C>> {
+        // SAFETY: the caller's contract, for the one field; the state lies inside the lock's cell,
+        // so its place is not null.
+        unsafe {
+            let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
+                core::ptr::addr_of_mut!((*at.as_ptr()).0),
+            ));
+            NonNull::new_unchecked(core::ptr::addr_of_mut!((*cell.as_ptr()).0))
+        }
+    }
+
+    /// The key arena of `core`, the state written in the lock that lies at `at`, guarded by that
+    /// lock from now on: named by the address each hold marks its thread with (`Self::lock`).
+    fn guard_keys(at: NonNull<Self>, core: &Core<L, C>) {
         core.session
             .keys
             .guard_by_owner_lock(at.as_ptr().cast_const().cast(), session_held_here);
-        // SAFETY: the caller's contract, for the one field.
-        unsafe {
-            <CoopForm as LockForm>::init_at(
-                NonNull::new_unchecked(core::ptr::addr_of_mut!((*at.as_ptr()).0)),
-                |state| state.write(Confined(core)),
-            );
-        }
     }
 
     fn lock(&self) -> CoreGuard<'_, L, C> {
@@ -2062,7 +2063,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
         // SAFETY: this guard holds the session's lock from its taking to its drop, the lock that
-        // guards the arena (`CoreLock::init_at`), and the proof borrows the guard.
+        // guards the arena (`CoreLock::guard_keys`), and the proof borrows the guard.
         unsafe { KeysLocked::vouched(&self.guard.0.session.keys) }
     }
 
@@ -7887,96 +7888,119 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             places,
             room,
         );
-        // Each field is made in the order its makers need: the config and policy are read before
-        // they are moved.
-        let core = Core {
-            local,
-            clock,
-            rooms,
-            transport: TransportState {
-                #[cfg(feature = "listen")]
-                tx_pool_short: lent.tx_pool_short,
-                links: supervised,
-                endpoints: lent.transport.endpoints,
-                #[cfg(feature = "group")]
-                groups: Vec::new(),
-                #[cfg(feature = "link-admission")]
-                admission: link_admission,
-                wire_zid: wire,
-                gate_cells: cells.gate,
-                actions_cells: cells.actions,
-                #[cfg(feature = "shared-key-ids")]
-                key_forms,
-                #[cfg(wz_round)]
-                router: lent.router,
-                // The Router lies beside the one link the read steps itself, apart from the
-                // session's state (`direct`).
-                #[cfg(not(wz_round))]
-                router: (),
-                // SAFETY: the handle is held by the transport and the links' tasks, all dropped
-                // before the place's owner, `Core::steps`, which hands out no `&mut` of it.
-                lend: RouterLend::over(unsafe { lent.steps.router.share() }),
-            },
-            session: SessionState {
-                registry: lent.registry,
-                #[cfg(feature = "connectivity")]
-                watchers,
-                #[cfg(not(feature = "connectivity"))]
-                watchers: (),
-                entities: (),
-                keys: lent.keys,
-                #[cfg(feature = "shared-key-ids")]
-                key_ids: key_ids.at_open.ids,
-                #[cfg(not(feature = "shared-key-ids"))]
-                key_ids: (),
-                // From 0, and `()` without `local-queryable`.
-                local_requests: Default::default(),
-                matching: MatchingRead::default(),
-                replay_pacing: ReplayPacing::of_snapshot(&policy, resolve_limits(&config)),
-                #[cfg(feature = "queryable")]
-                plane: lent.plane,
-                #[cfg(not(feature = "queryable"))]
-                plane: (),
-                gets: (),
-                #[cfg(wz_round)]
-                lane: lent.samples,
-                #[cfg(not(wz_round))]
-                lane: (),
-            },
-            // SAFETY: the handle is held by `registry_lend` and the dispatch of the links and
-            // groups, in the transport and the tasks, all dropped before the place's owner,
-            // `Core::steps`, which hands out no `&mut` of it.
+        // Nothing of the open is refused from here. The engine's place is made now: the place the
+        // open lent it in the arena, or the allocation it claimed where the tables take their
+        // memory on use. Its state is written below where it stays, behind its lock, each field
+        // from the local it was made in, so no part of it is moved whole on its way.
+        #[cfg(not(wz_on_use))]
+        let claim = {
+            // The place is a span of the arena, aligned as a span starts.
+            const { assert!(Shared::<Self>::layout().align() <= wz_session_core::bounded::ARENA_ALIGN) };
+            // SAFETY: the place was lent to the engine alone, aligned as asserted above and as
+            // large as `Shared::<Self>::layout`, in the arena its memory keeps; the engine is read
+            // through it only once it is written whole (`Self::engine_of`).
+            unsafe { SharedClaim::<Self>::placed(lent.engine.at, lent.engine.memory) }
+        };
+        // SAFETY: the claim's place is valid for writes of a `Self` that stays there, so the place
+        // of its lock is too; nothing takes the lock before the engine is handed out.
+        let core_at = unsafe {
+            CoreLock::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
+                (*claim.value().as_ptr()).core
+            )))
+        };
+        let at = core_at.as_ptr();
+        // SAFETY: `at` is the place of the state inside the lock, valid for writes of a `Core`
+        // that stays there, and so is each of its fields, its transport's and its session's: each
+        // is written once below, in the order its makers need (the config and the policy read before
+        // they are moved, the handles of the step places taken before the places are), and nothing
+        // reads the state before it is whole. The handles: the Router's is held by the transport
+        // and the links' tasks, the registry's by `registry_lend` and the dispatch of the links and
+        // groups, in the transport and the tasks, all dropped before the places' owner,
+        // `Core::_steps`, which hands out no `&mut` of them.
+        unsafe {
+            addr_of_mut!((*at).local).write(local);
+            addr_of_mut!((*at).clock).write(clock);
+            addr_of_mut!((*at).rooms).write(rooms);
+            let transport = addr_of_mut!((*at).transport);
+            #[cfg(feature = "listen")]
+            addr_of_mut!((*transport).tx_pool_short).write(lent.tx_pool_short);
+            addr_of_mut!((*transport).links).write(supervised);
+            addr_of_mut!((*transport).endpoints).write(lent.transport.endpoints);
+            #[cfg(feature = "group")]
+            addr_of_mut!((*transport).groups).write(Vec::new());
+            #[cfg(feature = "link-admission")]
+            addr_of_mut!((*transport).admission).write(link_admission);
+            addr_of_mut!((*transport).wire_zid).write(wire);
+            addr_of_mut!((*transport).gate_cells).write(cells.gate);
+            addr_of_mut!((*transport).actions_cells).write(cells.actions);
+            #[cfg(feature = "shared-key-ids")]
+            addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(wz_round)]
-            registry_lend: RegistryLend::over(unsafe { lent.steps.registry.share() }),
-            #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
-            wake,
-            entropy,
-            config,
-            policy,
-            released: false,
-            #[cfg(all(feature = "resource-snapshot", feature = "group"))]
-            retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger::new(),
-            #[cfg(wz_round)]
-            links_settled: None,
+            addr_of_mut!((*transport).router).write(lent.router);
+            // The Router lies beside the one link the read steps itself, apart from the session's
+            // state (`direct`).
             #[cfg(not(wz_round))]
-            link_due_us: u64::MAX,
-            ledger,
+            addr_of_mut!((*transport).router).write(());
+            addr_of_mut!((*transport).lend).write(RouterLend::over(lent.steps.router.share()));
+            let session = addr_of_mut!((*at).session);
+            addr_of_mut!((*session).registry).write(lent.registry);
+            #[cfg(feature = "connectivity")]
+            addr_of_mut!((*session).watchers).write(watchers);
+            #[cfg(not(feature = "connectivity"))]
+            addr_of_mut!((*session).watchers).write(());
+            addr_of_mut!((*session).entities).write(());
+            addr_of_mut!((*session).keys).write(lent.keys);
+            #[cfg(feature = "shared-key-ids")]
+            addr_of_mut!((*session).key_ids).write(key_ids.at_open.ids);
+            #[cfg(not(feature = "shared-key-ids"))]
+            addr_of_mut!((*session).key_ids).write(());
+            // From 0, and `()` without `local-queryable`.
+            addr_of_mut!((*session).local_requests).write(Default::default());
+            addr_of_mut!((*session).matching).write(MatchingRead::default());
+            addr_of_mut!((*session).replay_pacing)
+                .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
+            #[cfg(feature = "queryable")]
+            addr_of_mut!((*session).plane).write(lent.plane);
+            #[cfg(not(feature = "queryable"))]
+            addr_of_mut!((*session).plane).write(());
+            addr_of_mut!((*session).gets).write(());
+            #[cfg(wz_round)]
+            addr_of_mut!((*session).lane).write(lent.samples);
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*session).lane).write(());
+            #[cfg(wz_round)]
+            addr_of_mut!((*at).registry_lend)
+                .write(RegistryLend::over(lent.steps.registry.share()));
+            #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+            addr_of_mut!((*at).wake).write(wake);
+            addr_of_mut!((*at).entropy).write(entropy);
+            addr_of_mut!((*at).config).write(config);
+            addr_of_mut!((*at).policy).write(policy);
+            addr_of_mut!((*at).released).write(false);
+            #[cfg(all(feature = "resource-snapshot", feature = "group"))]
+            addr_of_mut!((*at).retired_groups)
+                .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
+            #[cfg(wz_round)]
+            addr_of_mut!((*at).links_settled).write(None);
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*at).link_due_us).write(u64::MAX);
+            addr_of_mut!((*at).ledger).write(ledger);
             #[cfg(test)]
-            services: core::cell::Cell::new(0),
+            addr_of_mut!((*at).services).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            clock_reads: core::cell::Cell::new(0),
+            addr_of_mut!((*at).clock_reads).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            link_polls: core::cell::Cell::new(0),
+            addr_of_mut!((*at).link_polls).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            links_let_go: core::cell::Cell::new(0),
+            addr_of_mut!((*at).links_let_go).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            filter_rows: core::cell::Cell::new(0),
+            addr_of_mut!((*at).filter_rows).write(core::cell::Cell::new(0));
             #[cfg(test)]
-            epoch_reads: core::cell::Cell::new(0),
+            addr_of_mut!((*at).epoch_reads).write(core::cell::Cell::new(0));
             #[cfg(all(test, feature = "std"))]
-            plan_links: core::cell::Cell::new(0),
+            addr_of_mut!((*at).plan_links).write(core::cell::Cell::new(0));
             #[cfg(all(feature = "group", wz_round))]
-            group_reads: 0,
+            addr_of_mut!((*at).group_reads).write(0);
             #[cfg(all(
                 test,
                 feature = "std",
@@ -7984,30 +8008,125 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 feature = "app-transport",
                 not(feature = "threads")
             ))]
-            group_places_made: 0,
+            addr_of_mut!((*at).group_places_made).write(0);
             #[cfg(all(test, feature = "std"))]
-            task_clock_reads: core::cell::Cell::new(0),
+            addr_of_mut!((*at).task_clock_reads).write(core::cell::Cell::new(0));
             #[cfg(feature = "ticker")]
-            tickers: Tickers::reserved(caps::MAX_TICKERS),
-            session_time,
-            places: lent.places,
+            addr_of_mut!((*at).tickers).write(Tickers::reserved(caps::MAX_TICKERS));
+            addr_of_mut!((*at).session_time).write(session_time);
+            addr_of_mut!((*at).places).write(lent.places);
             #[cfg(wz_on_use)]
-            _handle: lent.handle_block,
-            _steps: lent.steps,
+            addr_of_mut!((*at)._handle).write(lent.handle_block);
+            addr_of_mut!((*at)._steps).write(lent.steps);
             #[cfg(feature = "link-admission")]
-            _admission: admission,
+            addr_of_mut!((*at)._admission).write(admission);
             #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
-            face_chains: lent.transport.reassembly,
+            addr_of_mut!((*at).face_chains).write(lent.transport.reassembly);
             #[cfg(not(wz_lent))]
-            _state: lent.state,
+            addr_of_mut!((*at)._state).write(lent.state);
             #[cfg(not(wz_on_use))]
-            arena: lent.arena,
+            addr_of_mut!((*at).arena).write(lent.arena);
+        }
+        // Each field of the state, of its transport and of its session is written above, one
+        // statement each: a field added to any of them and not there fails this pattern.
+        let _every_field_is_written = |core: &Core<L, C>| {
+            let Core {
+                local: _,
+                clock: _,
+                rooms: _,
+                transport:
+                    TransportState {
+                        #[cfg(feature = "listen")]
+                            tx_pool_short: _,
+                        links: _,
+                        endpoints: _,
+                        #[cfg(feature = "group")]
+                            groups: _,
+                        #[cfg(feature = "link-admission")]
+                            admission: _,
+                        wire_zid: _,
+                        gate_cells: _,
+                        actions_cells: _,
+                        #[cfg(feature = "shared-key-ids")]
+                            key_forms: _,
+                        router: _,
+                        lend: _,
+                    },
+                session:
+                    SessionState {
+                        registry: _,
+                        watchers: _,
+                        entities: _,
+                        keys: _,
+                        key_ids: _,
+                        local_requests: _,
+                        matching: _,
+                        replay_pacing: _,
+                        plane: _,
+                        gets: _,
+                        lane: _,
+                    },
+                #[cfg(wz_round)]
+                    registry_lend: _,
+                #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
+                    wake: _,
+                entropy: _,
+                config: _,
+                policy: _,
+                released: _,
+                #[cfg(all(feature = "resource-snapshot", feature = "group"))]
+                    retired_groups: _,
+                #[cfg(wz_round)]
+                    links_settled: _,
+                #[cfg(not(wz_round))]
+                    link_due_us: _,
+                ledger: _,
+                #[cfg(test)]
+                    services: _,
+                #[cfg(test)]
+                    clock_reads: _,
+                #[cfg(test)]
+                    link_polls: _,
+                #[cfg(test)]
+                    links_let_go: _,
+                #[cfg(test)]
+                    filter_rows: _,
+                #[cfg(test)]
+                    epoch_reads: _,
+                #[cfg(all(test, feature = "std"))]
+                    plan_links: _,
+                #[cfg(all(feature = "group", wz_round))]
+                    group_reads: _,
+                #[cfg(all(
+                    test,
+                    feature = "std",
+                    feature = "group",
+                    feature = "app-transport",
+                    not(feature = "threads")
+                ))]
+                    group_places_made: _,
+                #[cfg(all(test, feature = "std"))]
+                    task_clock_reads: _,
+                #[cfg(feature = "ticker")]
+                    tickers: _,
+                session_time: _,
+                places: _,
+                #[cfg(wz_on_use)]
+                    _handle: _,
+                _steps: _,
+                #[cfg(feature = "link-admission")]
+                    _admission: _,
+                #[cfg(all(wz_on_use, any(feature = "listen", feature = "group"), not(wz_round)))]
+                    face_chains: _,
+                #[cfg(not(wz_lent))]
+                    _state: _,
+                #[cfg(not(wz_on_use))]
+                    arena: _,
+            } = core;
         };
         let apart = LentApart {
             #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
             router: lent.router,
-            #[cfg(not(wz_on_use))]
-            engine: lent.engine,
             handle_place: lent.handle_place,
             lodgings: lent.lodgings,
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -8016,39 +8135,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             cache: lent.cache,
         };
         Ok(Self::engine_of(
-            core,
+            claim,
+            core_at,
             apart,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
             taken,
             #[cfg(any(feature = "engine-rows", test))]
             row,
-            #[cfg(wz_on_use)]
-            claim,
         ))
     }
 
-    /// The engine over `core`, written at the place the open lent it in the session's arena, or in
-    /// the allocation of its own the open claimed for it (`claim`) where the tables take their
-    /// memory on use, and counted by its holders there, put in the row `row` the open claimed for
-    /// it, which reaches it without holding it (`EngineHandle`, in a build that keeps the table),
-    /// with what the open lent apart from the state (`apart`) and the rows of the faces' read
-    /// slots where they are lent (`taken`). Out of line, so the open's measure shows it apart.
+    /// The engine at the place the open claimed for it (`claim`): the place it lent it in the
+    /// session's arena, or the allocation of its own where the tables take their memory on use,
+    /// counted by its holders there, its state written by the open behind its lock at `core`
+    /// ([`CoreLock::init_lock_at`]); put in the row `row` the open claimed for it, which reaches
+    /// it without holding it (`EngineHandle`, in a build that keeps the table), with what the open
+    /// lent apart from the state (`apart`) and the rows of the faces' read slots where they are
+    /// lent (`taken`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
-        core: Core<L, C>,
+        claim: SharedClaim<Self>,
+        core: NonNull<Core<L, C>>,
         apart: LentApart,
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
         taken: direct::FaceSlots<L, C>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
-        #[cfg(wz_on_use)] claim: SharedClaim<Self>,
     ) -> EngineHold<Self> {
-        // The place is a span of the arena, aligned as a span starts.
-        const { assert!(Shared::<Self>::layout().align() <= wz_session_core::bounded::ARENA_ALIGN) };
         let LentApart {
             #[cfg(all(not(wz_round), not(any(feature = "listen", feature = "group"))))]
             router,
-            #[cfg(not(wz_on_use))]
-                engine: place,
             handle_place,
             lodgings,
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
@@ -8056,6 +8171,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "advanced-cache")]
             cache,
         } = apart;
+        let this = claim.value();
+        let at = this.as_ptr();
+        // SAFETY: the open wrote the state whole at `core`, inside the lock at the engine's place,
+        // and nothing takes the lock or reads the state but this body before the engine is handed
+        // out below.
+        let core = unsafe { core.as_ref() };
+        // SAFETY: `at` is the engine's place, so the place of its lock lies inside it.
+        CoreLock::guard_keys(
+            unsafe { NonNull::new_unchecked(addr_of_mut!((*at).core)) },
+            core,
+        );
         // SAFETY: the engine holds the handle beside the `Core` it owns and uses it last in its
         // own drop, before its fields, `core` among them, are dropped; the round's owner changes it
         // no more.
@@ -8085,103 +8211,99 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let handed_limits = HandedLimits::new(core.config.tx_queue.sizes);
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.arena.bytes();
-        let make = |this: NonNull<Self>| {
-            // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
-            // taken out of its row at its close and first in its drop, before its place is given
-            // back.
+        // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
+        // taken out of its row at its close and first in its drop, before its place is given
+        // back.
+        #[cfg(any(feature = "engine-rows", test))]
+        let reach = unsafe { row.fill(this) };
+        // The round hands the queries it holds to their queryables through the engine,
+        // which sends what they answer. A read that steps its one link itself holds no query
+        // in the round (`queries`).
+        #[cfg(all(feature = "queryable", wz_round))]
+        {
+            let answering: NonNull<dyn crate::round::AnswersQueries<crate::calls::CoopCalls>> =
+                this;
+            // SAFETY: the engine owns the round and tells it to answer no more first in
+            // its drop, before the round is let go of; the place is the engine's from here
+            // on.
+            unsafe { samples.answer_queries_with(answering) };
+        }
+        // SAFETY: `at` is the engine's place, valid for writes of a `Self` that stays there
+        // (`SharedClaim::value`), so each field is too; each field but the state, which the open
+        // wrote, is written once, below, and the locks are made where they stay.
+        unsafe {
+            #[cfg(not(wz_round))]
+            direct::DirectFaces::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).direct)),
+                #[cfg(not(any(feature = "listen", feature = "group")))]
+                router,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                taken,
+            );
+            #[cfg(all(not(wz_round), feature = "group"))]
+            addr_of_mut!((*at).joins_groups).write(joins_groups);
+            addr_of_mut!((*at).rooms).write(rooms);
+            addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
+            addr_of_mut!((*at).held_drop).write(held_drop);
+            addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).handed)),
+                |table| table.write(handed),
+            );
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).owed).write(AtomicBool::new(false));
+            #[cfg(wz_round)]
+            addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
+            #[cfg(all(feature = "threads", wz_round))]
+            HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
+            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            addr_of_mut!((*at).handed_limits).write(handed_limits);
+            #[cfg(feature = "transport-stats")]
+            addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
+            #[cfg(wz_round)]
+            addr_of_mut!((*at).samples).write(samples);
+            #[cfg(not(wz_round))]
+            addr_of_mut!((*at).releases).write(RowReleases::new());
+            addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
+            #[cfg(feature = "queryable")]
+            addr_of_mut!((*at).plane).write(plane);
+            #[cfg(feature = "query")]
+            addr_of_mut!((*at).gets_ended).write(AtomicBool::new(false));
+            #[cfg(feature = "connectivity")]
+            addr_of_mut!((*at).faces).write(faces);
+            #[cfg(any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            ))]
+            addr_of_mut!((*at).decl_watches).write(decl_watches);
+            addr_of_mut!((*at).zid).write(wire);
+            addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            #[cfg(feature = "ticker")]
+            addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
+            #[cfg(feature = "threads")]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).reader)),
+                |reader| reader.write(None),
+            );
+            #[cfg(feature = "threads")]
+            addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
+            addr_of_mut!((*at).deliveries).write(Deliveries::new());
+            #[cfg(not(wz_on_use))]
+            addr_of_mut!((*at).arena_bytes).write(arena_bytes);
+            addr_of_mut!((*at).handle_place).write(handle_place);
+            addr_of_mut!((*at).lodgings).write(lodgings);
+            #[cfg(feature = "advanced-cache")]
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).cache)), |held| {
+                held.write(cache)
+            });
+            #[cfg(test)]
+            addr_of_mut!((*at).takes).write(Takes::default());
             #[cfg(any(feature = "engine-rows", test))]
-            let reach = unsafe { row.fill(this) };
-            // The round hands the queries it holds to their queryables through the engine,
-            // which sends what they answer. A read that steps its one link itself holds no query
-            // in the round (`queries`).
-            #[cfg(all(feature = "queryable", wz_round))]
-            {
-                let answering: NonNull<dyn crate::round::AnswersQueries<crate::calls::CoopCalls>> =
-                    this;
-                // SAFETY: the engine owns the round and tells it to answer no more first in
-                // its drop, before the round is let go of; the place is the engine's from here
-                // on.
-                unsafe { samples.answer_queries_with(answering) };
-            }
-            let at = this.as_ptr();
-            // SAFETY: `at` is the engine's place, valid for writes of a `Self` that stays there
-            // (`Shared::placed_with`), so each field is too; each field is written once, below,
-            // and the locks are made where they stay.
-            unsafe {
-                #[cfg(not(wz_round))]
-                direct::DirectFaces::init_at(
-                    NonNull::new_unchecked(addr_of_mut!((*at).direct)),
-                    #[cfg(not(any(feature = "listen", feature = "group")))]
-                    router,
-                    #[cfg(any(feature = "listen", feature = "group"))]
-                    taken,
-                );
-                #[cfg(all(not(wz_round), feature = "group"))]
-                addr_of_mut!((*at).joins_groups).write(joins_groups);
-                CoreLock::init_at(NonNull::new_unchecked(addr_of_mut!((*at).core)), core);
-                addr_of_mut!((*at).rooms).write(rooms);
-                addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
-                addr_of_mut!((*at).held_drop).write(held_drop);
-                addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
-                #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                os::mutex_in(
-                    NonNull::new_unchecked(addr_of_mut!((*at).handed)),
-                    |table| table.write(handed),
-                );
-                #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                addr_of_mut!((*at).owed).write(AtomicBool::new(false));
-                #[cfg(wz_round)]
-                addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
-                #[cfg(all(feature = "threads", wz_round))]
-                HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
-                #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-                addr_of_mut!((*at).handed_limits).write(handed_limits);
-                #[cfg(feature = "transport-stats")]
-                addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
-                #[cfg(wz_round)]
-                addr_of_mut!((*at).samples).write(samples);
-                #[cfg(not(wz_round))]
-                addr_of_mut!((*at).releases).write(RowReleases::new());
-                addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
-                #[cfg(feature = "queryable")]
-                addr_of_mut!((*at).plane).write(plane);
-                #[cfg(feature = "query")]
-                addr_of_mut!((*at).gets_ended).write(AtomicBool::new(false));
-                #[cfg(feature = "connectivity")]
-                addr_of_mut!((*at).faces).write(faces);
-                #[cfg(any(
-                    feature = "remote-declaration-watch",
-                    feature = "declarations-synced-event"
-                ))]
-                addr_of_mut!((*at).decl_watches).write(decl_watches);
-                addr_of_mut!((*at).zid).write(wire);
-                addr_of_mut!((*at).closed).write(AtomicBool::new(false));
-                #[cfg(feature = "ticker")]
-                addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
-                #[cfg(feature = "threads")]
-                os::mutex_in(
-                    NonNull::new_unchecked(addr_of_mut!((*at).reader)),
-                    |reader| reader.write(None),
-                );
-                #[cfg(feature = "threads")]
-                addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
-                addr_of_mut!((*at).deliveries).write(Deliveries::new());
-                #[cfg(not(wz_on_use))]
-                addr_of_mut!((*at).arena_bytes).write(arena_bytes);
-                addr_of_mut!((*at).handle_place).write(handle_place);
-                addr_of_mut!((*at).lodgings).write(lodgings);
-                #[cfg(feature = "advanced-cache")]
-                os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).cache)), |held| {
-                    held.write(cache)
-                });
-                #[cfg(test)]
-                addr_of_mut!((*at).takes).write(Takes::default());
-                #[cfg(any(feature = "engine-rows", test))]
-                addr_of_mut!((*at).reach).write(reach);
-            }
-        };
-        // Each field of the engine is written above, one statement each: a field added to the
-        // engine and not there fails this pattern.
+            addr_of_mut!((*at).reach).write(reach);
+        }
+        // Each field of the engine is written above, one statement each, and its state (`core`) by
+        // the open: a field added to the engine and not there fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
                 #[cfg(not(wz_round))]
@@ -8242,15 +8364,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     reach: _,
             } = engine;
         };
-        // SAFETY: the place was lent to the engine alone, aligned as asserted above and as large as
-        // `Shared::<Self>::layout`, in the arena `place.memory` keeps; the engine is read through
-        // its place only once it is written.
-        #[cfg(not(wz_on_use))]
-        let engine = unsafe { Shared::placed_with(place.at, place.memory, make) };
-        // SAFETY: the claim is this open's alone; the engine is read through its place only once
-        // `make` has written it whole.
-        #[cfg(wz_on_use)]
-        let engine = unsafe { claim.made(make) };
+        // SAFETY: every field of the engine is written: its state by the open, the rest above.
+        let engine = unsafe { claim.written() };
         EngineHold::of(engine)
     }
 
