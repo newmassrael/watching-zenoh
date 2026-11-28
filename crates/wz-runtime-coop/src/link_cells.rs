@@ -39,7 +39,7 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag, LentByteCells};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::placed::PlacedRef;
 
-use crate::link_storage::{BufferSource, HeapBuffers, LinkTables};
+use crate::link_storage::{BufferSource, HeapBuffers, LentBuffers, LinkTables};
 use crate::session_drive::SessionDatagramLink;
 
 /// What a cell keeps before its value: how many handles name it and where the value lies, where its
@@ -380,14 +380,70 @@ impl<N: CountKind> CountKind for OnHeap<N> {
     }
 }
 
+/// Counted as `N` counts, every cell claimed of the table its session lent ([`LentCells`]) and
+/// every link's buffers of the tables it lent ([`LentBuffers`]), with no maker of the heap for
+/// either: the kind of a session that lends its links every table at its open, before any link
+/// opens, so a part made before a lend or past a table is refused and none is made on the heap. Its
+/// udp ports and its groups take what `N`'s take, and what its links share is counted as `N`'s is.
+pub struct OnLent<N: CountKind>(PhantomData<fn() -> N>);
+
+impl<N: CountKind> CountKind for OnLent<N> {
+    type Flag = N::Flag;
+    type Shared = N::Shared;
+    type Cells = LentCells<N::Flag>;
+    type Buffers = LentBuffers<N::Flag>;
+    #[cfg(feature = "udp-listen")]
+    type Ports = N::Ports;
+    type Groups = N::Groups;
+
+    #[inline]
+    fn read(word: &CountWord) -> usize {
+        N::read(word)
+    }
+
+    #[inline]
+    fn update(word: &CountWord, f: impl FnMut(usize) -> Option<usize>) -> usize {
+        N::update(word, f)
+    }
+
+    type Local<T> = N::Local<T>;
+
+    #[inline]
+    fn new_local<T>(value: T) -> Self::Local<T> {
+        N::new_local(value)
+    }
+
+    #[inline]
+    fn with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        N::with_local(local, f)
+    }
+
+    #[inline]
+    fn try_with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> Option<U> {
+        N::try_with_local(local, f)
+    }
+}
+
+/// Where the cells of a source come from ([`CellSource::ORIGIN`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellOrigin {
+    /// Every cell a block of the heap: the source names no table.
+    Heap,
+    /// A cell of the table the session lent, or a block of the heap while it lent none.
+    TableOrHeap,
+    /// A cell of the table the session lent alone: none while it lent none, and the part that
+    /// asked for one is refused as one past the table's cells is.
+    Table,
+}
+
 /// Where the cells of a kind of handle are made ([`CountKind::Cells`]), as what makes a link's
 /// parts holds it: a table a session lent, claimed a cell at a time, or the heap. A type, not only
 /// a value, so a kind whose sessions never lend a table makes its cells through a source that
 /// names none ([`HeapCells`]), and its makers hold no claim of a table.
 pub trait CellSource<F: CellFlag>: Copy + Default {
-    /// Whether a cell may be claimed of a table: `false` for a source whose every cell is the
-    /// heap's, whose makers then call the heap's maker alone.
-    const LENDS: bool;
+    /// Where a cell comes from, which picks the maker a cell is made by when the build is
+    /// compiled: the heap's alone, a table's alone, or a table's and the heap's while none is lent.
+    const ORIGIN: CellOrigin;
 
     /// The table a cell is claimed of now: `None` for a cell of the heap.
     fn table(&self) -> Option<&LentByteCells<F>>;
@@ -398,7 +454,7 @@ pub trait CellSource<F: CellFlag>: Copy + Default {
 /// links outside a session's arena). What a stack holds before its session lends it cells, and
 /// after.
 impl<F: CellFlag> CellSource<F> for Option<LentByteCells<F>> {
-    const LENDS: bool = true;
+    const ORIGIN: CellOrigin = CellOrigin::TableOrHeap;
 
     #[inline(always)]
     fn table(&self) -> Option<&LentByteCells<F>> {
@@ -412,11 +468,49 @@ impl<F: CellFlag> CellSource<F> for Option<LentByteCells<F>> {
 pub struct HeapCells;
 
 impl<F: CellFlag> CellSource<F> for HeapCells {
-    const LENDS: bool = false;
+    const ORIGIN: CellOrigin = CellOrigin::Heap;
 
     #[inline(always)]
     fn table(&self) -> Option<&LentByteCells<F>> {
         None
+    }
+}
+
+/// The table a session lent and nothing else: a cell is claimed of it, and a part made while none
+/// is lent is refused as one past its cells is, so no cell is made on the heap. The source of a
+/// kind whose sessions lend their links every table at their open, before any link opens
+/// ([`OnLent`]).
+pub struct LentCells<F: CellFlag>(Option<LentByteCells<F>>);
+
+// Not derived: a derive would ask `F: Copy`, and an atomic flag is not; the source holds a handle
+// on the flags, which is.
+impl<F: CellFlag> Clone for LentCells<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: CellFlag> Copy for LentCells<F> {}
+
+impl<F: CellFlag> Default for LentCells<F> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+/// The table `lent` names, `None` for a session that laid out no such table.
+impl<F: CellFlag> From<Option<LentByteCells<F>>> for LentCells<F> {
+    fn from(lent: Option<LentByteCells<F>>) -> Self {
+        Self(lent)
+    }
+}
+
+impl<F: CellFlag> CellSource<F> for LentCells<F> {
+    const ORIGIN: CellOrigin = CellOrigin::Table;
+
+    #[inline(always)]
+    fn table(&self) -> Option<&LentByteCells<F>> {
+        self.0.as_ref()
     }
 }
 
@@ -526,8 +620,9 @@ fn head_in<F: CellFlag>(
 }
 
 /// A cell made through `cells` for a slot of `layout`, its head written with `whole` and
-/// `place`: [`head_in`] for a source that may lend a table, and a block of the heap with no table
-/// named for one whose every cell is the heap's. Inlined: what is left is a call of one body.
+/// `place`, by the maker its origin names: [`head_in`] for a source of a table or the heap,
+/// `lent_head` for one of a table alone, and a block of the heap with no table named for one whose
+/// every cell is the heap's. Inlined: what is left is a call of one body.
 #[inline(always)]
 fn head_of<F: CellFlag, S: CellSource<F>>(
     cells: &S,
@@ -535,11 +630,24 @@ fn head_of<F: CellFlag, S: CellSource<F>>(
     whole: DropWhole,
     place: usize,
 ) -> Option<NonNull<CellHead<F>>> {
-    if S::LENDS {
-        head_in(cells.table(), layout, whole, place)
-    } else {
-        heap_head(layout, whole, place)
+    match S::ORIGIN {
+        CellOrigin::Heap => heap_head(layout, whole, place),
+        CellOrigin::TableOrHeap => head_in(cells.table(), layout, whole, place),
+        CellOrigin::Table => lent_head(cells.table(), layout, whole, place),
     }
+}
+
+/// A claimed cell of `cells` for a slot of `layout`, its head written with `whole` and `place`:
+/// `None` while no table is lent, and otherwise as `table_head` answers. Out of line, as
+/// [`head_in`] is, so a source of a table alone names no maker of the heap.
+#[inline(never)]
+fn lent_head<F: CellFlag>(
+    cells: Option<&LentByteCells<F>>,
+    layout: Layout,
+    whole: DropWhole,
+    place: usize,
+) -> Option<NonNull<CellHead<F>>> {
+    table_head(cells?, layout, whole, place)
 }
 
 /// A claimed cell of `cells` for a slot of `layout`, its head written with `whole` and
@@ -1897,6 +2005,32 @@ mod tests {
             1,
             "dropped once, on the other thread"
         );
+        assert_eq!(cells.in_use(), 0, "the cell is back in the table");
+    }
+
+    /// A source of the lent table alone makes no cell while no table is lent, where a source of
+    /// the table or the heap makes one of the heap, and claims a cell of the table once one is.
+    /// Turned red by a lent source that falls back on the heap (`CellOrigin::Table` made as
+    /// `TableOrHeap` in `head_of`), or one that does not claim of the table it holds.
+    #[test]
+    fn a_lent_source_makes_no_cell_of_the_heap() {
+        let unlent = LentCells::<Cell<bool>>::default();
+        assert!(matches!(
+            CellRc::<u32, OnLent<OneTask>>::in_cells_of(&unlent, 7),
+            Err(7)
+        ));
+        let none: Option<LentByteCells<Cell<bool>>> = None;
+        let heap = CellRc::<u32, OneTask>::in_cells_of(&none, 7)
+            .expect("CONTROL: a source of the table or the heap makes a cell of the heap");
+        assert_eq!(*heap, 7);
+        let cells = table_of::<Cell<bool>>(CellRc::<u32>::cell_bytes());
+        let lent = LentCells::from(Some(cells));
+        let Ok(claimed) = CellRc::<u32, OnLent<OneTask>>::in_cells_of(&lent, 9) else {
+            panic!("a free cell of the table");
+        };
+        assert_eq!(*claimed, 9);
+        assert_eq!(cells.in_use(), 1, "claimed of the table");
+        drop(claimed);
         assert_eq!(cells.in_use(), 0, "the cell is back in the table");
     }
 }

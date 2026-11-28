@@ -1337,9 +1337,10 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 }
 
 /// The router stand-in's link lends its session two slots of the stand-in's whole batch, which a
-/// lend-only session that batches needs. The CONTROL is the host's links as they come, which lend
-/// the slots their session needs (`SESSION_TX_SLOTS`), each as long as their receive buffer, and
-/// none past them while those are out.
+/// lend-only session that batches needs. The CONTROL is links of the stand-in's kind as they come,
+/// stated no slots, which lend the slots their session needs (`SESSION_TX_SLOTS`), each as long
+/// as their receive buffer, and none past them while those are out. Not the engine's links: where
+/// the open lends their tables, one bound outside an open has none and is refused.
 #[test]
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     use wz_session_core::qos::Priority;
@@ -1362,7 +1363,15 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     sink.tx_slot_abort(grant.slot);
     sink.tx_slot_abort(second.slot);
 
-    let OpenedLink { sink: plain, .. } = host_links(LOOPBACK, PosixTcpDial)
+    #[cfg(not(wz_on_use))]
+    assert!(
+        matches!(
+            host_links(LOOPBACK, PosixTcpDial).open_acceptor(0),
+            Err(wz_runtime_coop::session_drive::LinkOpenError::Exhausted)
+        ),
+        "an engine's link bound outside an open has no tables and is refused"
+    );
+    let OpenedLink { sink: plain, .. } = RouterLinks::new(LOOPBACK, PosixTcpDial)
         .open_acceptor(0)
         .expect("bind a plain end");
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
@@ -4333,9 +4342,8 @@ mod congestion;
 mod decl_watch;
 mod dial_in_flight;
 mod direct_receive;
-// The runtime of a build whose read steps every face itself and that joins no group, which runs
-// no task.
-#[cfg(not(any(wz_round, feature = "group")))]
+// The runtime of a build whose read steps every face and every group itself, which runs no task.
+#[cfg(not(wz_round))]
 mod direct_runtime;
 mod entity_tables;
 // The mark the session's lock makes against a wait on a face is kept only in a debug build, and

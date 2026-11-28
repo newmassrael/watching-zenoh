@@ -11,7 +11,8 @@
 //! `socket2` for the AP engine), written here over the host's own sockets ([`MulticastSocket`]), so
 //! that a host library without `std` opens a group as the one with it does. [`bind_joined`] makes
 //! the socket that receives a group, [`bind_sender`] the one that only sends; each is bound,
-//! non-blocking, and handed over with the group address its datagrams are written to.
+//! non-blocking, and handed over with the group address its datagrams are written to. A link's two
+//! are [`bind_link`]'s, made from one plan.
 //!
 //! [`HostGroupTransport`] is the two as the transport of a session's group face, which the shared
 //! group drive loop runs on: a datagram is taken when one is queued and never waited for, since
@@ -407,6 +408,14 @@ impl Plan {
         }
     }
 
+    /// The plan of a multicast LINK: the `multicast-link-requires-iface` rule read on the plan the
+    /// keys made, then the interface upstream's link joins and sends on where the keys chose none.
+    /// One reading of the host's interfaces a plan, which both of a link's sockets are made from.
+    fn for_link(self, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
+        self.require_chosen_interface(cfg)?;
+        Ok(self.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces()))
+    }
+
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
     /// leaves the plan unpinned, as no key does, which is why this reads the plan and not the key.
     fn interface_is_chosen(&self) -> bool {
@@ -672,13 +681,66 @@ pub fn bind_joined<S: MulticastSocket>(
     let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
     let hops = hop_limit(cfg)?;
     let plan = match rx_bind {
-        RxBind::Wildcard => {
-            plan.require_chosen_interface(cfg)?;
-            plan.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces())
-        }
+        RxBind::Wildcard => plan.for_link(cfg)?,
         RxBind::Group => plan,
     };
     joined_on(&plan, port, rx_bind, cfg.loopback, hops).map_err(MulticastError::Socket)
+}
+
+/// What a multicast LINK's two sockets are made by, resolved once before either exists: the plan
+/// of its keys with the link's interface, the hop limit, and the address its sender binds. Every
+/// refusal a key can give is found here, so a refused link leaves no membership behind.
+struct LinkPlan {
+    plan: Plan,
+    hops: Option<u8>,
+    local: SocketAddr,
+}
+
+impl LinkPlan {
+    fn resolve(group: IpAddr, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
+        let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
+        let hops = hop_limit(cfg)?;
+        let plan = plan.for_link(cfg)?;
+        let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
+        Ok(Self { plan, hops, local })
+    }
+}
+
+/// A multicast LINK's two sockets, as upstream's link holds them: the joined one every member's
+/// datagrams are read on, the one this member sends from, and the group and port it writes to.
+pub struct LinkSockets<S> {
+    /// The socket joined to the group on its port, bound on the family's wildcard.
+    pub read: S,
+    /// The socket this member sends from, on a port of its own.
+    pub write: S,
+    /// The group and the port its datagrams are written to: the joined socket's port when the
+    /// link named port 0.
+    pub group: SocketAddr,
+}
+
+/// Make a multicast LINK's two sockets from one plan: the joined socket as [`bind_joined`] makes
+/// a link's ([`RxBind::Wildcard`]), then the sender as [`bind_sender`] makes a link's, aimed at
+/// the joined socket's port when `port` is 0. The keys, the link's interface and the sender's
+/// address are resolved once, before either socket exists, so both sockets stand on the same
+/// interface whatever the host's table says between the two.
+pub fn bind_link<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    cfg: &SocketConfig<'_>,
+) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
+    let link = LinkPlan::resolve(group, cfg)?;
+    let read = joined_on::<S>(&link.plan, port, RxBind::Wildcard, cfg.loopback, link.hops)
+        .map_err(MulticastError::Socket)?;
+    let port = match port {
+        0 => read.socket.local().port(),
+        named => named,
+    };
+    let write = sent_from::<S>(&link.plan, link.local, true, cfg.loopback, link.hops, port)?;
+    Ok(LinkSockets {
+        read: read.socket,
+        write: write.socket,
+        group: write.peer,
+    })
 }
 
 /// The joined socket of `plan` on `port`: bound as `rx_bind` says, non-blocking, its egress
@@ -763,13 +825,22 @@ pub fn bind_sender<S: MulticastSocket>(
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
     let plan = Plan::resolve(group, cfg, JoinsRead::No)?;
     let hops = hop_limit(cfg)?;
-    let plan = if link {
-        plan.require_chosen_interface(cfg)?;
-        plan.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces())
-    } else {
-        plan
-    };
+    let plan = if link { plan.for_link(cfg)? } else { plan };
     let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
+    sent_from(&plan, local, link, cfg.loopback, hops, port)
+}
+
+/// The send socket of `plan` bound to `local`: non-blocking, leaving by the interface of `local`
+/// for a `link` and by the plan's own egress otherwise, the loopback policy and the hop limit
+/// applied, aimed at the group on `port`.
+fn sent_from<S: MulticastSocket>(
+    plan: &Plan,
+    local: SocketAddr,
+    link: bool,
+    loopback: Loopback,
+    hops: Option<u8>,
+    port: u16,
+) -> Result<Bound<S>, MulticastError<S::Error>> {
     let socket = S::bind(local).map_err(MulticastError::Socket)?;
     socket.make_nonblocking().map_err(MulticastError::Socket)?;
     if link {
@@ -777,7 +848,7 @@ pub fn bind_sender<S: MulticastSocket>(
     } else {
         plan.pin_egress(&socket).map_err(MulticastError::Socket)?;
     }
-    Plan::loop_back(&socket, cfg.loopback).map_err(MulticastError::Socket)?;
+    Plan::loop_back(&socket, loopback).map_err(MulticastError::Socket)?;
     if let Some(hops) = hops {
         socket
             .set_multicast_hops(hops)
@@ -1629,8 +1700,118 @@ mod tests {
         ));
     }
 
+    /// A link's plan is resolved once for both of its sockets: the keys' interface, the hop limit
+    /// and the address the sender binds, filled from that interface. Turned red by a link plan that
+    /// reads the sender's address otherwise than from the plan both sockets are made by.
+    #[test]
+    fn a_links_plan_holds_its_interface_hops_and_sender_address() {
+        let cfg = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(3),
+            ..SocketConfig::default()
+        };
+        let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
+        assert_eq!(link.plan, v4_plan(Some(Ipv4Addr::LOCALHOST)));
+        assert_eq!(link.hops, Some(3));
+        assert_eq!(link.local, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    }
+
+    /// Every refusal of a link's keys comes before either of its sockets exists, the sender's
+    /// `#bind=` among them, which a link made as two calls read only once its group was joined.
+    /// Turned red by a link that makes its joined socket before it reads the sender's keys.
+    #[test]
+    fn a_links_refusals_come_before_either_socket() {
+        let requires = SocketConfig {
+            link_requires_iface: true,
+            ..SocketConfig::default()
+        };
+        let joins = [IpAddr::V6(Ipv6Addr::LOCALHOST)];
+        let other_join = SocketConfig {
+            iface: Some("127.0.0.1"),
+            extra_joins: &joins,
+            ..SocketConfig::default()
+        };
+        let other_bind = SocketConfig {
+            iface: Some("127.0.0.1"),
+            bind: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..SocketConfig::default()
+        };
+        let too_far = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(256),
+            ..SocketConfig::default()
+        };
+        for (cfg, refused) in [
+            (requires, PlanError::NoInterfaceChosen),
+            (other_join, PlanError::Join),
+            (other_bind, PlanError::Bind),
+            (too_far, PlanError::Ttl(256)),
+        ] {
+            assert_eq!(
+                LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).err(),
+                Some(refused)
+            );
+            assert!(
+                matches!(
+                    bind_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg),
+                    Err(MulticastError::Plan(e)) if e == refused
+                ),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// A link's sender is made from the link's plan: bound to the address the plan filled, leaving
+    /// by it, the loopback policy and the hop limit applied, aimed at the group on the port it is
+    /// handed. Turned red by a sender that reads keys of its own.
+    #[test]
+    fn a_links_sender_is_made_from_the_links_plan() {
+        let cfg = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(3),
+            loopback: Loopback::Off,
+            ..SocketConfig::default()
+        };
+        let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
+        let sender = sent_from::<PosixUdpSocket>(
+            &link.plan,
+            link.local,
+            true,
+            cfg.loopback,
+            link.hops,
+            7446,
+        )
+        .expect("a link's sender on the loopback");
+        assert_eq!(sender.peer, SocketAddr::from((GROUP, 7446)));
+        assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(sender.socket.local().port(), 0);
+        let egress = option(
+            &sender.socket,
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_IF,
+            libc::in_addr { s_addr: 0 },
+        );
+        assert_eq!(
+            Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
+            Ipv4Addr::LOCALHOST
+        );
+        assert_eq!(
+            option(&sender.socket, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, -1),
+            3
+        );
+        assert_eq!(
+            option(
+                &sender.socket,
+                libc::IPPROTO_IP,
+                libc::IP_MULTICAST_LOOP,
+                -1
+            ),
+            0
+        );
+    }
+
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
-    /// refusal is the socket's.
+    /// refusal is the socket's, whether the joined socket is made alone or as a link's.
     #[test]
     fn a_link_to_an_address_that_is_no_group_is_refused_by_the_kernel() {
         let cfg = SocketConfig {
@@ -1644,6 +1825,12 @@ mod tests {
                 &cfg,
                 RxBind::Wildcard
             ),
+            Err(MulticastError::Socket(PosixNetError::Membership(
+                libc::EINVAL
+            )))
+        ));
+        assert!(matches!(
+            bind_link::<PosixUdpSocket>(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 0, &cfg),
             Err(MulticastError::Socket(PosixNetError::Membership(
                 libc::EINVAL
             )))

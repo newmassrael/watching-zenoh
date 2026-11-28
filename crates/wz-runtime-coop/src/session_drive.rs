@@ -1351,7 +1351,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// ([`CountKind::Cells`](crate::link_cells::CountKind::Cells)): in a cell of a table the
     /// session lent, where a link that finds none free is [`LinkOpenError::Exhausted`] and none is
     /// placed on the heap; on the heap where it lent none, or where the kind's cells are the
-    /// heap's alone. The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
+    /// heap's alone; refused where it lent none and the kind's cells are a lent table's alone.
+    /// The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
     fn lend_cells(&mut self, cells: N::Cells) {
         let _ = cells;
     }

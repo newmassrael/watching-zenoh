@@ -145,7 +145,7 @@ use wz_runtime_coop::link_cells::CountKind;
 #[cfg(wz_on_use)]
 use wz_runtime_coop::link_storage::HeapBuffers;
 #[cfg(not(wz_on_use))]
-use wz_runtime_coop::link_storage::LinkTables;
+use wz_runtime_coop::link_storage::{LentBuffers, LinkTables};
 #[cfg(wz_on_use)]
 use wz_runtime_coop::reassembly_rx::HeapChains;
 #[cfg(not(wz_on_use))]
@@ -1458,7 +1458,7 @@ impl TransportRows {
     pub(crate) fn lent_from(&self, lend: &mut TableLender<'_>) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
-            links: Some(self.links_from(lend)),
+            links: LentBuffers::lent(self.links_from(lend)),
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
             #[cfg(feature = "udp-listen")]
