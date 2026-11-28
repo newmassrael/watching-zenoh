@@ -179,7 +179,11 @@ Each phase keeps every test green, is measured against the ledger, and lands on 
    section 1 table was read the earlier way, a whole body to the area of its symbol, which put
    inlined helpers in their caller's area. Its `--explain` says what holds an area's bytes (wz
    modules, source files, bodies and generic copies, zenoh-pico files), with the symbol reading's
-   bytes beside each area, and keeps the whole lists as JSON to diff.
+   bytes beside each area, and keeps the whole lists as JSON to diff. Beside it,
+   `scripts/lib/inline_copies_gate.py` reads the same builds by inlined function and holds each
+   family's copies and bytes outside its own body under a ratchet (`deploy/inline_copies.json`),
+   so an outlined control-path function inlined again is refused by name
+   (`c-abi-migration/base-sessions.md` 6.6).
 2. **Totality lints (P6)** on `wz-session-core`, `wz-capi-coop`, `wz-capi-pico`,
    `wz-runtime-coop` in non-test code, debt rows for the sites that remain, paid largest first.
    The lints are denied at each crate root; the modules that remain are the register of

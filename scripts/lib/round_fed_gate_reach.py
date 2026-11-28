@@ -290,6 +290,22 @@ DEFERRED: dict[str, str] = {
         "ratchet on synthetic input and the committed ledger to its own "
         "rules without building anything."
     ),
+    "inline_copies_gate.py": (
+        "it JOINED this population by importing the cost gate and the size "
+        "ledger, whose builds it reads through the frames record the size "
+        "ledger writes of each case. Its subject is BUILT: the cases of "
+        "`scripts/lib/capability_cost_gate.py` it names, read from the build "
+        "that keeps its debug sections, per inlined function, and held to "
+        "`deploy/inline_copies.json`. The hook builds no cdylib, so wiring it "
+        "here would either red every push or grade whatever stale artifact "
+        "the target directory happened to hold. Cost is not the reason "
+        "(unmeasured): the reason is the build. Hosted Layer C1cs runs it as "
+        "a leg beside the size ledger, after the cost gate built the same "
+        "cases, and Layer C0 runs its --selftest, which holds the family "
+        "names, the copy reader, the threshold and the ratchet on synthetic "
+        "frames and the committed table to its own rules without building "
+        "anything."
+    ),
     "capi_c_abi_pin.py": (
         "its subject is the BUILT `libwz_capi_c.so`, one per cargo profile, "
         "and it refuses to grade without them (0.04s to say so). The hook "
