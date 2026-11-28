@@ -1190,3 +1190,32 @@ such build can hold (about ten bytes). Proving it by type needs a set of laid-ou
 own type: a second `RegionSet` impl over `[ShapeRegion; N]` beside the one over any
 `AsRef<[Result<ShapeRegion, ArenaRefused>]>` is refused by coherence (an upstream impl of
 `AsRef` for arrays could make them overlap).
+
+**Main's integration run mv4 and its three gate reds.** Three static gates refused the merged
+package; each is repaired at its cause, nothing raised and nothing silenced.
+
+1. `limit_read_gate.py`: the region shapes (`dial_role_shape`, `listener_shape`) and
+   `kept_text` read the build's `MAX_STATIC_CONNECT` and `MAX_LOCATOR_LEN`, and `preset_over`,
+   which the gate listed, no longer did. The shapes run only when the build is compiled, laying
+   out the rows of a region, so their read is the build's storage sizing: it is now one constant,
+   `session::REGION_DIALS`, listed with that reason, and `preset_over`'s row is gone.
+   `kept_text` runs at every open; a plain text is held to the room of the row it would be kept
+   in (`kept.capacity()`, the same number), so the check reads the storage it guards and not
+   the build's limit.
+2. `feature_public_surface_census.py`: `PlanShape::over_udp` (`udp-listen`) and
+   `PlanShape::joining` (`group`) are public items of wz-capi-coop with no row; its
+   `OFF_AXIS` row names both, with the pico builds that lay them out and the `tests::arena`
+   tests that hold them. `tables-on-use` gates no public item any more and its name is deleted.
+3. `upstream_citation_anchor_gate.py`: two zenoh-pico citations were bare (128 against 126): the
+   interest answer's in `wz-session-core/src/pubsub.rs`, whose needle wrapped across a comment
+   line, and section 12 of `feat-adv.md`. Each is written as path and needle on one line.
+
+| commit | red | what it did | what its tests hold |
+|---|---|---|---|
+| `9b5e4ebf25` | 1 | `REGION_DIALS` the one read of `MAX_STATIC_CONNECT` for the shapes; `kept_text` against `kept.capacity()`; the gate's `ALLOWED` lists `REGION_DIALS` and drops `preset_over` | `session::preset_region_tests` (every shape's region under the opening limits, red if a shape's dials differ from the region's rows); `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` (red if the plain path admits a text past the row) |
+| `aa3ccd1a20` | 2 | wz-capi-coop's `OFF_AXIS` row: `group` and `udp-listen` added with their reason, `tables-on-use` deleted | `tests::arena::a_listeners_shape_is_the_shape_of_its_config` (with `udp-listen`), `a_group_members_shape_is_the_shape_of_its_config` (with `group`) |
+| `0cf9bdbc40` | 3 | the two citations anchored (`interest.c` @ `static z_result_t _z_interest_send_decl_subscriber(`; `advanced_publisher.c` and `advanced_subscriber.c` @ their `ze_declare_` functions) | the gate's pico axis: 126 bare, and each needle resolved against the submodule |
+
+Expected, not measured: no byte and no Ir moves. `REGION_DIALS` is the same constant folded into
+the same compile-time regions, and `LocatorText::capacity` is its const generic, which the
+comparison folds to the number it read before.
