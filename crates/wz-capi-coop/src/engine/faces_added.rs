@@ -188,9 +188,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // held here, and a connection is not waited for while it is.
         let begun = match core.transport.begin_dial(endpoint) {
             Ok(begun) => begun,
-            Err(refused) => {
+            Err(why) => {
                 core.session.registry.remove_face(held);
-                return Err(refused.into());
+                return Err(OpenError::Unreachable(EndpointRefusal::new(endpoint, why)));
             }
         };
         core.transport.links.advance_face_id();

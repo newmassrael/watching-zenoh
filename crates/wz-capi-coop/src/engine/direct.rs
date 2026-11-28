@@ -1550,8 +1550,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
         let transport = &core.transport;
         let begun = match transport.begin_dial(transport.endpoints.dial_text(row)) {
             Ok(begun) => begun,
-            Err(refused) => {
-                self.refusal = Some(WalkRefusal::of(Some(DialEndpoint::Listed(row)), refused));
+            Err(why) => {
+                self.keep_refusal(Some(DialEndpoint::Listed(row)), why);
                 return LinkInput::DialRefused;
             }
         };

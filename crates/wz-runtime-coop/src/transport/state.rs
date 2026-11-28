@@ -432,13 +432,13 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Begin a dial of `endpoint`, which the network answers later: of the address it names, or of
     /// a host it names at the addresses the network resolves it to, the one dial of every
-    /// endpoint ([`LinkSupervisor::begin_dial`]). [`TransportRefusal::Unreachable`] when the
-    /// endpoint does not parse, names a host no dial of a name reaches over these links, or the
-    /// network refuses the dial at once.
+    /// endpoint ([`LinkSupervisor::begin_dial`]). Refused with why when the endpoint does not
+    /// parse, names a host no dial of a name reaches over these links, or the network refuses the
+    /// dial at once; the caller, which knows which endpoint it handed, names it.
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, TransportRefusal> {
+    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
         self.links.begin_dial(endpoint)
     }
 
@@ -584,25 +584,24 @@ impl<T: TransportFaces> TransportState<T> {
     /// (`parse_group_locator`). A member's link is reported by the endpoint the group was joined
     /// by, in a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins:
     /// the reading refuses an endpoint past its kind's bound before the group is joined, so no row
-    /// of this engine is held on the heap.
+    /// of this engine is held on the heap. Refused with why; the caller, which knows which of the
+    /// config's groups it handed, names it.
     #[cfg(feature = "group")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, TransportRefusal> {
-        let refused = |why| TransportRefusal::Group(EndpointRefusal::new(endpoint, why));
-        let group =
-            parse_group_locator(endpoint).map_err(|why| refused(Refusal::GroupEndpoint(why)))?;
+    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, Refusal> {
+        let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
         let mut transport = self
             .links
             .links()
             .open_group(endpoint, &group)
-            .map_err(|why| refused(Refusal::Link(why)))?;
+            .map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
         // is joined with its two halves apart, as every stack of this engine gives them.
         let receive = transport
             .split_receive()
-            .ok_or_else(|| refused(Refusal::Link(LinkOpenError::Unsupported)))?;
+            .ok_or(Refusal::Link(LinkOpenError::Unsupported))?;
         Ok(GroupHalves { transport, receive })
     }
 
@@ -880,12 +879,11 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Begin a dial of the session's endpoint at row `row` for the face at `at` and ask it once
     /// ([`LinkSupervisor::ask_dial`]): one the network has not answered yet is put in the face,
-    /// and `None` is handed back; one answered at once is handed back with its answer.
-    /// [`TransportRefusal::Unreachable`] when the endpoint does not parse or the network refuses
-    /// the dial at once.
+    /// and `None` is handed back; one answered at once is handed back with its answer. Refused
+    /// with why when the endpoint does not parse or the network refuses the dial at once.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn dial_row(&mut self, at: usize, row: usize) -> Result<AnswerOf<T>, TransportRefusal> {
+    pub fn dial_row(&mut self, at: usize, row: usize) -> Result<AnswerOf<T>, Refusal> {
         let begun = self.begin_dial(self.endpoints.dial_text(row))?;
         Ok(self.links.ask_dial(at, begun))
     }

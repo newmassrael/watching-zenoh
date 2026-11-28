@@ -5907,8 +5907,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         last: &mut Option<WalkRefusal>,
     ) -> LinkInput {
         match self.transport.dial_row(at, row) {
-            Err(refused) => {
-                *last = Some(WalkRefusal::of(Some(DialEndpoint::Listed(row)), refused));
+            Err(why) => {
+                *last = Some(WalkRefusal::endpoint(Some(DialEndpoint::Listed(row)), why));
                 LinkInput::DialRefused
             }
             // Put in the face where it was asked (`LinkSupervisor::ask_dial`).
@@ -6541,7 +6541,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         join: GroupJoin,
     ) -> Result<GroupJoining, OpenError> {
-        let halves = self.transport.open_group(&join.endpoint)?;
+        let halves = self
+            .transport
+            .open_group(&join.endpoint)
+            .map_err(|why| OpenError::Group(EndpointRefusal::new(&join.endpoint, why)))?;
         let params = join.profile.params(
             self.config.whatami,
             self.transport.wire_zid,
