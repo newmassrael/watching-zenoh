@@ -2092,7 +2092,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # crate), in the same build as the row above, which the zenoh-pico preset's session core is: a
     # row keeps no judgement of its key and every key a send names passes as it is held
     # (`named_key::tests::without_the_outbound_gate_every_key_passes`,
-    # `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held`). Two tests.
+    # `session_tables::tests::without_the_outbound_gate_a_rows_key_is_sent_as_held`), each
+    # leg the whole test module of one, a module path covering its tests by construction.
     # NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
@@ -2120,7 +2121,34 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-fragmentation,\
         transport-keepalive,\
         tx-lend-only\
-        |without_the_outbound_gate"
+        |named_key::tests::"
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |session_tables::tests::"
     # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
     # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
     # what the two rows differ by from the lend-only rows above. The first is the accepting
