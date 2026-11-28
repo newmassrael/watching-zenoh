@@ -4447,9 +4447,9 @@ struct LegEntry {
 /// The request id a leg is held under (`CoopEngine::hold_leg`).
 #[cfg(feature = "query")]
 enum LegRid {
-    /// The get's own (`session_tables::request_of`), which every leg to a peer carries, as
-    /// upstream's and zenoh-pico's queries carry one id on every face: a peer's answer names the
-    /// get's row in the tables, and no face or group keeps a counter of its own for it.
+    /// The get's own (`session_tables::request_of`), which every leg to a peer carries: a peer's
+    /// answer names the get's row in the tables, as zenoh-pico keeps one id a pending query in the
+    /// session, and no face or group keeps a counter of its own for it.
     OfGet,
     /// An id taken before the leg is held, which it is held under as it is: the session's own,
     /// which its held Final was taken under.

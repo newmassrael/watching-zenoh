@@ -3637,9 +3637,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
-    /// it came by, as upstream's session finds a reply's query by its id alone. A liveliness
-    /// snapshot's row is answered by tokens and its Final, never by a Response, so an id that
-    /// names one names no query.
+    /// it came by, as zenoh-pico finds a reply's query among the session's by its id alone
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `_z_pending_query_t *_z_unsafe_get_pending_query_by_id(_z_session_t *zn, const _z_zint_t id) {`).
+    /// A liveliness snapshot's row is answered by tokens and its Final, never by a Response, so an
+    /// id that names one names no query.
     pub fn pending_query(&self, request: RequestId) -> Option<PendingGetHandle> {
         let (handle, row) = self.pending_get(request)?;
         row.is_query().then_some(handle)
