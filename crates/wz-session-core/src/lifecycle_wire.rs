@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The words of the session lifecycle that need no allocator: what an open is
-//! answered with, why a verb is refused, the shape of the open key, and the
-//! capability document.
+//! answered with, why a verb is refused, the shape of the open key, the
+//! capability document, and the line the decision record says a decision in.
 //!
 //! Decision D6 of `docs/session-lifecycle-intent.md` made the lifecycle a set of
 //! queries, and `lifecycle_query` answers them for a node with a heap. A node
@@ -21,6 +21,18 @@ use core::ffi::{c_char, CStr};
 
 use crate::credential_identity::{zid_from_key_text, CREDENTIAL_ZID_BYTES};
 use crate::text_out::TextOut;
+
+// The words of the decision record (decision D24): the monitor's types are those of the session
+// tier, so the table is built with it.
+#[cfg(feature = "storage-profile")]
+mod decision_words;
+#[cfg(feature = "storage-profile")]
+pub(crate) use decision_words::display_with;
+#[cfg(feature = "storage-profile")]
+pub use decision_words::{
+    channel_word, decision_word, grounds_word, reason_word, refusal_word, verb_word, write_subject,
+    DecisionLine, CONFIGURE_VERB,
+};
 
 /// The verb the open query carries in its key.
 pub const OPEN_VERB: &str = "open";
