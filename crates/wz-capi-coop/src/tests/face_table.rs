@@ -19,6 +19,7 @@ use wz_capi_port::{
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleView;
@@ -139,7 +140,10 @@ fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
         );
 
         second.freeze();
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        // Both faces answer on the asked key: with no consolidation each answer is handed as it
+        // comes, where the default (latest) holds them to the get's end and keeps one.
+        let opts = remote_get().with_consolidation(ConsolidationMode::None);
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None, None);
         assert_eq!(issued, Ok(2), "one leg for each face");
         sim.reads_until(&engine, "the first face's reply", || {
             !leg.lock().unwrap().replies.is_empty()
