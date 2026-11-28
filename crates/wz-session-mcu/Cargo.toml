@@ -89,15 +89,17 @@ lifecycle-reset = ["lifecycle-verbs"]
 # tick and read without the loop.
 lifecycle-status = ["lifecycle-verbs"]
 # client-verbs -- a client of the slot profile binds the verbs in band (decision D12): one queryable
-# more, `@/<zid>/<whatami>/session/**`, answered by `admin_fixed::VerbLegs` from the store its
-# connect manager holds the nodes in, for the commander the link's key proved. The node's
+# more, `@/<zid>/<whatami>/session/**`, answered by `admin_fixed::InBandVerbs` (the one in-band
+# entry type of the verbs, which an admin node's queryable hosts too) from the store its connect
+# manager holds the nodes in, for the commander the link's key proved. The node's
 # declaration names its commanders (`scripts/lib/wz_node.py`); the verbs it binds are the
 # `lifecycle-*` features the image names beside this one.
 client-verbs = ["lifecycle-verbs", "adminspace-fixed", "client-slot"]
 # sealed-commands -- the in-band verbs take a command sealed by its commander's key in a query's
 # attachment (decision D17 of docs/session-lifecycle-intent.md, docs/command-seal.md):
 # `admin_fixed::FixedSeal` verifies it with the ES256 the image links (`wz-tls-mbedtls`'s `es256`),
-# and `VerbLegs::verify_sealed_with` hands it to the queryable. Without it a query that carries an
+# with a slot for each commander `admin_fixed::distinct_commanders` counts in the image's lists, and
+# `InBandVerbs::verify_sealed_with` hands it to the verbs. Without it a query that carries an
 # attachment is refused by name.
 sealed-commands = ["lifecycle-verbs", "wz-session-core/sealed-commands"]
 

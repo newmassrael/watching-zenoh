@@ -378,7 +378,7 @@ mod binding {
     use wz_session_core::lifecycle_monitor::{Asker, Channel, Object, Request};
     use wz_session_core::lifecycle_node::{lifecycle_verdict, Command, Commander, LifecycleNode};
     use wz_session_core::text_out::FixedText;
-    use wz_session_mcu::admin_fixed::Verbs;
+    use wz_session_mcu::admin_fixed::InBandVerbs;
     use wz_session_mcu::connect_manager::{PeerStore, StoreNode};
 
     /// Every verb is granted to the pipe and to [`COMMANDER`], so that a refusal is for want of a
@@ -404,14 +404,14 @@ mod binding {
         (Verb::Open, "open", true),
     ];
 
-    fn node() -> &'static Verbs<StoreNode<Yes>> {
+    fn node() -> &'static InBandVerbs<StoreNode<Yes>> {
         let store: &'static PeerStore = Box::leak(Box::new(PeerStore::new()));
-        Box::leak(Box::new(Verbs(StoreNode::new(store, Yes))))
+        Box::leak(Box::new(InBandVerbs::new(StoreNode::new(store, Yes))))
     }
 
     #[test]
     fn a_node_binds_exactly_the_verbs_its_build_names_and_refuses_the_rest_by_name() {
-        let node = &node().0;
+        let node = node().node();
         for (verb, name, bound) in BOUND {
             assert_eq!(node.binds(verb), bound, "{name}");
             let request = Request {
@@ -517,7 +517,7 @@ mod verbs {
     use wz_session_core::lifecycle_node::{Generation, LifecycleNode, Zid};
     use wz_session_core::lifecycle_wire::{CloseOrder, MachineReport, SessionLinks};
     use wz_session_core::peer_connection::PeerConnectionState;
-    use wz_session_mcu::admin_fixed::Verbs;
+    use wz_session_mcu::admin_fixed::InBandVerbs;
     use wz_session_mcu::connect_manager::{PeerStore, StoreNode};
 
     /// The verbs the case permits, granted to [`COMMANDER`], the zid the link of every GET here
@@ -588,7 +588,7 @@ mod verbs {
 
     /// A node over a store the case's world is put in, and the store's full record of generations
     /// when `full`.
-    fn node_of(case: &SessionCase, full: bool) -> &'static Verbs<Counting> {
+    fn node_of(case: &SessionCase, full: bool) -> &'static InBandVerbs<Counting> {
         let store: &'static PeerStore = Box::leak(Box::new(PeerStore::new()));
         if case.world.open_links == 1 {
             let held =
@@ -605,7 +605,7 @@ mod verbs {
                 assert_eq!(node.take_generation(&other, 1), Generation::Taken);
             }
         }
-        Box::leak(Box::new(Verbs(node)))
+        Box::leak(Box::new(InBandVerbs::new(node)))
     }
 
     fn serve(case: &SessionCase, profile: Profile, full: bool) {
@@ -624,7 +624,7 @@ mod verbs {
             })
             .collect();
         let seen: Vec<Option<&str>> = answers.iter().map(Option::as_deref).collect();
-        let orders = node.0.orders.load(Ordering::SeqCst);
+        let orders = node.node().orders.load(Ordering::SeqCst);
         judge_session(case, profile, &seen, orders)
             .unwrap_or_else(|violation| panic!("{violation:?}: {seen:?}"));
     }
@@ -669,7 +669,7 @@ mod verbs {
             );
         }
         assert_eq!(
-            node.0.orders.load(Ordering::SeqCst),
+            node.node().orders.load(Ordering::SeqCst),
             0,
             "a pattern orders nothing"
         );

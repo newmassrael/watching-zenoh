@@ -1101,8 +1101,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         frozenset(
             {
                 # D17 -- `sealed-commands` gates `admin_fixed::FixedSeal` and
-                # `VerbLegs::verify_sealed_with`, the fixed node's verifier of a sealed
-                # lifecycle command, chosen by the declared node's `verbs`.
+                # `admin_fixed::distinct_commanders`, the fixed node's verifier of a sealed
+                # lifecycle command and its size, chosen by the declared node's `verbs`.
                 "sealed-commands",
                 "adminspace-core",
                 # Round 3301 -- `adminspace-fixed` joins (see the lwip row above).
@@ -1150,7 +1150,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # tick through `cfg!`, so the census has nothing of it to grade.
                 "lifecycle-reset",
                 "lifecycle-status",
-                # The verbs a client of the slot profile binds in band (`admin_fixed::VerbLegs`,
+                # The verbs a client of the slot profile binds in band (`InBandVerbs::name`, `answer`,
                 # `VERB_REPLY_BYTES`, `slot_client::Answer::Verbs`, `slot_node::Entities::verbs`):
                 # items of modules behind a feature, selected by an image whose declaration
                 # names a commander (`host-slot-node --features verbs`), never added to by a
