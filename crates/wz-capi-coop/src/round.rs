@@ -15,8 +15,6 @@ use wz_session_core::limit_binding::Quota;
 #[cfg(wz_round)]
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::{LostCause, RxFrame};
-#[cfg(test)]
-use wz_session_core::placed::Placed;
 #[cfg(any(test, wz_round))]
 use wz_session_core::placed::PlacedRef;
 
@@ -176,7 +174,7 @@ impl wz_session_core::round::RoundTally for Handed {
         feature = "declarations-synced-event"
     )
 ))]
-pub(crate) fn leaked_placed(events: usize) -> &'static mut Placed<Round> {
+pub(crate) fn leaked_placed(events: usize) -> &'static mut wz_session_core::placed::Placed<Round> {
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::caps;
 
