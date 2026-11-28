@@ -2024,7 +2024,7 @@ def cmd_selftest() -> int:
            raises(Lost, lambda: open_gap([(1.0, "Opening session...")])))
     with tempfile.TemporaryDirectory(prefix="ap-matrix-selftest-") as tmp:
         earlier = pathlib.Path(tmp)
-        for name in [f"{p}_{a}" for p in PROGRAMS for a in ARMS] + [f"router_{a}" for a in ARMS] + ["heap_peak.so"]:
+        for name in [f"{p}_{a}" for p in (*PROGRAMS, LOAD) for a in ARMS] + [f"router_{a}" for a in ARMS] + ["heap_peak.so"]:
             (earlier / name).write_bytes(b"")
         refused = raises(Refusal, lambda: given_bins(earlier))
         (earlier / "fork_rss").write_bytes(b"")
