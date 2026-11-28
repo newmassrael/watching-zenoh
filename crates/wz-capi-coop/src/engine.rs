@@ -3537,7 +3537,7 @@ impl<C: ClockSource + 'static, L: CoopLinks> Face<C, L> {
                 replay: _,
                 facts: _,
                 #[cfg(feature = "connectivity")]
-                    told: _,
+                    departed: _,
                 #[cfg(feature = "connectivity")]
                     untold: _,
             } = face;
