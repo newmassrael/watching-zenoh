@@ -292,8 +292,8 @@ DEFERRED: dict[str, str] = {
     ),
     "inline_copies_gate.py": (
         "it JOINED this population by importing the cost gate and the size "
-        "ledger, whose builds and whose reader of a build's inline trees it "
-        "uses. Its subject is BUILT: the cases of "
+        "ledger, whose builds it reads through the frames record the size "
+        "ledger writes of each case. Its subject is BUILT: the cases of "
         "`scripts/lib/capability_cost_gate.py` it names, read from the build "
         "that keeps its debug sections, per inlined function, and held to "
         "`deploy/inline_copies.json`. The hook builds no cdylib, so wiring it "

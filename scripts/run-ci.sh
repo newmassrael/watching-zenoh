@@ -13289,12 +13289,15 @@ layer_c1cf_reduced_features() {
 # the first does not hide the ledger's verdict.
 #
 # The third leg holds the outlining (docs/c-abi-migration/base-sessions.md section 6):
-# `inline_copies_gate.py` reads each case of `deploy/inline_copies.json` from the same build
-# with its debug sections, per inlined function, and counts each function's copies and their
-# bytes outside its own body. A family at or over the table's threshold with no row fails ("outline
-# it: one body, or name it hot with the reason"), and one over its row fails, so a control-path
-# function inlined into its callers again is refused by name in the commit that does it. It reads
-# the shards as the ledger does and is independent of both legs before it.
+# `inline_copies_gate.py` reads each case of `deploy/inline_copies.json` per inlined function
+# and counts each function's copies and their bytes outside its own body. A family at or over the
+# table's threshold with no row fails ("outline it: one body, or name it hot with the reason"),
+# and one over its row fails, so a control-path function inlined into its callers again is refused
+# by name in the commit that does it. It parses no debug section: the ledger's leg reads each
+# case's .debug_info once and writes its frames record, with the digest of the library it read,
+# which this leg reads and refuses when it is of another build. So it runs after the ledger's leg,
+# and on the shards the ledger reads; it does not lean on the ledger's verdict (an area over its
+# row still leaves the record), only on its record.
 layer_c1cs_capability_cost() {
     local c1cs_shard_args=()
     if [[ -n "${WZ_C1CS_PART:-}" && -n "${WZ_C1CS_SHARDS:-}" ]]; then

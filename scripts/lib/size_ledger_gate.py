@@ -246,6 +246,11 @@ is the design.
 ## Where it runs
 
 Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own.
+Each case `--check`, `--measure` or `--explain` reads leaves its FRAMES RECORD
+(`frames-<case>.json.gz` beside the explain reports, `frames_path`): the frames of its wz build
+as this gate read them for its areas, with the sha256 of that build's bytes. inline_copies_gate.py,
+the leg after this one, reads its inline copies from that record, so a case's `.debug_info` is
+parsed once in the layer; a record that cannot be written is a finding.
 With `--shards N --shard K`, or the part of the fleet that names that shard (`--part shard-K-of-N`,
 capability_cost_gate.py "The parts of the fleet"), a case is read only on the shard the cost gate
 deals it to, and every shard checks the ledger itself, which needs no build. A case is read from its
@@ -276,6 +281,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -1668,15 +1674,23 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
     return out
 
 
-def dwarf_spans(dwarf: Mapping[str, bytes], little: bool,
-                code: list[tuple[int, int]]) -> list[Span]:
+def dwarf_reading(dwarf: Mapping[str, bytes], little: bool,
+                  code: list[tuple[int, int]]) -> tuple[list[Span], list[Frame]]:
     """The line spans of a library's code (`live_spans`) read with the frames of its functions
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
-    line to its frame's, on either side by the same rule."""
+    line to its frame's, on either side by the same rule; and the frames themselves, which the
+    inline copies gate reads (`frames_bytes`), so a library's `.debug_info` is read once."""
     tables = line_tables(dwarf, little)
     spans = live_spans([sequence for found, _ in tables.values() for sequence in found], code)
     files = {at: names for at, (_, names) in tables.items()}
-    return to_frames(spans, code_frames(dwarf, little, code, files))
+    frames = code_frames(dwarf, little, code, files)
+    return to_frames(spans, frames), frames
+
+
+def dwarf_spans(dwarf: Mapping[str, bytes], little: bool,
+                code: list[tuple[int, int]]) -> list[Span]:
+    """The line spans of `dwarf_reading`."""
+    return dwarf_reading(dwarf, little, code)[0]
 
 
 def _section_data(data: bytes, section: elf_facts.Section) -> bytes:
@@ -1714,21 +1728,94 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
     return dwarf, data[5] == 1, code_ranges(sections)
 
 
-def read_spans(lib: pathlib.Path) -> list[Span]:
-    """The line spans of a library's code (`dwarf_spans`), or a DwarfError saying why none."""
-    return dwarf_spans(*library_dwarf(lib))
+def read_library(lib: pathlib.Path) -> tuple[list[Span], list[Frame]]:
+    """The line spans and the frames of a library's code (`dwarf_reading`), or a DwarfError
+    saying why none."""
+    return dwarf_reading(*library_dwarf(lib))
 
 
-def read_frames(lib: pathlib.Path) -> list[Frame]:
-    """The frames of a library's functions (`code_frames`), each file read from the line table
-    of its unit, or a DwarfError saying why none: a library with no `.debug_info` has no frame,
-    which is not a library whose functions inline nothing."""
-    dwarf, little, code = library_dwarf(lib)
-    if not dwarf.get(".debug_info"):
-        raise DwarfError(f"{lib} has no .debug_info: its functions and their inline trees were not "
-                         f"written or were stripped")
-    tables = line_tables(dwarf, little)
-    return code_frames(dwarf, little, code, {at: names for at, (_, names) in tables.items()})
+def library_digest(lib: pathlib.Path) -> str:
+    """The sha256 of a library's bytes: the build a frames record (`frames_bytes`) was read from,
+    which its reader holds the library it grades to."""
+    return hashlib.sha256(lib.read_bytes()).hexdigest()
+
+
+# ── the frames of a case, for the inline copies gate ───────────────────────────────────────────
+
+# A record of the frames this gate read of a case's wz library, written beside its other reports
+# so the inline copies gate (inline_copies_gate.py) reads the case's inline trees without parsing
+# its `.debug_info` a second time. Its schema, written in the record and refused when another.
+FRAMES_SCHEMA = 1
+FRAMES_KEYS = frozenset(("schema", "case", "library_sha256", "strings", "frames"))
+
+
+def frames_path(case_id: str) -> pathlib.Path:
+    return cost.TARGET / EXPLAIN_DIR / f"frames-{case_id}.json.gz"
+
+
+def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame]) -> bytes:
+    """A case's frames as a record: each frame's numbers, and its call's file, its origin and its
+    function as indices into one table of strings (-1 for None), gzip-compressed with no time in
+    its header, so one reading writes the same bytes."""
+    strings: dict[str, int] = {}
+
+    def index(text: str | None) -> int:
+        if text is None:
+            return -1
+        return strings.setdefault(text, len(strings))
+
+    rows = [[f.start, f.end, f.depth, index(f.call), index(f.origin), index(f.function),
+             -1 if f.entry is None else f.entry] for f in frames]
+    record = {"schema": FRAMES_SCHEMA, "case": case_id, "library_sha256": digest,
+              "strings": list(strings), "frames": rows}
+    return gzip.compress(json.dumps(record, separators=(",", ":")).encode("utf-8"), mtime=0)
+
+
+def frames_from_bytes(data: bytes) -> tuple[str, str, list[Frame]]:
+    """The case, the library digest and the frames of a record `frames_bytes` wrote; a
+    ValueError naming what does not read."""
+    try:
+        record = json.loads(gzip.decompress(data).decode("utf-8"))
+    except (OSError, EOFError, UnicodeDecodeError, zlib.error) as e:
+        raise ValueError(f"the frames record does not inflate: {e}") from e
+    if not isinstance(record, dict) or set(record) != FRAMES_KEYS:
+        raise ValueError(f"the frames record must hold exactly {', '.join(sorted(FRAMES_KEYS))}")
+    if record["schema"] != FRAMES_SCHEMA:
+        raise ValueError(f"the frames record is schema {record['schema']!r}, not {FRAMES_SCHEMA}")
+    strings = record["strings"]
+    if (not isinstance(record["case"], str) or not isinstance(record["library_sha256"], str)
+            or not isinstance(strings, list) or not all(isinstance(s, str) for s in strings)
+            or not isinstance(record["frames"], list)):
+        raise ValueError("the frames record's case, digest, strings or frames are of no form")
+
+    def text(at: object) -> str | None:
+        if type(at) is not int or not -1 <= at < len(strings):
+            raise ValueError(f"the frames record names the string {at!r}, which it has not")
+        return None if at == -1 else strings[at]
+
+    frames: list[Frame] = []
+    for row in record["frames"]:
+        if (not isinstance(row, list) or len(row) != 7
+                or not all(type(v) is int for v in row[:3]) or type(row[6]) is not int):
+            raise ValueError(f"the frames record holds the row {row!r}, which is no frame")
+        frames.append(Frame(row[0], row[1], row[2], text(row[3]), text(row[4]), text(row[5]),
+                            None if row[6] == -1 else row[6]))
+    return record["case"], record["library_sha256"], frames
+
+
+def keep_frames(case_id: str, digest: str, frames: Iterable[Frame]) -> list[str]:
+    """Write a case's frames record where `frames_path` says, through a file beside it renamed
+    over it, so no reader sees half of one; a finding when it cannot be written."""
+    path = frames_path(case_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(frames_bytes(case_id, digest, frames))
+        os.replace(part, path)
+    except OSError as e:
+        return [f"the frames record {path}, which the inline copies gate reads, could not be "
+                f"written: {e}"]
+    return []
 
 
 # ── who wrote a source file ────────────────────────────────────────────────────────────────────
@@ -2991,10 +3078,14 @@ class CaseRead:
     unread: list[str]
     pin: str
     toolchain: str
-    # The line spans of each side's build (`read_spans`).
+    # The line spans of each side's build (`read_library`).
     spans: Mapping[str, list[Span]]
     # The directory of the zenoh-pico export as the build's line tables and as this host write it.
     pico_export: tuple[str, ...]
+    # The frames of the wz build, read with its spans, and the digest of that build's bytes
+    # (`library_digest`), which the frames record carries.
+    frames: list[Frame]
+    wz_digest: str
 
 
 def nm_text(lib: pathlib.Path) -> str:
@@ -3033,9 +3124,10 @@ def read_case(case: cost.Case, env: Mapping[str, str],
         findings.append(f"{reference}: no object file under {work / PICO_TARGET_OBJECTS}, so no "
                         f"zenoh-pico symbol has a source")
     spans: dict[str, list[Span]] = {}
+    frames: dict[str, list[Frame]] = {}
     for side, subject, lib in (("wz", case.id, wz_lib), ("pico", reference, work / PICO_LIBRARY)):
         try:
-            spans[side] = read_spans(lib)
+            spans[side], frames[side] = read_library(lib)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
     if findings:
@@ -3046,7 +3138,8 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     pico = pico_symbols(nm_text(work / PICO_LIBRARY), definitions, built)
     export = str(work / "src")
     return CaseRead(wz, pico, unread, ref.pin, ref.toolchain, spans,
-                    (mapped_path(export, prefixes), export)), []
+                    (mapped_path(export, prefixes), export), frames["wz"],
+                    library_digest(wz_lib)), []
 
 
 def rust_roots(prefixes: build_normalization.Prefixes) -> list[tuple[str, pathlib.Path]]:
@@ -3200,7 +3293,8 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     findings = (unclassified_findings("wz", wz, limit)
                 + unclassified_findings("zenoh-pico", pico, limit)
                 + unattributed_findings("wz", wz, unlined)
-                + unattributed_findings("zenoh-pico", pico, unlined))
+                + unattributed_findings("zenoh-pico", pico, unlined)
+                + keep_frames(case.id, read.wz_digest, read.frames))
     readings, missing = area_readings(areas, wz, pico, read.pin, read.toolchain, today)
     findings += missing
     if not measure_only:
@@ -5736,6 +5830,31 @@ def cmd_selftest() -> int:
            and pf_lines[ranked_at + 3].split()[0] == "d"
            and pf_lines[-1].endswith("15 against 13 (1.1538) at base, 38 against 18 (2.1111) "
                                      "after the last step"))
+
+    kept_frames = [Frame(0x10, 0x40, 0, None, "/wz/a.rs", "_Ra", 11),
+                   Frame(0x18, 0x20, 1, "/wz/a.rs", "/wz/b.rs", "_Rb", 12),
+                   Frame(0x20, 0x28, 1, "/wz/a.rs", None, None, None)]
+    kept = frames_bytes("c", "ab" * 32, kept_frames)
+    expect("a case's frames record reads back as the frames it was written from, and one reading "
+           "writes the same bytes",
+           frames_from_bytes(kept) == ("c", "ab" * 32, kept_frames)
+           and frames_bytes("c", "ab" * 32, kept_frames) == kept)
+
+    def unread(data: bytes) -> bool:
+        try:
+            frames_from_bytes(data)
+        except ValueError:
+            return True
+        return False
+
+    record = json.loads(gzip.decompress(kept))
+    expect("a frames record that does not inflate, of another schema, or with a row that is no "
+           "frame or a string it has not is refused",
+           unread(b"not a record")
+           and unread(gzip.compress(json.dumps({**record, "schema": 2}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps({**record, "frames": [[1, 2]]}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps(
+               {**record, "frames": [[1, 2, 0, 9, -1, -1, -1]]}).encode(), mtime=0)))
 
     dll_selftest(expect)
 

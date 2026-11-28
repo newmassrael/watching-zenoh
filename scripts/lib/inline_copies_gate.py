@@ -24,13 +24,17 @@ themselves, so a family that comes back is refused in the commit that brings it,
 ## What is read
 
 Each case of capability_cost_gate.py the table names (`cases`), from the build that keeps its
-debug sections (the cost gate's case target, whose code the shipped file carries unchanged): the
-cost gate's own cargo command is run again, which builds nothing after that gate built the case.
-Its frames are read by size_ledger_gate.py's reader of `.debug_info` (`read_frames`, the one
-reader of a build's inline trees): every function with code in the library and every call inlined
-into it (DW_TAG_inlined_subroutine), with its addresses, its depth, the file its function is
-declared in and the function's linkage name, through DW_AT_abstract_origin and
-DW_AT_specification.
+debug sections (the cost gate's case target, whose code the shipped file carries unchanged). Its
+frames are the size ledger's: that gate reads each case's `.debug_info` once, for its areas
+(`dwarf_reading`, the one reader of a build's inline trees), and writes what it read as the
+case's frames record (`frames_path`, `frames_bytes`), with the sha256 of the library it read.
+This gate reads that record and parses no debug section itself, so a case's `.debug_info` is
+parsed once in Layer C1cs. A record of another build than the one the case's target holds, of
+another case, or of no function is refused (`frames_of`): the ledger's leg runs before this one,
+and a record left by an earlier build is never read as this build's. A frame is a function with
+code in the library or a call inlined into it (DW_TAG_inlined_subroutine), with its addresses,
+its depth, the file its function is declared in and the function's linkage name, through
+DW_AT_abstract_origin and DW_AT_specification.
 
 A COPY is one inlined call: one entry, however many address ranges its code lies in. Its FAMILY is
 its function's linkage name demangled (`c++filt`, as the ledger's `--explain` names bodies), the
@@ -72,13 +76,14 @@ inventory).
 
 ## Where it runs
 
-Layer C1cs, as a leg after the cost gate's builds, beside the size ledger: with `--shards N
+Layer C1cs, as the leg after the size ledger's, whose frames records it reads: with `--shards N
 --shard K`, or the part of the fleet that names that shard (`--part shard-K-of-N`), a case is read
-only on the shard the cost gate deals it to, and every shard checks the table itself, which needs
-no build.
-Layer C0 runs `--selftest`, which holds the family names, the copy reader, the closure rule, the
-threshold and the ratchet on synthetic frames and on a synthetic `.debug_info`, and the committed
-table to its own rules.
+only on the shard the cost gate deals it to, which is the shard the ledger read it on, and every
+shard checks the table itself, which needs no build. By hand, `size_ledger_gate.py --measure ID`
+writes the record this gate's `--measure ID` reads.
+Layer C0 runs `--selftest`, which holds the family names, the frame reader's names on a synthetic
+`.debug_info`, the record's freshness, the closure rule, the threshold and the ratchet on
+synthetic frames, and the committed table to its own rules.
 
 Usage:
     inline_copies_gate.py --check [--shards N --shard K | --part P] [ID...]
@@ -277,8 +282,9 @@ def table_findings(table: object, case_ids: Iterable[str]) -> list[str]:
         return out
     for case_id, rows in cases.items():
         if case_id not in known:
-            out.append(f"{where}: case {case_id!r} is no pico case of capability_cost_gate.py, "
-                       f"whose builds this gate reads")
+            out.append(f"{where}: case {case_id!r} is no case of the size ledger "
+                       f"({ledger.LEDGER.relative_to(ROOT)}), whose leg writes the frames record "
+                       f"this gate reads")
         if rows is None:
             continue
         if not isinstance(rows, dict):
@@ -293,6 +299,11 @@ def table_findings(table: object, case_ids: Iterable[str]) -> list[str]:
                 out.append(f"{where}: {case_id}: {name!r} is a closure, whose bytes are the "
                            f"function's it is written in, and no family")
     return out
+
+
+def ledger_case_ids() -> list[str]:
+    """The cases of the size ledger, the only cases whose frames records its leg writes."""
+    return list(ledger.ledger_cases(ledger.load_ledger()))
 
 
 def over(family: Family, threshold: Mapping[str, int]) -> bool:
@@ -381,14 +392,42 @@ def shard_case_ids(shards: int, shard: int) -> list[str]:
     return ids
 
 
+class FramesUnread(Exception):
+    """The size ledger's frames record of a case is missing, does not read, or is of another
+    build than the one the case's target holds."""
+
+
+def frames_of(data: bytes, case_id: str, digest: str) -> list[ledger.Frame]:
+    """The frames of a case's record (`size_ledger_gate.frames_bytes`), when it is the record of
+    `case_id` read from the build whose bytes have `digest` and holds a function; else
+    FramesUnread saying which."""
+    try:
+        recorded, read_from, frames = ledger.frames_from_bytes(data)
+    except ValueError as e:
+        raise FramesUnread(str(e)) from e
+    if recorded != case_id:
+        raise FramesUnread(f"the record is of the case {recorded!r}")
+    if read_from != digest:
+        raise FramesUnread(f"the record was read from a build of sha256 {read_from[:12]}, and the "
+                           f"case's library is {digest[:12]}: the size ledger has not read this "
+                           f"build")
+    if not any(frame.depth == 0 for frame in frames):
+        raise FramesUnread("the record holds no function: a build with no .debug_info has no "
+                           "frame, which is not a build that inlines nothing")
+    return frames
+
+
 def read_case(case: cost.Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes
               ) -> tuple[dict[str, Family], int, list[str]]:
-    """The families of one case's build (the cost gate's, made again by its own command, which
-    builds nothing after that gate), the inlined calls no entry names, and the notes of the names'
+    """The families of one case's build, read from the frames the size ledger wrote when it read
+    the same build (`frames_of`), the inlined calls no entry names, and the notes of the names'
     demangling; a note means the names stand mangled."""
-    plan = cost.case_build(case, env, prefixes=prefixes)
-    cost.run_held(list(plan.cmd), plan.env, None)
-    frames = ledger.read_frames(plan.lib)
+    lib = cost.case_build(case, env, prefixes=prefixes).lib
+    record = ledger.frames_path(case.id)
+    if not record.is_file():
+        raise FramesUnread(f"no frames record at {record}: the size ledger's leg writes it when "
+                           f"it reads the case ({ledger.MEASURE} {case.id})")
+    frames = frames_of(record.read_bytes(), case.id, ledger.library_digest(lib))
     texts = {symbol_text(frame.function) for frame in frames
              if frame.depth > 0 and frame.function is not None}
     demangled, notes = ledger.demangle_names(texts)
@@ -400,8 +439,8 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
              env: Mapping[str, str], prefixes: build_normalization.Prefixes) -> int:
     try:
         families, unnamed, demangling = read_case(case, env, prefixes)
-    except (*ledger.READ_ERRORS, ledger.DwarfError) as e:
-        print(f"  inline-copies FAIL: {case.id}: its build could not be read: {e}",
+    except (*ledger.READ_ERRORS, FramesUnread, ValueError) as e:
+        print(f"  inline-copies FAIL: {case.id}: its frames could not be read: {e}",
               file=sys.stderr)
         return 1
     if demangling:
@@ -447,7 +486,7 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> in
     """`mode` is check or measure; only check grades the rows. `only` names the cases of the
     table to read, every case when it names none."""
     table = load_table()
-    blocking = table_findings(table, ledger.pico_case_ids())
+    blocking = table_findings(table, ledger_case_ids())
     for finding in blocking:
         print(f"  inline-copies FAIL: {finding}", file=sys.stderr)
     if blocking or not isinstance(table, dict):
@@ -595,6 +634,22 @@ def cmd_selftest() -> int:
     read, unnamed = read_families(frames, {"L_outer": "wz_x::caller",
                                            "L_inner": "<wz_x::Inner<u8>>::get",
                                            "L_closure": "wz_x::caller::{closure#0}"})
+    record = ledger.frames_bytes("p", "cd" * 32, frames)
+
+    def refused(data: bytes, case_id: str, digest: str) -> bool:
+        try:
+            frames_of(data, case_id, digest)
+        except FramesUnread:
+            return True
+        return False
+
+    expect("the frames are read from the size ledger's record of the same build of the same "
+           "case, and a record of another build, of another case, of no function or that does "
+           "not read is refused",
+           frames_of(record, "p", "cd" * 32) == frames
+           and refused(record, "p", "ef" * 32) and refused(record, "q", "cd" * 32)
+           and refused(ledger.frames_bytes("p", "cd" * 32, frames[1:2]), "p", "cd" * 32)
+           and refused(b"no record", "p", "cd" * 32))
     expect("an inlined call is one copy however many ranges it has, and the closure its caller "
            "handed it is the caller's bytes, not the copy's",
            read == {"wz_x::Inner::get": Family("wz_x::Inner::get", 2, 0x18 + 0x20, 0x20, 1)}
@@ -672,7 +727,7 @@ def cmd_selftest() -> int:
               ({**good, "threshold": {"copies": 0, "bytes": 600}}, "threshold must state"),
               ({**good, "debt": DEBT_PLACEHOLDER}, "no registered debt"),
               ({**good, "hot": {"wz_x::Hot::get": " "}}, "states no reason"),
-              ({**good, "cases": {"r": None}}, "no pico case"),
+              ({**good, "cases": {"r": None}}, "no case of the size ledger"),
               ({**good, "cases": {"p": {"wz_x::f": {"copies": 4}}}}, "must state exactly"),
               ({**good, "cases": {"p": {"wz_x::f::{closure#0}": {"copies": 4, "bytes": 600}}}},
                "is a closure"),
@@ -681,7 +736,7 @@ def cmd_selftest() -> int:
            all(any(said in finding for finding in table_findings(t, ["p", "q"]))
                for t, said in broken)
            and table_findings(None, []) != [])
-    committed = table_findings(load_table(), ledger.pico_case_ids())
+    committed = table_findings(load_table(), ledger_case_ids())
     for finding in committed:
         print(f"  inline-copies selftest: {finding}", file=sys.stderr)
     expect(f"the committed table ({TABLE.relative_to(ROOT)}) holds to its own rules",
