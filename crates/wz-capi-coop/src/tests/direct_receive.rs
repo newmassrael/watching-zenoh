@@ -1165,7 +1165,8 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`DirectFaces::iter`), a leg that reaches no face
-/// (`FaceTx::reaches`), or a groups' leg handed to a session that joined none
+/// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
+/// `CoopEngine::mark_faces_up`), or a groups' leg handed to a session that joined none
 /// (`CoopEngine::on_groups_leg`).
 #[cfg(not(wz_round))]
 #[test]

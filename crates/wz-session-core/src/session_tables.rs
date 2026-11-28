@@ -1239,7 +1239,8 @@ pub struct PlannedPut<'r> {
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 impl<'r> PlannedPut<'r> {
-    /// The filter's key, named by the declaration the head was written for.
+    /// The filter's key, named by the declaration the head was written for, on the text the
+    /// sender gave ([`WriteFilterRow::planned_put`]).
     pub fn key(&self) -> crate::named_key::NamedKey<'r> {
         self.key
     }
@@ -1247,16 +1248,6 @@ impl<'r> PlannedPut<'r> {
     /// The Put's head.
     pub fn head(&self) -> crate::lent_push::PutHead {
         self.head
-    }
-
-    /// The filter's key as [`Self::key`] names it, lent by `text`, a text equal to it that the
-    /// caller holds itself (the put's own key): a send made once the tables are let go of names the
-    /// key as the plan does. `None` for a text that is not the filter's key.
-    pub fn key_on<'k>(&self, text: &'k str) -> Option<crate::named_key::NamedKey<'k>> {
-        if text != self.key.text() {
-            return None;
-        }
-        crate::named_key::NamedKey::by_head(text, &self.head)
     }
 
     /// The facts the Put is sent from.
@@ -1336,9 +1327,11 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// The put of the plain way on `key` as planned at `epoch`, while the plan stands there:
     /// `None` for a row planned at another epoch or never, which the sender plans again, and for a
-    /// put on a key other than the row's, whose way the plan says nothing of.
+    /// put on a key other than the row's, whose way the plan says nothing of. Its key is named on
+    /// `key`, the text the sender holds itself, so a send made once the tables are let go of names
+    /// the key as the plan does.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn planned_put(&self, epoch: u64, key: &str) -> Option<PlannedPut<'_>> {
+    pub fn planned_put<'k>(&self, epoch: u64, key: &'k str) -> Option<PlannedPut<'k>> {
         if self.planned.get() != Some(epoch) {
             return None;
         }
@@ -1352,7 +1345,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         let way = self.plain.get()?;
         let head = way.head?;
         Some(PlannedPut {
-            key: crate::named_key::NamedKey::by_head(own, &head)?,
+            key: crate::named_key::NamedKey::by_head(key, &head)?,
             head,
             params: way.params,
         })

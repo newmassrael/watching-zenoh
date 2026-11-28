@@ -4883,9 +4883,12 @@ fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
     assert!(row.planned_put(7, "demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
+    let lent = row
+        .planned_put(7, elsewhere)
+        .expect("the key's bytes, wherever they lie");
     assert!(
-        row.planned_put(7, elsewhere).is_some(),
-        "the key's bytes, wherever they lie"
+        core::ptr::eq(lent.key().text(), elsewhere),
+        "the plan's key is named on the text the sender gave, not the row's"
     );
     assert!(
         !row.keep_plan(7, past),

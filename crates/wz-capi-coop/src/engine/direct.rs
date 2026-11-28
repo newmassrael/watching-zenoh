@@ -645,8 +645,8 @@ pub(super) type DirectWire<L, C> = FaceAt<DirectLock, DirectParts<L, C>, DirectE
 type DirectSite<L, C> = FaceSite<DirectLock, DirectParts<L, C>>;
 
 /// What a hold of faces' send places reaches through [`FaceTx`] where each face keeps its own
-/// place: an operation's hold of every face, a publish's leg that holds one face's place alone, or
-/// the groups' leg, which holds none.
+/// place: an operation's hold of every face, a publish's leg that holds one face's place alone, the
+/// groups' leg, which holds none, or the take that decides a publish, which holds none either.
 #[cfg(wz_face_places)]
 enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// An operation's hold (`CoopEngine::hold_faces`): the faces whose places held a link as the
@@ -663,6 +663,9 @@ enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// A publish's leg to the session's groups, which holds no face's place.
     #[cfg(feature = "group")]
     Groups,
+    /// The take of the session that decides a publish and reads which faces its legs go to
+    /// (`CoopEngine::put_on_faces`), before any face's place is held.
+    Deciding,
 }
 
 #[cfg(wz_face_places)]
@@ -877,7 +880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for FacesHel
 }
 
 /// What an operation holds of the faces' send places, taken before the session's lock
-/// (`CoopEngine::live_on_link`, `CoopEngine::on_faces`, `CoopEngine::on_publish_legs`): a send
+/// (`CoopEngine::live_on_link`, `CoopEngine::on_face_legs`, `CoopEngine::on_faces`): a send
 /// to a held face writes the wire its hold holds; a send to any other face is lent that face's
 /// link by a try of its place, which waits for nothing under the session's lock
 /// (`super::send_through`). A build that takes no face beside the dial role's holds that face's
@@ -908,6 +911,15 @@ pub(super) struct FaceTx<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
 #[cfg(feature = "group")]
 pub(super) const GROUPS_LEG: usize = usize::MAX - 3;
 
+/// The place the take that decides a publish holds (`FaceTx::deciding`): no face's and no
+/// group's, so behind a send on any place, the groups' among them, the take tries the session
+/// again once that send is done (`Holder::room` answering it `Room::Free`) and is dropped on no
+/// face, and no face is asked for its room on its behalf; the publish meets each face's own place
+/// after the take, where it is dropped on that face alone if at all. Past every face's place, and
+/// below the groups' leg's (`GROUPS_LEG`) and the marks of the holders that send on no face.
+#[cfg(wz_face_places)]
+pub(super) const DECIDING: usize = usize::MAX - 4;
+
 /// The most faces a quiet read reads in one run (`CoopEngine::read_quiet`): no fewer than the
 /// entries its kept set of waits holds (`LoneWaits`), so a run is refused by that set's room
 /// alone, past which the faces are read whole.
@@ -936,14 +948,17 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
             Held::Alone { face, wire, .. } => link.end().is_of(face).then_some(wire),
             #[cfg(feature = "group")]
             Held::Groups => None,
+            Held::Deciding => None,
         }
     }
 
-    /// Whether `link`, a face's record of its link, lies in a face whose place is held.
+    /// What the take that decides a publish holds of the faces (`CoopEngine::put_on_faces`): no
+    /// face's place, its own place [`DECIDING`] asked when it finds the session held.
     #[cfg(wz_face_places)]
-    #[inline]
-    pub(super) fn holds<L: CoopLinks + 'static>(&self, link: &DirectWire<L, C>) -> bool {
-        self.held_of(link).is_some()
+    pub(super) const fn deciding() -> Self {
+        Self {
+            held: Held::Deciding,
+        }
     }
 
     /// The wire of the face whose record holds `link`, through its held place: `None` while that
@@ -980,18 +995,9 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         None
     }
 
-    /// Whether a publish's leg sent through this hold goes to the face whose record holds
-    /// `link`: a hold of one face for a leg of its own reaches that face alone, as each face's
-    /// leg is sent under its own hold, and an operation's hold reaches every face.
-    #[cfg(wz_face_places)]
-    #[inline(always)]
-    pub(super) fn reaches<L: CoopLinks + 'static>(&self, link: &DirectWire<L, C>) -> bool {
-        matches!(self.held, Held::Every(_)) || self.holds(link)
-    }
-
     /// Whether a publish's leg sent through this hold goes to the session's groups: an
     /// operation's hold reaches every face and every group, and a publish reaches the groups by
-    /// the one leg of its own that holds no face's place (`CoopEngine::on_publish_legs`, at
+    /// the one leg of its own that holds no face's place (`CoopEngine::on_groups_leg`, at
     /// [`GROUPS_LEG`]), so each group is sent a publish once, whatever the faces it is sent on.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(always)]
@@ -1049,6 +1055,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
             Held::Alone { at, .. } => Some(at),
             #[cfg(feature = "group")]
             Held::Groups => Some(GROUPS_LEG),
+            Held::Deciding => Some(DECIDING),
         }
     }
 
@@ -1067,7 +1074,10 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// Wait for room for a blocking message of `priority` on the link of the face a publish's
     /// leg holds alone, with that face's send place held and nothing of the session
     /// (`SessionLinkActions::wait_for_wire_room`). A hold that reaches every face, or a place
-    /// that holds no link, waits for nothing: the send answers for itself.
+    /// that holds no link, waits for nothing: the send answers for itself. A build that sends each
+    /// face's leg alone after the take that decides a put has the send wait for that room itself,
+    /// with the face's place held and nothing of the session (`CoopEngine::put_on_faces`).
+    #[cfg(not(wz_face_places))]
     pub(super) fn wait_for_room(
         &self,
         priority: wz_session_core::qos::Priority,
@@ -1627,6 +1637,17 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The hold of `site` an operation keeps while it runs (`CoopEngine::hold_faces`).
     #[cfg(wz_face_places)]
     kept: KeptSend<L, C>,
+    /// The number of the last take of a publish that found the face's link up
+    /// (`CoopEngine::mark_faces_up`), and zero from the moment the face's place is given a link:
+    /// a publish sends its leg to the face only while this is its own take's number or a later
+    /// one, read with the face's place held, so a link the place was given after the take, not up
+    /// at it, is sent nothing. The faces a publish goes to are this column of the face table, as
+    /// the faces an operation holds are (`KeptSend`), with no list of its own. Written under the
+    /// session's lock; read with no order of its own, since the take that wrote a publish's number
+    /// is the reading thread's own, and the place's hold orders a link's placing, and the zero
+    /// written before it, ahead of the reading.
+    #[cfg(wz_face_places)]
+    up_at_take: AtomicU64,
     /// Where the face's Router is lent to its pump for each step (`DirectSlot::lend`): the face's
     /// own, so a read that steps this face's pump on one thread and a read that steps another
     /// face's on another each lend and find their own face's Router.
@@ -1720,7 +1741,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             addr_of_mut!((*at).site).write(FaceSite::empty());
             addr_of_mut!((*at).end).write(EndFlags::default());
             #[cfg(wz_face_places)]
-            addr_of_mut!((*at).kept).write(KeptSend::new());
+            {
+                addr_of_mut!((*at).kept).write(KeptSend::new());
+                addr_of_mut!((*at).up_at_take).write(AtomicU64::new(0));
+            }
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 addr_of_mut!((*at).due_us).write(AtomicU64::new(u64::MAX));
@@ -1736,6 +1760,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             #[cfg(feature = "group")]
             addr_of_mut!((*at).holds_group).write(AtomicBool::new(false));
         }
+    }
+
+    /// Whether the take of a publish numbered `take`, or one after it, found the face's link up
+    /// (`Self::up_at_take`): whether the publish sends the face its leg.
+    #[cfg(wz_face_places)]
+    #[inline(always)]
+    fn up_since(&self, take: u64) -> bool {
+        self.up_at_take.load(Ordering::Relaxed) >= take
     }
 
     /// Whether a walk of the rows reaches the row: it holds a face, or it is a group's.
@@ -1820,6 +1852,10 @@ pub(super) struct DirectFaces<L: CoopLinks + 'static, C: ClockSource + 'static> 
     /// The last mark an operation's hold of the faces was given (`Self::next_mark`).
     #[cfg(wz_face_places)]
     marks: core::sync::atomic::AtomicUsize,
+    /// The number of the last take of a publish that read which faces are up
+    /// (`Self::next_put`).
+    #[cfg(wz_face_places)]
+    puts: AtomicU64,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C> {
@@ -1926,7 +1962,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
                 addr_of_mut!((*at).held_rows).write(core::sync::atomic::AtomicUsize::new(1));
             }
             #[cfg(wz_face_places)]
-            addr_of_mut!((*at).marks).write(core::sync::atomic::AtomicUsize::new(0));
+            {
+                addr_of_mut!((*at).marks).write(core::sync::atomic::AtomicUsize::new(0));
+                addr_of_mut!((*at).puts).write(AtomicU64::new(0));
+            }
         }
     }
 
@@ -2135,9 +2174,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
             .max(1)
     }
 
+    /// The number of the next take of a publish that reads which faces are up
+    /// (`DirectFace::up_since`): drawn under the session's lock, so the takes are numbered in the
+    /// order they hold it, and never zero, which a face given a link holds until a take finds it
+    /// up. A word of 64 bits is not spent by any count of puts.
+    #[cfg(wz_face_places)]
+    fn next_put(&self) -> u64 {
+        self.puts.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether any face may hold a link that is up: one not at rest (`DirectFace::rests`). A
+    /// publish of a session none of whose faces may be up takes the session for none of them.
+    #[cfg(wz_face_places)]
+    pub(super) fn any_awake(&self) -> bool {
+        self.walked()
+            .any(|face| !face.rests.load(Ordering::Acquire))
+    }
+
     /// The face of the face table's row `at`; `None` past the rows the open made, or for a row
     /// not made yet where the tables take their memory on use.
-    #[cfg(feature = "listen")]
+    #[cfg(any(feature = "listen", wz_face_places))]
     pub(super) fn face_at(&self, at: usize) -> Option<&DirectFace<L, C>> {
         self.rows.get(at)
     }
@@ -3892,6 +3948,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         slot.records = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         face.rests.store(false, Ordering::Release);
+        // No publish whose take came before is sent on the link the place is given now: the zero
+        // goes ahead of the link, which a publish finds only with the place held.
+        #[cfg(wz_face_places)]
+        face.up_at_take.store(0, Ordering::Relaxed);
         // The face's record holds the wire's waits, read once here, and no handle.
         let (input, room) = (wire.input_wait(), wire.room_wait());
         #[cfg(feature = "resource-snapshot")]
@@ -4066,7 +4126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// now (never for a read's step, which does not hold it): a send to any face under both
     /// neither waits nor is owed, and the session's lock is never held while a place is waited
     /// for. Faces are taken in one order by every operation, and a publish holds one at a time
-    /// (`Self::on_faces`, `Self::on_publish_legs`), so no two holders wait on each other. A
+    /// (`Self::on_face_legs`), so no two holders wait on each other. A
     /// place that holds no link is not held, and its face is reached by a try, as no send is owed
     /// a face with no link. `f` runs in the caller's own body, as an operation of the dial role's
     /// face alone does. `None` once the session is closed.
@@ -4107,65 +4167,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         })
     }
 
-    /// A publish's leg to the faces: `leg` on each face's wire (`LinkTx`) in the order of the
-    /// face table, the face's send place held as [`Self::live_on_link`] holds each,
-    /// and let go of before the next face's is taken, so no thread holds two faces' places and a
-    /// face that waits holds up no other. `leg` takes the session's lock its own way inside each
-    /// hold (one that may be dropped tries it) and reaches the held face alone
-    /// ([`FaceTx::reaches`]). A face whose place holds no parts is not handed to `leg`. What the
-    /// last leg that failed came to, else `Ok(0)`, as a leg's own faces answer. A build that joins
-    /// groups walks the faces by `Self::on_publish_legs`, whose groups' leg is a body of its own.
-    // Inlined whole: a publish's path is the one a message takes each time.
-    #[cfg(all(wz_face_places, not(feature = "group")))]
-    #[inline(always)]
-    pub(super) fn on_faces(
-        &self,
-        droppable: bool,
-        mut leg: impl FnMut(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
-    ) -> Result<usize, FanoutError> {
-        self.on_face_legs(droppable, &mut leg)
+    /// Number the take of a publish that holds `core`, and mark each face whose link is up with
+    /// that number (`DirectFace::up_at_take`): the faces the publish's legs go to, read once under
+    /// the take that decides it (`Self::put_on_faces`), as a column of the face table.
+    #[cfg(wz_face_places)]
+    pub(super) fn mark_faces_up(&self, core: &Core<L, C>) -> u64 {
+        let take = self.direct.next_put();
+        for (at, _) in core.up_wires_at() {
+            if let Some(face) = self.direct.face_at(at) {
+                face.up_at_take.store(take, Ordering::Relaxed);
+            }
+        }
+        take
     }
 
-    /// A publish's legs in a build that joins groups: `leg` on each face, as `Self::on_faces`
-    /// hands them out in a build that joins none, then the groups of a session that joined any
-    /// by one leg of their own, `groups`, which reaches them alone ([`FaceTx::reaches_groups`])
-    /// and reads only what a group is sent, none of what a face's leg reads to send on a face's
-    /// link. What the last leg that failed came to, else `Ok(0)`, as a leg's own faces answer.
-    #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(always)]
-    pub(super) fn on_publish_legs(
-        &self,
-        droppable: bool,
-        mut leg: impl FnMut(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
-        groups: impl FnOnce(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
-    ) -> Result<usize, FanoutError> {
-        let outcome = self.on_face_legs(droppable, &mut leg);
-        self.on_groups_leg(outcome, groups)
-    }
-
-    /// The faces' legs of a publish (`Self::on_faces`, `Self::on_publish_legs`): `leg` on each
-    /// face that may hold a link. A face at rest (`DirectFace::rests`) holds no link that is up,
-    /// so a leg would send it nothing, and its place is not tried; nor is a row past the last that
-    /// holds a face (`DirectFaces::walked`).
+    /// The faces' legs of a publish whose take is numbered `take` (`Self::put_on_faces`): `leg`
+    /// on each face that take found up (`Self::mark_faces_up`), in the order of the face table,
+    /// under a hold of the face's send place taken as [`Self::live_on_link`] takes each and let go
+    /// of before the next face's is taken, so no thread holds two faces' places and a face that
+    /// waits holds up no other. A droppable publish's place is tried (`Self::try_leg`). `leg`
+    /// reaches the held face alone, with nothing of the session held. A face the take did not find
+    /// up, one at rest among them, is passed over and its place not tried; a face whose place holds
+    /// no parts, or a link it was given after the take, is not handed to `leg`. What the last leg
+    /// that failed came to, else `Ok(0)`.
     #[cfg(wz_face_places)]
     #[inline(always)]
-    fn on_face_legs(
+    pub(super) fn on_face_legs(
         &self,
         droppable: bool,
+        take: u64,
         leg: &mut impl FnMut(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, face) in self.direct.walked_at() {
-            if face.rests.load(Ordering::Acquire) {
+            if !face.up_since(take) {
                 continue;
             }
             #[cfg(test)]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             // A place another thread holds is held only where there are other threads.
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-                self.try_leg(face, at, leg)
+                self.try_leg(face, at, take, leg)
             } else {
-                Self::wait_leg(face, at, leg)
+                Self::wait_leg(face, at, take, leg)
             };
             if let Some(Err(error)) = sent {
                 outcome = Err(error);
@@ -4180,7 +4224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// nothing.
     #[cfg(all(wz_face_places, feature = "group"))]
     #[inline(always)]
-    fn on_groups_leg(
+    pub(super) fn on_groups_leg(
         &self,
         outcome: Result<usize, FanoutError>,
         leg: impl FnOnce(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
@@ -4197,17 +4241,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// `leg` on `face`, the face at place `at`, under a hold of its send place, which waits for
-    /// whatever holds it now. `None`, with `leg` not run, while the place holds no parts.
+    /// whatever holds it now. `None`, with `leg` not run, while the place holds no parts, or
+    /// holds a link the take numbered `take` did not find up.
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn wait_leg(
         face: &DirectFace<L, C>,
         at: usize,
+        take: u64,
         leg: &mut impl FnMut(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
     ) -> Option<Result<usize, FanoutError>> {
         // SAFETY: as in `Self::hold_faces`: `leg` reaches the send part only as `LinkTx`, a
         // shared borrow of the hold that ends before it.
         let mut send = unsafe { face.site.hold_send() }?;
+        // Read with the place held: a link given the place since the take is not the one it found.
+        if !face.up_since(take) {
+            return None;
+        }
         Some(leg(FaceTx {
             held: Held::Alone {
                 at,
@@ -4223,17 +4273,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// place (`SiteFacts`), as zenoh-pico's read takes no transmit lock to look at its transport,
     /// so a place found held is a transmit lock found taken. What the leg left owed on the link
     /// is told to the place as the try lets go. `None`, with `leg` not run, while the place
-    /// holds no parts.
+    /// holds no parts, or holds a link the take numbered `take` did not find up.
     #[cfg(wz_face_places)]
     #[inline(never)]
     fn try_leg(
         &self,
         face: &DirectFace<L, C>,
         at: usize,
+        take: u64,
         leg: &mut impl FnMut(LinkTx<'_, C, SinkOf<L>>) -> Result<usize, FanoutError>,
     ) -> Option<Result<usize, FanoutError>> {
         loop {
             let lent = face.site.try_lend(|parts| {
+                // Read with the place held, as `Self::wait_leg` reads it.
+                if !face.up_since(take) {
+                    return None;
+                }
                 let mark = face.site.facts().write_mark();
                 let sent = {
                     // SAFETY: as in `Self::hold_faces`: `leg` reaches the send part only as
@@ -4248,16 +4303,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     })
                 };
                 face.site.tell_written(mark, parts);
-                sent
+                Some(sent)
             });
             match lent {
-                Lend::Lent(sent) => return Some(sent),
+                Lend::Lent(sent) => return sent,
                 Lend::Empty => return None,
                 Lend::Held => {}
             }
             match self.behind_held_place(at) {
                 Behind::TryAgain => core::hint::spin_loop(),
-                Behind::WaitForSession => return Self::wait_leg(face, at, leg),
+                Behind::WaitForSession => return Self::wait_leg(face, at, take, leg),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
             }
         }
@@ -4578,8 +4633,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many legs a publish's walk of the faces hands out, and how many faces that are up
-    /// those legs reach between them: the walk `Self::on_faces` makes, or in a build that joins
-    /// groups the one `Self::on_publish_legs` makes, its groups' leg counted as a face's is.
+    /// those legs reach between them: where each face's leg is sent apart, the walk of the faces a
+    /// take found up (`Self::mark_faces_up`, `Self::on_face_legs`) and the groups' leg, counted
+    /// as a face's is; elsewhere the walk `Self::on_faces` makes.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn legs_of_a_publish(&self) -> (usize, usize) {
         // Counted in cells: one leg is handed to the faces and to the groups' leg alike.
@@ -4590,22 +4646,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let up = core
                     .0
                     .up_wires_at()
-                    .filter(|(_, wire)| tx.reaches(wire))
+                    .filter(|(_, wire)| {
+                        // A leg of its own reaches the face whose place it holds alone.
+                        #[cfg(wz_face_places)]
+                        {
+                            tx.held_wire(wire).is_some()
+                        }
+                        #[cfg(not(wz_face_places))]
+                        {
+                            tx.reaches(wire)
+                        }
+                    })
                     .count();
                 reached.set(reached.get() + up);
             }
             Ok(0)
         };
-        #[cfg(all(wz_face_places, feature = "group"))]
-        let _ = self.on_publish_legs(false, leg, leg);
-        #[cfg(not(all(wz_face_places, feature = "group")))]
+        #[cfg(wz_face_places)]
+        {
+            let take = self
+                .live()
+                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0));
+            let faces = self.on_face_legs(false, take, &mut { leg });
+            #[cfg(feature = "group")]
+            let _ = self.on_groups_leg(faces, leg);
+            #[cfg(not(feature = "group"))]
+            let _ = faces;
+        }
+        #[cfg(not(wz_face_places))]
         let _ = self.on_faces(false, leg);
         (legs.get(), reached.get())
     }
 
     /// How many of a publish's legs reach the session's groups (`FaceTx::reaches_groups`), the
-    /// faces' legs and the groups' own of the walk a publish makes (`Self::on_publish_legs`), or
-    /// the one leg where the faces share one send place (`Self::on_faces`).
+    /// faces' legs and the groups' own of the walk a publish makes (`Self::on_face_legs`,
+    /// `Self::on_groups_leg`), or the one leg where the faces share one send place
+    /// (`Self::on_faces`).
     // Its readers: `tests::direct_receive` where each face holds its own send place, and the group
     // tests of `tests::one_thread` over the program's transport.
     #[cfg(all(
@@ -4621,7 +4697,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Ok(0)
         };
         #[cfg(wz_face_places)]
-        let _ = self.on_publish_legs(false, leg, leg);
+        {
+            let take = self
+                .live()
+                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0));
+            let faces = self.on_face_legs(false, take, &mut { leg });
+            let _ = self.on_groups_leg(faces, leg);
+        }
         #[cfg(wz_one_send_place)]
         let _ = self.on_faces(false, leg);
         legs.get()
@@ -4648,6 +4730,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
         let send = unsafe { self.direct.dial().site.hold_send() }?;
+        // A wait on the place this thread holds would never end: `held` runs barred from a wait
+        // on a face, so such a wait fails at once (`FacePlace::lend`).
+        let answer = {
+            let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+            held()
+        };
+        drop(send);
+        Some(answer)
+    }
+
+    /// Run `held` while this thread holds the send place of the face at row `at` of the face
+    /// table, as a send holds it: what a test of a publish that finds one face's place held runs
+    /// beside one. `None`, with `held` not run, past the table or while the place holds no link.
+    /// Compiled where its test runs (`tests::listen`): a debug build on `std`'s locks, which keeps
+    /// the bar `held` runs under.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        debug_assertions,
+        not(feature = "host-sys"),
+        wz_face_places
+    ))]
+    pub(crate) fn holding_the_send_place_of<U>(
+        &self,
+        at: usize,
+        held: impl FnOnce() -> U,
+    ) -> Option<U> {
+        let face = self.direct.face_at(at)?;
+        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
+        let send = unsafe { face.site.hold_send() }?;
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
         // on a face, so such a wait fails at once (`FacePlace::lend`).
         let answer = {

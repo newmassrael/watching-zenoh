@@ -859,6 +859,90 @@ fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
     });
 }
 
+/// A put of a listener with two clients takes the session once, to answer it and read the faces
+/// it goes to, and sends each face its leg with that face's send place alone held
+/// (`CoopEngine::put_on_faces`): a droppable put that finds one face's place held by another
+/// sender is dropped on that face alone and its caller told, under the pico profile the tests'
+/// sessions open with, as pico's put fails when its try of that peer's transmit lock finds it held,
+/// and the other face is sent it once. With the place free, a blocking put takes the session once
+/// too and reaches each face once. The place is held by the test's own thread, as a send holds it,
+/// and the put is made inside that hold barred from a wait on a face (`NoFaceWait`), so a leg
+/// that waited for the held place panics rather than hangs. Turned red by a put that takes the
+/// session for each face's leg, by a droppable leg that waits for a held place, or by a leg sent
+/// to the held face or to no face. Run under each seed of `SEEDS`, every session handed to the
+/// world.
+#[cfg(all(debug_assertions, not(feature = "host-sys"), wz_face_places))]
+#[test]
+fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
+    use wz_session_core::session_init_params::HeldDrop;
+
+    assert_eq!(
+        client_config().tx_queue.held_drop,
+        HeldDrop::DropAtOnce,
+        "CONTROL: the tests' sessions drop at once"
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/held/**"),
+            counting(&second, "demo/held/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        // What each client heard, the fewer first: which client the first place past the dial
+        // role's holds is the world's to pick.
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let publish = |congestion| {
+            listener.publish_on_wire_all(
+                "demo/held/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            )
+        };
+        let takes = || listener.takes.core.load(Ordering::SeqCst);
+
+        let before = takes();
+        let dropped = listener
+            .holding_the_send_place_of(1, || publish(CongestionControl::Drop))
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            takes() - before,
+            1,
+            "one take for the put, whatever its faces"
+        );
+        assert_eq!(
+            dropped,
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "dropped on the held face and told"
+        );
+        sim.turns_until("the other client to hear the put", || {
+            heard_each() == [0, 1]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 1], "the held face was sent nothing");
+
+        let before = takes();
+        assert!(
+            publish(CongestionControl::Block).is_ok(),
+            "a blocking put is sent"
+        );
+        assert_eq!(takes() - before, 1, "one take for a blocking put too");
+        sim.turns_until("both clients to hear it", || heard_each() == [1, 2]);
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [1, 2], "each face was sent it once");
+    });
+}
+
 /// An operation on a closed listener runs nothing, and leaves no face's place held: the places
 /// taken before the session was found closed are let go of with the hold. CONTROL: the open
 /// listener runs it. Turned red by a hold that runs the operation on a closed session
