@@ -409,8 +409,14 @@ over its transport and without its read task (`auto_start_read_task` false), and
 turns step it with `zext_session_step` waiting for nothing; a pass that carried no byte, dial or
 close moved nothing. A dial's open is the one call that waits on a peer, so a send made while an
 open is under way turns the world to rest before it returns, as the peer's read task would answer
-meanwhile; every other send only delivers, and the test turns the world itself
-(`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
+meanwhile; every other send only delivers. The world rests once eight passes in a row moved
+nothing (`QUIET_PASSES`, the count the engine's world waits for its stand-ins), not one: a
+step can move a session on without moving the world, as a listener takes the stream it accepted
+at the end of one step and reads it in the next (`read_faces`, `accept_links` after the walk).
+With one quiet pass the turn inside a dial's InitSyn ended on the accept, the InitSyn was never
+read, and the open was refused at its deadline (`-102`, all four history tests); an open that
+fails now names the world's streams, moves and steps refused. Outside an open the test turns the
+world itself (`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
 panic). Guards are passes (1,024 a turn), never time, and a step of the world refused, or an
 open's turn that never came to rest, fails the next wait. The links over the transport are the
 engine's own (`wz_runtime_coop::app_link`), so nothing of the subject is replaced; its clock is
