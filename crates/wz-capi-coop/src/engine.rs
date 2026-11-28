@@ -10771,7 +10771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The row of the liveliness subscriber the wire numbers `id`, for a test whose callback
     /// retracts its own subscriber before the declaration has answered its row.
-    #[cfg(all(test, feature = "liveliness", not(wz_round)))]
+    #[cfg(all(test, feature = "std", feature = "liveliness", not(wz_round)))]
     pub(crate) fn liveliness_subscriber_numbered(&self, id: EntityId) -> Option<EntityRow> {
         let guard = self.live()?;
         let found = tables(&guard.0.session.registry)

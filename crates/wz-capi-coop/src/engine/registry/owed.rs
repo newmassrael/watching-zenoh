@@ -134,13 +134,13 @@ impl Owed {
     }
 
     /// Whether nothing is owed.
-    #[cfg(any(not(wz_round), test))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The faces' tables owed.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
@@ -215,13 +215,13 @@ impl Owed {
     }
 
     /// Whether nothing is owed.
-    #[cfg(any(not(wz_round), test))]
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The tokens owed.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
