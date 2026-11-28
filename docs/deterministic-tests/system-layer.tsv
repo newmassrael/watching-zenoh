@@ -22,7 +22,7 @@ crates/wz-capi-coop/src/tests/group_stack.rs	pending	clock,random	names the host
 crates/wz-capi-coop/src/tests/host_group.rs	system	clock,socket,thread,random	sessions that join a multicast group over the host sockets: the host group membership is its subject
 crates/wz-capi-coop/src/tests/in_place.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, open_under, settle, until, Engine of the test root
 crates/wz-capi-coop/src/tests/link_sets.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, until, Router of the test root
-crates/wz-capi-coop/src/tests/listen.rs	pending	clock,socket,thread,random	its reads beside clients stepped by their read tasks: waits on or reads the wall clock; runs threads of its own; opens on the host links through open_with, Engine of the test root
+crates/wz-capi-coop/src/tests/listen_host.rs	system	clock,socket,thread,random	a listening session's read task on a thread of its own and its quiet read, timed by the wall clock over loopback: the read task and the host wait that ends it are its subject
 crates/wz-capi-coop/src/tests/liveliness.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes config, open, open_with of the test root
 crates/wz-capi-coop/src/tests/local.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; runs threads of its own; takes open, until, Engine of the test root
 crates/wz-capi-coop/src/tests/local_query.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; runs threads of its own; takes open, open_under, settle, until, Engine of the test root
