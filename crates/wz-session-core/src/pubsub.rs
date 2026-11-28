@@ -701,6 +701,11 @@ impl InPlaceFallbacks {
     }
 }
 
+/// Whether this build answers a peer's Interest (`interest-answer`): the fact `build.rs` states
+/// to an engine's build script as `interest_answer`, a constant here so an engine that compiles
+/// its half of the answer on that statement can be held to this crate's.
+pub const ANSWERS_INTERESTS: bool = cfg!(feature = "interest-answer");
+
 /// The counted refusals of the session-local subscriber-interest staging, by
 /// what was refused.
 ///

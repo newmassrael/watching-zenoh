@@ -256,8 +256,8 @@ enum Command {
     PushSequenced(&'static str, &'static [u8], u32),
     /// Ask the session, as Interest `.0`, for its subscribers on the key, those it holds now and
     /// those it declares later. Sent by the tests of a link's answer, with and without this
-    /// crate's `interest-answer`, which a build that listens or answers has.
-    #[cfg(any(feature = "interest-answer", feature = "listen"))]
+    /// crate's `interest-answer`, which a build that listens or whose session core answers has.
+    #[cfg(any(wz_interest_answer, feature = "listen"))]
     AskSubscribers(u64, &'static str),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
@@ -1008,7 +1008,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::UndeclareQueryable(id) => {
                 self.actions.send_undeclare_queryable(id);
             }
-            #[cfg(any(feature = "interest-answer", feature = "listen"))]
+            #[cfg(any(wz_interest_answer, feature = "listen"))]
             Command::AskSubscribers(id, key) => {
                 let _ = self
                     .actions
@@ -1650,35 +1650,46 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     });
 }
 
-/// The engine's half of the answer to a peer's Interest is compiled where the session core's is
-/// (`wz_interest_answer`, which `build.rs` reads from the core's own statement), whichever crate of
-/// the graph turned the core's `interest-answer` on: a build that listens with this crate's
-/// `interest-answer` off while another crate turns the core's on (Layer C1's workspace graph, where
-/// `wz-tls-mbedtls` lists this crate with `listen` and other members take the core with its
-/// defaults) answers, and its subscribers declared later are told as answers too. Turned red by
-/// `build.rs` relaying this crate's own feature instead of the core's metadata in such a graph.
+/// The engine's halves of the answer to a peer's Interest are compiled where the session core's
+/// are (`wz_interest_answer` and `wz_interest_future`, which `build.rs` reads from the core's own
+/// statements), whichever crate of the graph turned the core's on: a group answers its members
+/// wherever the core answers, which a group's `session-multicast` turns on, and keeps their
+/// FUTURE Interests wherever the core keeps their rows. A link answers only with this crate's
+/// `interest-answer`, which turns the core's on; where the core answers without it the link drops
+/// the Interest unread, which the two tests of a link's answer beside this one hold. Turned red by
+/// `build.rs` relaying this crate's own features instead of the core's metadata: a group's build,
+/// or Layer C1's workspace graph (where `wz-tls-mbedtls` lists this crate with `listen` and other
+/// members take the core with its defaults), would answer in the core and not in the engine.
 #[test]
 fn the_engines_answer_is_compiled_where_the_session_core_answers() {
-    // Every test build has the core's `declare-subscriber` and `peer-row-pools` (the crate's
-    // dependency and dev-dependency lines), so the constant is the core's `interest-answer` alone.
     assert_eq!(
         cfg!(wz_interest_answer),
+        wz_session_core::pubsub::ANSWERS_INTERESTS,
+        "the engine answers a group's Interest exactly where its session core does"
+    );
+    // Every test build has the core's `declare-subscriber` and `peer-row-pools` (the crate's
+    // dependency and dev-dependency lines), so the constant is the core's `interest-future` alone.
+    assert_eq!(
+        cfg!(wz_interest_future),
         wz_session_core::peer_tables::KEEPS_INTEREST_ROWS,
-        "the engine answers a peer's Interest exactly where its session core does"
+        "the engine keeps a FUTURE Interest exactly where its session core keeps its row"
     );
 }
 
-/// A session that listens without this crate's `interest-answer` (as the zenoh-pico preset builds a
-/// peer) answers no Interest a peer asks on a unicast face, as zenoh-pico's unicast session answers
-/// none: no `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a
-/// declaration and not as an answer. The CONTROL is that declaration. It holds whether or not the
-/// session core answers, which another crate of the graph or a group's `session-multicast` turns
-/// on: where it does, the link drops the Interest unread (`lent_interest`). Turned red by the core's
-/// answer reaching a link of a build without the feature (`RecordActions::DROPS_INTERESTS` false
-/// for a link, or the drop taken out of the link's dispatch).
-#[cfg(all(feature = "listen", not(feature = "interest-answer")))]
+/// A session built without this crate's `interest-answer` (as the zenoh-pico preset builds a peer)
+/// answers no Interest a peer asks on a link, as zenoh-pico's unicast session answers none: no
+/// `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a declaration
+/// and not as an answer. The CONTROL is that declaration. It runs where the session listens or its
+/// core answers, which another crate of the graph or a group's `session-multicast` turns on: there
+/// the link drops the Interest unread (`lent_interest`). Turned red by the core's answer reaching a
+/// link of a build without the feature (`RecordActions::DROPS_INTERESTS` false for a link, or the
+/// drop taken out of the link's dispatch).
+#[cfg(all(
+    any(wz_interest_answer, feature = "listen"),
+    not(feature = "interest-answer")
+))]
 #[test]
-fn a_listening_build_without_the_answer_answers_no_interest() {
+fn a_build_without_the_answer_answers_no_interest_on_a_link() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
