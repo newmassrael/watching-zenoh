@@ -100,7 +100,12 @@
 //! on purpose, so the mention is what gives way. `zenoh_config`'s own lists are
 //! where the key's spelling lives, and that is the one place it should.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::cell::UnsafeCell;
+use std::ops::Range;
+use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+
+use wz_session_core::link::{RxBytes, RxStorage};
 
 /// The largest frame `crate::poll_framed` can be asked to hold: the widest
 /// length prefix plus the largest payload the prefix can name.
@@ -145,18 +150,19 @@ pub trait FrameArena {
     fn take(&mut self, want: usize) -> Self::Buf;
 
     /// The fill is over: whatever wrote into `buf` has finished, the bytes in it
-    /// are the frame, and nothing will write them again.
+    /// are the frame, and nothing will write them again. The frame leaves as the
+    /// bytes of its `payload`, a range of the storage every range a session takes
+    /// of it shares; `None` when the storage does not hold that range.
     ///
     /// R3037 -- the edge a buffer's lifecycle has between "being filled" and
     /// "shared read-only". A frame is handed up to a session and from there to
     /// any number of ranges and samples, all of which only read, so this is the
-    /// last point at which the arena can say so. The default is the identity
-    /// because an allocation or a recycled box has no lifecycle to advance; the
-    /// pool-backed arena moves its slot from the state a bus master owns to the
-    /// state the CPU shares.
-    fn complete(&mut self, buf: Self::Buf) -> Self::Buf {
-        buf
-    }
+    /// last point at which the arena can say so. An allocation has no lifecycle
+    /// to advance and is shared behind an `Arc` of its own; the pool-backed arena
+    /// moves its slot from the state a bus master owns to the state the CPU
+    /// shares; the recycling arena's slot is already shared, so a frame read into
+    /// it is handed up as one count more on it and no allocation.
+    fn hand_up(&mut self, buf: Self::Buf, payload: Range<usize>) -> Option<RxBytes>;
 }
 
 /// The allocator as an arena: one fresh `Vec` per frame, recycled never.
@@ -176,6 +182,11 @@ impl FrameArena for HeapArena {
     fn take(&mut self, want: usize) -> Vec<u8> {
         vec![0u8; want]
     }
+
+    fn hand_up(&mut self, buf: Vec<u8>, payload: Range<usize>) -> Option<RxBytes> {
+        let storage: Arc<dyn RxStorage> = Arc::new(buf);
+        RxBytes::shared(storage, payload)
+    }
 }
 
 /// The widest length prefix a stream frame carries in front of its batch: 4 under
@@ -184,55 +195,127 @@ impl FrameArena for HeapArena {
 /// the batch.
 pub const MAX_PREFIX: usize = 4;
 
-/// The pool a [`RecycledBuf`] goes home to: its free list, the width of its buffers once the
-/// link's batch is settled, and the `transport/link/rx/buffer_size` that sizes it then.
+/// One pooled buffer. The pool holds it for as long as the pool lives; the frame read into it holds
+/// it while it is filled, and the ranges of that frame hold it once it is handed up. It is free
+/// when the pool's handle is its one handle.
 ///
-/// `Mutex` rather than a lock-free queue: upstream's `RecyclingObjectPool` is
-/// backed by a `LifoQueue`, but the population here is ONE buffer at the
-/// pinned defaults and the only operations are a push and a pop on a link's
-/// own read path. A queue built for contention that never happens would be
-/// machinery with no subject.
-struct Population {
-    free: Vec<Box<[u8]>>,
-    /// The width of a pooled buffer, the settled batch and [`MAX_PREFIX`]; `None` while the
-    /// handshake has not settled the link's batch.
-    stride: Option<usize>,
-    rx_buffer_size: usize,
+/// So its bytes are written by one frame at a time and read only by the ranges of the frame last
+/// read into it, never both at once: a slot is taken ([`Slots::take`]) only while no frame and no
+/// range holds it, and the frame that takes it holds it until it is handed up as the first of
+/// those ranges.
+struct Slot {
+    bytes: UnsafeCell<Box<[u8]>>,
+    /// Raised by a taker while it judges the slot free and takes it, so two clones of one arena
+    /// never take the same slot.
+    taking: AtomicBool,
 }
 
-type FreeList = Mutex<Population>;
+// SAFETY: the bytes are written only through the one `RecycledBuf` that took the slot while the
+// pool's handle was its one handle, and read only by that buffer and then by the ranges of its
+// frame, each of which holds a handle; the slot is taken again only once every handle but the
+// pool's is gone (`Slots::take`). No write overlaps another access, from any thread.
+unsafe impl Sync for Slot {}
 
-impl Population {
-    /// Fill the free list for a link whose batch is `batch` bytes: upstream's
-    /// `n = rx_buffer_size / mtu`, at least one, each buffer a batch wide. The first
-    /// settlement stands, as upstream builds a link's pool once, when its read task starts.
-    fn settle(&mut self, batch: usize) {
-        if self.stride.is_some() {
-            return;
-        }
-        let batch = batch.max(1);
-        let stride = batch + MAX_PREFIX;
-        let count = (self.rx_buffer_size / batch).max(1);
-        self.free = (0..count)
-            .map(|_| vec![0u8; stride].into_boxed_slice())
-            .collect();
-        self.stride = Some(stride);
+/// A frame read into a slot is handed up as the slot itself: a range of it is one count more on
+/// the slot, and the slot is free again when the last range lets it go.
+impl RxStorage for Slot {
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: this is reached only through a range of the slot, which holds a handle on it, so
+        // no buffer is filling it (see `Slot`).
+        unsafe { &**self.bytes.get() }
     }
 }
 
-/// A population of frame buffers that return to it when dropped, sized for the link's
-/// negotiated batch.
+/// A link's pooled buffers, made once its batch is settled, each a batch and [`MAX_PREFIX`] wide.
+struct Slots {
+    stride: usize,
+    ring: Box<[Arc<Slot>]>,
+}
+
+impl Slots {
+    /// `count` buffers of `stride` bytes, allocated now.
+    fn new(count: usize, stride: usize) -> Self {
+        let ring = (0..count)
+            .map(|_| {
+                Arc::new(Slot {
+                    bytes: UnsafeCell::new(vec![0u8; stride].into_boxed_slice()),
+                    taking: AtomicBool::new(false),
+                })
+            })
+            .collect();
+        Self { stride, ring }
+    }
+
+    /// Slot `idx` for a frame to be read into, when it is free.
+    fn take(&self, idx: usize) -> Option<Arc<Slot>> {
+        let slot = self.ring.get(idx)?;
+        // Raised before the count is read: a taker that finds the flag down sees the handle the
+        // last taker made under it, so it never reads a count from before that handle.
+        if slot
+            .taking
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return None;
+        }
+        let taken = if Arc::strong_count(slot) == 1 {
+            // The last range of the slot let go of it with a release: its reads come before the
+            // writes of the frame read in next.
+            fence(Ordering::Acquire);
+            Some(Arc::clone(slot))
+        } else {
+            None
+        };
+        slot.taking.store(false, Ordering::Release);
+        taken
+    }
+
+    /// Slots no frame holds.
+    fn free(&self) -> usize {
+        self.ring
+            .iter()
+            .filter(|slot| Arc::strong_count(slot) == 1)
+            .count()
+    }
+}
+
+/// What the clones of one link's arena share: its slots, made when the link's batch is settled,
+/// and the `transport/link/rx/buffer_size` that sizes them then.
+struct Pool {
+    slots: OnceLock<Slots>,
+    rx_buffer_size: usize,
+}
+
+impl Pool {
+    /// Make the slots for a link whose batch is `batch` bytes: upstream's
+    /// `n = rx_buffer_size / mtu`, at least one, each buffer a batch wide. The first
+    /// settlement stands, as upstream builds a link's pool once, when its read task starts.
+    fn settle(&self, batch: usize) {
+        self.slots.get_or_init(|| {
+            let batch = batch.max(1);
+            Slots::new((self.rx_buffer_size / batch).max(1), batch + MAX_PREFIX)
+        });
+    }
+}
+
+/// A ring of frame buffers sized for the link's negotiated batch, each taken by a frame when it is
+/// free and free again when the frame and the last range of it are gone.
 ///
 /// Upstream's production arm: `RecyclingObjectPool::new(n, move || vec![0_u8;
 /// mtu].into_boxed_slice())` in `rx_task_non_uring`, drawn from with
 /// `try_take().unwrap_or_else(|| alloc())`.
 ///
 /// THE POPULATION IS FIXED WHEN IT IS SETTLED and cannot grow, which is a property
-/// rather than a limitation: only a buffer that CAME from the free list carries
-/// a live pointer back to it ([`RecyclingArena::take`] hands an overflow buffer
-/// a dead `Weak`, exactly as upstream's `alloc` hands one an empty `Weak`), so
-/// a burst that outruns the pool costs allocations for the burst and leaves the
-/// steady state untouched.
+/// rather than a limitation: only a slot of the ring is ever taken again, and an overflow
+/// buffer is an allocation of its own that goes with its last range, as upstream's `alloc`
+/// hands one an empty `Weak`, so a burst that outruns the pool costs allocations for the
+/// burst and leaves the steady state untouched.
+///
+/// A slot is never sent home, because the pool never lets go of it: the slot is shared, the
+/// count of its handle is the count of what holds it, and a frame handed up is one count more
+/// on it ([`FrameArena::hand_up`]), so the steady state takes no lock and makes no allocation
+/// per frame. Upstream's pooled object goes back to its queue on drop (`RecyclingObject`,
+/// below), shared by a `ZSlice` made around it.
 ///
 /// ## When the pool is made, and from which batch
 ///
@@ -258,13 +341,15 @@ impl Population {
 /// the batch the handshake negotiated: the same point and the same number upstream's pool is
 /// built from.
 ///
-/// A clone draws from and returns to the SAME population: the streams of one
-/// multistream link read into one pool, as upstream's per-priority read loops
-/// share theirs (`io/zenoh-transport/src/unicast/universal/link.rs` @
-/// `let pool = pool.clone();`).
+/// A clone takes from the SAME ring: the streams of one multistream link read into one
+/// pool, as upstream's per-priority read loops share theirs
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let pool = pool.clone();`),
+/// each from where it last took.
 #[derive(Clone)]
 pub struct RecyclingArena {
-    pool: Arc<FreeList>,
+    pool: Arc<Pool>,
+    /// The slot this handle looks at first: the one after the slot it took last.
+    next: usize,
 }
 
 impl RecyclingArena {
@@ -274,16 +359,10 @@ impl RecyclingArena {
     /// fills the queue in its constructor loop. A pool that allocates lazily
     /// pays for its first frames exactly when a fresh link is at its busiest.
     pub fn new(count: usize, buf_len: usize) -> Self {
-        let free = (0..count)
-            .map(|_| vec![0u8; buf_len].into_boxed_slice())
-            .collect();
-        Self {
-            pool: Arc::new(Mutex::new(Population {
-                free,
-                stride: Some(buf_len),
-                rx_buffer_size: count.saturating_mul(buf_len),
-            })),
-        }
+        Self::over(Pool {
+            slots: OnceLock::from(Slots::new(count, buf_len)),
+            rx_buffer_size: count.saturating_mul(buf_len),
+        })
     }
 
     /// The arena of a link whose read half is wired before its handshake: no population
@@ -293,12 +372,16 @@ impl RecyclingArena {
     /// session's `LinkRxConf` carries from the config file to the link it
     /// wires (`link_arena`).
     pub fn awaiting_batch(rx_buffer_size: usize) -> Self {
+        Self::over(Pool {
+            slots: OnceLock::new(),
+            rx_buffer_size,
+        })
+    }
+
+    fn over(pool: Pool) -> Self {
         Self {
-            pool: Arc::new(Mutex::new(Population {
-                free: Vec::new(),
-                stride: None,
-                rx_buffer_size,
-            })),
+            pool: Arc::new(pool),
+            next: 0,
         }
     }
 
@@ -319,15 +402,15 @@ impl RecyclingArena {
         }
     }
 
-    /// Buffers on the free list now: the pool's population while no frame
+    /// Buffers no frame holds now: the pool's population while no frame
     /// holds one.
     pub fn free_buffers(&self) -> usize {
-        self.pool.lock().map_or(0, |pool| pool.free.len())
+        self.pool.slots.get().map_or(0, Slots::free)
     }
 
     /// The width of a pooled buffer, or `None` while the pool waits for its batch.
     pub fn stride(&self) -> Option<usize> {
-        self.pool.lock().ok().and_then(|pool| pool.stride)
+        self.pool.slots.get().map(|slots| slots.stride)
     }
 }
 
@@ -335,19 +418,15 @@ impl RecyclingArena {
 /// half the session hands the negotiated batch at Established.
 #[derive(Clone)]
 pub struct RxPoolSettler {
-    pool: Weak<FreeList>,
+    pool: Weak<Pool>,
 }
 
 impl RxPoolSettler {
     /// Make the pool for a link whose negotiated batch is `batch` bytes. The first call
     /// stands; a pool whose read half is gone has nothing to make.
     pub fn settle(&self, batch: usize) {
-        let Some(pool) = self.pool.upgrade() else {
-            return;
-        };
-        let guard = pool.lock();
-        if let Ok(mut population) = guard {
-            population.settle(batch);
+        if let Some(pool) = self.pool.upgrade() {
+            pool.settle(batch);
         }
     }
 }
@@ -361,40 +440,47 @@ impl FrameArena for RecyclingArena {
     type Buf = RecycledBuf;
 
     fn take(&mut self, want: usize) -> RecycledBuf {
-        // A poisoned lock reads as an unsettled pool: "no pooled buffer", which
-        // folds into an arm that already exists instead of adding one that defends
-        // against a panic no holder of this lock can raise.
-        let Ok(mut pool) = self.pool.lock() else {
-            return RecycledBuf::one_shot(want, MAX_FRAME);
-        };
-        let Some(stride) = pool.stride else {
+        let Some(slots) = self.pool.slots.get() else {
             // The handshake: a fresh buffer per frame, as wide as any frame the link can
             // carry before a batch is settled, as upstream's `recv` takes one of the link's
             // MTU per message.
             return RecycledBuf::one_shot(want, MAX_FRAME);
         };
-        if want > stride {
-            // Wider than the population's stride, so it can never go home: a
-            // free list holding two sizes would hand a short buffer to a long
+        if want > slots.stride {
+            // Wider than the population's stride, so it can never be a slot: a
+            // ring holding two sizes would hand a short buffer to a long
             // frame later. Upstream reaches the same place from the other
             // direction -- its `alloc()` builds an mtu-sized object with an
             // empty `Weak`, so an overflow buffer is one-shot there too.
             return RecycledBuf::one_shot(want, want);
         }
-        match pool.free.pop() {
-            Some(bytes) => RecycledBuf {
-                bytes: Some(bytes),
-                len: want,
-                home: Arc::downgrade(&self.pool),
-            },
-            // A dry pool: a whole batch with no home, upstream's `alloc()`, which builds an
-            // object of the pool's own width and hands it an empty `Weak`.
-            None => RecycledBuf::one_shot(want, stride),
+        let count = slots.ring.len();
+        for step in 0..count {
+            let idx = (self.next + step) % count;
+            if let Some(slot) = slots.take(idx) {
+                self.next = (idx + 1) % count;
+                return RecycledBuf {
+                    store: Store::Pooled(slot),
+                    len: want,
+                };
+            }
         }
+        // A dry pool: a whole batch with no home, upstream's `alloc()`, which builds an
+        // object of the pool's own width and hands it an empty `Weak`.
+        RecycledBuf::one_shot(want, slots.stride)
+    }
+
+    fn hand_up(&mut self, buf: RecycledBuf, payload: Range<usize>) -> Option<RxBytes> {
+        let storage: Arc<dyn RxStorage> = match buf.store {
+            Store::Pooled(slot) => slot,
+            Store::OneShot(bytes) => Arc::new(bytes),
+        };
+        RxBytes::shared(storage, payload)
     }
 }
 
-/// One frame's storage, owned, that goes back to its arena on drop.
+/// One frame's storage: a slot of its link's pool, held while the frame is read into it, or a
+/// buffer of its own.
 ///
 /// ⚠ NOT a borrow. `docs/runtime-crate-tokio.md` §2.3 records the intended
 /// shape as `RxFrame<'pool>` — "Rust borrow checker enforces lifetime across
@@ -405,17 +491,23 @@ impl FrameArena for RecyclingArena {
 /// anywhere, and `ZSlice` is likewise an owned `Arc` plus a range rather than a
 /// borrow of someone else's array. That difference is not cosmetic: a lifetime
 /// would tie every frame to a borrow of the arena, which is precisely the wall
-/// R2739 hit when it concluded the arena could not live in a driver.
+/// R2739 hit when it concluded the arena could not live in a driver. A slot here is a
+/// shared handle on the pool's own buffer, which the pool keeps.
 pub struct RecycledBuf {
-    /// `Option` only so [`Drop`] can move the box out; it is `Some` for the
-    /// whole observable life of the value.
-    bytes: Option<Box<[u8]>>,
-    /// The FRAME's width, which may be shorter than the box. The state machine
+    store: Store,
+    /// The FRAME's width, which may be shorter than the storage. The state machine
     /// reads completion off `as_ref().len()`, so this is what it must see.
     len: usize,
-    /// Empty when this buffer did not come from a free list, which is what
-    /// makes an overflow allocation one-shot.
-    home: Weak<FreeList>,
+}
+
+/// Where a frame is read.
+enum Store {
+    /// A slot of the link's pool, which no other frame and no range holds while this one is read
+    /// into it.
+    Pooled(Arc<Slot>),
+    /// A buffer of its own: a frame read before the pool was made, one wider than a slot, or one
+    /// that found no slot free.
+    OneShot(Vec<u8>),
 }
 
 impl RecycledBuf {
@@ -423,16 +515,34 @@ impl RecycledBuf {
     /// to go back to.
     fn one_shot(len: usize, width: usize) -> Self {
         Self {
-            bytes: Some(vec![0u8; width.max(len)].into_boxed_slice()),
+            store: Store::OneShot(vec![0u8; width.max(len)]),
             len,
-            home: Weak::new(),
+        }
+    }
+
+    /// The whole of the storage the frame is read into.
+    fn storage(&self) -> &[u8] {
+        match &self.store {
+            // SAFETY: this buffer took the slot free and holds it until it is handed up, so
+            // nothing else reads or writes its bytes meanwhile (see `Slot`).
+            Store::Pooled(slot) => unsafe { &**slot.bytes.get() },
+            Store::OneShot(bytes) => bytes,
+        }
+    }
+
+    /// [`Self::storage`], to be written.
+    fn storage_mut(&mut self) -> &mut [u8] {
+        match &mut self.store {
+            // SAFETY: as in `storage`; the borrow is this buffer's, which holds the slot.
+            Store::Pooled(slot) => unsafe { &mut **slot.bytes.get() },
+            Store::OneShot(bytes) => bytes,
         }
     }
 
     /// The slot index this buffer occupies in its arena, if any.
     ///
-    /// `None` for every buffer this module hands out: a free list of boxes has
-    /// no stable index, and nothing needs one. It exists so the
+    /// `None` for every buffer this module hands out: its ring is registered with no
+    /// kernel, so no read names one of its slots by an index. It exists so the
     /// REGISTERED-SLOT arena described in the module docs can be added without
     /// changing this type's shape — `IORING_OP_READ_FIXED` names its
     /// destination by `buf_index`, so an arm that cannot answer this question
@@ -440,44 +550,24 @@ impl RecycledBuf {
     pub fn slot_idx(&self) -> Option<usize> {
         None
     }
+
+    /// The width of the storage behind the frame.
+    #[cfg(test)]
+    fn width(&self) -> usize {
+        self.storage().len()
+    }
 }
 
 impl AsRef<[u8]> for RecycledBuf {
     fn as_ref(&self) -> &[u8] {
-        &self.bytes.as_ref().expect("bytes outlive every read")[..self.len]
+        &self.storage()[..self.len]
     }
 }
 
 impl AsMut<[u8]> for RecycledBuf {
     fn as_mut(&mut self) -> &mut [u8] {
         let len = self.len;
-        &mut self.bytes.as_mut().expect("bytes outlive every write")[..len]
-    }
-}
-
-/// R2971 — a completed frame is handed up as this buffer rather than copied
-/// out of it, and the box goes back to its free list when the last range of it
-/// drops: upstream's `RecyclingObject` inside a `ZSlice`.
-impl wz_session_core::link::RxStorage for RecycledBuf {
-    fn as_slice(&self) -> &[u8] {
-        self.as_ref()
-    }
-}
-
-impl Drop for RecycledBuf {
-    fn drop(&mut self) {
-        let (Some(bytes), Some(home)) = (self.bytes.take(), self.home.upgrade()) else {
-            return;
-        };
-        // The guard is NAMED rather than left as an `if let` scrutinee: an
-        // unnamed one is a temporary of the whole block, so it would outlive
-        // `home` and the borrow checker refuses it (E0597, measured). A named
-        // local declared after `home` drops before it, which is the order a
-        // destructor needs.
-        let guard = home.lock();
-        if let Ok(mut population) = guard {
-            population.free.push(bytes);
-        }
+        &mut self.storage_mut()[..len]
     }
 }
 
@@ -490,7 +580,7 @@ impl Drop for RecycledBuf {
 ///
 /// The pooled arm is `runtime-zero-copy`'s, which is what that atom means by
 /// "opt-in determinism": a build that does not ask for pooled receive keeps the
-/// recycling free list and allocates its buffers like upstream's non-uring rx
+/// recycling ring and allocates its buffers like upstream's non-uring rx
 /// task does. Selection is by `cfg` and not at runtime because the two arenas
 /// have different `Buf` types, and the state machine that holds a frame across
 /// an `await` is generic over exactly that type.
@@ -664,6 +754,80 @@ mod tests {
         );
     }
 
+    /// How many handles slot `idx` of `arena`'s ring has: the pool's, and one for each frame
+    /// being read into it or range of a frame read into it.
+    fn holders(arena: &RecyclingArena, idx: usize) -> usize {
+        arena
+            .pool
+            .slots
+            .get()
+            .map_or(0, |slots| Arc::strong_count(&slots.ring[idx]))
+    }
+
+    /// A frame read into a slot of the pool is handed up as the slot itself: the frame and each
+    /// range taken of it are counts on the slot the ring holds, so a frame costs no allocation
+    /// and no lock, and the slot is free again when the last range lets it go. Turned red by a
+    /// hand-up that shares the frame behind a storage of its own: the ring's count stays one.
+    #[test]
+    fn a_frame_handed_up_is_a_count_on_its_slot() {
+        let mut arena = RecyclingArena::new(1, MAX_FRAME);
+        assert_eq!(
+            holders(&arena, 0),
+            1,
+            "CONTROL: a free slot is the pool's alone"
+        );
+        let wire = b"\x08\x00pooled!!";
+        let mut buf = arena.take(wire.len());
+        buf.as_mut().copy_from_slice(wire);
+        assert_eq!(holders(&arena, 0), 2, "the frame being read holds the slot");
+        let frame = arena
+            .hand_up(buf, 2..wire.len())
+            .expect("the payload is a range of the frame");
+        assert_eq!(frame.as_slice(), b"pooled!!");
+        assert_eq!(
+            holders(&arena, 0),
+            2,
+            "the frame handed up is the slot, not a storage of its own"
+        );
+        let range = frame.subslice(0..6).expect("a range of the frame");
+        assert_eq!(range.as_slice(), b"pooled");
+        assert_eq!(
+            holders(&arena, 0),
+            3,
+            "a range of the frame is one count more on the slot"
+        );
+        drop(frame);
+        assert_eq!(arena.free_buffers(), 0, "a range still reads the slot");
+        drop(range);
+        assert_eq!(arena.free_buffers(), 1, "the last range lets the slot go");
+    }
+
+    /// The clones of an arena take from one ring, and none takes a slot a frame of another
+    /// holds: with both slots held the next frame is a buffer of its own. Turned red by a clone
+    /// that keeps a ring of its own, or by a take that does not judge a slot held.
+    #[test]
+    fn a_clone_takes_from_the_same_ring_and_never_a_held_slot() {
+        let mut arena = RecyclingArena::new(2, 64);
+        let mut clone = arena.clone();
+        let first = arena.take(8);
+        let second = clone.take(8);
+        assert_eq!(
+            (holders(&arena, 0), holders(&arena, 1)),
+            (2, 2),
+            "the two frames hold the two slots of the one ring"
+        );
+        let third = clone.take(8);
+        assert_eq!(
+            (holders(&arena, 0), holders(&arena, 1)),
+            (2, 2),
+            "a frame that finds every slot held takes none of them"
+        );
+        drop(first);
+        assert_eq!(arena.free_buffers(), 1);
+        drop((second, third));
+        assert_eq!(arena.free_buffers(), 2);
+    }
+
     /// An overflow allocation is ONE-SHOT: it never joins the population, so a
     /// burst cannot grow the pool past the size it was built with.
     #[test]
@@ -694,16 +858,12 @@ mod tests {
         let overflow = arena.take(1100);
         assert_eq!(overflow.as_ref().len(), 1100, "the frame is its own length");
         assert_eq!(
-            overflow
-                .bytes
-                .as_ref()
-                .expect("bytes outlive every read")
-                .len(),
+            overflow.width(),
             BATCH + MAX_PREFIX,
             "the box behind a dry pool's frame is a batch and its prefix"
         );
         assert_eq!(
-            held.bytes.as_ref().expect("bytes outlive every read").len(),
+            held.width(),
             BATCH + MAX_PREFIX,
             "CONTROL: the pooled buffer has the same stride"
         );
@@ -722,11 +882,7 @@ mod tests {
         let handshake = arena.take(100);
         assert_eq!(handshake.as_ref().len(), 100);
         assert_eq!(
-            handshake
-                .bytes
-                .as_ref()
-                .expect("bytes outlive every read")
-                .len(),
+            handshake.width(),
             MAX_FRAME,
             "a handshake frame is read into a buffer any frame fits"
         );
