@@ -277,7 +277,7 @@ pub use wz_runtime_coop::executor::SpawnRefusal;
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.
 pub use wz_runtime_coop::locator_text;
-pub use wz_runtime_coop::session_drive::LinkProto;
+pub use wz_runtime_coop::session_drive::{LinkProto, LocatorKind};
 /// The clock a session of this engine runs on, which every timer of the session reads: an ABI
 /// opens the engine with its host's, or with one of its own (a time base the program supplies).
 pub use wz_runtime_coop::ClockSource;

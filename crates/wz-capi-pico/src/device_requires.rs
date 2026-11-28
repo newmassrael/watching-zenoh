@@ -210,7 +210,7 @@ fn read(endpoint: &str, _role: Role) -> Result<EndpointReading, Refused> {
 #[cfg(not(feature = "engine-tokio"))]
 fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     use wz_capi_coop::locator_text::{parse_listen_locator, read_dial_target, DialTarget};
-    use wz_capi_coop::LinkProto;
+    use wz_capi_coop::{LinkProto, LocatorKind};
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
     // A name is read where the engine reads it, and the link it opens at any address of the host
@@ -233,15 +233,16 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
         Role::Group => return read_group(endpoint),
     };
     let (locator, named) = parsed.map_err(refused_reading)?;
-    // A link of another kind, a serial line or a pair of named FIFOs, is a request no facility of
-    // the vocabulary names: the vocabulary's own reading says so, in its words.
-    let Some(ip) = locator.as_ip() else {
-        return Ok(wz_session_core::facilities::read_any_endpoint(endpoint));
-    };
-    let proto = match ip.proto {
-        LinkProto::Udp => Proto::Udp,
-        LinkProto::Tcp => Proto::Tcp,
-        LinkProto::Tls => Proto::Tls,
+    // The kind the engine's reading names is what the facilities answer from, so no second
+    // grammar reads the text again; a serial line is a request no facility of the vocabulary
+    // names, and the vocabulary's reason says so in its words.
+    let proto = match locator.kind() {
+        LocatorKind::Ip(LinkProto::Udp) => Proto::Udp,
+        LocatorKind::Ip(LinkProto::Tcp) => Proto::Tcp,
+        LocatorKind::Ip(LinkProto::Tls) => Proto::Tls,
+        LocatorKind::Ws => Proto::Ws,
+        LocatorKind::Unixpipe => return Ok(Ok(Endpoint::UnixPipe)),
+        LocatorKind::Serial => return Ok(wz_session_core::facilities::serial_reading(endpoint)),
     };
     Ok(Ok(Endpoint::Ip { proto, named }))
 }
