@@ -2635,21 +2635,16 @@ mod unicast_endpoint_tests {
     }
 }
 
-/// The rows of every session a build that states no policy, listens on nothing and joins no group
-/// opens over the links of `S`, laid out when it is compiled: such a build opens each session
-/// under the pico preset (`opening_limits`) as a client that dials at most the endpoints the build
-/// admits (`MAX_STATIC_CONNECT`), advertising the preset's batch and admitting no face besides its
-/// dial, under the build's policies, the only ones a build that states none opens under; after its
-/// tables, the places its engine keeps beside them and the places of this ABI's handle and objects
-/// (`crate::object_slot::held_places`), so its open lays out no row.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
+/// The rows of the dial role's session over the links of `S`, laid out when the build is compiled:
+/// a session under the limits a config that states none opens under (`opening_limits`) that dials
+/// at most the endpoints the build admits (`MAX_STATIC_CONNECT`), advertising the preset's batch
+/// and admitting no face besides its dial, under the build's policies; after its tables, the places
+/// its engine keeps beside them and the places of this ABI's handle and objects
+/// (`crate::object_slot::held_places`), so its open lays out no row. A build that states no
+/// policy, listens on nothing and joins no group opens every session by it; one that may opens by
+/// it each session of its shape and limits, a client's and a peer's that dials alone, and lays
+/// out any other from its config at the open (`PlanFrom::RegionElseConfig`).
+#[cfg(not(feature = "engine-tokio"))]
 const fn preset_over<S: wz_capi_coop::CoopLinks>(
 ) -> Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> {
     let limits = opening_limits();
@@ -2669,29 +2664,14 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>(
     }
 }
 
-/// The region of every session of such a build over the host's links.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
+/// The region of the dial role's session over the host's links.
+#[cfg(not(feature = "engine-tokio"))]
 const PRESET: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
     preset_over::<HostLinks>();
 
-/// The region of every session of such a build over the program's transport, whose links' cells
-/// are its own and not the host's (`app-transport`).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "app-transport",
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
+/// The region of the dial role's session over the program's transport, whose links' cells are
+/// its own and not the host's (`app-transport`).
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 const PRESET_APP: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
     preset_over::<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>>();
 
@@ -2724,31 +2704,34 @@ const _: () = assert!(
 );
 
 /// The preset's rows where an open refers to them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
+#[cfg(not(feature = "engine-tokio"))]
 static PRESET_REGION: Result<wz_capi_coop::arena::OpenRegion, wz_capi_coop::arena::ArenaRefused> =
     PRESET;
 
 /// The preset's rows over the program's transport where an open refers to them.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "app-transport",
-    not(any(
-        feature = "config-policy",
-        feature = "peer",
-        feature = "multicast-transport"
-    ))
-))]
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 static PRESET_APP_REGION: Result<
     wz_capi_coop::arena::OpenRegion,
     wz_capi_coop::arena::ArenaRefused,
 > = PRESET_APP;
+
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod preset_region_tests {
+    use super::{opening_limits, PRESET_REGION};
+
+    /// The dial role's region lays out under the limits a session opens under when its config
+    /// states none, in every build of the cooperative engine: a build that may listen, join a
+    /// group or state a policy opens its dial role's sessions by it and walks no plan for them.
+    /// Turned red by a region the build's limits refuse, which leaves every such session to the
+    /// walk at its open, or by one laid out under other limits, which admits no session.
+    #[test]
+    fn the_dial_roles_region_lays_out_under_the_opening_limits() {
+        let region = PRESET_REGION
+            .as_ref()
+            .expect("the dial role's region lays out");
+        assert_eq!(*region.limits(), opening_limits());
+    }
+}
 
 /// Open `request` on the cooperative engine and install the session in `zs`: a session dialled
 /// over the sockets of the system the build runs on (`crate::coop_host`), and with `peer` one that listens on the `tcp/` endpoint of its
@@ -2963,35 +2946,39 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         },
         None => PicoLinks::Left(links),
     };
-    // A build that may state a policy, listen or join a group lays out each session's rows from
-    // its config at the open.
+    // The region whose links' cells are those of the stack the config chose.
+    #[cfg(feature = "app-transport")]
+    let preset = match &links {
+        PicoLinks::Left(_) => &PRESET_REGION,
+        PicoLinks::Right(_) => &PRESET_APP_REGION,
+    };
+    #[cfg(not(feature = "app-transport"))]
+    let preset = &PRESET_REGION;
+    // A build that states no policy, listens on nothing and joins no group opens every session by
+    // the region.
     #[cfg(not(any(
         feature = "config-policy",
         feature = "peer",
         feature = "multicast-transport"
     )))]
-    let plan = {
-        // The region whose links' cells are those of the stack the config chose.
-        #[cfg(feature = "app-transport")]
-        let preset = match &links {
-            PicoLinks::Left(_) => &PRESET_REGION,
-            PicoLinks::Right(_) => &PRESET_APP_REGION,
-        };
-        #[cfg(not(feature = "app-transport"))]
-        let preset = &PRESET_REGION;
-        match preset {
-            Ok(region) => wz_capi_coop::arena::PlanFrom::Region(region),
-            Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(*refused)),
-        }
+    let plan = match preset {
+        Ok(region) => wz_capi_coop::arena::PlanFrom::Region(region),
+        Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(*refused)),
     };
+    // A build that may opens by the region each session the region admits, and lays out any other
+    // from its config at the open; a region its limits refuse leaves every session to its config.
     #[cfg(any(
         feature = "config-policy",
         feature = "peer",
         feature = "multicast-transport"
     ))]
-    let plan = wz_capi_coop::arena::PlanFrom::Config(
-        const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    );
+    let plan = {
+        let held = const { &crate::object_slot::held_places(SessionPlace::LAYOUT) };
+        match preset {
+            Ok(region) => wz_capi_coop::arena::PlanFrom::RegionElseConfig { region, held },
+            Err(_) => wz_capi_coop::arena::PlanFrom::Config(held),
+        }
+    };
     // A host's session arena is the system's fresh pages, zero as handed, so the open writes no
     // row it does not use and a page no row uses is never resident; an image's is its heap's,
     // written where a row must read empty.
