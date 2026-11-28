@@ -35,7 +35,8 @@
 //! ## Harness shape
 //!
 //! Mirrors `wz_encoding_to_pico_zsub.rs` (in-test wz acceptor + `Session::publish`
-//! over the accepted session, accept-retry + readiness gate + 150ms republish);
+//! over the accepted session, accept-retry + a readiness gate on the line pico
+//! prints once its subscriber is declared, then one Put);
 //! the only deltas are the `with_timestamp` publish and the `with timestamp:`
 //! assertion.
 
@@ -61,6 +62,9 @@ const SUB_KEYEXPR: &str = "demo/**";
 const PAYLOAD: &str = "timestamped-hello-from-wz";
 // A distinctive ntp64 `time` word; pico prints it verbatim in decimal.
 const TS_TIME: u64 = 0x0102_0304_0506_0708;
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: pubsub-timestamp wz->pico
 // wz-proves: time-ntp64 wz->pico partial
@@ -159,33 +163,36 @@ async fn wz_put_timestamp_decoded_by_pico_zsub_attachment() {
 
     let received_witness = ">> [Subscriber] Received";
     let timestamp_witness = format!("with timestamp: {TS_TIME}");
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before the Put is made (the line it prints
+    // before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     let scenario = async {
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not declare its subscriber within 10s.\n\
+                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // One Put: pico's subscriber is installed and the link is a stream, so it
+        // arrives, and what is waited for below is pico's lines.
+        publisher
+            .publish(
+                PUBLISH_KEYEXPR,
+                PAYLOAD.as_bytes(),
+                PublishOptions::put().with_timestamp(TimestampHint::new(TS_TIME, &[0xAB]).unwrap()),
+            )
+            .expect("timestamped publish builds and routes through the send seam");
+        let stall = Instant::now() + STALL;
         loop {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    PAYLOAD.as_bytes(),
-                    PublishOptions::put()
-                        .with_timestamp(TimestampHint::new(TS_TIME, &[0xAB]).unwrap()),
-                )
-                .expect("timestamped publish builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(150)).await;
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(received_witness)
                 && captured.contains(PAYLOAD)
@@ -193,14 +200,15 @@ async fn wz_put_timestamp_decoded_by_pico_zsub_attachment() {
             {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not decode wz's timestamped Put within 12s.\n\
+                    "stalled waiting for pico z_sub_attachment to decode wz's timestamped Put.\n\
                      Expected '{received_witness}' + payload '{PAYLOAD}' + '{timestamp_witness}' \
                      (a dropped timestamp prints no timestamp line).\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

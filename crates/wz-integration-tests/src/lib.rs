@@ -5171,7 +5171,8 @@ pub mod common {
 
     /// Spawn a zenoh-pico `z_sub` as a CLIENT of a router
     /// (`-e <endpoint> -m client`), returned once its session is OPEN and the
-    /// subscriber DECLARED (`"Declaring Subscriber on"`). `stdbuf -oL -eL`
+    /// subscriber DECLARED (`"Press CTRL-C to quit..."`, which `z_sub.c` prints
+    /// once `z_declare_subscriber` has returned). `stdbuf -oL -eL`
     /// forces line buffering (pico's CLI block-buffers non-TTY stdout, else its
     /// `Received` line never reaches the file); the 6-attempt retry absorbs
     /// pico's non-self-retrying one-shot open transient
@@ -5223,7 +5224,9 @@ pub mod common {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let cap = read_captured(&mut out_reader);
-                if cap.contains("Declaring Subscriber on") {
+                // The line `z_sub.c` prints before the call, "Declaring Subscriber
+                // on", says nothing of the declaration.
+                if cap.contains("Press CTRL-C to quit...") {
                     return (child, out_reader); // session open + subscriber declared
                 }
                 if cap.contains("Unable to open session") || Instant::now() >= deadline {
