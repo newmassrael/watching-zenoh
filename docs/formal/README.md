@@ -210,17 +210,21 @@ whose delivery is within the session and is one the promise allows.
 ### The connection events of the pico C ABI (2026-11-28)
 
 `conn-events/` holds the model of the owner's ruling on CN4 (`docs/c-abi-migration/feat-conn-scout.md`,
-section 8), written and run by hand by the formal track: the promise holds at the bounds its
-configurations name, and taking out each of `TwoSlots`, `SeqOrder`, `OneDeliverer`,
-`InsertInLock` breaks `InOrder`, `HoldUntilDelivered` breaks `SlotBound`, `ReplayInLock` and
-`SnapshotAtTake` break `AtMostOnce`. The model also states an inductive invariant, `IndInv`, which
-Apalache 0.63.0 checked by hand for base, step and implies (`SlotBound`, `InOrder`, `AtMostOnce`,
-`AnnouncedByNumber`) at three sizes, so those four hold there for every length of execution, and
-taking out any one of those seven parts breaks the step; the manifest declares those runs
-(`inductive`), which the judge hands to Apalache. It is a directory of its own because the judge
-reads the modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are read
-relative to its directory) and refuses a module there that its manifest does not declare, so the
-gate runs the judge once on each manifest under `docs/formal`.
+section 8) after DEC2 and the request R1 to R8 of `docs/c-abi-migration/conn-events-model.md`,
+written and run by hand by the formal track. TLC's 24 runs answer as declared: four hold, and
+each of the twenty others breaks the property it names: one or two for each of the thirteen parts,
+and two of progress, with no fairness and with the dial role's alone. The model also states an
+inductive invariant, `IndInv`, which implies `SlotBound`, `InFlightBound`, `InOrder`,
+`AtMostOnce`, `NothingAfterGone`, `RefusedOnlyWhenHeld`, `NoLostWakeUp` and
+`AnnouncedByNumber`. Apalache 0.63.0, run by hand, holds base, step and implies at the base and
+the four-change sizes, so those eight hold there for every length of execution, and the base at
+the wider size, whose step and implies are in progress; taking out any one of the eleven parts
+`IndInv` rests on breaks the step with the base holding. The manifest declares those runs
+(`inductive`), which the judge hands to Apalache; the README there has each run's answer. It is a
+directory of its own because the judge reads the modules beside the manifest it is given (SCE ADR
+0146: the paths of a models manifest are read relative to its directory) and refuses a module there
+that its manifest does not declare, so the gate runs the judge once on each manifest under
+`docs/formal`.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 
@@ -289,7 +293,7 @@ in the same integration.
    `sce-codegen formal models --manifest docs/formal/conn-events/models.json --record`, the binary
    reached as every other consumer reaches it (`sce_codegen_ensure` and `sce_codegen_binary` of
    `scripts/lib/sce-codegen-oracle.sh`). Read the diff: only `states` may move. The counts written
-   by hand (`PicoApiService`, `FragmentPacing`, the three of `conn-events`) must come back unchanged
+   by hand (`PicoApiService`, `FragmentPacing`, the four of `conn-events`) must come back unchanged
    or their difference be read before it is committed. `--record` runs past the problems of the
    declaration (`models.rs`, `run`: they stop only a run without it), so it writes the counts even
    where the declaration is refused. Section 7's last two rows are fixed in the declaration and
@@ -333,10 +337,10 @@ in the same integration.
    already builds the pinned `sce-codegen`: a step that restores `~/.cache/sce-formal` keyed by the
    hash of `toolchain.json` and runs `formal install` on a miss, then
    `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
-   is measured on the first hosted run (the largest run here is `PicoApiService.cfg`, 974,934
-   states), and `conn-events/` adds 23 Apalache checks (three obligations for each of three holding
-   inductive runs, base and step for each of seven violating ones); past it the runs are spread with
-   `--shard k/N` over a matrix.
+   is measured on the first hosted run (the largest run here is
+   `conn-events/ConnEvents_four_changes.cfg`, 2,931,643 states), and `conn-events/` adds 31
+   Apalache checks (three obligations for each of three holding inductive runs, base and step for
+   each of eleven violating ones); past it the runs are spread with `--shard k/N` over a matrix.
 5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
    no proofs manifest.
 

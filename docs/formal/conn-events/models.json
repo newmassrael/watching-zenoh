@@ -3,23 +3,27 @@
   "models": [
     {
       "module": "ConnEventsService",
-      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3)",
+      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3; DEC2 and R1 to R8 of docs/c-abi-migration/conn-events-model.md)",
       "abstract": true,
       "runs": []
     },
     {
       "module": "ConnEvents",
-      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3)",
+      "decision": "pico C ABI connection events, owner 2026-11-28 (docs/c-abi-migration/feat-conn-scout.md, CN4 and K3; DEC2 and R1 to R8 of docs/c-abi-migration/conn-events-model.md)",
       "parts": {
         "TwoSlots": "TRUE",
-        "HoldUntilDelivered": "TRUE",
+        "HoldUntilTaken": "TRUE",
         "SeqOrder": "TRUE",
         "OneDeliverer": "TRUE",
-        "ReplayInLock": "TRUE",
-        "InsertInLock": "TRUE",
+        "LookAfterRelease": "TRUE",
         "CallOutsideLock": "TRUE",
-        "SnapshotAtTake": "TRUE",
-        "DrainBeforeLeave": "TRUE"
+        "PauseForHistory": "TRUE",
+        "SinceFilter": "TRUE",
+        "RegisterInOneSpan": "TRUE",
+        "HistoryOfAnnounced": "TRUE",
+        "CountApart": "TRUE",
+        "WaitForCall": "TRUE",
+        "RetireOwnCall": "TRUE"
       },
       "promise": "Refines",
       "refines": "ConnEventsService",
@@ -27,24 +31,31 @@
         "Quiet"
       ],
       "progress": [
-        "Delivered"
+        "Delivered",
+        "DialReturns"
       ],
       "runs": [
         {
           "config": "ConnEvents.cfg",
           "expect": "holds",
-          "states": 5548
+          "states": 2031468
         },
         {
           "config": "ConnEvents_four_changes.cfg",
           "expect": "holds",
-          "states": 19388
+          "states": 2931643
         },
         {
           "config": "ConnEvents_live.cfg",
           "expect": "holds",
           "possible": "Quiet",
-          "states": 5548
+          "states": 616049
+        },
+        {
+          "config": "ConnEvents_live_open.cfg",
+          "expect": "holds",
+          "possible": "Quiet",
+          "states": 613115
         },
         {
           "config": "ConnEvents_live_without_fairness.cfg",
@@ -55,6 +66,14 @@
           "why": "fairness is what makes a change be handed out; the promise is safety and needs none"
         },
         {
+          "config": "ConnEvents_dial_without_fairness.cfg",
+          "expect": "violates",
+          "property": "DialReturns",
+          "against": "the deliverers' fairness of LiveSpec",
+          "promise": "kept",
+          "why": "the dial role waits for its detach to be taken, which only a deliverer that goes on does; nothing is handed out falsely meanwhile"
+        },
+        {
           "config": "ConnEvents_without_two_slots.cfg",
           "expect": "violates",
           "invariant": "InOrder",
@@ -62,16 +81,30 @@
           "promise": "broken"
         },
         {
-          "config": "ConnEvents_without_hold_until_delivered.cfg",
+          "config": "ConnEvents_without_hold_until_taken.cfg",
           "expect": "violates",
           "invariant": "SlotBound",
-          "without": "HoldUntilDelivered",
+          "without": "HoldUntilTaken",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_hold_until_taken_in_flight.cfg",
+          "expect": "violates",
+          "invariant": "InFlightBound",
+          "without": "HoldUntilTaken",
           "promise": "broken"
         },
         {
           "config": "ConnEvents_without_seq_order.cfg",
           "expect": "violates",
           "invariant": "InOrder",
+          "without": "SeqOrder",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_seq_order_announced.cfg",
+          "expect": "violates",
+          "invariant": "AnnouncedByNumber",
           "without": "SeqOrder",
           "promise": "broken"
         },
@@ -83,25 +116,28 @@
           "promise": "broken"
         },
         {
-          "config": "ConnEvents_without_replay_in_lock.cfg",
+          "config": "ConnEvents_without_look_after_release.cfg",
           "expect": "violates",
-          "invariant": "AtMostOnce",
-          "without": "ReplayInLock",
-          "promise": "broken"
+          "property": "Delivered",
+          "without": "LookAfterRelease",
+          "promise": "kept",
+          "why": "a change reported while the hand-out is let go waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
         },
         {
-          "config": "ConnEvents_without_insert_in_lock.cfg",
+          "config": "ConnEvents_without_look_after_release_wake_up.cfg",
           "expect": "violates",
-          "invariant": "InOrder",
-          "without": "InsertInLock",
-          "promise": "broken"
+          "invariant": "NoLostWakeUp",
+          "without": "LookAfterRelease",
+          "promise": "kept",
+          "why": "a change left owed with no thread to take it is a wait, not a wrong hand-out: what is handed out stays in order, once"
         },
         {
-          "config": "ConnEvents_without_snapshot_at_take.cfg",
+          "config": "ConnEvents_possible_without_look_after_release.cfg",
           "expect": "violates",
-          "invariant": "AtMostOnce",
-          "without": "SnapshotAtTake",
-          "promise": "broken"
+          "possible": "Quiet",
+          "without": "LookAfterRelease",
+          "promise": "kept",
+          "why": "a change reported while the hand-out is let go waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
         },
         {
           "config": "ConnEvents_without_call_outside_lock.cfg",
@@ -109,23 +145,65 @@
           "property": "Delivered",
           "without": "CallOutsideLock",
           "promise": "kept",
-          "why": "a callback that takes the session lock waits on its own deliverer: nothing is handed out twice or out of order, and what is left is never handed out"
+          "why": "a delivery or history callback that reads the faces waits on its own caller: nothing is handed out twice or out of order, and what is left is never handed out"
         },
         {
-          "config": "ConnEvents_without_drain_before_leave.cfg",
+          "config": "ConnEvents_without_pause_for_history.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "PauseForHistory",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_since_filter.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "SinceFilter",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_register_in_one_span.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "RegisterInOneSpan",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_history_of_announced.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "HistoryOfAnnounced",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_history_of_announced_detach.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "HistoryOfAnnounced",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_count_apart.cfg",
+          "expect": "violates",
+          "invariant": "RefusedOnlyWhenHeld",
+          "without": "CountApart",
+          "promise": "kept",
+          "why": "a refusal counter tells a listener nothing; it is what shows a slow callback in the stats"
+        },
+        {
+          "config": "ConnEvents_without_wait_for_call.cfg",
+          "expect": "violates",
+          "invariant": "NothingAfterGone",
+          "without": "WaitForCall",
+          "promise": "broken"
+        },
+        {
+          "config": "ConnEvents_without_retire_own_call.cfg",
           "expect": "violates",
           "property": "Delivered",
-          "without": "DrainBeforeLeave",
+          "without": "RetireOwnCall",
           "promise": "kept",
-          "why": "a change reported while another is delivered waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
-        },
-        {
-          "config": "ConnEvents_possible_without_drain_before_leave.cfg",
-          "expect": "violates",
-          "possible": "Quiet",
-          "without": "DrainBeforeLeave",
-          "promise": "kept",
-          "why": "a change reported while another is delivered waits in its slot for the next engine step: nothing false is handed out, and with no step it waits for good"
+          "why": "an undeclare from the listener's own call waits on itself: nothing false is handed out, and the hand-out it holds is never let go (D4)"
         }
       ],
       "inductive": [
@@ -134,8 +212,12 @@
           "types": "TypeOK",
           "implies": [
             "SlotBound",
+            "InFlightBound",
             "InOrder",
             "AtMostOnce",
+            "NothingAfterGone",
+            "RefusedOnlyWhenHeld",
+            "NoLostWakeUp",
             "AnnouncedByNumber"
           ],
           "runs": [
@@ -158,10 +240,10 @@
               "without": "TwoSlots"
             },
             {
-              "config": "ConnEvents_without_hold_until_delivered.cfg",
+              "config": "ConnEvents_without_hold_until_taken.cfg",
               "expect": "violates",
               "obligation": "step",
-              "without": "HoldUntilDelivered"
+              "without": "HoldUntilTaken"
             },
             {
               "config": "ConnEvents_without_seq_order.cfg",
@@ -176,22 +258,46 @@
               "without": "OneDeliverer"
             },
             {
-              "config": "ConnEvents_without_replay_in_lock.cfg",
+              "config": "ConnEvents_without_look_after_release_wake_up.cfg",
               "expect": "violates",
               "obligation": "step",
-              "without": "ReplayInLock"
+              "without": "LookAfterRelease"
             },
             {
-              "config": "ConnEvents_without_insert_in_lock.cfg",
+              "config": "ConnEvents_without_pause_for_history.cfg",
               "expect": "violates",
               "obligation": "step",
-              "without": "InsertInLock"
+              "without": "PauseForHistory"
             },
             {
-              "config": "ConnEvents_without_snapshot_at_take.cfg",
+              "config": "ConnEvents_without_since_filter.cfg",
               "expect": "violates",
               "obligation": "step",
-              "without": "SnapshotAtTake"
+              "without": "SinceFilter"
+            },
+            {
+              "config": "ConnEvents_without_register_in_one_span.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "RegisterInOneSpan"
+            },
+            {
+              "config": "ConnEvents_without_history_of_announced.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "HistoryOfAnnounced"
+            },
+            {
+              "config": "ConnEvents_without_count_apart.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "CountApart"
+            },
+            {
+              "config": "ConnEvents_without_wait_for_call.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "WaitForCall"
             }
           ]
         }
