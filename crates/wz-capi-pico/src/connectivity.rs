@@ -67,17 +67,16 @@
 //! own thread, so the listener is marked retired, nothing calls it after, and its
 //! `drop(context)` runs as that call returns.
 //!
-//! A listener declared with `history` replays the current peers first, on the
-//! calling thread, and a peer that arrives meanwhile is QUEUED and delivered
-//! after the replay rather than interleaved with it, in the
-//! `MAX_CONNECTIVITY_REPLAY_EVENTS` rows reserved with the listener. A PUT still
-//! waiting and the DEL of the same row cancel; a DEL waiting and the PUT of its
-//! row (a reconnect) are both told, in order; the same kind again is told once.
-//! When every row is held, the rest of the window is told by bringing the
-//! listener to the faces as they stand, by what the engine noted it was told
-//! (`wz_capi_port::told`). The contract that follows, stated as pico's
-//! listener has none to compare with: a transport that came and went inside the
-//! replay window is not told, and past the queue one reconnect may be lost.
+//! A listener declared with `history` is told the peers first, on the calling thread, before
+//! the declare returns, and then each change after them, once. It is registered in the engine's
+//! span in which no change is taken out to be told (`SessionEngine::begin_face_history`), which
+//! answers the number of the first change it is owed: its history is the faces as the changes
+//! numbered below it left them (`SessionEngine::announced_face_link_at`), and the hub tells it a
+//! change only when the change's number is at its start or past it. Until the history ends nothing
+//! is handed out, so the faces it reads are one state while it is read with no lock of the engine
+//! held; the faces go on changing meanwhile, and their changes wait in their places. That is the
+//! sequence pico's listener sees; where pico calls a history under its peer lock, a callback here
+//! runs with none held, so it may read the connection list.
 //!
 //! ## What carries a change to the hub
 //!
@@ -96,7 +95,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, Mutex, MutexGuard};
 
-use wz_capi_port::told::{ToldKey, ToldPlane};
+use wz_capi_port::told::ToldPlane;
 use wz_capi_port::SessionEngine;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
 use wz_session_core::text_out::{FixedText, TextOut};
@@ -574,10 +573,6 @@ fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t 
 /// pico's closure callback shape: `void call(<loaned>*, void *context)`.
 pub type Callback<T> = Option<unsafe extern "C" fn(*mut T, *mut c_void)>;
 
-/// How many events wait for a listener's history to be replayed: past them the listener is
-/// brought to the faces as they stand when its replay ends (`MAX_CONNECTIVITY_REPLAY_EVENTS`).
-const REPLAY_ROWS: usize = wz_session_core::caps::MAX_CONNECTIVITY_REPLAY_EVENTS;
-
 /// An event a listener is told, naming the plane it is of, each as that plane's C callback reads
 /// it.
 enum ConnEvent {
@@ -651,120 +646,11 @@ fn erase_link_call(call: Callback<z_loaned_link_event_t>) -> EventCall {
     })
 }
 
-/// A change of a row that arrived while a history is replayed: the row's key, and whether it
-/// came or left. What the listener is told of it is written when it is told, from the row the
-/// engine keeps as it notes the listener told (`SessionEngine::tell_came`,
-/// `SessionEngine::tell_went`), so a held change owns nothing and is the same for either plane.
-#[derive(Clone, Copy)]
-struct Held {
-    key: ToldKey,
-    came: bool,
-}
-
-// A queue row holds no event: the larger plane's event would size the rows of every listener's
-// place, whichever plane it is of.
-const _: () = assert!(
-    core::mem::size_of::<Option<Held>>() < core::mem::size_of::<z_loaned_transport_event_t>() * 2
-);
-
-/// Whether a listener's history is being replayed, and what arrives meanwhile, waiting behind it
-/// in order, in [`REPLAY_ROWS`] rows reserved with the listener whether it replays or not. What
-/// arrives of a row already waiting is folded into it, so a row waits at most twice, its DEL and
-/// then its PUT.
-struct Replay {
-    /// The history is being replayed on the declaring thread and what arrives waits here; once
-    /// not, deliveries go straight to the closure.
-    replaying: bool,
-    rows: [Option<Held>; REPLAY_ROWS],
-    len: usize,
-    /// A change found every row held: it and what follows it are not held, and the listener is
-    /// brought to the faces as they stand once what is held was delivered
-    /// ([`Delivery::finish_replay`]).
-    overflowed: bool,
-}
-
-impl Replay {
-    fn new(replaying: bool) -> Self {
-        Self {
-            replaying,
-            rows: [None; REPLAY_ROWS],
-            len: 0,
-            overflowed: false,
-        }
-    }
-
-    /// Hold the change of the row of `key`, which `came` or left, behind what waits. A PUT still
-    /// waiting and the DEL of its row are neither told: the row came and went inside the replay.
-    /// The same change again is told once. A DEL waiting and the PUT of its row are both told, in
-    /// order: a reconnect. A change that finds every row held is not held.
-    fn hold(&mut self, key: ToldKey, came: bool) {
-        if self.overflowed {
-            return;
-        }
-        match self.last_of(&key) {
-            Some((at, true)) if !came => self.remove(at),
-            Some((_, held)) if held == came => {}
-            _ => match self.rows.get_mut(self.len) {
-                Some(row) => {
-                    *row = Some(Held { key, came });
-                    // The row just filled lies below the rows' count.
-                    self.len = self.len.saturating_add(1);
-                }
-                None => self.overflowed = true,
-            },
-        }
-    }
-
-    /// The row the last change of `key` waits in, and whether it tells its row came.
-    fn last_of(&self, key: &ToldKey) -> Option<(usize, bool)> {
-        self.rows
-            .iter()
-            .take(self.len)
-            .enumerate()
-            .rev()
-            .find_map(|(at, row)| {
-                let held = row.as_ref()?;
-                (held.key == *key).then_some((at, held.came))
-            })
-    }
-
-    /// Let go of the change at `at`, the ones after it moving up a row.
-    fn remove(&mut self, at: usize) {
-        if let Some(row) = self.rows.get_mut(at) {
-            *row = None;
-        }
-        if let Some(after) = self.rows.get_mut(at..self.len) {
-            if !after.is_empty() {
-                after.rotate_left(1);
-            }
-        }
-        self.len = self.len.saturating_sub(1);
-    }
-
-    /// The first change waiting, taken out.
-    fn next(&mut self) -> Option<Held> {
-        let first = self.rows.first_mut()?.take()?;
-        if let Some(held) = self.rows.get_mut(..self.len) {
-            if !held.is_empty() {
-                held.rotate_left(1);
-            }
-        }
-        self.len = self.len.saturating_sub(1);
-        Some(first)
-    }
-
-    /// Whether a change found every row held since this was last asked.
-    fn take_overflow(&mut self) -> bool {
-        core::mem::take(&mut self.overflowed)
-    }
-}
-
 /// One declared listener's way to its closure.
 ///
 /// `gate` holds the closure and is held for the length of every call, so the
 /// thread that undeclares can take the closure out under it and know nothing is
-/// running; `replay` is only ever held briefly and never across a call, so a peer
-/// arriving during a replay is queued rather than made to wait.
+/// running.
 pub(crate) struct Delivery {
     /// The plane whose events the closure reads.
     plane: ToldPlane,
@@ -776,7 +662,6 @@ pub(crate) struct Delivery {
     /// The listener was undeclared from inside its own call: that call lets go of the closure
     /// as it returns.
     retired: AtomicBool,
-    replay: Mutex<Replay>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -784,21 +669,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Delivery {
-    /// A delivery of `plane`'s events to `closure`, holding what arrives while `replaying`, made
-    /// in `place`, where it stays: its locks are made there ([`mutex_in`]).
+    /// A delivery of `plane`'s events to `closure`, made in `place`, where it stays: its lock is
+    /// made there ([`mutex_in`]).
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; the delivery is not
     /// moved from it until it is dropped there. `closure`'s function reads `plane`'s events.
-    unsafe fn write_in(
-        place: NonNull<Self>,
-        plane: ToldPlane,
-        closure: CClosure<EventCall>,
-        replaying: bool,
-    ) {
+    unsafe fn write_in(place: NonNull<Self>, plane: ToldPlane, closure: CClosure<EventCall>) {
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it, not null as
-        // it is inside the place, and each lock is made there.
+        // it is inside the place, and the lock is made there.
         unsafe {
             addr_of_mut!((*at).plane).write(plane);
             mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
@@ -806,25 +686,7 @@ impl Delivery {
             });
             addr_of_mut!((*at).calling).write(AtomicUsize::new(0));
             addr_of_mut!((*at).retired).write(AtomicBool::new(false));
-            mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).replay)),
-                |replay| replay.write(Replay::new(replaying)),
-            );
         }
-    }
-
-    /// Deliver the event `event` writes of the row of `key`, which `came` or left, or hold the
-    /// change while the history is being replayed: its event is written when it is told
-    /// ([`Self::finish_replay`]).
-    fn deliver(&self, key: ToldKey, came: bool, event: impl FnOnce() -> ConnEvent) {
-        {
-            let mut replay = lock(&self.replay);
-            if replay.replaying {
-                replay.hold(key, came);
-                return;
-            }
-        }
-        self.call(event());
     }
 
     /// Call the closure with `event`, then release the event. A listener that
@@ -862,44 +724,6 @@ impl Delivery {
         unsafe { event.clear() };
     }
 
-    /// Deliver what arrived during the replay, in order, and go live. A held change is told
-    /// only when `tell`, asked whether its row `came` and of which row, writes its event, which
-    /// it does from the row the engine keeps when the listener is to hear it
-    /// (`SessionEngine::tell_came`, `SessionEngine::tell_went`); once the queue is drained after
-    /// it ran out of rows, `converge` brings the listener to the faces as they stand. The replay
-    /// ends only when the queue is found empty and whole under its lock, so an event cannot be
-    /// delivered ahead of one still held.
-    fn finish_replay(
-        &self,
-        mut tell: impl FnMut(bool, &ToldKey) -> Option<ConnEvent>,
-        mut converge: impl FnMut(&Self),
-    ) {
-        loop {
-            let next = {
-                let mut replay = lock(&self.replay);
-                if !replay.replaying {
-                    return;
-                }
-                match replay.next() {
-                    Some(held) => Some(held),
-                    None if replay.take_overflow() => None,
-                    None => {
-                        replay.replaying = false;
-                        return;
-                    }
-                }
-            };
-            match next {
-                Some(held) => {
-                    if let Some(event) = tell(held.came, &held.key) {
-                        self.call(event);
-                    }
-                }
-                None => converge(self),
-            }
-        }
-    }
-
     /// Take the closure out, once nothing is running it, and run its
     /// `drop(context)` here. Idempotent. Asked from inside the closure's own call, which holds
     /// the gate on this thread, it marks the listener retired instead, and that call lets the
@@ -913,8 +737,6 @@ impl Delivery {
             let closure = lock(&self.gate).take();
             drop(closure);
         }
-        // What was still held is told to no one: a held change owns nothing to let go of.
-        *lock(&self.replay) = Replay::new(false);
     }
 }
 
@@ -978,27 +800,24 @@ struct Entry {
 // its own locks; the entry is moved between threads only under the hub's lock.
 unsafe impl Send for Entry {}
 
-/// A row of a hub's listeners: the listener that holds it, if any, and whether a replay keeps it.
+/// A row of a hub's listeners: the listener that holds it, if any, and the number of the first
+/// change of the faces it is told.
 #[derive(Default)]
 struct ListenerRow {
     entry: Option<Entry>,
-    /// Whether the history of the row's listener is being replayed. The engine notes what the
-    /// listener was told under its row (`wz_capi_port::told`), so the row is not given to another
-    /// listener until the replay forgot those notes, even when the listener was undeclared
-    /// meanwhile (from its own callback, say): a listener given the row then would find the notes
-    /// as its own.
-    replaying: bool,
+    /// The number the engine started the listener at (`SessionEngine::begin_face_history`): the
+    /// changes numbered below it were taken out before the listener was registered, so its
+    /// history holds what they did and it is told none of them.
+    since: u64,
 }
 
-/// The first of `rows` no listener holds and no replay keeps.
+/// The first of `rows` no listener holds.
 fn free_row(rows: &[ListenerRow]) -> Option<usize> {
-    rows.iter()
-        .position(|row| row.entry.is_none() && !row.replaying)
+    rows.iter().position(|row| row.entry.is_none())
 }
 
 /// A hub's listeners: for each plane a row for each listener the session's limit of the plane
-/// admits, a row's place among its plane's being its listener's place in the plane's told notes
-/// (`wz_capi_port::told`), and the id the next listener of either plane is given.
+/// admits, and the id the next listener of either plane is given.
 struct Table {
     transports: [ListenerRow; wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS],
     links: [ListenerRow; wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS],
@@ -1075,42 +894,6 @@ unsafe fn count_closure(object: *const ListenerState) {
     }
 }
 
-/// The event `listener` of `plane`, whose history is being replayed, is told of its row of
-/// `key`, which `came` or left: written from the row the engine keeps as it notes the listener
-/// told ([`wz_capi_port::told`]), a member's starting at the session's `group`; `None` when the
-/// listener is not to be told.
-fn told(
-    engine: &Engine,
-    group: Option<&GroupText>,
-    (plane, listener): (ToldPlane, usize),
-    came: bool,
-    key: &ToldKey,
-) -> Option<ConnEvent> {
-    let (kind, row) = if came {
-        (
-            Z_SAMPLE_KIND_PUT,
-            SessionEngine::tell_came(engine, plane, listener, key)?,
-        )
-    } else {
-        (
-            Z_SAMPLE_KIND_DELETE,
-            SessionEngine::tell_went(engine, plane, listener, key)?,
-        )
-    };
-    Some(event_of_row(plane, kind, &row, group))
-}
-
-/// The key of the row an event of `plane` of `row` is of: a transport is its face's first row.
-fn key_of_row(plane: ToldPlane, row: &FaceLinkRow) -> ToldKey {
-    match plane {
-        ToldPlane::Transports => ToldKey {
-            link: 0,
-            ..ToldKey::of_row(row)
-        },
-        ToldPlane::Links => ToldKey::of_row(row),
-    }
-}
-
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
 /// transport, or its link, a member's starting at the session's `group`.
 fn event_of_row(
@@ -1128,37 +911,6 @@ fn event_of_row(
             kind,
             link: link_of_row(row, group),
         }),
-    }
-}
-
-/// Bring the listener of row `slot` of `plane`, whose queue ran out of rows while its history
-/// was replayed, to the rows as they stand: each row it was told came that has gone is told left,
-/// then each row that stands, that it hears and that it was not told is told came. A row that went
-/// and came back under its key is told neither, the one reconnect the contract says may be lost
-/// past the queue.
-fn converge(
-    engine: &Engine,
-    group: Option<&GroupText>,
-    plane: ToldPlane,
-    slot: usize,
-    listener: &Listener,
-) {
-    while let Some(gone) = SessionEngine::first_told_gone(engine, plane, slot) {
-        let Some(event) = told(
-            engine,
-            group,
-            (plane, slot),
-            false,
-            &key_of_row(plane, &gone),
-        ) else {
-            break;
-        };
-        listener.delivery.call(event);
-    }
-    for row in rows(engine).filter(|row| listener.hears(row)) {
-        if let Some(event) = told(engine, group, (plane, slot), true, &key_of_row(plane, &row)) {
-            listener.delivery.call(event);
-        }
     }
 }
 
@@ -1198,19 +950,22 @@ impl Connectivity {
         self.group.as_ref()
     }
 
-    /// The listener of `plane` of the first row from `at` on that holds one, and a hold of its
-    /// place for the call, with `at` moved past its row; `None` past the last row. The table's
-    /// lock is let go of before this returns, so a call made with the hold does not wait on it.
+    /// The listener of `plane` owed change `change` of the first row from `at` on that holds
+    /// one, and a hold of its place for the call, with `at` moved past its row; `None` past the
+    /// last row. A listener started past the change (`ListenerRow::since`) is not owed it: its
+    /// history held what it did. The table's lock is let go of before this returns, so a call made
+    /// with the hold does not wait on it.
     fn next_listener(
         &self,
         plane: ToldPlane,
+        change: u64,
         at: &mut usize,
     ) -> Option<(*mut ListenerState, HeldIn)> {
         let table = lock(&self.listeners);
         let rows = table.rows(plane);
         while let Some(row) = rows.get(*at) {
             *at = at.saturating_add(1);
-            if let Some(entry) = &row.entry {
+            if let Some(entry) = row.entry.as_ref().filter(|_| row.since <= change) {
                 // SAFETY: the entry's place stands while the entry holds it, which it does under
                 // the lock held here.
                 let hold = unsafe { hold_entity::<ListenerState, Listener>(entry.object) };
@@ -1235,23 +990,22 @@ impl Connectivity {
             .find_map(|row| row.entry.take())
     }
 
-    /// Put the listener whose owner holds the place at `object` in a free row of `plane`, holding
-    /// its place for the hub, and tell `name` its id before the row can be read: the row's place
-    /// among the plane's, which the listener's told bits are noted under while it replays
-    /// (`wz_capi_port::told`), and which a listener that `replays` holds until
-    /// [`Self::end_replay`] even past its undeclare. `None` when every row of the plane is held,
-    /// the listener's closure let go of and its owner's place given back.
+    /// Put the listener whose owner holds the place at `object` in a free row of `plane`, owed
+    /// the changes numbered `since` and past, holding its place for the hub, and tell `name` its
+    /// id before the row can be read. When every row of the plane is held, the entry made for it,
+    /// which the caller lets go of with [`retire_entry`] and then gives its owner's place back:
+    /// called in the engine's span that starts the listener, this lets nothing go, as a place
+    /// given back takes the session's lock.
     ///
     /// # Safety
-    /// `object` is a place of a [`ListenerPlace`] its owner filled and holds, and lets go of here
-    /// when this answers `None`.
+    /// `object` is a place of a [`ListenerPlace`] its owner filled and holds.
     unsafe fn admit(
         &self,
         plane: ToldPlane,
         object: *mut ListenerState,
         name: impl FnOnce(u64),
-        replays: bool,
-    ) -> Option<usize> {
+        since: u64,
+    ) -> Result<(), Entry> {
         // SAFETY: the caller's: the owner holds the place.
         let held = unsafe { hold_entity::<ListenerState, Listener>(object) };
         let mut table = lock(&self.listeners);
@@ -1261,25 +1015,12 @@ impl Connectivity {
             if let Some(row) = rows.get_mut(slot) {
                 name(id);
                 row.entry = Some(Entry { id, object, held });
-                row.replaying = replays;
+                row.since = since;
                 table.last_id = id;
-                return Some(slot);
+                return Ok(());
             }
         }
-        drop(table);
-        retire_entry(Entry { id, object, held });
-        // SAFETY: the caller's: the owner lets go of the place once, here, with no other hold left.
-        unsafe { retire_entity::<ListenerState, Listener>(object) };
-        None
-    }
-
-    /// The replay of the listener of row `slot` of `plane` ended and the engine forgot what it
-    /// was told (`SessionEngine::forget_told`): the row is free for another listener once its own
-    /// went.
-    fn end_replay(&self, plane: ToldPlane, slot: usize) {
-        if let Some(row) = lock(&self.listeners).rows_mut(plane).get_mut(slot) {
-            row.replaying = false;
-        }
+        Err(Entry { id, object, held })
     }
 
     /// A row of a face that arrived or left: tell every listener, in pico's order.
@@ -1293,52 +1034,49 @@ impl Connectivity {
         match kind {
             FaceEventKind::Up => {
                 if row.link == 0 {
-                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_PUT, row);
+                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_PUT, told);
                 }
                 if has_link {
-                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_PUT, row);
+                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_PUT, told);
                 }
             }
             FaceEventKind::Down => {
                 if has_link {
-                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_DELETE, row);
+                    self.fan(ToldPlane::Links, Z_SAMPLE_KIND_DELETE, told);
                 }
                 if row.is_last_of_face() {
-                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_DELETE, row);
+                    self.fan(ToldPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
                 }
             }
         }
     }
 
-    /// Tell each listener of `plane` that `row` came or left, as `kind` says: a transport listener
-    /// its face's transport, a link listener its link when it is filtered to none or to its
-    /// transport.
-    fn fan(&self, plane: ToldPlane, kind: z_sample_kind_t, row: &FaceLinkRow) {
-        let key = key_of_row(plane, row);
+    /// Tell each listener of `plane` owed the change `told` is of that its row came or left, as
+    /// `kind` says: a transport listener its face's transport, a link listener its link when it is
+    /// filtered to none or to its transport.
+    fn fan(&self, plane: ToldPlane, kind: z_sample_kind_t, told: &NumberedRow) {
+        let row = &told.row;
         let mut at = 0;
-        while let Some((object, hold)) = self.next_listener(plane, &mut at) {
+        while let Some((object, hold)) = self.next_listener(plane, told.at, &mut at) {
             // SAFETY: `hold` keeps the place, and so its listener, standing for the call.
             let listener = unsafe { listener_at(object) };
             if listener.wants(row) {
                 listener
                     .delivery
-                    .deliver(key, kind == Z_SAMPLE_KIND_PUT, || {
-                        event_of_row(plane, kind, row, self.group())
-                    });
+                    .call(event_of_row(plane, kind, row, self.group()));
             }
             drop(hold);
         }
     }
 
     /// A listener of `plane` in a place of `engine`'s session for the plane, its owner holding
-    /// it: its delivery to `closure` holding what arrives while it replays its `history`, `filter`
-    /// kept with it, and its closure counted in the place. `None` when every place of the plane is
-    /// held; the closure is let go of then, which runs its `drop(context)`.
+    /// it: its delivery to `closure`, `filter` kept with it, and its closure counted in the
+    /// place. `None` when every place of the plane is held; the closure is let go of then, which
+    /// runs its `drop(context)`.
     fn place_listener(
         hub: &Strong<Self>,
         engine: &crate::session::EngineHold,
         plane: ToldPlane,
-        history: bool,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Option<*mut ListenerState> {
@@ -1366,7 +1104,6 @@ impl Connectivity {
                     NonNull::new_unchecked(addr_of_mut!((*listener).delivery)),
                     plane,
                     closure,
-                    history,
                 );
                 addr_of_mut!((*listener).filter).write(filter);
             }
@@ -1384,12 +1121,20 @@ impl Connectivity {
         Some(object)
     }
 
-    /// Declare a listener of `plane` in a place of `engine`'s session, replaying the rows that stand
-    /// first when `history` is set; `filter` narrows a link listener to one transport. Its object,
-    /// which its owner lets go of with [`release_listener`]. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when
-    /// every place or every row of the plane is held (the session's
-    /// `MAX_TRANSPORT_EVENTS_LISTENERS` or `MAX_LINK_EVENTS_LISTENERS`); the closure is let go of
-    /// then, which runs its `drop(context)`.
+    /// Declare a listener of `plane` in a place of `engine`'s session, telling it the faces as
+    /// they were announced first when `history` is set; `filter` narrows a link listener to one
+    /// transport. Its object, which its owner lets go of with [`release_listener`].
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every place or every row of the plane is held (the
+    /// session's `MAX_TRANSPORT_EVENTS_LISTENERS` or `MAX_LINK_EVENTS_LISTENERS`); the closure is
+    /// let go of then, which runs its `drop(context)`.
+    ///
+    /// The listener is put in the hub in the engine's span in which no change is taken out
+    /// (`SessionEngine::begin_face_history`), starting at the number the engine answers there:
+    /// it is told each change numbered at it and past, and its history is the faces as the
+    /// changes below it left them, so no change is missed or told twice. Until the history ends
+    /// the engine hands nothing out, so the faces read stay one state while each row is told with
+    /// no lock of the engine held. A listener without a history is started the same way, so it is
+    /// owed exactly the changes taken after it.
     fn declare(
         hub: &Strong<Self>,
         engine: &crate::session::EngineHold,
@@ -1398,36 +1143,37 @@ impl Connectivity {
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
     ) -> Result<*mut ListenerState, ZResult> {
-        let Some(object) = Self::place_listener(hub, engine, plane, history, filter, closure)
-        else {
+        let Some(object) = Self::place_listener(hub, engine, plane, filter, closure) else {
             return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
         };
-        // Registered BEFORE the rows are read, so a row that arrives in between is queued rather
-        // than missed.
-        // SAFETY: the place was filled by `place_listener` and its owner holds it; the id is
-        // written before the entry can be read.
-        let Some(slot) = (unsafe { hub.admit(plane, object, |id| (*object).id = id, history) })
-        else {
-            return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        };
-        if history {
-            // SAFETY: the owner holds the place for the length of the replay.
+        let engine = crate::session::EngineHold::as_ref(engine);
+        let mut refused = None;
+        SessionEngine::begin_face_history(engine, &mut |since: u64| {
+            // SAFETY: the place was filled by `place_listener` and its owner holds it; the id is
+            // written before the entry can be read.
+            refused = unsafe { hub.admit(plane, object, |id| (*object).id = id, since) }.err();
+        });
+        if history && refused.is_none() {
+            // SAFETY: the owner holds the place for the length of the history.
             let listener = unsafe { listener_at(object) };
-            let engine = crate::session::EngineHold::as_ref(engine);
             let group = hub.group();
-            for row in rows(engine).filter(|row| listener.hears(row)) {
-                if let Some(event) =
-                    told(engine, group, (plane, slot), true, &key_of_row(plane, &row))
-                {
-                    listener.delivery.call(event);
+            let mut at = 0;
+            while let Some(row) = SessionEngine::announced_face_link_at(engine, at) {
+                // No engine holds a row at `usize::MAX`, so the walk ends there.
+                at = at.saturating_add(1);
+                if listener.hears(&row) {
+                    listener
+                        .delivery
+                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, group));
                 }
             }
-            listener.delivery.finish_replay(
-                |came, key| told(engine, group, (plane, slot), came, key),
-                |_| converge(engine, group, plane, slot, listener),
-            );
-            SessionEngine::forget_told(engine, plane, slot);
-            hub.end_replay(plane, slot);
+        }
+        SessionEngine::end_face_history(engine);
+        if let Some(entry) = refused {
+            retire_entry(entry);
+            // SAFETY: the owner lets go of the place once, here, with no other hold left.
+            unsafe { retire_entity::<ListenerState, Listener>(object) };
+            return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
         }
         Ok(object)
     }
@@ -2477,7 +2223,7 @@ pub unsafe extern "C" fn z_link_events_listener_drop(
 
 /// The hub's own behaviour, over the tokio engine's registry as the engine a listener is declared
 /// on: the hub reads the faces through the port, and a registry with no face is an engine with
-/// none to replay.
+/// none to tell in a history.
 /// Also the counting allocator of the library's test binary, which other modules' tests read
 /// through `allocations`.
 #[cfg(all(test, feature = "engine-tokio"))]
@@ -2500,9 +2246,6 @@ pub(crate) mod tests {
     struct Log {
         seen: Mutex<Vec<String>>,
         released: AtomicUsize,
-        /// A delivery the transport callback re-enters, to put an arrival in the
-        /// middle of a replay.
-        reenter: OnceLock<(Strong<Delivery>, u8)>,
         /// A listener the transport callback undeclares, from inside its call.
         undeclare: OnceLock<(Strong<Connectivity>, u64)>,
     }
@@ -2538,15 +2281,6 @@ pub(crate) mod tests {
             kind_name(event.kind),
             event.transport.zid.id[0]
         ));
-        if let Some((delivery, arriving)) = log.reenter.get() {
-            // Only the REPLAYED peers (zids 1 and 2) re-enter. A delivery that
-            // re-entered once the listener is live would call the closure from
-            // inside the call that holds its gate; the replay is the one window
-            // in which a delivery is queued and not called.
-            if matches!(event.transport.zid.id[0], 1 | 2) {
-                arrive(delivery, Z_SAMPLE_KIND_PUT, *arriving);
-            }
-        }
         if let Some((hub, id)) = log.undeclare.get() {
             hub.undeclare(*id);
         }
@@ -2576,14 +2310,14 @@ pub(crate) mod tests {
         )
     }
 
-    /// A replaying delivery to `log`'s transport closure, made in a box of its own with its locks
-    /// made there, as a listener's is made in its place.
-    fn replaying_delivery(log: &'static Log) -> Strong<Delivery> {
+    /// A delivery to `log`'s transport closure, made in a box of its own with its lock made
+    /// there, as a listener's is made in its place.
+    fn delivery_in_heap(log: &'static Log) -> Strong<Delivery> {
         let closure = transport_closure(log);
         let make = |place: NonNull<Delivery>| {
             // SAFETY: the place is the box's, valid for one delivery, holding none, never moved;
             // the closure reads transport events.
-            unsafe { Delivery::write_in(place, ToldPlane::Transports, closure, true) }
+            unsafe { Delivery::write_in(place, ToldPlane::Transports, closure) }
         };
         // SAFETY: `make` makes the whole delivery in the place it is handed.
         unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
@@ -2620,40 +2354,12 @@ pub(crate) mod tests {
         CClosure::uncounted(ctx(log), erase_link_call(Some(on_link)), Some(released))
     }
 
-    /// The key of the transport `transport_with_zid(first)` reports.
-    fn key_of(first: u8) -> ToldKey {
-        ToldKey {
-            zid: transport_with_zid(first).zid.id,
-            is_multicast: false,
-            link: 0,
-        }
-    }
-
     /// The transport event `kind` of the peer whose zid starts with `first`.
     fn event_of(kind: z_sample_kind_t, first: u8) -> ConnEvent {
         ConnEvent::Transport(z_loaned_transport_event_t {
             kind,
             transport: transport_with_zid(first),
         })
-    }
-
-    /// Hand `delivery` the transport event `kind` of the peer whose zid starts with `first`, as
-    /// the hub hands it a change of a row.
-    fn arrive(delivery: &Delivery, kind: z_sample_kind_t, first: u8) {
-        delivery.deliver(key_of(first), kind == Z_SAMPLE_KIND_PUT, || {
-            event_of(kind, first)
-        });
-    }
-
-    /// The event a held change of the row of `key` is told by, as an engine that tells every
-    /// change writes it.
-    fn as_told(came: bool, key: &ToldKey) -> Option<ConnEvent> {
-        let kind = if came {
-            Z_SAMPLE_KIND_PUT
-        } else {
-            Z_SAMPLE_KIND_DELETE
-        };
-        Some(event_of(kind, key.zid[0]))
     }
 
     pub(crate) use crate::test_heap::allocations;
@@ -2670,11 +2376,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Tell `hub` of `face` as an engine tells it, a row at a time.
+    /// Tell `hub` of `face` as an engine tells it, a row at a time, as the change numbered `0`,
+    /// which every listener of a registry that told no change is owed.
     fn tell(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot) {
-        FaceLinkRow::each_of_snapshot(face, |row| {
-            hub.on_face_row(kind, &NumberedRow { at: 0, row })
-        });
+        tell_numbered(hub, kind, face, 0);
+    }
+
+    /// Tell `hub` of `face` as the change numbered `at`.
+    fn tell_numbered(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot, at: u64) {
+        FaceLinkRow::each_of_snapshot(face, |row| hub.on_face_row(kind, &NumberedRow { at, row }));
     }
 
     /// The transport pico reports for `face`, read off its first row as an event's is.
@@ -2918,196 +2628,25 @@ pub(crate) mod tests {
         unsafe { release_listener(link) };
     }
 
-    /// An arrival that lands while the history is being replayed is delivered
-    /// AFTER it, in order, and not dropped, interleaved or made to wait.
-    ///
-    /// The transport callback itself delivers a second peer during the replay of
-    /// the first, which is the only way to stand inside the window on one
-    /// thread.
-    ///
-    /// # Control
-    ///
-    /// Delivering straight to the closure while replaying (no queue) puts the
-    /// second peer ahead of the history's end and reds the order; holding the
-    /// second arrival of the same peer as a row of its own reds the count.
+    /// A listener is told the changes numbered at its start and past, and none before it: its
+    /// history held what those did. Turned red by a hub that tells every listener every change,
+    /// which tells the change numbered below the start too.
     #[test]
-    fn an_arrival_during_the_history_replay_is_queued_behind_it() {
-        let log = log();
-        let delivery = replaying_delivery(log);
-        log.reenter.set((delivery.clone(), 9)).ok();
-
-        // The replay: two peers connected now.
-        for first in [1u8, 2] {
-            delivery.call(event_of(Z_SAMPLE_KIND_PUT, first));
-        }
-        // The callback re-entered `deliver` while replaying: nothing ran yet.
-        assert_eq!(
-            seen(log),
-            ["transport PUT 1", "transport PUT 2"],
-            "what arrives during the replay waits for it"
-        );
-
-        delivery.finish_replay(as_told, |_| {});
-        assert_eq!(
-            seen(log),
-            ["transport PUT 1", "transport PUT 2", "transport PUT 9"],
-            "it is delivered after the history, once though each replayed peer re-entered"
-        );
-
-        // Live now: a further arrival goes straight through.
-        arrive(&delivery, Z_SAMPLE_KIND_DELETE, 5);
-        assert_eq!(
-            seen(log).last().map(String::as_str),
-            Some("transport DEL 5")
-        );
-    }
-
-    /// A transport that came and went while the history was replayed is not told:
-    /// its PUT still waiting and its DEL cancel, and what waits around them is
-    /// told in order.
-    ///
-    /// # Control
-    ///
-    /// Holding the DEL behind the PUT (no cancel) tells both and reds the list.
-    #[test]
-    fn a_transport_that_came_and_went_inside_the_replay_is_not_told() {
-        let log = log();
-        let delivery = replaying_delivery(log);
-        arrive(&delivery, Z_SAMPLE_KIND_PUT, 4);
-        arrive(&delivery, Z_SAMPLE_KIND_PUT, 3);
-        arrive(&delivery, Z_SAMPLE_KIND_DELETE, 3);
-        arrive(&delivery, Z_SAMPLE_KIND_PUT, 6);
-        delivery.finish_replay(as_told, |_| {});
-        assert_eq!(seen(log), ["transport PUT 4", "transport PUT 6"]);
-    }
-
-    /// A transport that left and came back while the history was replayed is told
-    /// both, in order: a reconnect, which a listener that saw the first link must
-    /// hear end before the second begins. Its DEL told twice is told once.
-    ///
-    /// # Control
-    ///
-    /// Cancelling a waiting DEL against the PUT after it, as a PUT is against a
-    /// DEL, reds the list.
-    #[test]
-    fn a_reconnect_inside_the_replay_is_told_as_both_in_order() {
-        let log = log();
-        let delivery = replaying_delivery(log);
-        arrive(&delivery, Z_SAMPLE_KIND_DELETE, 5);
-        arrive(&delivery, Z_SAMPLE_KIND_DELETE, 5);
-        arrive(&delivery, Z_SAMPLE_KIND_PUT, 5);
-        delivery.finish_replay(as_told, |_| {});
-        assert_eq!(seen(log), ["transport DEL 5", "transport PUT 5"]);
-    }
-
-    /// A queue that runs out of rows holds what fit, lets go of the rest, and once
-    /// what it held was told hands the listener to the convergence, once, which is
-    /// what brings it to the faces as they stand (`converge`). An
-    /// event the engine says the listener is not to hear is not told.
-    ///
-    /// # Control
-    ///
-    /// Dropping the arrival past the rows without marking the queue overflowed
-    /// leaves the convergence uncalled and reds both assertions after the replay.
-    #[test]
-    fn a_queue_past_its_rows_converges_once_what_it_held_was_told() {
-        let log = log();
-        let delivery = replaying_delivery(log);
-        let firsts: Vec<u8> = (0..REPLAY_ROWS)
-            .map(|at| u8::try_from(at).expect("a few rows").saturating_add(10))
-            .collect();
-        for first in &firsts {
-            arrive(&delivery, Z_SAMPLE_KIND_PUT, *first);
-        }
-        // Past the rows: let go of, and what follows it too.
-        arrive(&delivery, Z_SAMPLE_KIND_PUT, 99);
-        let mut converged = 0;
-        delivery.finish_replay(
-            // The engine says the listener is not to hear the first row held.
-            |came, key| {
-                if *key == key_of(firsts[0]) {
-                    None
-                } else {
-                    as_told(came, key)
-                }
-            },
-            |delivery| {
-                converged += 1;
-                delivery.call(event_of(Z_SAMPLE_KIND_PUT, 99));
-            },
-        );
-        let mut told: Vec<String> = firsts
-            .iter()
-            .skip(1)
-            .map(|first| format!("transport PUT {first}"))
-            .collect();
-        told.push("transport PUT 99".to_owned());
-        assert_eq!(converged, 1, "the convergence runs once");
-        assert_eq!(seen(log), told);
-    }
-
-    /// What waits for a replay waits in the rows reserved with its listener: holding
-    /// as many events as the rows, and one past them, allocates nothing.
-    ///
-    /// # Control
-    ///
-    /// A queue that grows on the heap (`VecDeque`) allocates on the first event
-    /// it holds and reds the count.
-    #[test]
-    fn holding_a_replays_arrivals_allocates_nothing() {
-        let log = log();
-        let delivery = replaying_delivery(log);
-        let held = allocations(|| {
-            for at in 0..=REPLAY_ROWS {
-                let first = u8::try_from(at).unwrap_or(u8::MAX);
-                arrive(&delivery, Z_SAMPLE_KIND_PUT, first);
-            }
-        });
-        assert_eq!(held, 0, "the arrivals are held in place");
-        // The allocator counts at all: a box made under it is counted.
-        let control = allocations(|| drop(core::hint::black_box(Box::new(1u64))));
-        assert_eq!(control, 1);
-    }
-
-    /// A row whose listener's history is being replayed is given to no other listener until the
-    /// replay ended, even once no listener holds it: what the engine noted under the row belongs
-    /// to the replay until it forgot it. The replay's end frees the row of its own plane alone.
-    ///
-    /// # Control
-    ///
-    /// A free row read from the entries alone (the replay's mark ignored) reds the first
-    /// assertion; an end of a replay that frees the row of the other plane reds the last.
-    #[test]
-    fn a_row_a_replay_keeps_is_given_to_no_other_listener_until_it_ended() {
-        let mut rows: [ListenerRow; 2] = Default::default();
-        rows[0].replaying = true;
-        assert_eq!(free_row(&rows), Some(1), "the replay keeps row 0");
-        rows[1].replaying = true;
-        assert_eq!(free_row(&rows), None, "both rows kept");
-
+    fn a_listener_is_told_the_changes_numbered_from_its_start() {
         let hub = hub_in_heap();
-        for plane in [ToldPlane::Transports, ToldPlane::Links] {
-            for row in lock(&hub.listeners).rows_mut(plane) {
-                row.replaying = true;
-            }
+        let engine: Arc<Engine> = Arc::new(shared());
+        let log = log();
+        let object = declare_transport(&hub, &engine, false, transport_closure(log))
+            .expect("a place is free");
+        for row in lock(&hub.listeners).rows_mut(ToldPlane::Transports) {
+            row.since = 3;
         }
-        hub.end_replay(ToldPlane::Transports, 0);
-        assert_eq!(
-            free_row(lock(&hub.listeners).rows(ToldPlane::Transports)),
-            Some(0),
-            "the replay that ended frees it"
-        );
-        hub.end_replay(ToldPlane::Transports, usize::MAX);
-        assert_eq!(
-            free_row(lock(&hub.listeners).rows(ToldPlane::Transports)),
-            Some(0),
-            "a row past the plane's is no row"
-        );
-        assert_eq!(
-            free_row(lock(&hub.listeners).rows(ToldPlane::Links)),
-            None,
-            "the link plane's row 0 is still kept"
-        );
+        tell_numbered(&hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
+        tell_numbered(&hub, FaceEventKind::Up, &face(3, false, "tcp/b"), 3);
+        tell_numbered(&hub, FaceEventKind::Down, &face(3, false, "tcp/b"), 4);
+        assert_eq!(seen(log), ["transport PUT 3", "transport DEL 3"]);
+        // SAFETY: the listener declared above, let go of once.
+        unsafe { release_listener(object) };
     }
 
     /// Ids are the hub's, not a plane's: undeclaring a link listener by its id takes no transport
@@ -3152,7 +2691,7 @@ pub(crate) mod tests {
     #[test]
     fn a_delivery_hands_its_closure_the_events_of_its_plane_alone() {
         let log = log();
-        let delivery = replaying_delivery(log);
+        let delivery = delivery_in_heap(log);
         let peer = face(7, false, "tcp/127.0.0.1:7447");
         delivery.call(ConnEvent::Link(z_loaned_link_event_t {
             kind: Z_SAMPLE_KIND_PUT,
@@ -3191,7 +2730,7 @@ pub(crate) mod tests {
         assert_eq!(log.released.load(Ordering::SeqCst), 0);
 
         let mut at = 0;
-        let in_flight = hub.next_listener(ToldPlane::Transports, &mut at);
+        let in_flight = hub.next_listener(ToldPlane::Transports, 0, &mut at);
         assert!(in_flight.is_some(), "the dispatcher holds the listener");
         hub.undeclare(id);
         assert_eq!(
