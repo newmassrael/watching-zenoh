@@ -64,6 +64,44 @@ opprofile run already holds them. **Rejected: inclusive costs of a stage's entry
 `callgrind_annotate --inclusive=yes`, for the same overlap, and because a body two stages call
 (the frame writer, the clock) would be counted in both.
 
+### 2.1a The get's answer as one event
+
+**Two runs of one tree read 1.08 and 1.20** (G0 and qh2, both on `e243d831c6`'s code: wz 13,429 then
+14,231, zenoh-pico 12,478 then 11,885), the difference almost all in wz's wait (1,686, 2,136) and executor
+(1,012, 1,236). The cause is in the input, not the code: each library's queryable sends a get's Response
+and its ResponseFinal in two sends, and whether the querier's read task finds the second in the socket
+when it reads the first is how the host scheduled the two processes. On G0's run wz read 1.068 times a
+get and zenoh-pico 1.679 times (`recv` calls of the counted process, the larger run past the smaller over
+the gets; both walked 2.000 batches a get), and every extra read is a turn of the read task: its wait, its
+look at the link, its clock. A figure that follows the scheduler is not a function of the code.
+
+**The structure: the get's link is a relay** (`scripts/host-bench/get_relay.c`, `pico-compare.sh`
+`opprofile_relay`). The querier connects to it and it to the queryable. It reads whole batches of the
+stream (each behind its two-byte length) and changes none; a Request the querier sends makes its id
+outstanding, and what the queryable sends while an id is outstanding is held until that get's
+ResponseFinal is among it (as a batch's first network message, or as its last bytes), then written to the
+querier in one send. Each get is one readable event on both arms, released by the protocol's own event,
+with no timer. The queryable's sends and its counted window are unchanged.
+
+**Rejected: counting the read task per poll and taking the extra polls off the line.** The turns a get
+costs and what each turn costs are two unknowns, and two runs whose turns per get differ only by chance
+do not separate them; a line corrected by a modelled turn cost is a model's figure. **Rejected: one
+batch per answer at the queryable** (`zp_batch_start` around the reply and the drop of a query taken from
+the loan): it moves the queryable's own line, which the same runs measure, and on wz the taken query is
+the kept-query path (`z_query_take_from_loaned`, a deep copy and `QueryHolder::keep_query`), not the
+answer a callback makes.
+
+**What the run says.** Each get run's relay line (`get_relay requests= finals= releases= held= passed=
+overflows= untracked=`), and NOT-MEASURED for an arm whose run released fewer answers in one write than
+it saw Requests, saw fewer Requests than gets, or wrote a held run early; and the querier's socket reads
+per get (`opprofile_reads`), 1 through the relay on both arms: the turns the line is made of, reported
+apart from its instructions.
+
+**Expected.** zenoh-pico's line falls by its 0.68 extra reads a get, each about 925 instructions of wait
+and executor on G0's figures (1,554 over 1.679 reads) and a share of its read stage; wz's by its 0.068.
+About 11,650 against 13,230 on G0's other figures, 1.13 to 1.15, and the same in every run to the
+keep-alives' turn or so a run (under 1 instruction a get).
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -172,13 +210,16 @@ line (D5). The targets are zenoh-pico's stage figure on main's run at most; wher
   dispatch of a Response to the leg its request id's slot names (`take_lent_answer`'s Final path is
   the same look). Target: at most 1,430 (pico); the document's 250 + 200 for the dispatch and the
   final.
-- **G2. Executor, the face's turn (section 8 of `c-abi-architecture.md`, 8.14 the quiet read),
-  +673.** The executor's pass went; what replaced it costs as much. The timers' next due is read again
-  only when what it was read under changed (`TransportTimers::next_due_ms` 124 per get re-gathers the
-  handshake, link and wake deadlines at every step); `drain_pushes` holds the session though a get's
-  frames carry no Push: why its flag stands is the step's first read; the facts a step tells the face's
-  place (`tell_facts` 103, `pay_site` 22) and the look at the life (`face_turn`'s own 384) once per
-  read, not once per step. Target: at most 340 (pico's executor spin).
+- **G2. Executor, the face's turn (section 8 of `c-abi-architecture.md`, 8.14 the quiet read).**
+  Judged per turn of the read task, with G6: through the relay a get is one turn on both arms, so the
+  stage's figure a get is the cost of one turn. On G0's run wz's turn cost about 2,526 instructions of wait
+  and executor (2,698 over 1.068 reads) against zenoh-pico's 925 (1,554 over 1.679): 2.7 times. The
+  executor's pass went; what replaced it costs as much. The timers' next due is read again only when what
+  it was read under changed (`TransportTimers::next_due_ms` 124 a turn re-gathers the handshake, link and
+  wake deadlines at every step); `drain_pushes` holds the session though a get's frames carry no Push: why
+  its flag stands is the step's first read; the facts a step tells the face's place (`tell_facts` 103,
+  `pay_site` 22) and the look at the life (`face_turn`'s own 384) once per read, not once per step.
+  Target, with G6: the sum of wait and executor a turn at most zenoh-pico's, read off the relay's runs.
 - **G3. Entry (step 5 of `c-abi-architecture.md`, the thin façade), +471.** The get's key and
   parameters are views lent for the call (the `KeyText` goes with G1 (a)), the closure moved once into
   the get's row (`GetMoved::take` and `adopt`), the get's place the row's handle (no
@@ -190,17 +231,19 @@ line (D5). The targets are zenoh-pico's stage figure on main's run at most; wher
   `SessionTables::mint_request` walks every pending row for an id none holds; one hold of the
   session's lock for the whole registration (`issue_get`'s own 639 and `hold_leg`'s 174 are the bodies
   the read names). Target: at most 1,117; the document's 300.
-- **G6. Wait, the read task, +472** (new with G0). One reading of the clock per turn, handed to the
-  wait, the look at the life and the step (`now_us` 178, about six readings per get); what the wait
-  waits for gathered from the facts each face's read told (`SiteFacts`), as `link_wait`'s first branch
-  already answers held input, not under the session's lock at every wait (`link_wait`'s own 375).
-  Judged with G2 on the sum of wait and executor, which fat LTO moves between them. Target: at most
-  1,214 (pico's wait), the sum at most 1,554.
+- **G6. Wait, the read task** (new with G0). One reading of the clock per turn, handed to the wait,
+  the look at the life and the step (`now_us` 178, about six readings a get); what the wait waits for
+  gathered from the facts each face's read told (`SiteFacts`), as `link_wait`'s first branch already
+  answers held input, not under the session's lock at every wait (`link_wait`'s own 375); the read
+  task's own body (`run_body`'s own 515). Judged with G2 on the sum of wait and executor a turn, which
+  fat LTO moves between the two. The figures of 2.3 and 2.4 are G0's run, before the relay: the targets
+  are re-read from the first relay run (main's three runs of `opprofile get`), and G2 and G6 take that
+  sum against zenoh-pico's in place of 2.4's excess.
 
-Order: G0 done. G1 (a) with G3 (they share the gate's key); G1 (b) and (c), G5, then G2 with G6 (one
-read task). Expected after G1, G2, G3, G5 and G6 at their pico targets, on main's other stages: about
+Order: G0 and the relay (2.1a) done. G1 (a) with G3 (they share the gate's key); G1 (b) and (c), G5,
+then G2 with G6 (one read task), judged per turn on the relay's runs. Expected after G1, G2, G3, G5 and G6 at their pico targets, on main's other stages: about
 10,470 against 12,478 (0.84; this table's arithmetic: the line less 1,196 + 673 + 472 + 471 + 147),
-before the document's lower targets.
+before the document's lower targets. That arithmetic is G0's run; the relay's runs restate it.
 
 ## 3. The router's heap peak
 
@@ -297,3 +340,4 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `b8bbd4e918` | H0's reader (3.2) | `heap_sites.py`: massif's peak snapshot of each arm's router, every byte given to its first site under the allocator, summed by crate and module, the load phase past the idle | its selftest: the reader and the attribution over synthetic massif files |
 | `916c720d8f` | the design | this note: the stages, the read on two trees, steps G0 to G5 and H0 to H4 | none (a note) |
 | `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
+| `1d2dd2fb7d` | 2.1a | `get_relay.c`: the get's link, holding what the queryable sends while a get is outstanding and writing it to the querier in one send once the get's ResponseFinal is among it; `opprofile_trial` starts it for every get run, `opprofile_relay_ok` makes a run NOT-MEASURED when an answer escaped it, `opprofile_reads` reports the querier's socket reads per get; `record.txt` names the link | no unit test (a C program under no harness of its own); its verdict is main's three runs of `opprofile get`: the relay's `releases` equal its `requests` and the gets in every run, `recv` per get 1.000 on both arms, and the line of each arm the same in the three runs |
