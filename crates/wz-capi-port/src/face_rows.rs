@@ -10,20 +10,34 @@ use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::face::{
-    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkSnapshot,
+    FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkSnapshot, NumberedRow,
 };
 
 use crate::lodge::{Lent, Strong};
 use crate::os::Mutex;
 
 /// A watcher of rows told through a watch of snapshots: each snapshot handed on as its rows
-/// ([`FaceLinkRow::each_of_snapshot`]). What an engine that tells snapshots answers a watch of
+/// ([`FaceLinkRow::each_of_snapshot`]), numbered in the order the watch told the snapshots, as a
+/// snapshot carries no number of its own. What an engine that tells snapshots answers a watch of
 /// rows with ([`crate::SessionEngine::watch_face_rows`]).
 ///
 /// The watcher of rows lies in `place`, which its holder lent ([`Lent`]) and gets back with the
 /// last count of the watch.
 pub fn rows_of_snapshots(sink: FaceRowSink, place: Lent<Splitting>) -> FaceEventSink {
-    let count = Strong::new_at(place, Splitting { sink });
+    let make = |at: NonNull<Splitting>| {
+        let at = at.as_ptr();
+        // SAFETY: the place is the lent one's, valid for one `Splitting` and never moved while it
+        // is counted; each field is written once through a pointer to it, not null as it is
+        // inside the place.
+        unsafe {
+            addr_of_mut!((*at).sink).write(sink);
+            crate::os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).next)), |next| {
+                next.write(0)
+            });
+        }
+    };
+    // SAFETY: `make` writes both fields of the `Splitting` in the place it is handed.
+    let count = unsafe { Strong::lodge_at(place, make) };
     // SAFETY: `into_raw` gives up a count of a lodging, which is never null, to the sink; the
     // watcher is reached from any thread (a `FaceRowSink` is `Send + Sync`) and stands while a
     // count of it is held; the three functions tell, take and let go of a count of that lodging's
@@ -39,9 +53,10 @@ pub fn rows_of_snapshots(sink: FaceRowSink, place: Lent<Splitting>) -> FaceEvent
 }
 
 /// What a watcher of rows told through snapshots holds: the watcher each snapshot's rows are
-/// handed on to.
+/// handed on to, and the number the next snapshot's rows are told by, under a lock made in place.
 pub struct Splitting {
     sink: FaceRowSink,
+    next: Mutex<u64>,
 }
 
 /// Hand each row of `face` to the watcher of rows lodged at `raw`.
@@ -51,15 +66,21 @@ pub struct Splitting {
 unsafe fn tell_split(raw: *const c_void, kind: FaceEventKind, face: &FaceSnapshot) {
     // SAFETY: the caller's count holds the value.
     let split = unsafe { Strong::<Splitting>::value_of(raw) };
-    FaceLinkRow::each_of_snapshot(face, |row| split.sink.tell(kind, &row));
+    let at = {
+        let mut next = split.next.lock();
+        let at = *next;
+        *next = at.wrapping_add(1);
+        at
+    };
+    FaceLinkRow::each_of_snapshot(face, |row| split.sink.tell(kind, &NumberedRow { at, row }));
 }
 
 /// A watcher of rows that lies where its maker put it, counted there ([`Strong`]): what
 /// [`row_sink_of`] hands an engine as a [`FaceRowSink`], so a watcher in a place its session lent
 /// is told its rows with nothing taken of the heap.
 pub trait RowWatcher: Send + Sync {
-    /// A row of a face that came up or went.
-    fn row(&self, kind: FaceEventKind, row: &FaceLinkRow);
+    /// A row of a face that came up or went, by the number of its change.
+    fn row(&self, kind: FaceEventKind, row: &NumberedRow);
 }
 
 /// The sink of the watcher `count` counts: one more count of it for each copy an engine takes,
@@ -82,7 +103,7 @@ pub fn row_sink_of<T: RowWatcher>(count: Strong<T>) -> FaceRowSink {
 ///
 /// # Safety
 /// `raw` names a lodging of a `T` of which the caller holds a count for the call.
-unsafe fn tell_raw<T: RowWatcher>(raw: *const c_void, kind: FaceEventKind, row: &FaceLinkRow) {
+unsafe fn tell_raw<T: RowWatcher>(raw: *const c_void, kind: FaceEventKind, row: &NumberedRow) {
     // SAFETY: the caller's count holds the value.
     unsafe { Strong::<T>::value_of(raw) }.row(kind, row);
 }
@@ -121,7 +142,8 @@ pub struct Gathering {
 }
 
 impl RowWatcher for Gathering {
-    fn row(&self, kind: FaceEventKind, row: &FaceLinkRow) {
+    fn row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        let row = &told.row;
         let whole = {
             let mut held = self.face.lock();
             let face: &mut Option<FaceSnapshot> = &mut held;
@@ -186,18 +208,20 @@ mod tests {
     type Told<T> = Arc<StdMutex<Vec<T>>>;
 
     /// Rows told through a watch of snapshots are each snapshot's rows, a face with no link one
-    /// row; snapshots told through a watch of rows are the faces the rows were made of, each told
-    /// once at its last row. Turned red by a snapshot handed on before its last link, or by a face
-    /// with no link told as no row.
+    /// row, every row of a snapshot by the snapshot's number in the watch; snapshots told through
+    /// a watch of rows are the faces the rows were made of, each told once at its last row. Turned
+    /// red by a snapshot handed on before its last link, by a face with no link told as no row, or
+    /// by the rows of one snapshot told by two numbers.
     #[test]
     fn each_form_of_a_watcher_is_told_what_the_other_is() {
-        let rows_told: Told<(FaceEventKind, u8, usize, usize)> = Arc::default();
+        let rows_told: Told<(FaceEventKind, u8, usize, usize, u64)> = Arc::default();
         let into = Arc::clone(&rows_told);
         let by_snapshot = rows_of_snapshots(
-            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, row: &FaceLinkRow| {
+            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, told: &NumberedRow| {
+                let row = &told.row;
                 into.lock()
                     .unwrap()
-                    .push((kind, row.zid[0], row.link, row.links));
+                    .push((kind, row.zid[0], row.link, row.links, told.at));
             })),
             heap_place(),
         );
@@ -206,9 +230,9 @@ mod tests {
         assert_eq!(
             *rows_told.lock().unwrap(),
             [
-                (FaceEventKind::Up, 1, 0, 2),
-                (FaceEventKind::Up, 1, 1, 2),
-                (FaceEventKind::Down, 2, 0, 0),
+                (FaceEventKind::Up, 1, 0, 2, 0),
+                (FaceEventKind::Up, 1, 1, 2, 0),
+                (FaceEventKind::Down, 2, 0, 0, 1),
             ]
         );
 
@@ -226,7 +250,7 @@ mod tests {
             (FaceEventKind::Down, face(4, 0)),
         ] {
             FaceLinkRow::each_of_snapshot(&told, |row| {
-                by_row.tell(kind, &row);
+                by_row.tell(kind, &NumberedRow { at: 0, row });
             });
         }
         assert_eq!(
@@ -261,10 +285,14 @@ mod tests {
         });
         let mut rows = Vec::new();
         FaceLinkRow::each_of_snapshot(&member, |row| rows.push(row));
-        by_row.tell(FaceEventKind::Up, &rows[0]);
-        let mut second = rows[0].clone();
-        second.link = 1;
-        second.links = 2;
+        let first = NumberedRow {
+            at: 0,
+            row: rows[0].clone(),
+        };
+        by_row.tell(FaceEventKind::Up, &first);
+        let mut second = first;
+        second.row.link = 1;
+        second.row.links = 2;
         by_row.tell(FaceEventKind::Up, &second);
         let told = told.lock().unwrap();
         assert_eq!(told.len(), 1, "the row with no face begun tells nothing");
@@ -292,7 +320,9 @@ mod tests {
             2,
             "a copy still holds the gathering"
         );
-        FaceLinkRow::each_of_snapshot(&face(6, 1), |row| copy.tell(FaceEventKind::Up, &row));
+        FaceLinkRow::each_of_snapshot(&face(6, 1), |row| {
+            copy.tell(FaceEventKind::Up, &NumberedRow { at: 0, row })
+        });
         drop(copy);
         assert_eq!(Arc::strong_count(&held), 1, "the last copy let it go");
     }
@@ -306,7 +336,7 @@ mod tests {
         let held = Arc::new(());
         let in_watcher = Arc::clone(&held);
         let by_snapshot = rows_of_snapshots(
-            FaceRowSink::of_arc(Arc::new(move |_: FaceEventKind, _: &FaceLinkRow| {
+            FaceRowSink::of_arc(Arc::new(move |_: FaceEventKind, _: &NumberedRow| {
                 let _ = Arc::strong_count(&in_watcher);
             })),
             heap_place(),

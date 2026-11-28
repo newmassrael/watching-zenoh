@@ -34,7 +34,7 @@ use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 #[cfg(feature = "connectivity")]
-use wz_session_core::face::{FaceEventKind, FaceLinkRow};
+use wz_session_core::face::{FaceEventKind, NumberedRow};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::WhatAmI;
@@ -269,7 +269,7 @@ struct HubWatch {
 
 #[cfg(feature = "connectivity")]
 impl RowWatcher for HubWatch {
-    fn row(&self, kind: FaceEventKind, row: &FaceLinkRow) {
+    fn row(&self, kind: FaceEventKind, row: &NumberedRow) {
         self.hub.on_face_row(kind, row);
     }
 }

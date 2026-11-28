@@ -32,7 +32,7 @@ use alloc::sync::Arc;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, CapacityFull, LendRefused};
-use crate::face::{FaceEventKind, FaceLinkRow, FaceRowSink};
+use crate::face::{FaceEventKind, FaceLinkRow, FaceRowSink, NumberedRow};
 use crate::placed::Placed;
 use crate::plane_lock::{LockFamily, Pending, Queued};
 
@@ -373,8 +373,8 @@ impl<K: LockFamily> FacePlane<K> {
             let Some(_telling) = Telling::claim(self) else {
                 return handed;
             };
-            while let Some((_, kind, row)) = take() {
-                self.tell(kind, &row);
+            while let Some((at, kind, row)) = take() {
+                self.tell(kind, &NumberedRow { at, row });
                 handed = true;
             }
         }
@@ -382,11 +382,11 @@ impl<K: LockFamily> FacePlane<K> {
     }
 
     /// Tell each watcher that stood when the change was taken out, in the order they came, that
-    /// the face of `row` came or went, as `kind` says. Each watcher is taken out of the lock
-    /// alone and called with no lock held, so a sink that stops a watcher, its own or a later one,
-    /// finds the plane free, and the watchers after it are still told; the list is not copied for
-    /// the change.
-    pub fn tell(&self, kind: FaceEventKind, row: &FaceLinkRow) {
+    /// the face of `row` came or went, as `kind` says, by the change's number. Each watcher is
+    /// taken out of the lock alone and called with no lock held, so a sink that stops a watcher,
+    /// its own or a later one, finds the plane free, and the watchers after it are still told; the
+    /// list is not copied for the change.
+    pub fn tell(&self, kind: FaceEventKind, row: &NumberedRow) {
         let last = K::with(&self.watchers, |watchers| watchers.last);
         let mut after = 0;
         while let Some((id, sink)) = self.sink_after(after, last) {
@@ -563,9 +563,17 @@ mod tests {
         }
     }
 
+    /// The row of `zid` told as the first change.
+    fn numbered(zid: u8) -> NumberedRow {
+        NumberedRow {
+            at: 0,
+            row: row(zid),
+        }
+    }
+
     /// A watcher in a box of its own, told through `tell`.
     fn shared_sink(
-        tell: impl Fn(FaceEventKind, &FaceLinkRow) + Send + Sync + 'static,
+        tell: impl Fn(FaceEventKind, &NumberedRow) + Send + Sync + 'static,
     ) -> FaceRowSink {
         FaceRowSink::of_arc(Arc::new(tell))
     }
@@ -756,10 +764,10 @@ mod tests {
 
     /// A hand-out asked while one is under way (another thread's delivery, here a watcher's own
     /// call) tells nothing, and the one under way tells the change held meanwhile after the one it
-    /// was telling, so the watchers hear every change once, in the order stamped. Turned red by a
-    /// hand-out that does not claim the plane (the inner call tells the second change inside the
-    /// first's call), or by one that lets go without looking again (the second change is left
-    /// owed).
+    /// was telling, so the watchers hear every change once, in the order stamped, each by its
+    /// number. Turned red by a hand-out that does not claim the plane (the inner call tells the
+    /// second change inside the first's call), by one that lets go without looking again (the
+    /// second change is left owed), or by a row told with another number than its change's.
     #[test]
     fn one_hand_out_tells_at_a_time_and_tells_what_was_held_meanwhile() {
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
@@ -773,9 +781,9 @@ mod tests {
             Arc::clone(&beside),
         );
         plane
-            .watch(shared_sink(move |kind, row| {
-                into.lock().unwrap().push((kind, row.zid[0]));
-                if row.zid[0] == 1 {
+            .watch(shared_sink(move |kind, told| {
+                into.lock().unwrap().push((kind, told.row.zid[0], told.at));
+                if told.row.zid[0] == 1 {
                     by.came(&mut at.lock().unwrap()[1].1);
                     *inner.lock().unwrap() = Some(by.hand_out(take_from(&by, &at)));
                 }
@@ -790,7 +798,8 @@ mod tests {
         );
         assert_eq!(
             *told.lock().unwrap(),
-            [(FaceEventKind::Up, 1), (FaceEventKind::Up, 2)]
+            [(FaceEventKind::Up, 1, 0), (FaceEventKind::Up, 2, 1)],
+            "each change told by its number"
         );
         assert!(!plane.owed(), "nothing is left owed");
         assert!(!plane.hand_out(take_from(&plane, &places)));
@@ -821,7 +830,7 @@ mod tests {
         assert!(plane.unwatch(first));
         assert!(!plane.unwatch(first), "a stopped watcher is stopped once");
         assert!(plane.watched());
-        plane.tell(FaceEventKind::Up, &row(1));
+        plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(
             (
                 first_told.load(Ordering::Relaxed),
@@ -913,7 +922,7 @@ mod tests {
         plane
             .watch(shared_sink(move |_, _| into.lock().unwrap().push(3)))
             .unwrap();
-        plane.tell(FaceEventKind::Up, &row(1));
+        plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(*told.lock().unwrap(), [1, 3]);
     }
 
@@ -936,7 +945,7 @@ mod tests {
             plane.watch(counting(&told)).ok(),
             Some(MAX_WATCHERS as u64 + 1)
         );
-        plane.tell(FaceEventKind::Up, &row(1));
+        plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), MAX_WATCHERS);
     }
 
@@ -975,7 +984,7 @@ mod tests {
         assert!(!plane.watched() && !plane.owed());
         let told = Arc::default();
         plane.watch(counting(&told)).unwrap();
-        plane.tell(FaceEventKind::Up, &row(1));
+        plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), 1);
         assert!(FacePlane::<StdLocks>::place_in(&mut arena).is_err());
         drop(plane);
@@ -1016,7 +1025,7 @@ mod tests {
         }
         /// # Safety
         /// `raw` is a `Watcher` that outlives the call.
-        unsafe fn tell(raw: *const core::ffi::c_void, _: FaceEventKind, _: &FaceLinkRow) {
+        unsafe fn tell(raw: *const core::ffi::c_void, _: FaceEventKind, _: &NumberedRow) {
             // SAFETY: the caller's.
             unsafe { &*raw.cast::<Watcher>() }
                 .told
@@ -1054,7 +1063,7 @@ mod tests {
         };
         let plane = plane::<StdLocks>();
         let id = plane.watch(sink).unwrap();
-        plane.tell(FaceEventKind::Up, &row(1));
+        plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(watcher.told.load(Ordering::Relaxed), 1);
         assert_eq!(
             watcher.counts.load(Ordering::Relaxed),

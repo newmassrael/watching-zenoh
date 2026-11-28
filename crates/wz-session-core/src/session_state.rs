@@ -653,7 +653,7 @@ mod tests {
             state
                 .watchers
                 .watch(crate::face::FaceRowSink::of_arc(alloc::sync::Arc::new(
-                    |_: crate::face::FaceEventKind, _: &crate::face::FaceLinkRow| {},
+                    |_: crate::face::FaceEventKind, _: &crate::face::NumberedRow| {},
                 )));
         assert!(watched.is_ok(), "a plane with room takes the watch");
         assert!(state.faces_watched());

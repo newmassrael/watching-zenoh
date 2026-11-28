@@ -98,7 +98,7 @@ use wz_capi_port::os::{mutex_in, Mutex, MutexGuard};
 
 use wz_capi_port::told::{ToldKey, ToldPlane};
 use wz_capi_port::SessionEngine;
-use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText};
+use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
 use wz_session_core::text_out::{FixedText, TextOut};
 
 use crate::abi::z_owned_string_t;
@@ -1287,7 +1287,8 @@ impl Connectivity {
     /// Arrival is the transport, at the face's first row, then each link; departure is each
     /// link, then the transport, at the face's last row. A face with no link is told by one row,
     /// which is its transport alone.
-    pub(crate) fn on_face_row(&self, kind: FaceEventKind, row: &FaceLinkRow) {
+    pub(crate) fn on_face_row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        let row = &told.row;
         let has_link = row.links > 0;
         match kind {
             FaceEventKind::Up => {
@@ -2671,7 +2672,9 @@ pub(crate) mod tests {
 
     /// Tell `hub` of `face` as an engine tells it, a row at a time.
     fn tell(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot) {
-        FaceLinkRow::each_of_snapshot(face, |row| hub.on_face_row(kind, &row));
+        FaceLinkRow::each_of_snapshot(face, |row| {
+            hub.on_face_row(kind, &NumberedRow { at: 0, row })
+        });
     }
 
     /// The transport pico reports for `face`, read off its first row as an event's is.

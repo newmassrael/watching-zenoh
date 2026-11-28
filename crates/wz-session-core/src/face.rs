@@ -820,9 +820,23 @@ pub type FaceEventSink = FaceWatcher<FaceSnapshot>;
 
 /// A face-lifecycle observer told a row at a time ([`FaceLinkRow`]): each link of a face that
 /// came up or went, its links in order, or the one row of a face with none, the face's facts in
-/// each. The rows of one face are told one after another. A row holds everything in itself, so
-/// an engine that writes its rows in place tells them with nothing allocated.
-pub type FaceRowSink = FaceWatcher<FaceLinkRow>;
+/// each, numbered by the change it tells ([`NumberedRow`]). The rows of one face are told one
+/// after another. A row holds everything in itself, so an engine that writes its rows in place
+/// tells them with nothing allocated.
+pub type FaceRowSink = FaceWatcher<NumberedRow>;
+
+/// A row of a face that came up or went, with the number of its change in the session's sequence
+/// of its faces' changes: the changes are numbered from 0 in the order they are told, and every
+/// row of one change carries its number. A watcher that starts after the first `n` changes were
+/// taken out to be told (a history read at that point) is owed exactly the rows numbered `n` and
+/// past.
+#[derive(Debug, Clone)]
+pub struct NumberedRow {
+    /// The number of the change the row tells.
+    pub at: u64,
+    /// The row.
+    pub row: FaceLinkRow,
+}
 
 /// A count of a watcher of the faces told a `T` of each face that came up or went
 /// ([`FaceEventSink`], [`FaceRowSink`]), copied out of a registry's lock before it is told. The

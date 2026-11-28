@@ -209,7 +209,7 @@ enum Watching {
 fn a_loss_counted(watching: Watching) -> (u64, usize) {
     use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
-        FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot,
+        FaceEventKind, FaceEventSink, FaceRowSink, FaceSnapshot, NumberedRow,
     };
 
     let router = Router::start(CatchAll::None);
@@ -235,7 +235,7 @@ fn a_loss_counted(watching: Watching) -> (u64, usize) {
         Watching::Nothing => Ok(0),
         Watching::Rows => SessionEngine::watch_face_rows(
             &*engine,
-            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &FaceLinkRow| {
+            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
                 if kind == FaceEventKind::Down {
                     into.fetch_add(1, Ordering::SeqCst);
                 }
@@ -315,7 +315,9 @@ fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
 #[test]
 fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_allocated() {
     use wz_capi_port::SessionEngine;
-    use wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, RowEnds};
+    use wz_session_core::face::{
+        FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, NumberedRow, RowEnds,
+    };
     use wz_session_core::face_plane::{Untold, UntoldChange};
 
     let router = Router::start(CatchAll::None);
@@ -331,7 +333,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
     let told = Arc::new(AtomicUsize::new(0));
     let sink = {
         let told = told.clone();
-        FaceRowSink::of_arc(Arc::new(move |_kind: FaceEventKind, _row: &FaceLinkRow| {
+        FaceRowSink::of_arc(Arc::new(move |_kind: FaceEventKind, _row: &NumberedRow| {
             told.fetch_add(1, Ordering::SeqCst);
         }))
     };
@@ -396,7 +398,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
 #[test]
 fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
     use wz_capi_port::{Refusal, SessionEngine};
-    use wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceRowSink};
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
     let router = Router::start(CatchAll::None);
     let engine = CoopEngine::open(
@@ -406,7 +408,7 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
         config(&router),
     )
     .expect("the session opens");
-    let watcher = Arc::new(|_: FaceEventKind, _: &FaceLinkRow| {});
+    let watcher = Arc::new(|_: FaceEventKind, _: &NumberedRow| {});
     let held = Arc::downgrade(&watcher);
     let sink = FaceRowSink::of_arc(watcher);
     let mut answer = None;
