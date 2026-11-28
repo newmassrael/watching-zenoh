@@ -1007,13 +1007,16 @@ impl SessionRows {
 /// was lent before a refusal goes back with the arena. Out of line and generic over nothing: one
 /// body for every stack and source the open is made over. The plan is made and read here, so the
 /// open's frame never holds or moves it: what the state is sized by is handed back with the tables.
+/// What was lent is written whole in `lent`, the place the open keeps it in, and nothing is
+/// written on a refusal: no answer of the lend holds it, to be copied out into the open's frame.
 #[inline(never)]
 fn lend_session(
+    lent: &mut core::mem::MaybeUninit<SessionLent>,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
     #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))] policy: &SessionPolicy,
-) -> Result<SessionLent, ArenaRefused> {
+) -> Result<(), ArenaRefused> {
     // A region's plan is read where the region keeps it; only an open laid out from its config
     // makes a plan, here.
     #[cfg(any(feature = "runtime-plan", test))]
@@ -1290,7 +1293,7 @@ fn lend_session(
     let lodgings = unsafe { lodgings.kept_by(memory) };
     #[cfg(wz_on_use)]
     let lodgings = LodgingPlaces::own(plan.places().lodging());
-    Ok(SessionLent {
+    *lent = core::mem::MaybeUninit::new(SessionLent {
         #[cfg(not(wz_on_use))]
         runtime,
         #[cfg(not(wz_on_use))]
@@ -1323,7 +1326,8 @@ fn lend_session(
         face_rows: plan.peers().sets(),
         #[cfg(not(wz_on_use))]
         arena,
-    })
+    });
+    Ok(())
 }
 
 /// The zid the session opened with `config` announces: the configured one, or one drawn from
@@ -7663,7 +7667,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(not(wz_on_use))]
         let runtime_bytes = from.places().runtime;
-        let mut lent = lend_session(
+        let mut lent_at = core::mem::MaybeUninit::<SessionLent>::uninit();
+        lend_session(
+            &mut lent_at,
             &from,
             memory,
             &config,
@@ -7671,6 +7677,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &policy,
         )
         .map_err(OpenError::Arena)?;
+        // SAFETY: the lend answered Ok, so it wrote the whole value in `lent_at`, which is read
+        // once, here, and moved into nothing else.
+        let mut lent = unsafe { lent_at.assume_init() };
         // The texts of the endpoints, each read and written once into the row the plan laid out
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.
