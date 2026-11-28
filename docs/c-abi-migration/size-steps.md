@@ -190,39 +190,13 @@ by estimate.
 | `pico-api-coop-nostd` | win target | 7.1 |
 | `pico-default` | the crate's default build carries every `zext_*` door (814 exports), so it is not the preset bundle; this note reads it as a ratchet like the release rows, **for the owner to confirm** | ratchet |
 | `pico-release-windows-x64`, `-x86` | ratchet, never grow | none needed |
-| the 32 single-door rows (16 doors, x64 and x86) | a budget per door, proposed with reasons, approved by the owner, then a gate row each | 7.3 |
+| the 32 single-door rows (16 doors, x64 and x86) | a budget per door, proposed with reasons, approved by the owner, then a gate row each | `arch-win-ext.md` 7 (7.3 below) |
 
-### 7.3 Door budgets, proposed
+### 7.3 Door budgets
 
-A door's budget is its bytes over its base row (`pico-api-windows-WIDTH`), from the
-contract-switches rows' readings (`deploy/pico_host_ceiling.json`), less the middle estimate of
-its designed step (`arch-win-ext.md` 5) where it has one. Without a designed step the budget is
-its reading held as a ratchet. Reason: the door's work is what the door contract names, and no
-lane has read what more it could give up. The x86 budget is the door's x86 reading less its step
-scaled by 0.9, as `closure.md` 4 scales the x86 reductions. The ruling counts eight extension
-doors; the ceiling holds sixteen door rows a width, so the table gives one budget a row.
-
-| door | x64 now | step | proposed x64 | proposed x86 | reason |
-|---|---:|---|---:|---:|---|
-| `remote-declaration-watch` | 16,792 | none | 16,792 | 16,516 | a zid per event: one table lookup and a field; no designed step |
-| `e2e-sender` | 76,092 | D3 -8,000 | 68,092 | 59,468 | the profile's counters and checksum; D3 shares the framing with the receiver |
-| `e2e-receiver` | 73,468 | D3 -8,000 | 65,468 | 58,356 | the judge's state machine per stream |
-| `e2e-sender-demux` | 74,136 | D3 -8,000 | 66,136 | 59,028 | the receiver plus a demux table |
-| `instance-key` | 111,508 | D1, D3 -20,000 | 91,508 | 79,432 | field paths into a payload; D1 shares the path reader |
-| `e2e-supervision` | 9,444 | none | 9,444 | 8,496 | deadlines per stream on the timer wheel |
-| `replay-cache` | 168,052 | D5, D3 -35,500 | 132,552 | 122,234 | a ring per publisher and the late-joiner replay |
-| `message-catalog` | 124,636 | D2, D3 -28,000 | 96,636 | 81,496 | the catalog as data, read once |
-| `message-payload` | 250,948 | D1 to D4 -55,000 | 195,948 | 170,360 | schema-typed fields; the largest by its schema reader |
-| `app-transport` | 61,852 | none | 61,852 | 57,180 | a program-supplied link behind the driver's one table |
-| `time-base` | 40,691 | none | 40,691 | 33,301 | a program-supplied clock under every timer |
-| `shared-key-ids` | 23,436 | none | 23,436 | 18,968 | a fixed dictionary of key ids |
-| `config-policy` | 28,696 | none | 28,696 | 25,324 | policies and profiles stated by a config |
-| `conformance-digest` | 176 | none | 176 | 148 | one constant |
-| `config-document` | 54,384 | none | 54,384 | 46,680 | a JSON5 reader |
-| `device-requires` | 40,312 | none | 40,312 | 28,760 | the open's needs written as text |
-
-The readings are 2026-11-25 (**stale**) except `time-base` (2026-11-27). Main re-reads them before
-the owner approves.
+The budget of each extension door is the ext-doors lane's: `arch-win-ext.md` section 7 (its
+readings in 7.1, the budgets proposed for the owner's approval in 7.2, the steps in 7.3) holds them,
+one gate row each once approved. This note proposes none.
 
 ### 7.4 The std row (text, parity preset, std)
 
@@ -235,9 +209,12 @@ at all). Proposed row for `contract-switches.md` section 3:
 
 ## 8. Order, and what needs no other lane
 
-1. **SS-0**: the gate places a generated source by its `include!` site (no other lane). Main
-   re-reads the four cases; the sessions and keyexpr ratchets move together, and the case's
-   total does not move.
+1. **SS-0**, built (`fed551d2ff`): the gate places a generated source by its `include!` site (no
+   other lane). Expected on both client cases: sessions -2,057, keyexpr +2,057 (still under 1);
+   the unicast link and session machines keep transport by two owner rules naming their modules,
+   which their bodies' functions placed there before. Main re-reads the four cases; the peer and
+   API cases' other machines (`scouting`, `peer_connection`, `multicast_peer` and the rest) move to
+   the module that includes them, which main reads before it moves a row.
 2. OU-1 to OU-3 (on use; after heap-native's N5 rows are re-read, no file of another open lane);
    DS-5; DR-4.
 3. SS-10 (T-ROWS), then SS-3 with t-decl's F6, then SS-4 with `arch-put.md`.
