@@ -990,3 +990,44 @@ Main verifies each by `scripts/pico-compare.sh opprofile open` (W an open, expec
 `ArenaPlan::count` and `lay_out_open`'s rows gone from a dial role's open, `engine_text` gone and
 the check's `keep_piece` with it), by `subprofile` (receive unchanged), and by the size gate's
 `pico-client-coop-nostd` case (about +1 KB, 6.7).
+
+**O1 taken off, O1b begun.** `c5c74da24e` alone grows the preset cases that listen or join a
+group by about 1 KB for its -3,000 an open, so it was reverted (`f990eb1d87`) and comes back with
+O1b, under which the preset case shrinks too.
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `f990eb1d87` | O1 off | the revert of `c5c74da24e`: a `runtime-plan` open lays out every plan at the open again | those of the tree before `c5c74da24e` |
+| `bbb4b80c78` | O1b-1 | where the tables lie is read apart from when the plan is laid out: every item that differed by `any(runtime-plan, tables-on-use)` reads `wz_lent` and `wz_on_use` (the registry's region, the state's places, `SessionArena::reserve` and `of_bytes`), and `build.rs` chooses `Lent` for `runtime-plan`, `listen` or `group` alike. No build changes form: `listen` and `group` still name `runtime-plan` | `faces_lend_tests::a_build_that_takes_faces_lends_its_tables` (`listen` or `group`, without `tables-on-use`: red if the build script reads where the tables lie from `runtime-plan` alone, which O1b-2 would then turn into the region's form for a peer) |
+
+**O1b-2, what is left.**
+
+1. `wz-capi-coop`: `listen` and `group` no longer name `runtime-plan`; a build of either lays its
+   plans out by a region and lends its tables (`wz_lent`). The walk (`ArenaPlan::count`,
+   `OpenFrom::Config`, `CoopEngine::open` and its kin) stays `runtime-plan`'s; the crate's
+   tests keep it through `test`. Read before: `tests/on_use.rs` near its line 266 names a build of
+   both features, and every test reached with `listen` that calls `OpenPlan`, `blank` or
+   `take_on`, which are `runtime-plan`'s alone.
+2. `PlanFrom::Regions(&'static [OpenRegion])`: the engine asks each region's admission in order
+   and takes the first that admits the config (the shape is the engine's to read, not the ABI's),
+   refused under the first region's refusal where none does. A region's place in the list is a
+   build constant; the regions keep their plans in the form without a list of rows (`RegionPlan`
+   of `c5c74da24e`, taken again by cherry-pick).
+3. `wz-capi-pico`: `peer` no longer names `wz-capi-coop?/runtime-plan` (`config-policy` still
+   does), and `OPENS_BY_REGION` is every build of the cooperative engine without `config-policy`.
+   The preset's shapes, each a region over `HostLinks` (and over `AppLinks` with
+   `app-transport`), as `open_on_coop` makes the config: the dial role (`MAX_STATIC_CONNECT`
+   dials, no face besides), a `tcp/` listener that dials (faces `admitted_faces - 1`) and one that
+   does not (faces `admitted_faces`), the same two on `udp/` where the build has `udp-listen`
+   (`PlanShape::udp_listens`), and a group (`groups` 1, `group_batch` the multicast batch, no dial).
+   A config of limits other than the opening limits is refused under `LimitsDifferFromBuild` as a
+   client build's is; a peer build with `config-limits` and without `config-policy` opens under
+   the preset's bound, as a client build of it does.
+4. `config-policy` builds keep the walk and take O1's `RegionElseConfig` over the same list.
+
+Measured by: the size gate's preset cases (the walk's text against the regions' data: a region
+without a list of rows is its layers' rows, its sums, its shape and its limits; read the walk's
+bytes off `size_ledger_gate.py --explain` before step 3 to know whether five regions are under it,
+and keep one copy of the limits for every region where they are not), `opprofile open`
+(`ArenaPlan::count` and `lay_out_open`'s rows gone from every preset open, about -3,000 an open),
+and `subprofile`'s receive, unchanged.
