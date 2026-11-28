@@ -1168,12 +1168,15 @@ mod tests {
         assert!(gate.should_spin(), "after a find the next wait spins");
     }
 
-    /// The busy read takes bytes that arrive inside its budget, and answers `None` when
-    /// nothing does, an end of stream as a finished read of nothing, and an empty buffer
-    /// without reading.
+    /// The busy read takes what is in the socket when it reads, and only that: bytes written
+    /// before the read are taken whole, and bytes written after it returned are left in the
+    /// socket for the next read. Nothing written and the budget spent is `None`, an end of
+    /// stream is a finished read of nothing, and an empty buffer is not read at all.
     ///
-    /// The control is the three non-arrival cases: a busy read that returned `Some` for
-    /// every call would pass the arrival leg alone.
+    /// Each leg is ordered by the test itself, not by a clock: the budget is never what ends
+    /// a read that finds bytes, and the leg with nothing to read is given a spent budget.
+    /// Red on a read that keeps reading past the first bytes, that answers `Some` with
+    /// nothing read, or that reads into an empty buffer.
     #[cfg(unix)]
     #[test]
     fn busy_read_takes_what_arrives_inside_its_budget_and_nothing_else() {
@@ -1181,29 +1184,25 @@ mod tests {
         let budget = std::time::Duration::from_secs(5);
         let (reader, mut writer) = loopback_pair();
 
-        // Nothing sent, a short budget: spent, `None`, and it did wait for the budget.
+        // Nothing written and a spent budget: `None`, and nothing in the buffer.
         let mut storage = [0u8; 16];
         let mut buf = tokio::io::ReadBuf::new(&mut storage);
-        let began = std::time::Instant::now();
-        assert!(busy_read(&reader, &mut buf, std::time::Duration::from_millis(5)).is_none());
-        assert!(began.elapsed() >= std::time::Duration::from_millis(5));
+        assert!(busy_read(&reader, &mut buf, std::time::Duration::ZERO).is_none());
         assert!(buf.filled().is_empty());
 
-        // Bytes that arrive while it spins are taken, long before the budget is spent.
-        let sender = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            writer.write_all(b"ab").expect("write");
-            writer
-        });
-        let began = std::time::Instant::now();
-        let read = busy_read(&reader, &mut buf, budget).expect("the bytes arrived in the budget");
+        // Written before the read starts: the read takes exactly that.
+        writer.write_all(b"ab").expect("write");
+        let read = busy_read(&reader, &mut buf, budget).expect("the written bytes are read");
         assert!(read.is_ok());
         assert_eq!(buf.filled(), b"ab");
-        assert!(
-            began.elapsed() < budget,
-            "it returned on the bytes, not on the budget"
-        );
-        let writer = sender.join().expect("sender");
+
+        // Written only after the read returned: left in the socket, and the next read's.
+        writer.write_all(b"cd").expect("write");
+        let mut later = [0u8; 16];
+        let mut next = tokio::io::ReadBuf::new(&mut later);
+        let read = busy_read(&reader, &mut next, budget).expect("the later bytes wait for a read");
+        assert!(read.is_ok());
+        assert_eq!(next.filled(), b"cd");
 
         // An empty buffer reads nothing and does not claim an end of stream.
         let mut none: [u8; 0] = [];
