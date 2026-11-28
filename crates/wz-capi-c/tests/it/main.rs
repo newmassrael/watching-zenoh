@@ -11,3 +11,9 @@
 //! inner `cfg` attribute at its top. See `scripts/lib/merge_tests.py`.
 
 mod files;
+
+// The listener that binds port 0 and the endpoint its dialler is told, which the files of
+// `files/` share. Gated as the files that use it are, so a build without them compiles no helper
+// it does not call; a file that moves to it widens the gate to its own.
+#[cfg(all(feature = "interceptors", feature = "peer"))]
+mod listening;

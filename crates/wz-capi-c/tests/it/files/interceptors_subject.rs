@@ -42,7 +42,8 @@ use wz_capi_c::put::z_put;
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::listening::{dial_endpoints, LOOPBACK_ANY_PORT};
 
 const GOVERNED: &str = "denied/data";
 const FREE: &str = "allowed/data";
@@ -241,24 +242,16 @@ struct Outcome {
 /// on the governed key and then one marker on the free key.
 fn run(policy: &[(&'static str, String)], who: (&str, &str), via: Via, burst: usize) -> Outcome {
     let dictionary = dictionary();
-    let port = free_port();
     let mut listener_entries = vec![
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+        ("listen/endpoints", LOOPBACK_ANY_PORT.to_owned()),
         (
             "transport/auth/usrpwd/dictionary_file",
             format!("{:?}", dictionary.path().to_str().expect("a utf-8 path")),
         ),
     ];
     listener_entries.extend_from_slice(policy);
-    let client_entries = vec![
-        ("scouting/multicast/enabled", "false".to_owned()),
-        ("mode", "\"client\"".to_owned()),
-        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("transport/auth/usrpwd/user", format!("{:?}", who.0)),
-        ("transport/auth/usrpwd/password", format!("{:?}", who.1)),
-    ];
     // SAFETY: fresh configs and sessions, closed at the end of this function.
     unsafe {
         let (rc, listener) = open_with(&listener_entries);
@@ -268,6 +261,14 @@ fn run(policy: &[(&'static str, String)], who: (&str, &str), via: Via, burst: us
         );
         let (governed_hits, governed_ctx) = count_samples(&listener, "denied/**");
         let (free_hits, free_ctx) = count_samples(&listener, "allowed/**");
+
+        let client_entries = vec![
+            ("scouting/multicast/enabled", "false".to_owned()),
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", dial_endpoints(&listener)),
+            ("transport/auth/usrpwd/user", format!("{:?}", who.0)),
+            ("transport/auth/usrpwd/password", format!("{:?}", who.1)),
+        ];
 
         let (rc, client) = open_with(&client_entries);
         assert_eq!(rc, Z_OK, "{}: the client opens with its credential", who.0);

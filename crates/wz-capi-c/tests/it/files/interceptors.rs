@@ -38,7 +38,8 @@ use wz_capi_c::put::z_put;
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::listening::{dial_endpoints, LOOPBACK_ANY_PORT};
 
 /// The key the policy under test governs, and the key it does not.
 const GOVERNED: &str = "denied/data";
@@ -195,25 +196,22 @@ impl Drop for Sender<'_> {
     }
 }
 
-fn endpoint(port: u16) -> String {
-    format!("[\"tcp/127.0.0.1:{port}\"]")
-}
-
-fn listener_entries(port: u16, policy: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+fn listener_entries(policy: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
     let mut entries = vec![
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", endpoint(port)),
+        ("listen/endpoints", LOOPBACK_ANY_PORT.to_owned()),
     ];
     entries.extend_from_slice(policy);
     entries
 }
 
-fn client_entries(port: u16, policy: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+/// A client of the listener whose `connect/endpoints` are `dial` ([`dial_endpoints`]).
+fn client_entries(dial: String, policy: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
     let mut entries = vec![
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", "\"client\"".to_owned()),
-        ("connect/endpoints", endpoint(port)),
+        ("connect/endpoints", dial),
     ];
     entries.extend_from_slice(policy);
     entries
@@ -259,15 +257,14 @@ fn run(
     burst: usize,
     payload: &[u8],
 ) -> Outcome {
-    let port = free_port();
     // SAFETY: fresh configs and sessions, closed at the end of this function.
     unsafe {
-        let (rc, listener) = open_with(&listener_entries(port, listener_policy));
+        let (rc, listener) = open_with(&listener_entries(listener_policy));
         assert_eq!(rc, Z_OK, "the listener opens with its policy");
         let (governed_hits, governed_ctx) = count_samples(&listener, "denied/**");
         let (free_hits, free_ctx) = count_samples(&listener, "allowed/**");
 
-        let (rc, client) = open_with(&client_entries(port, client_policy));
+        let (rc, client) = open_with(&client_entries(dial_endpoints(&listener), client_policy));
         assert_eq!(rc, Z_OK, "the client opens with its policy");
         let governed = Sender::new(&client, via, GOVERNED);
         let free = Sender::new(&client, via, FREE);

@@ -35,7 +35,8 @@ use wz_capi_c::publisher::{z_declare_publisher, z_publisher_loan};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::listening::{dial_endpoints, LOOPBACK_ANY_PORT};
 
 const GOVERNED: &str = "denied/data";
 const FREE: &str = "allowed/data";
@@ -119,10 +120,6 @@ unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
     status.matching
 }
 
-fn endpoint(port: u16) -> String {
-    format!("[\"tcp/127.0.0.1:{port}\"]")
-}
-
 /// A policy denying `declare_subscriber` on the governed key in `flow`, for every peer.
 fn acl_denying_declaration(flow: &str) -> Vec<(&'static str, String)> {
     vec![
@@ -157,13 +154,12 @@ fn run(
     listener_policy: &[(&'static str, String)],
     client_policy: &[(&'static str, String)],
 ) -> Outcome {
-    let port = free_port();
     // SAFETY: fresh configs and sessions, closed at the end of this function.
     unsafe {
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", endpoint(port)),
+            ("listen/endpoints", LOOPBACK_ANY_PORT.to_owned()),
         ];
         entries.extend_from_slice(listener_policy);
         let listener = open_with(&entries);
@@ -173,7 +169,7 @@ fn run(
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"client\"".to_owned()),
-            ("connect/endpoints", endpoint(port)),
+            ("connect/endpoints", dial_endpoints(&listener)),
         ];
         entries.extend_from_slice(client_policy);
         let client = open_with(&entries);
@@ -266,13 +262,12 @@ fn run_tokens(
     listener_policy: &[(&'static str, String)],
     client_policy: &[(&'static str, String)],
 ) -> Outcome2 {
-    let port = free_port();
     // SAFETY: fresh configs and sessions; every raw pointer is released after both close.
     unsafe {
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", endpoint(port)),
+            ("listen/endpoints", LOOPBACK_ANY_PORT.to_owned()),
         ];
         entries.extend_from_slice(listener_policy);
         let listener = open_with(&entries);
@@ -282,7 +277,7 @@ fn run_tokens(
         let mut entries = vec![
             ("scouting/multicast/enabled", "false".to_owned()),
             ("mode", "\"client\"".to_owned()),
-            ("connect/endpoints", endpoint(port)),
+            ("connect/endpoints", dial_endpoints(&listener)),
         ];
         entries.extend_from_slice(client_policy);
         let client = open_with(&entries);
