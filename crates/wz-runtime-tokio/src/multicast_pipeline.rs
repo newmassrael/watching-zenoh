@@ -13,21 +13,19 @@
 //! that waits for room holds no other band
 //! (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`).
 //!
-//! Until this round a wz producer (an application's publish, the router's
-//! group sink, the reply sink) handed its message to the drive loop over an
-//! unbounded channel, and the loop pushed. So a blocking publish never
-//! blocked, and the channel in front of the bounded lanes had no bound at all.
-//! [`MulticastTxProducer`] is the handle a producer holds instead: its
-//! [`push`](MulticastTxProducer::push) mints, asks for room and enqueues on the
-//! caller's own thread, under the lock of the one conduit the message rides.
+//! [`MulticastTxProducer`] is the handle a producer holds: its
+//! [`push`](MulticastTxProducer::push) sends the message on the caller's own thread
+//! through the group's transmit state (`GroupTx`), the conduits, frame numbers and
+//! walk a unicast session sends with: its conduit locked, its room asked for within its wait,
+//! its frame numbered and handed to the link's lanes, or cut into a chain past the frame budget.
 //!
 //! The drive loop owns the other side, `MulticastTxPlane`: it attaches a
 //! link's pipeline to the producer when the link comes up, starts the transmit
-//! task that writes the lanes, counts what was pushed and what was written,
-//! advertises the conduits as WRITTEN in its JOIN, and detaches the pipeline
-//! when the link goes. A push while nothing is attached is dropped, as
-//! upstream drops one while the transport has no link; a group face that
-//! rejoins attaches a new pipeline to the same producer.
+//! task that writes the lanes, lends the pipeline's transmit state the group's
+//! registry partition when the producer counts into one, advertises in its JOIN the numbers the transmit state handed the lanes, fenced so the JOIN
+//! passes no frame below them, and detaches the pipeline when the link goes. A push while
+//! nothing is attached is dropped, as upstream drops one while the transport has no link; a
+//! group face that rejoins attaches a new pipeline to the same producer.
 //!
 //! A push may wait for room, so an owner that pushes onto the group under a
 //! lock of its own (a node's registry, which announces its declarations on
@@ -38,92 +36,23 @@
 //! of any other thread leaves after what is queued
 //! ([`wz_session_core::send_deferral`], the structure a unicast session keeps).
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_tx::MulticastTxItem;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_deferral::{DeferredSender, DeferredSends, SendDeferral};
 use wz_session_core::sn::{self, MulticastTxConduits};
+use wz_session_core::transport_tx::{GroupTx, GroupTxLimits};
 
-use crate::multicast_glue::{MulticastDatagramSender, MulticastLinkDriver, MulticastStatsRecorder};
-
-/// Per sending priority, in queue order: the `(reliable, sn)` each queued
-/// datagram carries, `None` for a JOIN or a Close, which carry no SN.
-type Queued = VecDeque<Option<(bool, u64)>>;
-
-/// One conduit's stage: the SNs it mints and the record of what it queued.
-/// The record lives beside the minter, under the same lock, because the two
-/// must agree on queue order: a datagram is minted, enqueued and recorded in
-/// one hold of the lock.
-///
-/// A build with no TX body codec mints nothing (`MulticastTxItem` is
-/// uninhabited), so its stages keep only the record of the JOINs and Closes
-/// the loop queues.
-struct Stage {
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    sn: wz_session_core::sn::TxSn,
-    /// The conduit's open frame while the group's batch window is open
-    /// ([`MulticastTxProducer::batch_start`]), under the lock that mints its SN.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    window: wz_session_core::multicast_tx::MulticastBatch,
-    queued: Queued,
-}
-
-impl Stage {
-    fn new(mask: sn::Sn) -> Mutex<Self> {
-        #[cfg(not(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        )))]
-        let _ = mask;
-        Mutex::new(Self {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            sn: wz_session_core::sn::TxSn::new(mask),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            window: wz_session_core::multicast_tx::MulticastBatch::new(),
-            queued: VecDeque::new(),
-        })
-    }
-}
-
-/// Every conduit's stage, shared by the producers and the plane.
-type Stages = [Mutex<Stage>; Priority::NUM];
-
-/// A fresh stage per conduit, every ring at 0 (the JOIN advertisement makes
-/// any start valid).
-fn new_stages(mask: sn::Sn) -> Arc<Stages> {
-    Arc::new(std::array::from_fn(|_| Stage::new(mask)))
-}
+use crate::multicast_glue::{MulticastDatagramSender, MulticastLinkDriver};
+use crate::runtime_impl::TokioRuntime;
 
 /// R3264 — the lanes a group's pipeline is built over: the datagram queue,
 /// under `runtime-zero-copy` a two-class transmit pool whose budgets follow the
-/// group's shape (`OutboundTx::reshape`), into whose slots a push encodes each
-/// datagram (`StageQueue::enqueue_lent`). The ONE constructor the drive loop's
-/// pipeline and [`MulticastTxTap::attach_pooled`] share, so what the tap proves
+/// group's shape (`OutboundTx::reshape`), whose slots the group's transmit state is
+/// lent to frame each datagram in (`GroupWriteDriver`). The ONE constructor the drive
+/// loop's pipeline and [`MulticastTxTap::attach_pooled`] share, so what the tap proves
 /// is the queue the drive loop writes from.
 fn pipeline_lanes() -> (
     crate::writer_queue::OutboundTx,
@@ -146,9 +75,10 @@ pub enum MulticastTxRefused {
 
 /// Room on a group's lanes that [`MulticastTxProducer::try_reserve`] promised one message: the
 /// room of every datagram the message can take, on the conduit it rides, of the pipeline that was
-/// attached when it was asked. While it lives the lanes count that room as taken, so no other push
-/// is given it, and the message pushed under it ([`MulticastTxProducer::push_reserved`]) asks for
-/// no room. Dropping it, pushed or not, gives the room back.
+/// attached when it was asked (`GroupTx::try_reserve`). While it lives the lanes count that room
+/// as taken, so no other push is given it, and the message pushed under it
+/// ([`MulticastTxProducer::push_reserved`]) asks for no room. Dropping it, pushed or not, gives
+/// the room back.
 ///
 /// The message is pushed onto the pipeline the room is on, and onto no pipeline attached after
 /// it: a link that went meanwhile takes the message with it, as it takes whatever it queued.
@@ -158,15 +88,16 @@ pub struct MulticastTxReservation {
     link: Arc<Link>,
     /// The message, under the group's egress namespace already.
     item: MulticastTxItem,
-    /// One promise per datagram the message can take.
-    room: Vec<crate::writer_queue::Permit>,
+    /// How many datagrams the message can take, each of which `room` holds.
+    datagrams: usize,
+    room: wz_session_core::link::RoomPermit,
 }
 
 #[cfg(feature = "codec-push")]
 impl std::fmt::Debug for MulticastTxReservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MulticastTxReservation")
-            .field("datagrams", &self.room.len())
+            .field("datagrams", &self.datagrams)
             .finish()
     }
 }
@@ -175,24 +106,36 @@ impl std::fmt::Debug for MulticastTxReservation {
 impl MulticastTxReservation {
     /// How many datagrams of room the reservation holds: what the message can take.
     pub fn datagrams(&self) -> usize {
-        self.room.len()
+        self.datagrams
     }
 
     /// Push the message onto the pipeline the room is on, asking it for none. The room is held
     /// until every datagram of the message is on the lanes, and given back then.
-    fn push(
-        self,
-        window_open: &std::sync::atomic::AtomicBool,
-    ) -> wz_session_core::tx_deadline::PushOutcome {
-        let Self { link, item, room } = self;
-        let outcome = link.push_staged::<true>(item, window_open);
+    fn push(self) -> wz_session_core::tx_deadline::PushOutcome {
+        let Self {
+            link, item, room, ..
+        } = self;
+        let outcome = link.send(&item, |tx, message, body| tx.send_reserved(message, body));
         drop(room);
         outcome
     }
 }
 
-/// One attached link's pipeline, as producers push onto it.
-struct Link {
+/// What a send through the group's transmit state answers.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+type SendAnswer = Result<
+    wz_session_core::tx_deadline::PushOutcome,
+    wz_session_core::send_wire_error::SendWireError,
+>;
+
+/// One attached link's pipeline, as producers push onto it: the group's transmit state over the
+/// link's lanes.
+pub(crate) struct Link {
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-response",
@@ -200,40 +143,19 @@ struct Link {
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
     params: MulticastParams,
+    /// The lanes the link's transmit task writes, on which the plane queues the JOIN and the
+    /// Close and which a tap reads.
     lanes: crate::writer_queue::OutboundTx,
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    stages: Arc<Stages>,
-    /// Per stage, whether a PUSH holds it ([`SenderInside`]): a stage is also held by what is not
-    /// one (the window's flush, a transmit report settling its records), which lets go once done,
-    /// and a profile that drops at once drops only behind a push, as pico's try-lock fails only
-    /// on a lock another send holds.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    senders: [std::sync::atomic::AtomicBool; Priority::NUM],
-    /// What each push did, for the plane to count: the stats recorder is the
-    /// loop's, borrowed, and cannot be reached from a producer's thread.
-    /// `None` on a [`MulticastTxTap`], where nothing counts.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pushed: Option<
-        tokio::sync::mpsc::UnboundedSender<(
-            wz_session_core::multicast_tx::MulticastTxTally,
-            wz_session_core::tx_deadline::PushOutcome,
-        )>,
-    >,
+    /// The group's transmit state, numbered from 0 (the JOIN advertisement makes any start valid),
+    /// over the link's send half (`GroupWriteDriver`): what a push frames, numbers and hands to
+    /// the lanes on the thread that pushes.
+    tx: GroupTx<TokioRuntime>,
+    /// The transport whose registry partition the transmit state counts into while this link
+    /// runs, lent by it when the link was made and handed back when the link is dropped, once the
+    /// last push that holds it has counted. `None` on a group whose producer counts into none
+    /// ([`MulticastTxProducer::count_into`]) and on a [`MulticastTxTap`].
+    #[cfg(feature = "transport-stats")]
+    counts: Option<crate::multicast_glue::MulticastTransportStats>,
     /// §5.21 routing-namespace — the group's egress prefix, taken from the
     /// dispatcher when the link was attached (`MulticastDispatcher::set_namespace`
     /// is called before bring-up), so egress and every per-peer ingress still
@@ -251,14 +173,20 @@ struct Shared {
     /// What runs right after each JOIN is queued ([`MulticastTxProducer::set_after_join`]).
     after_join: RwLock<Option<AfterJoin>>,
     /// Whether the batch window is open ([`MulticastTxProducer::batch_start`]): the producer's,
-    /// not the link's, so a group face that rejoins keeps it. Read by a push under its conduit's
-    /// lock, which is what lets the window's close flush every conduit with nothing left open
-    /// behind it (see [`MulticastTxProducer::batch_stop`]).
+    /// not the link's, so a group face that rejoins keeps it. Applied to a link's transmit state
+    /// when the link is attached, under the slot's write lock, and to the attached one after it
+    /// is written, so a window opened or closed while a link attaches reaches it either way.
+    #[cfg(feature = "transport-batching")]
     window_open: std::sync::atomic::AtomicBool,
     /// The pushes the group's owner deferred, and the deferral that decides which
     /// ([`MulticastTxProducer::install_send_deferral`]): the producer's, not the link's, so what
     /// was deferred while the group had no link is pushed onto the link it has at the flush.
-    deferred: DeferredSends<crate::runtime_impl::TokioRuntime, MulticastTxItem>,
+    deferred: DeferredSends<TokioRuntime, MulticastTxItem>,
+    /// The transport whose registry partition each link attached from now on counts into
+    /// ([`MulticastTxProducer::count_into`]): the producer's, not the link's, so a link made
+    /// after a rejoin counts into the transport its holder named, as the one before it did.
+    #[cfg(feature = "transport-stats")]
+    counts: RwLock<Option<crate::multicast_glue::MulticastTransportStats>>,
 }
 
 /// What a group's loop runs right after it queues a JOIN, on the loop's own thread
@@ -312,10 +240,37 @@ impl MulticastTxProducer {
                 linked,
                 join_now: tokio::sync::Notify::new(),
                 after_join: RwLock::new(None),
+                #[cfg(feature = "transport-batching")]
                 window_open: std::sync::atomic::AtomicBool::new(false),
                 deferred: DeferredSends::new(),
+                #[cfg(feature = "transport-stats")]
+                counts: RwLock::new(None),
             }),
         }
+    }
+
+    /// Count the group's sends from the next link attached on into `counts`, the transport the
+    /// group's holder registers, or into no registry partition for `None`: the link's transmit
+    /// state is lent the transport's partition while the link runs, and counts there each frame
+    /// it hands the link, as a unicast session counts its own, and each message pushed or dropped.
+    /// A link attached already counts on where it counted.
+    #[cfg(feature = "transport-stats")]
+    pub fn count_into(&self, counts: Option<&crate::multicast_glue::MulticastTransportStats>) {
+        *self
+            .shared
+            .counts
+            .write()
+            .expect("multicast producer poisoned") = counts.cloned();
+    }
+
+    /// The transport the next link attached counts into ([`Self::count_into`]).
+    #[cfg(feature = "transport-stats")]
+    fn counts(&self) -> Option<crate::multicast_glue::MulticastTransportStats> {
+        self.shared
+            .counts
+            .read()
+            .expect("multicast producer poisoned")
+            .clone()
     }
 
     /// Open the batch window (zenoh-pico `zp_batch_start` on a multicast transport): from now on
@@ -323,34 +278,41 @@ impl MulticastTxProducer {
     /// until the frame fills, an express message takes it, or the window is flushed or closed
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
     /// Opening an open window changes nothing.
+    #[cfg(feature = "transport-batching")]
     pub fn batch_start(&self) {
         self.shared
             .window_open
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(link) = self.attached() {
+            link.tx.batch_start();
+        }
     }
 
     /// Send every conduit's open frame now and keep the window open (zenoh-pico
     /// `zp_batch_flush`).
+    #[cfg(feature = "transport-batching")]
     pub fn batch_flush(&self) {
         if let Some(link) = self.attached() {
-            link.flush_window();
+            link.tx.batch_flush();
         }
     }
 
-    /// Close the batch window and send every conduit's open frame (zenoh-pico `zp_batch_stop`).
-    ///
-    /// Closed BEFORE the flush, as pico stops batching before it sends the batch: a push reads
-    /// the window under its conduit's lock, so one that read it open had its message in that
-    /// conduit's frame before the flush below takes the lock, and one that takes the lock after
-    /// the flush reads it closed and sends its message alone.
+    /// Close the batch window and send every conduit's open frame (zenoh-pico `zp_batch_stop`):
+    /// closed before its frames are handed over, so a push racing the stop leaves alone
+    /// (`GroupTx::batch_stop`).
+    #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
         self.shared
             .window_open
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        self.batch_flush();
+        if let Some(link) = self.attached() {
+            link.tx.batch_stop();
+        }
     }
 
-    /// The attached link's pipeline, read and let go of at once (see [`Self::push`]).
+    /// The attached link's pipeline, read and let go of at once (see [`Self::push`]). Read by the
+    /// batch window and the reservation; a push reaches the link through the shared state.
+    #[cfg(any(feature = "transport-batching", feature = "codec-push"))]
     fn attached(&self) -> Option<Arc<Link>> {
         self.shared
             .link
@@ -525,6 +487,16 @@ impl MulticastTxProducer {
             slot.is_none(),
             "a multicast producer is attached to one link at a time"
         );
+        // Read under the slot's write lock: a window opened or closed meanwhile is written before
+        // its opener reads the slot, so either this reads it or the opener finds the link.
+        #[cfg(feature = "transport-batching")]
+        if self
+            .shared
+            .window_open
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            link.tx.batch_start();
+        }
         *slot = Some(link);
         drop(slot);
         self.shared.linked.send_replace(true);
@@ -595,7 +567,7 @@ impl Shared {
             .expect("multicast producer poisoned")
             .clone();
         match link {
-            Some(link) => link.push(item, &self.window_open),
+            Some(link) => link.push(item),
             None => {
                 log::trace!("multicast message dropped: the group has no link");
                 Err(MulticastTxRefused::Unlinked)
@@ -611,7 +583,7 @@ impl Shared {
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         let sends = &self.deferred;
         if !sends.engaged() {
-            return Ok(reservation.push(&self.window_open));
+            return Ok(reservation.push());
         }
         if sends.defers_here() {
             // A thread that defers holds the owner's lock, under which no push waits: the message
@@ -623,7 +595,7 @@ impl Shared {
             |deferred| {
                 let _ = self.push_now(deferred);
             },
-            || Ok(reservation.push(&self.window_open)),
+            || Ok(reservation.push()),
         )
     }
 }
@@ -660,6 +632,108 @@ impl DeferredSender for Shared {
     }
 }
 
+impl Link {
+    /// The pipeline of a group of `params` over `lanes`: its transmit state numbered from 0 and
+    /// framed by the group's limits (`GroupTxLimits::of_group`), sending through the lanes, and
+    /// counting into the partition `counts` lent it, whose group link's cells are its slot.
+    fn over(
+        lanes: crate::writer_queue::OutboundTx,
+        params: &MulticastParams,
+        #[cfg(feature = "transport-stats")] counts: Option<(
+            crate::multicast_glue::MulticastTransportStats,
+            wz_session_core::stats_registry::TransportMetrics,
+            wz_session_core::stats_registry::LinkSlot,
+        )>,
+        #[cfg(feature = "routing-namespace")] namespace: Option<
+            wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr,
+        >,
+    ) -> Self {
+        let sink: Arc<dyn wz_session_core::link::BoxedLinkDriver + Send + Sync> =
+            Arc::new(GroupWriteDriver::new(lanes.clone(), params));
+        let limits = GroupTxLimits::of_group(params);
+        #[cfg(feature = "transport-stats")]
+        let (tx, counts) = match counts {
+            Some((counts, partition, slot)) => (
+                GroupTx::with_partition(sink, 0, limits, partition, slot),
+                Some(counts),
+            ),
+            None => (GroupTx::new(sink, 0, limits), None),
+        };
+        #[cfg(not(feature = "transport-stats"))]
+        let tx = GroupTx::new(sink, 0, limits);
+        Self {
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                any(feature = "liveliness-token", feature = "declare-subscriber")
+            ))]
+            params: params.clone(),
+            lanes,
+            tx,
+            #[cfg(feature = "transport-stats")]
+            counts,
+            #[cfg(feature = "routing-namespace")]
+            namespace,
+        }
+    }
+
+    /// The group's registry partition as this link's transmit state holds it, lent to `f`
+    /// (`GroupTx::partition`).
+    #[cfg(feature = "transport-stats")]
+    pub(crate) fn partition<U>(
+        &self,
+        f: impl FnOnce(&mut wz_session_core::stats_registry::TransportMetrics) -> U,
+    ) -> U {
+        self.tx.partition(|metrics, _| f(metrics))
+    }
+
+    /// Queue a transport message (a JOIN or a Close) on the Control lane, without asking for room:
+    /// the transmit task writes the highest lane first, and upstream's TX task writes its JOIN
+    /// beside the pipeline rather than through it
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `async fn tx_task(`). `encode` is handed
+    /// `advertised` as the transmit state wrote it: the numbers it handed the lanes, read once the
+    /// frames a batch window holds open are handed over, as zenoh-pico sends its batch before a
+    /// transport message
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_t_msg_inner(`),
+    /// and with the lanes fenced, so the message leaves behind every frame below them.
+    fn enqueue_control(
+        &self,
+        advertised: &mut MulticastTxConduits,
+        encode: impl FnOnce(&MulticastTxConduits) -> Vec<u8>,
+    ) {
+        self.tx.advertise(advertised);
+        let datagram = encode(advertised);
+        #[cfg(feature = "transport-stats")]
+        let len = datagram.len();
+        // A closed queue is a finished link: the datagram is lost with it. Counted as handed over,
+        // as the walk counts each frame it hands the lanes.
+        let _handed = self.lanes.send(Priority::Control, datagram);
+        #[cfg(feature = "transport-stats")]
+        self.tx.count_control(
+            len,
+            match _handed {
+                Ok(()) => wz_session_core::link::LinkSendOutcome::Sent,
+                Err(_) => wz_session_core::link::LinkSendOutcome::Dropped(
+                    wz_session_core::link::LinkDropCause::WriterGone,
+                ),
+            },
+        );
+    }
+}
+
+/// The last holder of a link that counted into a transport's partition hands the partition back
+/// to it, with every frame and push of the link counted: the next link of the transport goes on
+/// from these counts, and the transport's readers read them once no link holds them.
+#[cfg(feature = "transport-stats")]
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(counts) = self.counts.take() {
+            counts.returned(self.tx.take_partition());
+        }
+    }
+}
+
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",
@@ -670,10 +744,9 @@ impl Link {
     fn push(
         &self,
         item: MulticastTxItem,
-        window_open: &std::sync::atomic::AtomicBool,
     ) -> Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused> {
         let item = self.namespaced(item)?;
-        Ok(self.push_staged::<false>(item, window_open))
+        Ok(self.send(&item, |tx, message, body| tx.send(message, body)))
     }
 
     /// `item` under the group's egress namespace, or the refusal of a key the namespace makes too
@@ -696,422 +769,235 @@ impl Link {
 
     /// Promise this pipeline's lanes the room of every datagram `item` can take
     /// (`multicast_tx_frames`) on the conduit it rides, without waiting and without marking a
-    /// lane congested: the reservation the message is then pushed under, or `None` and nothing
-    /// held when the lane cannot take all of it. A closed lane is a link that is gone, as a push
-    /// onto it is lost with it.
+    /// lane congested (`GroupTx::try_reserve`): the reservation the message is then pushed under,
+    /// or `None` and nothing held when the lane cannot take all of it.
     #[cfg(feature = "codec-push")]
     fn reserve(
         self: &Arc<Self>,
         item: MulticastTxItem,
     ) -> Result<Option<MulticastTxReservation>, MulticastTxRefused> {
-        use wz_session_core::multicast_tx::{multicast_tx_conduit, multicast_tx_frames};
+        use wz_session_core::multicast_tx::{
+            multicast_tx_bytes, multicast_tx_frames, MulticastTxMeta,
+        };
         let item = self.namespaced(item)?;
-        let band = multicast_tx_conduit(&item, &self.params);
-        let frames = multicast_tx_frames(&item, &self.params);
-        let mut room = Vec::with_capacity(frames);
-        for _ in 0..frames {
-            match self.lanes.try_reserve(band) {
-                Ok(permit) => room.push(permit),
-                // What was promised before goes back with `room`.
-                Err(crate::writer_queue::ReserveError::Full) => return Ok(None),
-                Err(crate::writer_queue::ReserveError::Closed) => {
-                    return Err(MulticastTxRefused::Unlinked)
-                }
-            }
+        let message =
+            MulticastTxMeta::of_item(&item, &self.params).group_message(multicast_tx_bytes(&item));
+        let datagrams = multicast_tx_frames(&item, &self.params);
+        match self.tx.try_reserve(message, datagrams) {
+            Ok(Some(room)) => Ok(Some(MulticastTxReservation {
+                link: Arc::clone(self),
+                item,
+                datagrams,
+                room,
+            })),
+            Ok(None) => Ok(None),
+            // A transmit state whose send gate is shut has no link to promise anything on.
+            Err(_) => Err(MulticastTxRefused::Unlinked),
         }
-        Ok(Some(MulticastTxReservation {
-            link: Arc::clone(self),
-            item,
-            room,
-        }))
     }
 
-    /// Push `item`, already under the namespace, onto its conduit's lane. `RESERVED` is a push
-    /// whose sender holds the room of every datagram it takes (`MulticastTxReservation`): it
-    /// asks no lane for room, and it takes its stage as a blocking push does, since a promise
-    /// that a held stage could drop would break what it was taken for.
-    fn push_staged<const RESERVED: bool>(
+    /// Send `item`, already under the namespace, with `send` (a send that asks for room within
+    /// the message's wait, or one under a reservation that asks for none), its framing and the
+    /// bound of its bytes read off it, and tell the plane what it did. A send the link refused for
+    /// want of a writer is lost with the link and answered pushed, as a datagram queued on a link
+    /// that ends is.
+    fn send(
         &self,
-        item: MulticastTxItem,
-        window_open: &std::sync::atomic::AtomicBool,
+        item: &MulticastTxItem,
+        send: impl FnOnce(
+            &GroupTx<TokioRuntime>,
+            wz_session_core::transport_tx::GroupTxMessage,
+            &wz_session_core::frame_encode::BodyEncoder<'_>,
+        ) -> SendAnswer,
     ) -> wz_session_core::tx_deadline::PushOutcome {
         use wz_session_core::multicast_tx::{
-            multicast_tx_conduit, multicast_tx_droppable, multicast_tx_push,
-            multicast_tx_push_batched, MulticastTxConduit, MulticastTxTally,
+            multicast_tx_bytes, multicast_tx_item_body, MulticastTxMeta,
         };
-        let tally = MulticastTxTally::of(&item);
-        let band = multicast_tx_conduit(&item, &self.params);
-        // A droppable push does not wait for its stage as a blocking one does: a blocking push
-        // holds its stage across its own wait for room, up to `wait_before_close`, and a stage
-        // taken by waiting would hold the droppable push behind it as long, as the unicast
-        // dispatch's conduit would (`SessionLinkActions::dispatch_network_message_at`). What a
-        // held stage costs it instead is the queue profile's (`droppable_stage`).
-        let mut conf = self.params.tx_queue;
-        let sender = &self.senders[band as usize];
-        let stage = if !RESERVED && multicast_tx_droppable(&item, &self.params) {
-            droppable_stage(&self.stages[band as usize], sender, &mut conf, |wait| {
-                self.lanes.link_room(band, wait)
-            })
-        } else {
-            Ok(self.stages[band as usize]
-                .lock()
-                .expect("multicast stage poisoned"))
-        };
-        let mut stage = match stage {
-            Ok(stage) => stage,
-            Err(dropped) => {
-                if let Some(pushed) = self.pushed.as_ref() {
-                    let _ = pushed.send((tally, dropped));
-                }
-                return dropped;
-            }
-        };
-        let inside = SenderInside::mark(sender);
-        let Stage { sn, window, queued } = &mut *stage;
-        let mut queue = StageQueue::<RESERVED> {
-            lanes: &self.lanes,
-            queued,
-        };
-        // Read under the conduit's lock: see `Shared::window_open`.
-        let outcome = if window_open.load(std::sync::atomic::Ordering::SeqCst) {
-            multicast_tx_push_batched(
-                item,
-                &mut MulticastTxConduit::new(band, sn),
-                &self.params,
-                &conf,
-                &mut queue,
-                window,
-            )
-        } else {
-            // A frame a window left open leaves ahead of the message, which keeps its order.
-            window.flush(band, &self.params, &mut queue);
-            multicast_tx_push(
-                item,
-                &mut MulticastTxConduit::new(band, sn),
-                &self.params,
-                &conf,
-                &mut queue,
-            )
-        };
-        // Unmarked before the stage is let go: a push that then finds it held finds a holder
-        // that is not one and waits for it, where the other order would drop it behind none.
-        drop(inside);
-        drop(stage);
-        if let Some(pushed) = self.pushed.as_ref() {
-            let _ = pushed.send((tally, outcome));
-        }
+        let message =
+            MulticastTxMeta::of_item(item, &self.params).group_message(multicast_tx_bytes(item));
+        let outcome = multicast_tx_item_body(item, |body| send(&self.tx, message, body))
+            .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
+        #[cfg(feature = "transport-stats")]
+        self.count(
+            &wz_session_core::multicast_tx::MulticastTxTally::of(item),
+            outcome,
+        );
         outcome
     }
 
-    /// Put every conduit's open frame on the lanes, each under its own conduit's lock, the
-    /// most urgent conduit first, as the unicast window drains.
-    fn flush_window(&self) {
-        for (index, stage) in self.stages.iter().enumerate() {
-            let mut stage = stage.lock().expect("multicast stage poisoned");
-            let Stage { window, queued, .. } = &mut *stage;
-            window.flush(
-                Priority::from_wire(index as u8),
-                &self.params,
-                &mut StageQueue::<false> {
-                    lanes: &self.lanes,
-                    queued,
-                },
-            );
+    /// Count a message the group was asked to send by what its send did, where its frames are
+    /// counted, on the thread that pushed it: sent once pushed, as the MCU stage counts one in the
+    /// group's wire counters and upstream's multicast schedule counts one
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`),
+    /// and a congestion drop otherwise in the registry: one that found no room, one dropped behind
+    /// another push (which the pico profile tells its sender of), and one whose body was refused
+    /// and left nothing on the wire.
+    #[cfg(feature = "transport-stats")]
+    fn count(
+        &self,
+        tally: &wz_session_core::multicast_tx::MulticastTxTally,
+        outcome: wz_session_core::tx_deadline::PushOutcome,
+    ) {
+        use wz_session_core::multicast_stats::MulticastStatsRecorder;
+        use wz_session_core::tx_deadline::PushOutcome;
+        let pushed = matches!(outcome, PushOutcome::Pushed);
+        if pushed {
+            self.tx.stats().network_message_sent(tally);
         }
-    }
-}
-
-/// A push inside its stage, marked for as long as this lives.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-struct SenderInside<'a>(&'a std::sync::atomic::AtomicBool);
-
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl<'a> SenderInside<'a> {
-    fn mark(flag: &'a std::sync::atomic::AtomicBool) -> Self {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self(flag)
-    }
-}
-
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl Drop for SenderInside<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// The stage of a droppable push: taken when it is free. While another holds it, what the push
-/// does is the queue profile's (`TxQueueConf::held_drop`): zenoh's asks the lane for room itself
-/// with `ask`, without the stage and out of its `wait_before_drop`, and is a congestion drop
-/// (`PushOutcome::Congested`) when there is none within it, while room means the holder is about
-/// to let go and the stage is tried again; pico's is dropped at once, asking nothing, when the
-/// holder is another push (`sender`), as pico's try-lock fails only on a lock another send holds
-/// (`PushOutcome::Held`, which its sender is told of), and waits for a holder that is not one.
-/// What the waits spent comes off `conf`'s `wait_before_drop_us`, so the push spends one deadline
-/// in all.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-fn droppable_stage<'a>(
-    stage: &'a Mutex<Stage>,
-    sender: &std::sync::atomic::AtomicBool,
-    conf: &mut wz_session_core::session_init_params::TxQueueConf,
-    mut ask: impl FnMut(wz_session_core::link::RoomWait) -> wz_session_core::link::RoomAnswer,
-) -> Result<std::sync::MutexGuard<'a, Stage>, wz_session_core::tx_deadline::PushOutcome> {
-    use wz_session_core::link::{LinkRoom, RoomWait};
-    use wz_session_core::session_init_params::HeldDrop;
-    use wz_session_core::tx_deadline::PushOutcome;
-    loop {
-        match stage.try_lock() {
-            Ok(stage) => return Ok(stage),
-            Err(std::sync::TryLockError::Poisoned(_)) => panic!("multicast stage poisoned"),
-            Err(std::sync::TryLockError::WouldBlock) => {}
-        }
-        if conf.held_drop == HeldDrop::DropAtOnce {
-            // Only behind another push (`sender`); a holder that is not one lets go once done.
-            if sender.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PushOutcome::Held);
+        self.tx.partition(|metrics, slot| {
+            let Some(slot) = slot else {
+                return;
+            };
+            let mut cells = wz_session_core::stats_registry::GroupCells::new(metrics, slot);
+            if pushed {
+                cells.sent_network_message(tally.priority(), tally.class());
+            } else {
+                cells.dropped_network_message(tally.priority(), tally.class());
             }
-            std::hint::spin_loop();
-            continue;
-        }
-        let answer = ask(RoomWait::Drop {
-            wait_us: conf.wait_before_drop_us,
         });
-        conf.wait_before_drop_us = conf.wait_before_drop_us.saturating_sub(answer.waited_us);
-        if answer.room == LinkRoom::Congested {
-            return Err(PushOutcome::Congested);
-        }
-        std::hint::spin_loop();
     }
 }
 
-/// No TX body codec: no message is ever pushed, so no window frame is ever open.
-#[cfg(not(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-)))]
-impl Link {
-    fn flush_window(&self) {}
+/// A group link's send half as its transmit state hands it frames: the lanes the link's transmit
+/// task writes, and under `runtime-zero-copy` the slots of their pool lent to the walk to frame a
+/// datagram in, as a unicast UDP link's write half lends them
+/// (`UdpWriteDriver`). Its room is the lanes' room, and a
+/// fence holds the Control lane behind what the others hold, as on a unicast link.
+struct GroupWriteDriver {
+    lanes: crate::writer_queue::OutboundTx,
+    /// The most bytes one datagram of the group carries: its batch, which every frame the walk cuts
+    /// fits and every member reads into.
+    #[cfg(feature = "runtime-zero-copy")]
+    batch: usize,
+    #[cfg(feature = "runtime-zero-copy")]
+    lent: crate::writer_queue::LendTable,
 }
 
-/// One conduit's lane, as [`multicast_tx_push`](wz_session_core::multicast_tx::multicast_tx_push)
-/// pushes onto it while its stage is held.
-///
-/// `RESERVED` is the queue of a push whose sender holds the room of every datagram it takes
-/// (`MulticastTxReservation`). A const parameter and not a field, so the queue of every other
-/// push is compiled as it was, with no branch that asks whether it is one.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-struct StageQueue<'a, const RESERVED: bool> {
-    lanes: &'a crate::writer_queue::OutboundTx,
-    queued: &'a mut Queued,
-}
-
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl<const RESERVED: bool> StageQueue<'_, RESERVED> {
-    /// A control-plane datagram is a barrier between the data queued before it and after it, as
-    /// on a unicast link (`BoxedLinkDriver::tx_fence`): the lanes serve their priorities in
-    /// strict order, so without this a declaration queued behind a put on the group would leave
-    /// first, and an undeclaration could reach the members before the puts that name what it
-    /// undeclares. What the other lanes hold now leaves before the control datagram does; a
-    /// group that runs no QoS has the one lane, which keeps its own order, and ignores it.
-    fn hold_control_behind_queued(&self, priority: Priority) {
-        if priority == Priority::Control {
-            self.lanes.fence();
+impl GroupWriteDriver {
+    fn new(lanes: crate::writer_queue::OutboundTx, params: &MulticastParams) -> Self {
+        #[cfg(not(feature = "runtime-zero-copy"))]
+        let _ = params;
+        Self {
+            lanes,
+            #[cfg(feature = "runtime-zero-copy")]
+            batch: usize::from(params.batch_size),
+            #[cfg(feature = "runtime-zero-copy")]
+            lent: Default::default(),
         }
     }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl<const RESERVED: bool> wz_session_core::multicast_tx::MulticastTxQueue
-    for StageQueue<'_, RESERVED>
-{
+impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
+    fn send_blocking(
+        &self,
+        bytes: &[u8],
+        reliability: wz_session_core::reliability::Reliability,
+    ) -> wz_session_core::link::LinkSendOutcome {
+        self.send_prioritized(bytes, reliability, Priority::DEFAULT)
+    }
+
+    fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        _reliability: wz_session_core::reliability::Reliability,
+        priority: Priority,
+    ) -> wz_session_core::link::LinkSendOutcome {
+        use wz_session_core::link::{LinkDropCause, LinkSendOutcome};
+        // A pooled queue takes the datagram by copying it into a slot of its own, with no
+        // allocation.
+        #[cfg(feature = "runtime-zero-copy")]
+        if self.lanes.is_pooled() {
+            return match self.lanes.send_framed(priority, &[], bytes) {
+                Ok(()) => LinkSendOutcome::Sent,
+                Err(crate::writer_queue::PooledSendError::TooLarge) => {
+                    LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+                }
+                Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            };
+        }
+        // A closed queue is a finished link: the datagram is lost with it.
+        match self.lanes.send(priority, bytes.to_vec()) {
+            Ok(()) => LinkSendOutcome::Sent,
+            Err(_) => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+        }
+    }
+
     fn wait_for_room(
-        &mut self,
+        &self,
         priority: Priority,
         wait: wz_session_core::link::RoomWait,
     ) -> wz_session_core::link::RoomAnswer {
-        // The sender holds the room of every datagram of the message: asking would count its own
-        // promise against the lane and find it full when it is exactly full enough.
-        if RESERVED {
-            return wz_session_core::link::RoomAnswer::at_once(
-                wz_session_core::link::LinkRoom::Free,
-            );
-        }
         self.lanes.link_room(priority, wait)
     }
 
-    fn enqueue(&mut self, datagram: wz_session_core::multicast_tx::MulticastTxDatagram) {
-        let wz_session_core::multicast_tx::MulticastTxDatagram {
-            priority,
-            reliable,
-            sn,
-            bytes,
-        } = datagram;
-        self.hold_control_behind_queued(priority);
-        // A closed queue is a finished link: the datagram is lost with it.
-        if self.lanes.send(priority, bytes).is_ok() {
-            self.queued.push_back(Some((reliable, sn)));
-        }
+    fn try_reserve_room(&self, priority: Priority) -> Option<wz_session_core::link::RoomPermit> {
+        self.lanes.try_reserve_room(priority)
     }
 
-    // R3264 — ARCHITECTURE section 9.1: the datagram is encoded straight into a
-    // slot of the link's transmit pool. The small class is tried first, since
-    // most datagrams fit it and the frame's size is known only once written;
-    // a frame that does not fit is given the slot `want` asks for. The slot's
-    // place in the lane is the order it was lent in, which is the SN order of
-    // this conduit, because the conduit's stage is held for the whole push.
+    fn tx_fence(&self) {
+        self.lanes.fence()
+    }
+
     #[cfg(feature = "runtime-zero-copy")]
-    fn enqueue_lent(
-        &mut self,
-        priority: Priority,
-        reliable: bool,
-        sn: u64,
+    fn tx_slot_acquire(
+        &self,
         want: usize,
-        fill: &mut dyn FnMut(&mut wz_session_core::tx_buf::SliceTxBuf<'_>) -> bool,
-    ) -> bool {
-        self.hold_control_behind_queued(priority);
-        let small = crate::session_tx_pool_ap_small::SLOT_SIZE;
-        let tries = [want.min(small), want];
-        let tries = if tries[0] == tries[1] {
-            &tries[..1]
-        } else {
-            &tries[..]
-        };
-        for &need in tries {
-            let Some(lend) = self.lanes.lend(priority, need) else {
-                return false;
-            };
-            // SAFETY: the lend is this push's alone until it is committed or
-            // given back, and `capacity` bytes from `base` lie in its slot.
-            let region = unsafe { std::slice::from_raw_parts_mut(lend.base(), lend.capacity()) };
-            let mut slot = wz_session_core::tx_buf::SliceTxBuf::new(region);
-            if fill(&mut slot) {
-                let len = wz_session_core::tx_buf::TxBuf::len(&slot);
-                if self.lanes.commit(lend, len).is_ok() {
-                    self.queued.push_back(Some((reliable, sn)));
-                }
-                // Committed or lost with a closed link: either way the datagram
-                // is the queue's, as `enqueue` treats a closed queue.
-                return true;
-            }
-            self.lanes.abort_lend(lend);
-        }
-        false
+        priority: Priority,
+    ) -> Option<wz_session_core::link::TxSlotGrant> {
+        self.lent.acquire(&self.lanes, want, self.batch, priority)
     }
+
+    #[cfg(feature = "runtime-zero-copy")]
+    fn tx_slot_storage(&self, slot: wz_session_core::link::TxSlot) -> (*mut u8, usize) {
+        self.lent.storage(slot)
+    }
+
+    #[cfg(feature = "runtime-zero-copy")]
+    fn tx_slot_send(
+        &self,
+        slot: wz_session_core::link::TxSlot,
+        start: usize,
+        len: usize,
+        _reliability: wz_session_core::reliability::Reliability,
+        _priority: Priority,
+    ) -> wz_session_core::link::LinkSendOutcome {
+        self.lent.send(&self.lanes, slot, start, len, self.batch)
+    }
+
+    #[cfg(feature = "runtime-zero-copy")]
+    fn tx_slot_abort(&self, slot: wz_session_core::link::TxSlot) {
+        self.lent.abort(&self.lanes, slot)
+    }
+
+    // A group's socket is bound when its link is wired, and its transmit task ends when the last
+    // sender of its lanes lets go.
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
 }
 
-/// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes'
-/// transmit task, the counts of what producers pushed and what the task
-/// wrote, and the conduits as written, which the JOIN beacon advertises.
+/// R2929 / R2937 — the drive loop's side of one link's pipeline: the lanes' transmit task and the
+/// numbers the JOIN advertises. What the link sends is counted where it is handed over, by the
+/// link's transmit state, into the partition the producer's transport lent it.
 ///
-/// The lanes are shaped from the group's `TxQueueConf`, per priority in units
-/// of the group batch, one lane when the group runs no QoS. A receiver
-/// re-seeds its expected SN from every JOIN (`MulticastDispatcher::ingest_join_qos`,
-/// as zenoh-pico does), and a JOIN written on the Control lane passes data
-/// still queued behind it; had it advertised the minted SNs, the receiver
-/// would drop that data as stale when it came. So each stage keeps, in queue
-/// order, the SN each queued datagram carries, and [`Self::on_wire`] moves as
-/// the transmit task reports each one written.
-/// What a group's writers note of each datagram they are done with: its priority, and its size
-/// when it was written (`None` when the write failed). The transmit task notes each one it
-/// writes and a producer each one it writes from its own thread ([`GroupInline`]), through this
-/// one function, so the plane counts and advertises the conduits from one record however a
-/// datagram left. The plane pops its record of the oldest datagram queued at the priority for
-/// each note, so what a note says is how many left, never which.
-#[derive(Clone)]
-struct GroupWrites {
-    report: tokio::sync::mpsc::UnboundedSender<(Priority, Option<usize>)>,
-}
-
-impl GroupWrites {
-    fn written(&self, priority: Priority, len: Option<usize>) {
-        // The plane is gone with its link: there is nobody to count for.
-        let _ = self.report.send((priority, len));
-    }
-}
-
-/// A group link's own way to write one datagram from a producer's thread
-/// ([`MulticastLinkDriver::inline_sender`](crate::multicast_glue::MulticastLinkDriver::inline_sender)),
-/// noting each datagram it writes as the transmit task notes its own ([`GroupWrites`]). A
-/// datagram it cannot write now, or whose write fails, is left to the transmit task, which
-/// writes it, or fails it, and notes it.
-struct GroupInline {
-    sink: Arc<dyn crate::writer_queue::InlineWrite>,
-    writes: GroupWrites,
-}
-
-impl crate::writer_queue::InlineWrite for GroupInline {
-    fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
-        self.sink.try_write(buf)
-    }
-
-    fn datagrams(&self) -> bool {
-        true
-    }
-
-    fn wrote(&self, priority: Priority, len: usize) {
-        self.writes.written(priority, Some(len));
-    }
-}
-
+/// The lanes are shaped from the group's `TxQueueConf`, per priority in units of the group
+/// batch, one lane when the group runs no QoS. A receiver re-seeds its expected SN from every
+/// JOIN (`MulticastDispatcher::ingest_join_qos`, as zenoh-pico does), and a JOIN written on the
+/// Control lane would pass data still queued behind it; had it advertised numbers past that data,
+/// the receiver would drop it as stale when it came. So the JOIN reads the numbers the transmit
+/// state handed the lanes and fences the lanes in the same call (`GroupTx::advertise`): every
+/// frame below them leaves before the JOIN, and a frame numbered after the read carries them or
+/// more, wherever it leaves. Upstream keeps the same by the last number a written batch carries
+/// (`io/zenoh-transport/src/multicast/link.rs` @ `if let Some(sn) = batch.codec.latest_sn.reliable {`).
 pub(crate) struct MulticastTxPlane {
     producer: MulticastTxProducer,
-    /// The attached pipeline's lanes; dropped at [`Self::finish`] so the
-    /// transmit task ends once the last in-flight push lets go of them.
+    /// The attached pipeline; dropped at [`Self::finish`] so the transmit task ends once the last
+    /// in-flight push lets go of its lanes.
     link: Option<Arc<Link>>,
-    stages: Arc<Stages>,
-    /// Each datagram the transmit task is done with: the priority it was sent
-    /// at, and its size when it was written (`None` when the write failed).
-    written: tokio::sync::mpsc::UnboundedReceiver<(Priority, Option<usize>)>,
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pushed: tokio::sync::mpsc::UnboundedReceiver<(
-        wz_session_core::multicast_tx::MulticastTxTally,
-        wz_session_core::tx_deadline::PushOutcome,
-    )>,
     /// `None` once [`Self::finish`] has joined it.
     writer: Option<tokio::task::JoinHandle<()>>,
-    on_wire: MulticastTxConduits,
+    /// The numbers the last JOIN advertised, read off the transmit state as it was queued.
+    advertised: MulticastTxConduits,
 }
 
 impl MulticastTxPlane {
@@ -1145,8 +1031,6 @@ impl MulticastTxPlane {
                 None
             }
         };
-        let (report, written) = tokio::sync::mpsc::unbounded_channel();
-        let writes = GroupWrites { report };
         let mut pacing = group_writer_pacing::<crate::datagram_pacing::OfBuild>(params);
         // A producer writes its own datagram from its own thread when the link has a way to
         // (`MulticastLinkDriver::inline_sender`) and the writer paces nothing: a paced writer's
@@ -1155,10 +1039,7 @@ impl MulticastTxPlane {
             use crate::datagram_pacing::Pacing;
             if !pacing.paces() {
                 if let Some(sink) = driver.inline_sender() {
-                    lanes.set_inline_write(Arc::new(GroupInline {
-                        sink,
-                        writes: writes.clone(),
-                    }));
+                    lanes.set_inline_write(sink);
                 }
             }
         }
@@ -1167,21 +1048,17 @@ impl MulticastTxPlane {
             // started as the send begins, home through the completion edge once
             // the send has returned.
             use crate::datagram_pacing::Pacing;
-            while let Some((priority, mut datagram)) = queued.recv_wire_tagged().await {
+            while let Some((_, mut datagram)) = queued.recv_wire_tagged().await {
                 // The `datagram-fragment-pacing` policy: a fragment past the burst waits here, in
                 // the writer, so the producers that queued it are held only by the lane's room.
                 pacing.before(&datagram, tokio::time::sleep).await;
                 // Best-effort, as every multicast send is: a datagram the
-                // socket refuses is not counted and is not retried. It is
-                // still REPORTED, as done with: the record of what each queued
-                // datagram carries is in queue order, and a datagram left
-                // unreported would shift every later report onto the wrong one.
+                // socket refuses is not retried. It was counted when it was handed over.
                 datagram.begin_write();
                 let wrote = match sender.as_ref() {
                     Some(sender) => sender.send(&datagram).await.is_ok(),
                     None => false,
                 };
-                let len = datagram.len();
                 pacing.wrote();
                 if wrote {
                     queued.recycle_wire(datagram);
@@ -1189,72 +1066,45 @@ impl MulticastTxPlane {
                     // Dropped: a refused send has ended too (completed, failed).
                     drop(datagram);
                 }
-                writes.written(priority, wrote.then_some(len));
             }
         });
-        let mask = sn::mask_from_res(params.seq_num_res);
-        let stages = new_stages(mask);
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        let (pushed_tx, pushed) = tokio::sync::mpsc::unbounded_channel();
-        let link = Arc::new(Link {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            params: params.clone(),
+        #[cfg(feature = "routing-namespace")]
+        let namespace = namespace.cloned();
+        // The transport the producer counts into lends this link's transmit state its partition
+        // for as long as the link lives.
+        #[cfg(feature = "transport-stats")]
+        let link = match producer.counts() {
+            Some(counts) => counts.lend(|partition, slot| {
+                Arc::new(Link::over(
+                    lanes,
+                    params,
+                    Some((counts.clone(), partition, slot)),
+                    #[cfg(feature = "routing-namespace")]
+                    namespace,
+                ))
+            }),
+            None => Arc::new(Link::over(
+                lanes,
+                params,
+                None,
+                #[cfg(feature = "routing-namespace")]
+                namespace,
+            )),
+        };
+        #[cfg(not(feature = "transport-stats"))]
+        let link = Arc::new(Link::over(
             lanes,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            stages: stages.clone(),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            senders: std::array::from_fn(|_| std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            pushed: Some(pushed_tx),
+            params,
             #[cfg(feature = "routing-namespace")]
-            namespace: namespace.cloned(),
-        });
+            namespace,
+        ));
         producer.attach(link.clone());
         Self {
             producer: producer.clone(),
             link: Some(link),
-            stages,
-            written,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            pushed,
             writer: Some(writer),
-            on_wire: MulticastTxConduits::new(mask),
+            advertised: MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res)),
         }
-    }
-
-    /// The conduits as written: what the JOIN advertises.
-    pub(crate) fn on_wire(&self) -> &MulticastTxConduits {
-        &self.on_wire
     }
 
     /// A JOIN was asked for through this plane's producer
@@ -1268,83 +1118,20 @@ impl MulticastTxPlane {
         self.producer.run_after_join();
     }
 
-    /// Queue a datagram that carries no SN — a JOIN or a Close — on the
-    /// Control lane, without asking for room: the transmit task writes the
-    /// highest lane first, and upstream's TX task writes its JOIN beside the
-    /// pipeline rather than through it
-    /// (`io/zenoh-transport/src/multicast/link.rs` @ `async fn tx_task(`).
-    /// The Control stage is held while it is queued, so the record keeps the
-    /// lane's order against a producer pushing at Control.
-    pub(crate) fn enqueue_control(&self, datagram: Vec<u8>) {
-        let Some(link) = self.link.as_ref() else {
-            return;
-        };
-        // The frames a batch window holds open leave first, as zenoh-pico sends its batch
-        // before a transport message
-        // (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_t_msg_inner(`).
-        link.flush_window();
-        let control = Priority::Control;
-        let mut stage = self.stages[control as usize]
-            .lock()
-            .expect("multicast stage poisoned");
-        if link.lanes.send(control, datagram).is_ok() {
-            stage.queued.push_back(None);
-        }
-    }
-
-    /// Count what producers pushed and what the transmit task wrote so far,
-    /// and move the written conduits past each SN written. Within one sending
-    /// priority the lanes are FIFO, so the report for a priority names the
-    /// oldest datagram queued at it.
-    pub(crate) fn record<R: MulticastStatsRecorder + ?Sized>(&mut self, stats: &R) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            any(feature = "liveliness-token", feature = "declare-subscriber")
-        ))]
-        while let Ok((tally, outcome)) = self.pushed.try_recv() {
-            // A network message is counted as sent only once pushed, and as a
-            // congestion drop otherwise, as upstream's multicast schedule
-            // counts it; each datagram is one transport message, counted
-            // below once written.
-            match outcome {
-                wz_session_core::tx_deadline::PushOutcome::Pushed => {
-                    stats.network_message_sent(&tally)
-                }
-                // A push dropped behind a held stage is a congestion drop as well, which the
-                // pico profile tells its sender of.
-                // A message its body refused left nothing on the wire: a drop as well.
-                wz_session_core::tx_deadline::PushOutcome::Congested
-                | wz_session_core::tx_deadline::PushOutcome::Held
-                | wz_session_core::tx_deadline::PushOutcome::Refused(_) => {
-                    stats.network_message_dropped(&tally)
-                }
-            }
-        }
-        while let Ok((priority, bytes)) = self.written.try_recv() {
-            if let Some(bytes) = bytes {
-                stats.datagram_sent(bytes, 1);
-            }
-            // A datagram whose write failed is done with too: its SN will
-            // never arrive, and advertising past it keeps a receiver from
-            // expecting it.
-            let front = self.stages[priority as usize]
-                .lock()
-                .expect("multicast stage poisoned")
-                .queued
-                .pop_front();
-            if let Some(Some((reliable, sn))) = front {
-                self.on_wire.written(priority, reliable, sn::from_wire(sn));
-            }
+    /// Queue a transport message (a JOIN or a Close) on the attached link's Control lane, behind
+    /// every frame its numbers pass (`Link::enqueue_control`); nothing while none is attached.
+    pub(crate) fn enqueue_control(&mut self, encode: impl FnOnce(&MulticastTxConduits) -> Vec<u8>) {
+        if let Some(link) = self.link.as_ref() {
+            link.enqueue_control(&mut self.advertised, encode);
         }
     }
 
     /// End the link's pipeline: detach it so no producer pushes onto it any
-    /// more, let the transmit task write what the lanes hold, and count it. A
-    /// departing Close queued just before is therefore on the wire when the
-    /// loop returns.
-    pub(crate) async fn finish<R: MulticastStatsRecorder + ?Sized>(mut self, stats: &R) {
+    /// more, and let the transmit task write what the lanes hold. A departing
+    /// Close queued just before is therefore on the wire when the loop returns,
+    /// and the link, dropped by its last holder before the lanes close, has
+    /// handed its counts back to its transport.
+    pub(crate) async fn finish(mut self) {
         // The lanes end when the last holder lets go: this plane now, and a
         // producer that read the link before the detach once its push returns.
         if let Some(link) = self.link.take() {
@@ -1355,7 +1142,6 @@ impl MulticastTxPlane {
                 log::error!("multicast transmit task did not join cleanly: {e}");
             }
         }
-        self.record(stats);
     }
 }
 
@@ -1369,14 +1155,9 @@ impl MulticastTxPlane {
 /// transport counts are the drive loop's, and there is none.
 pub struct MulticastTxTap {
     lanes: crate::writer_queue::OutboundRx,
-    /// The producers' side of the same lanes, for [`Self::hold_full`] to promise their room away.
-    room: crate::writer_queue::OutboundTx,
-    /// The stages' records of what they queued, consumed as the tap reads, as
-    /// a transmit task's reports consume them.
-    stages: Arc<Stages>,
-    /// Per priority, the datagrams read whose stage record is not consumed yet
-    /// ([`Self::settle_records`]).
-    unsettled: [usize; Priority::NUM],
+    /// The pipeline attached to the producer: its lanes, whose room [`Self::hold_full`] promises
+    /// away, and its transmit state.
+    link: Arc<Link>,
 }
 
 impl MulticastTxTap {
@@ -1411,51 +1192,16 @@ impl MulticastTxTap {
             usize::from(params.batch_size),
             usize::from(params.batch_size),
         ));
-        let mask = sn::mask_from_res(params.seq_num_res);
-        let stages = new_stages(mask);
-        let room = lanes.clone();
-        producer.attach(Arc::new(Link {
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            params: params.clone(),
+        let link = Arc::new(Link::over(
             lanes,
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            stages: stages.clone(),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            senders: std::array::from_fn(|_| std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            pushed: None,
+            params,
+            #[cfg(feature = "transport-stats")]
+            None,
             #[cfg(feature = "routing-namespace")]
-            namespace: None,
-        }));
-        (
-            producer,
-            Self {
-                lanes: rx,
-                room,
-                stages,
-                unsettled: [0; Priority::NUM],
-            },
-        )
+            None,
+        ));
+        producer.attach(Arc::clone(&link));
+        (producer, Self { lanes: rx, link })
     }
 
     /// The next datagram a push put on the lanes, if any.
@@ -1468,30 +1214,9 @@ impl MulticastTxTap {
     /// the slot of the link's transmit pool the push encoded it into, which goes
     /// home when it is dropped (or handed back with [`Self::written`]).
     pub fn try_next_wire(&mut self) -> Option<crate::writer_queue::WireFrame> {
-        self.settle_records();
-        let (priority, datagram) = self.lanes.try_recv_wire_tagged()?;
-        self.unsettled[priority as usize] += 1;
-        self.settle_records();
-        Some(datagram)
-    }
-
-    /// Consume the records of the datagrams read so far, from every stage that
-    /// is not held at this moment. A stage is held for the whole of a push, and
-    /// a push on a pooled queue may be WAITING for the slot of a datagram this
-    /// tap has just read: taking the stage's lock here would then wait for the
-    /// push while the push waits for the reader to write what it holds. The
-    /// record is bookkeeping, so one that cannot be consumed now is consumed by
-    /// a later read, in the order the datagrams were read.
-    fn settle_records(&mut self) {
-        for (priority, owed) in self.unsettled.iter_mut().enumerate() {
-            while *owed > 0 {
-                let Ok(mut stage) = self.stages[priority].try_lock() else {
-                    break;
-                };
-                stage.queued.pop_front();
-                *owed -= 1;
-            }
-        }
+        self.lanes
+            .try_recv_wire_tagged()
+            .map(|(_, datagram)| datagram)
     }
 
     /// Hold `band`'s lane full until the returned hold is dropped, as a transmit task that has
@@ -1501,7 +1226,7 @@ impl MulticastTxTap {
     /// it. Dropping the hold gives the room back and wakes whoever waits for it.
     pub fn hold_full(&self, band: Priority) -> LaneHeldFull {
         let mut promised = Vec::new();
-        while let Ok(permit) = self.room.try_reserve(band) {
+        while let Ok(permit) = self.link.lanes.try_reserve(band) {
             promised.push(permit);
         }
         LaneHeldFull {
@@ -1556,47 +1281,6 @@ impl Drop for MulticastTxPlane {
 /// is the writer's in production; a test names the pacing it observes.
 fn group_writer_pacing<P: crate::datagram_pacing::Pacing>(params: &MulticastParams) -> P {
     P::of_snapshot(&params.policy, &params.limits)
-}
-
-#[cfg(test)]
-mod inline_write_tests {
-    use super::*;
-    use crate::writer_queue::InlineWrite;
-
-    /// A link that takes every datagram whole, at once.
-    struct TakesAll;
-
-    impl InlineWrite for TakesAll {
-        fn try_write(&self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
-        }
-
-        fn datagrams(&self) -> bool {
-            true
-        }
-    }
-
-    /// A datagram a producer writes from its own thread is noted to the plane as the transmit
-    /// task notes each datagram it writes: its priority and its size, through the one
-    /// [`GroupWrites`] the plane reads.
-    #[test]
-    fn a_datagram_written_by_its_producer_is_noted_as_the_transmit_task_notes_one() {
-        let (lanes, _queued) = pipeline_lanes();
-        let (report, mut written) = tokio::sync::mpsc::unbounded_channel();
-        lanes.set_inline_write(Arc::new(GroupInline {
-            sink: Arc::new(TakesAll),
-            writes: GroupWrites { report },
-        }));
-
-        lanes.send(Priority::Data, vec![7u8; 5]).expect("open");
-
-        assert_eq!(
-            written.try_recv().ok(),
-            Some((Priority::Data, Some(5))),
-            "written on the producer's thread and noted at once"
-        );
-        assert!(written.try_recv().is_err(), "once");
-    }
 }
 
 #[cfg(test)]
@@ -1799,6 +1483,7 @@ mod tests {
     /// While the producer's batch window is open, the messages of one conduit are held in one
     /// frame and leave as ONE datagram when the window closes; with it closed, each message is
     /// a datagram of its own.
+    #[cfg(feature = "transport-batching")]
     #[test]
     fn a_window_sends_a_conduits_messages_as_one_datagram_when_it_closes() {
         let (producer, mut tap) = MulticastTxTap::attach(&params(false));
@@ -1827,6 +1512,7 @@ mod tests {
 
     /// A flush sends the window's frame and keeps the window open: the next message waits for
     /// the next flush.
+    #[cfg(feature = "transport-batching")]
     #[test]
     fn a_flush_sends_the_open_frame_and_keeps_the_window() {
         let (producer, mut tap) = MulticastTxTap::attach(&params(false));
@@ -1892,13 +1578,13 @@ mod tests {
         );
     }
 
-    /// Wait until another thread holds `band`'s stage.
-    fn until_held(tap: &MulticastTxTap, band: Priority) {
+    /// Wait until another thread's push holds one of the group's conduits.
+    fn until_held(tap: &MulticastTxTap) {
         let started = Instant::now();
-        while tap.stages[band as usize].try_lock().is_ok() {
+        while !tap.link.tx.sending() {
             assert!(
                 started.elapsed() < CLOSE_WAIT / 2,
-                "the blocking push never took its stage"
+                "the blocking push never took its conduit"
             );
             std::thread::yield_now();
         }
@@ -1920,7 +1606,7 @@ mod tests {
         let blocked = std::thread::spawn(move || {
             waiting.push(terminal(Priority::DEFAULT, CongestionControl::Block))
         });
-        until_held(&tap, Priority::DEFAULT);
+        until_held(&tap);
 
         let started = Instant::now();
         let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop));
@@ -1940,109 +1626,7 @@ mod tests {
         );
     }
 
-    /// Under the pico profile a droppable push whose stage another push holds is dropped at once,
-    /// as pico's try-lock drops it, and the lane is asked nothing; under zenoh's the same push
-    /// asks the lane for room out of its own `wait_before_drop`.
-    #[test]
-    fn under_the_pico_profile_a_droppable_push_behind_a_held_stage_asks_nothing() {
-        use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
-        use wz_session_core::policy::SessionPolicy;
-        let stage = Stage::new(0xff);
-        let _held = stage.lock().expect("stage");
-        // The holder is another push.
-        let sender = std::sync::atomic::AtomicBool::new(true);
-        let mut asked = Vec::new();
-
-        // Answered as congested, so a push that asked would end here too and show in `asked`.
-        let mut pico = TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        );
-        let taken = droppable_stage(&stage, &sender, &mut pico, |wait| {
-            asked.push(wait);
-            RoomAnswer::at_once(LinkRoom::Congested)
-        });
-        assert!(
-            matches!(taken, Err(PushOutcome::Held)),
-            "a stage another push holds drops the push at once, and its sender is told"
-        );
-        assert!(asked.is_empty(), "the lane was asked {asked:?}");
-
-        let mut zenoh = TxQueueConf {
-            wait_before_drop_us: 1_000,
-            ..TxQueueConf::of_snapshot(
-                &SessionPolicy::defaults(),
-                &wz_session_core::limits::SessionLimits::BUILD,
-            )
-        };
-        let taken = droppable_stage(&stage, &sender, &mut zenoh, |wait| {
-            asked.push(wait);
-            RoomAnswer {
-                room: LinkRoom::Congested,
-                waited_us: 1_000,
-            }
-        });
-        assert!(
-            matches!(taken, Err(PushOutcome::Congested)),
-            "no room within the wait is a congestion drop, answered as sent"
-        );
-        assert_eq!(
-            asked,
-            [RoomWait::Drop { wait_us: 1_000 }],
-            "CONTROL: zenoh's profile asks the lane, out of `wait_before_drop`"
-        );
-    }
-
-    /// Under the pico profile a stage held by what is not a push (a flush, a transmit report) is
-    /// waited for, not dropped behind: pico's try-lock fails only on a lock another send holds.
-    /// The push takes the stage once the holder lets go, having asked the lane nothing.
-    #[test]
-    fn under_the_pico_profile_a_droppable_push_waits_for_a_holder_that_is_not_a_push() {
-        use wz_session_core::link::{LinkRoom, RoomAnswer};
-        use wz_session_core::policy::SessionPolicy;
-        let stage = std::sync::Arc::new(Stage::new(0xff));
-        let (taken_tx, taken_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let stage = std::sync::Arc::clone(&stage);
-            std::thread::spawn(move || {
-                let _held = stage.lock().expect("stage");
-                taken_tx.send(()).expect("the test waits");
-                // Bounded, so a push that never returns cannot hold the test past it.
-                let _ = release_rx.recv_timeout(Duration::from_secs(3));
-            })
-        };
-        taken_rx.recv().expect("the holder took the stage");
-        let not_a_push = std::sync::atomic::AtomicBool::new(false);
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(CLOSE_WAIT / 6);
-            let _ = release_tx.send(());
-        });
-        let started = Instant::now();
-        let mut asked = 0usize;
-        let mut pico = TxQueueConf::pico_of_snapshot(
-            &SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        );
-        let taken = droppable_stage(&stage, &not_a_push, &mut pico, |_| {
-            asked += 1;
-            RoomAnswer::at_once(LinkRoom::Congested)
-        });
-        assert!(
-            taken.is_ok(),
-            "the push waited for the holder and took the stage"
-        );
-        assert!(
-            started.elapsed() >= CLOSE_WAIT / 12,
-            "the push did not wait for the holder"
-        );
-        drop(taken);
-        assert_eq!(asked, 0, "the lane was asked for room");
-        releaser.join().expect("the releaser");
-        holder.join().expect("the holder");
-    }
-
-    /// Under the pico profile a droppable push whose stage a blocking push holds, waiting for room
+    /// Under the pico profile a droppable push whose conduit a blocking push holds, waiting for room
     /// on the full lane, is answered `Held`, which its sender is told of, where a congestion drop
     /// is answered `Congested`, which a multicast put answers as sent; the blocking push still
     /// waits out its own deadline.
@@ -2066,7 +1650,7 @@ mod tests {
         let blocked = std::thread::spawn(move || {
             waiting.push(terminal(Priority::DEFAULT, CongestionControl::Block))
         });
-        until_held(&tap, Priority::DEFAULT);
+        until_held(&tap);
 
         let started = Instant::now();
         let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop));
@@ -2078,37 +1662,11 @@ mod tests {
         );
         assert!(
             !blocked.is_finished(),
-            "CONTROL: the blocking push still held the stage"
+            "CONTROL: the blocking push still held the conduit"
         );
         assert_eq!(
             blocked.join().expect("blocked pusher"),
             Ok(PushOutcome::Congested)
-        );
-    }
-
-    /// A held stage alone is not congestion: while its lane has room, a droppable push waits for
-    /// the holder to let go and is then pushed, as it would be had it found the stage free.
-    #[test]
-    fn a_droppable_push_whose_lane_has_room_waits_for_a_held_stage() {
-        let (producer, tap) = MulticastTxTap::attach(&params(false));
-        let held = tap.stages[Priority::DEFAULT as usize]
-            .lock()
-            .expect("stage");
-        let pushing = producer.clone();
-        let pushed = std::thread::spawn(move || {
-            pushing.push(terminal(Priority::DEFAULT, CongestionControl::Drop))
-        });
-        // Many times the push's `wait_before_drop`: a push that took the held stage for
-        // congestion would be back by now.
-        std::thread::sleep(CLOSE_WAIT / 6);
-        assert!(
-            !pushed.is_finished(),
-            "a droppable push returned while its stage was held and its lane had room"
-        );
-        drop(held);
-        assert_eq!(
-            pushed.join().expect("droppable pusher"),
-            Ok(PushOutcome::Pushed)
         );
     }
 
@@ -2174,6 +1732,103 @@ mod tests {
             (Priority::DEFAULT, Priority::Control),
             "the control datagram was queued last and leaves last"
         );
+    }
+
+    /// A transport message queued on the Control lane, a JOIN, is encoded from the numbers the
+    /// transmit state handed the lanes and leaves behind every frame below them: the lanes serve
+    /// Control first, so without the fence the JOIN would pass the data queued before it, and a
+    /// member re-seeded from it would drop that data as stale. Turned red by an
+    /// `enqueue_control` that does not fence the lanes, or that hands its encoder numbers read
+    /// before the frames handed over.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_join_reads_past_what_was_handed_over_and_leaves_behind_it() {
+        let (producer, mut tap) = MulticastTxTap::attach(&params(true));
+        assert_eq!(
+            producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop)),
+            Ok(PushOutcome::Pushed)
+        );
+        let mut advertised = MulticastTxConduits::new(sn::mask_from_res(0x02));
+        let mut told = None;
+        tap.link.enqueue_control(&mut advertised, |on| {
+            told = Some(on.advertise_default().next_reliable);
+            vec![0xEE]
+        });
+        assert_eq!(told, Some(1), "the JOIN reads past the frame numbered 0");
+        let first = tap.lanes.try_recv_wire_tagged().expect("the data datagram");
+        let second = tap.lanes.try_recv_wire_tagged().expect("the JOIN");
+        assert_eq!(
+            (first.0, second.0),
+            (Priority::DEFAULT, Priority::Control),
+            "the JOIN was queued last and leaves last"
+        );
+        assert_eq!(second.1.into_vec(), [0xEE]);
+    }
+
+    /// A JOIN queued while the batch window holds a frame open hands that frame to the lanes
+    /// first and reads past it, as zenoh-pico sends its batch before a transport message. Turned
+    /// red by an `enqueue_control` that leaves the open frame behind the JOIN, or that advertises
+    /// the number the open frame carries as unspent.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_join_hands_the_windows_open_frame_over_first() {
+        let (producer, mut tap) = MulticastTxTap::attach(&params(false));
+        producer.batch_start();
+        for _ in 0..2 {
+            assert_eq!(
+                producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop)),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        assert!(tap.try_next().is_none(), "held while the window is open");
+        let mut advertised = MulticastTxConduits::new(sn::mask_from_res(0x02));
+        let mut told = None;
+        tap.link.enqueue_control(&mut advertised, |on| {
+            told = Some(on.advertise_default().next_reliable);
+            vec![0xEE]
+        });
+        let frame = tap.try_next().expect("the window's frame");
+        assert_eq!(messages_in(&frame), 2, "both messages, in the one frame");
+        assert_eq!(tap.try_next(), Some(vec![0xEE]), "the JOIN leaves after it");
+        assert_eq!(told, Some(1), "the open frame was numbered 0");
+    }
+
+    /// A window opened while no link is attached is the producer's, and the link attached after
+    /// it batches, so a group face that rejoins keeps its window. Turned red by an attach that does
+    /// not open the window on the attached link's transmit state.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_window_opened_before_the_link_attaches_holds_its_messages() {
+        let group = params(false);
+        let producer = MulticastTxProducer::new();
+        producer.batch_start();
+        let (lanes, mut rx) = crate::writer_queue::outbound_channel();
+        lanes.reshape(group.tx_queue.shape(
+            group.is_qos,
+            usize::from(group.batch_size),
+            usize::from(group.batch_size),
+        ));
+        producer.attach(Arc::new(Link::over(
+            lanes,
+            &group,
+            #[cfg(feature = "transport-stats")]
+            None,
+            #[cfg(feature = "routing-namespace")]
+            None,
+        )));
+        for _ in 0..2 {
+            assert_eq!(
+                producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop)),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        assert!(
+            rx.try_recv_wire_tagged().is_none(),
+            "held in the window the producer opened"
+        );
+        producer.batch_stop();
+        let (_, frame) = rx.try_recv_wire_tagged().expect("the window's frame");
+        assert_eq!(messages_in(&frame.into_vec()), 2);
     }
 
     /// A deferral the test turns on and off, counting the pushes it was told were deferred.

@@ -36,10 +36,17 @@ impl SendGate {
     }
 
     /// Let data sends through. Crate-private: a gate is opened only by the doors that settle the
-    /// send limits first (`SessionLinkActions::enter_established`, `open_without_handshake`), so
-    /// an open gate always has its limits in place. Compiled where those doors are, and for the
-    /// gate's own tests.
-    #[cfg(any(test, all(feature = "storage-profile", feature = "session-unicast")))]
+    /// send limits first (`SessionLinkActions::enter_established`, `open_without_handshake`, and a
+    /// group's transmit state, whose limits are its own from the start, `GroupTx::new`), so an
+    /// open gate always has its limits in place. Compiled where those doors are (the transmit
+    /// state's gate), and for the gate's own tests.
+    #[cfg(any(
+        test,
+        all(
+            feature = "storage-profile",
+            any(feature = "session-unicast", feature = "session-multicast")
+        )
+    ))]
     pub(crate) fn open(&self) {
         self.0.store(true, Ordering::Release);
     }

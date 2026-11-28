@@ -252,6 +252,13 @@ pub trait GroupReceive {
         None
     }
 
+    /// As [`GroupTransport::give_back_rx`]: the buffer the half receives into, when its session
+    /// lent it, given back as the group is left. `None`, the provided answer, from a half whose
+    /// buffer is its own.
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        None
+    }
+
     /// Whether a receive failed: what a host reports of an interface that went away, which ends
     /// the group's link as [`GroupTransport::carrier_up`] answering `false` does.
     fn failed(&self) -> bool {

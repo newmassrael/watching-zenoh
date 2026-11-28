@@ -6166,7 +6166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             // A link another holder has now is settled at its next event.
             let _ = wire.try_session(move |session| settle(&session.actions));
         }
-        // A group's stage is written by the thread that put on it outside the group's own step.
+        // What a group's records owe its members is sent through its stage at once.
         #[cfg(feature = "group")]
         for group in self
             .transport
@@ -6177,7 +6177,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.session
                 .registry
                 .settle(HeldFace::new(group.at(), group.id()), group.replies());
-            group.write_staged();
         }
     }
 
@@ -6310,7 +6309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         face: HeldFace,
         join: GroupJoin,
     ) -> Result<GroupJoining, OpenError> {
-        let transport = self.transport.open_group(&join.endpoint)?;
+        let halves = self.transport.open_group(&join.endpoint)?;
         let params = join.profile.params(
             self.config.whatami,
             self.transport.wire_zid,
@@ -6352,7 +6351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Ok(GroupJoining {
             face,
             join,
-            transport,
+            transport: halves.transport,
+            receive: halves.receive,
             #[cfg(wz_round)]
             input_gate,
             // SAFETY: as the input gate's.
@@ -6381,7 +6381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         face: HeldFace,
         join: GroupJoin,
-    ) -> Result<GroupFace<L::Waits>, OpenError> {
+    ) -> Result<GroupFace<L::Waits, C>, OpenError> {
         let endpoint = join.endpoint.clone();
         let joining = self.group_joining(face, join)?;
         #[cfg(feature = "queryable")]
@@ -6390,14 +6390,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // SAFETY: the dispatch is held by the group's task, which the engine's links' end stops
         // and runs to its end (`Core::end_links`) before the session's state, which owns the
         // plane, is dropped.
-        let dispatch = group::dispatch(
+        let dispatch = group::dispatch::<L::Waits, C>(
             self.registry_lend.clone(),
             face,
             unsafe { self.session.plane.share() },
             generation,
         );
         #[cfg(not(feature = "queryable"))]
-        let dispatch = group::dispatch(self.registry_lend.clone(), face);
+        let dispatch = group::dispatch::<L::Waits, C>(self.registry_lend.clone(), face);
         let group = GroupFace::join(&self.local, joining, dispatch, self.rooms.waits().clone())
             .map_err(OpenError::NoTask)?;
         self.run_tasks();
@@ -6427,7 +6427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         &mut self,
         face: HeldFace,
         join: GroupJoin,
-    ) -> Result<GroupFace<L::Waits>, OpenError> {
+    ) -> Result<GroupFace<L::Waits, C>, OpenError> {
         let joining = self.group_joining(face, join)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`DirectFaces::leave_groups`), a read that holds the
@@ -6441,7 +6441,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             #[cfg(feature = "queryable")]
             plane,
             self.rooms.waits().clone(),
-        );
+        )
+        .ok_or(OpenError::HeapRefused)?;
         // A droppable publish that finds the session held asks the group's socket for room as it
         // asks a link's, and its wait goes with the face, at the face's place.
         if let Some(on) = group.room() {
@@ -8105,14 +8106,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// The waits for room a publish that finds the session held asks. Compiled where its
     /// readers are: the tests of a full group's stage over the program's transport, in both forms
-    /// of the engine's calls, where a held session waits for room (`tests::group_congested`,
-    /// under `tx-held-wait`).
+    /// of the engine's calls, where a held session waits for room on a group whose driver holds
+    /// the frame its socket refused (`tests::group_congested`, under `tx-held-wait` and
+    /// `multicast-send-hold`).
     #[cfg(all(
         test,
         feature = "std",
         feature = "group",
         feature = "app-transport",
-        feature = "tx-held-wait"
+        feature = "tx-held-wait",
+        feature = "multicast-send-hold"
     ))]
     pub(crate) fn rooms(&self) -> &LinkRooms<L::Waits> {
         &self.rooms
@@ -11350,10 +11353,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     sink.send_response_final(rid, qos);
                 }
                 sink.release_replies(replies);
-                // A group's sink only stages: a kept query answered from the program's own thread
-                // would otherwise leave when the read task's wait ends, up to the group's tick a
-                // leg.
-                core.transport.write_answers(generation);
                 return;
             }
             // The Final joins the frame the turn's replies were held in, and the hold the turn

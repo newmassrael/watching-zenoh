@@ -1146,6 +1146,11 @@ wz_runtime_coop::with_heap_link_seams! {
             self.read.as_ref()?.input_wait()
         }
 
+        // The buffer is the half's once it is taken out, and goes back with it.
+        fn give_back_rx(&mut self) -> Option<ByteBuf> {
+            self.rx.give_back()
+        }
+
         fn failed(&self) -> bool {
             self.failed
         }
@@ -1714,6 +1719,29 @@ mod tests {
                 waits.wait_room(outside, 1_000),
                 "a wait on the handle after the leave answers, and the send that follows fails"
             );
+        }
+
+        /// A buffer the session lent goes back with the receive half taken out of the group, and the
+        /// transport left behind holds none. Turned red by a half that keeps the lent buffer when
+        /// the group is left, or a transport that answers it once the half took it.
+        #[test]
+        fn a_lent_buffer_goes_back_with_the_receive_half() {
+            use wz_session_core::byte_cells::{ByteCells, ByteSource};
+
+            static HALF_CELLS: ByteCells<64, 1> = ByteCells::new();
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+            let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+            let to = read.local();
+            let buf = HALF_CELLS.claim().expect("the cell");
+            let mut group = HostGroupTransport::new(read, write, to, Some(buf));
+            let mut half = group.split_receive().expect("the receive half");
+            assert!(group.give_back_rx().is_none(), "the transport holds none");
+            half.close();
+            let back = half.give_back_rx().expect("the lent buffer");
+            assert!(half.give_back_rx().is_none(), "given back once");
+            drop(back);
+            assert_eq!(HALF_CELLS.in_use(), 0);
         }
 
         /// The receive half taken out of a group reads what the group read: a member's datagram, past
