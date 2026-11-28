@@ -47,8 +47,14 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", default-features = false }
 
-# The Windows host's (`src/windows/`): the performance counter, the system's random number
-# generator, the precise system time and Winsock, each feature one namespace the module calls into
+# The Windows host's monotonic clock: the host's own (`wz_host_sync::monotonic_ns`), which the
+# process's locks and threads read the performance counter through, so `WindowsClock` is the same
+# body, asking for the counter's frequency once a process. No `std`, nothing allocated.
+[target.'cfg(windows)'.dependencies]
+wz-host-sync = { path = "../wz-host-sync" }
+
+# The Windows host's (`src/windows/`): the system's random number generator, the precise system
+# time and Winsock, each feature one namespace the module calls into
 # (`System_IO` because `WSASend` and `WSAIoctl` name its overlapped structure, `System_Threading`
 # for the process id a duplicated socket is made for). Already in this workspace's graph at this
 # version (the pico C ABI's Windows host layer takes it), so this adds no new third-party crate.
@@ -61,7 +67,6 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
     "Win32_System_IO",
-    "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ]

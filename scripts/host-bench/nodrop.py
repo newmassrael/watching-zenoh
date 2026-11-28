@@ -35,6 +35,7 @@ libwz_capi_pico). A pair is `<publisher><subscriber>`.
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import random
 import re
@@ -96,6 +97,43 @@ def busy_seconds(cpus: list[int]) -> float:
                 user, nice, system, idle, iowait, irq, softirq, steal = (int(x) for x in fields[1:9])
                 total += user + nice + system + steal
     return total / CLOCK_TICKS
+
+
+def task_stat(text: str) -> tuple[str, int, float] | None:
+    """A task's name, the CPU it last ran on and its user and system seconds, from its /proc stat line (stat(5):
+    the name in parentheses, then the state, then utime and stime at fields 14 and 15 and the processor at 39);
+    None for a line that is not one."""
+    close = text.rfind(")")
+    fields = text[close + 2:].split() if close > 0 else []
+    if len(fields) < 37:
+        return None
+    return text[text.find("(") + 1:close], int(fields[36]), (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
+
+
+def task_seconds() -> dict[int, tuple[str, int, float]]:
+    """Every task of the host by its thread id, as task_stat reads it; a task that ends while it is read is left
+    out."""
+    out: dict[int, tuple[str, int, float]] = {}
+    for path in glob.glob("/proc/[0-9]*/task/[0-9]*/stat"):
+        try:
+            with open(path, encoding="ascii", errors="replace") as stat:
+                found = task_stat(stat.read())
+        except OSError:
+            continue
+        if found is not None:
+            out[int(path.split("/")[4])] = found
+    return out
+
+
+def foreign_tasks(before: dict[int, tuple[str, int, float]], after: dict[int, tuple[str, int, float]],
+                  cpus: set[int], skip: set[int], top: int = 3) -> str:
+    """Who used the pinned CPUs, as far as two task_seconds snapshots tell: the tasks that lived through both,
+    last ran on one of `cpus` and are not in `skip` (the runner's own threads), the most CPU first. The programs
+    under test start and end between the snapshots, so they are in neither; so is a task of something else that
+    did, which is why this names who it can and is no figure."""
+    used = sorted(((seconds - before[tid][2], name) for tid, (name, cpu, seconds) in after.items()
+                   if tid in before and tid not in skip and cpu in cpus and seconds > before[tid][2]), reverse=True)
+    return ", ".join(f"{name} {spent:.2f} s" for spent, name in used[:top]) or "no task that lived through the run"
 
 
 def children_seconds() -> float:

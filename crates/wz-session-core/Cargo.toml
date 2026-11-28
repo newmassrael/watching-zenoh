@@ -106,6 +106,7 @@ default = [
     "declaration-sync-watch",
     "link-admission",
     "publish-statements",
+    "ext-body-rules",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -149,6 +150,15 @@ south-subregions = ["alloc", "handshake-regions"]
 # zenoh-pico preset leaves off.
 handshake-regions = []
 
+# `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
+# (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
+# stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255
+# bytes, and the bytes a body's fields leave over refused. The first five are zenoh's readers'; the
+# last is wz's own. Without it a chain is read as zenoh-pico's reader reads it (`ext_admit`), the
+# refusals it does not make are not made. On by default; the pico ABI turns it on through its
+# capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset leaves off.
+ext-body-rules = []
+
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
 # publish that found no room (`publisher-admission-retry`) and the all-or-none form
@@ -159,6 +169,18 @@ handshake-regions = []
 # one without its defaults and has a door that states one names it (the zenoh-c ABI, the Rust API
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
+
+# `face-departures`: a face's departure is held for the session's watchers of its faces until it is
+# told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
+# the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
+# rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
+# members those rows turn away. Without it no departure is held, as in a build with no watcher of
+# its faces: a lost link is dialled again at once, the link machine has no `Departing` state and no
+# `departure.told` (both under this feature in `sources/session/unicast_link.scxml`), and a group
+# admits by the members that stand alone. Off by default, so a build that watches no face pays
+# nothing for it: the crates whose builds tell faces to watchers name it (the cooperative engine's
+# and the coop runtime's `connectivity`, the MCU shell's forward).
+face-departures = []
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that

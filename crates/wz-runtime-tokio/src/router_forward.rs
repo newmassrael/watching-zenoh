@@ -6232,13 +6232,29 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// READINESS witness the ACTIVATION query e2e gates the issuer spawn on: a `>0`
     /// value proves R ingested a queryable's `DeclareQueryable` BEFORE the issuer
     /// fires its one-shot query, making that e2e a barrier rather than a race.
+    ///
+    /// Each store keeps its own count, so this is one read per hat, whatever the tables hold.
     pub fn queryables_seen(&self) -> usize {
-        let client: usize = self
-            .client_hats()
-            .map(|h| h.qabls.values().map(|m| m.len()).sum::<usize>())
-            .sum();
+        let client: usize = self.client_hats().map(|h| h.qabls.declarations()).sum();
         let mesh: usize = self.mesh_hats().map(|h| h.qabls.count()).sum();
         client + mesh
+    }
+
+    /// Make `write`, a write that may add or withdraw a queryable, and say how many this node
+    /// holds ([`queryables_seen`](Self::queryables_seen)) when it moved that: a host's test waits
+    /// on the line to know a declaration reached the tables, so it is said by the write that made
+    /// the change, and nothing looks for it on a cadence.
+    fn moving_queryables<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R
+    where
+        T: std::ops::DerefMut,
+    {
+        let held = self.queryables_seen();
+        let written = write(self);
+        let now = self.queryables_seen();
+        if now != held {
+            log::info!("router: holds {now} queryable(s) node={}", self.own_zid);
+        }
+        written
     }
 
     /// Total distinct client-hosted subscriptions this router currently holds
@@ -6248,9 +6264,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// data e2e gate a publisher spawn on a router-CONFIRMED subscription rather than
     /// racing declare-propagation with a Put burst.
     pub fn client_subs_seen(&self) -> usize {
-        self.client_hats()
-            .map(|h| h.subs.values().map(|s| s.len()).sum::<usize>())
-            .sum()
+        self.client_hats().map(|h| h.subs.declarations()).sum()
     }
 
     /// Total distinct client-hosted queryables this node currently holds (every broker hat's
@@ -6258,9 +6272,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// (item 751, step 6). [`queryables_seen`](Self::queryables_seen) adds the mesh's, which a
     /// readiness barrier for a CLIENT's queryable must not count.
     pub fn client_queryables_seen(&self) -> usize {
-        self.client_hats()
-            .map(|h| h.qabls.values().map(|m| m.len()).sum::<usize>())
-            .sum()
+        self.client_hats().map(|h| h.qabls.declarations()).sum()
     }
 
     /// The nodes of the NORTH region interested in `keyexpr`: the peers on a peer node, the
@@ -7368,13 +7380,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             .iter()
             .map(|keyexpr| self.snapshot(keyexpr))
             .collect();
-        {
-            let hat = self.tables.mesh_mut(tier);
+        self.moving_queryables(|this| {
+            let hat = this.tables.mesh_mut(tier);
             for zid in removed {
                 hat.subs_mut().remove_peer_keys(zid);
                 hat.qabls_mut().remove_peer_keys(zid);
             }
-        }
+        });
         // §5.21 routing-token-tables — drain the departed natives' token entries,
         // then (slice-2) withdraw self's CROSS-TIER advertisement where the
         // removal emptied the fold — the token twin of the subs/qabls
@@ -7982,8 +7994,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     {
         // The queryable twin of the span `register_subscriber` opens.
         let span = routing_spans::register_queryable(&region, declared.keyexpr());
-        let registered = match declared {
-            Declared::Sourced(sourced) => self.commit_register(
+        let registered = self.moving_queryables(|this| match declared {
+            Declared::Sourced(sourced) => this.commit_register(
                 inbound,
                 region,
                 reliable,
@@ -7993,12 +8005,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 move |ke| build_declare_queryable_with_info(ke, info),
             ),
             Declared::Face(keyexpr) => {
-                let store = self.tables.owner_broker_mut(region).qabls_mut();
+                let store = this.tables.owner_broker_mut(region).qabls_mut();
                 let before = store.face_value(inbound, keyexpr);
                 store.insert(inbound, decl_id, keyexpr, info);
                 store.face_value(inbound, keyexpr) != before
             }
-        };
+        });
         span.returned(registered);
         registered
     }
@@ -8062,8 +8074,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     where
         T: std::ops::DerefMut,
     {
-        match declared {
-            Declared::Sourced(sourced) => self.commit_withdraw(
+        self.moving_queryables(|this| match declared {
+            Declared::Sourced(sourced) => this.commit_withdraw(
                 inbound,
                 region,
                 reliable,
@@ -8072,12 +8084,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 build_undeclare_queryable_with_keyexpr,
             ),
             Declared::Face(keyexpr) => {
-                let store = self.tables.owner_broker_mut(region).qabls_mut();
+                let store = this.tables.owner_broker_mut(region).qabls_mut();
                 let before = store.face_value(inbound, keyexpr);
                 store.remove_id(inbound, decl_id).is_some()
                     && store.face_value(inbound, keyexpr) != before
             }
-        }
+        })
     }
 
     /// A `DeclareToken` on `inbound` (§5.21 routing-token-tables): a mesh hat
@@ -14758,10 +14770,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             .map(|keyexpr| self.snapshot(keyexpr))
             .collect();
         if let Some(region) = owner_region {
-            self.tables
-                .owner_broker_mut(region)
-                .qabls_mut()
-                .remove_face(id);
+            self.moving_queryables(|this| {
+                this.tables
+                    .owner_broker_mut(region)
+                    .qabls_mut()
+                    .remove_face(id);
+            });
         }
         for snapshot in qabl_snapshots {
             self.repropagate(snapshot);
@@ -33156,6 +33170,42 @@ mod tests {
             "an uninterested face heard nothing"
         );
         assert_eq!(fwd.queryables_seen(), 1, "but the router recorded it");
+    }
+
+    /// The count a host is told, by the write that moves it, follows each client queryable that is
+    /// declared, withdrawn or taken away by its face's end, and not a declaration made again.
+    #[test]
+    fn the_queryables_held_follow_each_declaration_withdrawal_and_face_end() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (first, _s1) = face(zid(0xAA), WIRE_CLIENT);
+        let (second, _s2) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &first);
+        fwd.register(FaceId(1), &second);
+        assert_eq!(fwd.queryables_seen(), 0);
+        client_qabl(&fwd, 0, 7, "demo/a", false);
+        client_qabl(&fwd, 0, 7, "demo/a", true);
+        assert_eq!(
+            fwd.queryables_seen(),
+            1,
+            "an id declared again is one queryable"
+        );
+        client_qabl(&fwd, 0, 8, "demo/b", false);
+        client_qabl(&fwd, 1, 7, "demo/a", false);
+        assert_eq!(fwd.queryables_seen(), 3);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            NetworkMessage::Declare(Box::new(
+                wz_session_core::declare_build::build_undeclare_queryable(8),
+            )),
+        );
+        assert_eq!(fwd.queryables_seen(), 2, "the withdrawn one is gone");
+        fwd.deregister(FaceId(0));
+        assert_eq!(
+            fwd.queryables_seen(),
+            1,
+            "the face took its last one with it"
+        );
     }
 
     /// Ported: a queryable complete for `demo/a` is not complete for a query on

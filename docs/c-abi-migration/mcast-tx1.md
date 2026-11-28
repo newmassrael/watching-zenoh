@@ -805,7 +805,7 @@ Next: T3b with D2.
   full socket is waited on inside the send until it takes the frame (`GroupTransport::wait_for_room`).
   On, the frame's slot is held and the send returns; `wait_for_room` offers the held frame first
   and waits on the socket while it is refused, and a frame handed over with no room asked (a
-  window's flush) while one is held is a drop.
+  window's flush) while one is held is a drop (withdrawn in 20.6: it is held behind it).
 
 Held by `bundle_tests::group_tx_tests` (`codec-push`, not `tx-lend-only`):
 `a_group_frames_a_message_on_its_link_and_its_join_reads_past_it` (red if the send mints on
@@ -980,7 +980,7 @@ count per conduit and the replies' drop count:
   conduit; a frame whose ask allowed a wait, or that was handed over with no ask (a window's
   flush), waits through the host's pace as before. With the hold the ask is answered congested
   at once while the held frame is refused, and a frame handed over with no ask while one is held
-  is the same counted drop. So the round form without the hold never runs the session's tasks
+  is the same counted drop (withdrawn in 20.6: it is held behind it). So the round form without the hold never runs the session's tasks
   from inside the group's own task for a reply. The frame had its number when the socket refused
   it, so the drop is the driver's count and not the walk's answer; the stage adds it to the
   group's drops.
@@ -1030,6 +1030,918 @@ structures answer it, and the choice is the main session's:
   the lanes, `LaneRing` as lanes, `Record`, `next_out`, `StageQueue` and the stage's writer
   still go. It keeps one owned store the first structure removes, and leaves the stacks alone.
 
-Expected of either: the switch's bytes as 20.1 states them, less the reply queue's code in the
-second. Until the ruling the stage stays as it is, and the steps after it that read the switch
-(the D2 rows, F8b) wait with it.
+Main's ruling: the first. The cause is one cell shared by the read and the send, and a queue would
+work around it; zenoh-pico's transport and zenoh's unicast and multicast transports hold the
+receive and the transmit apart. As landed:
+
+- **The stacks' groups split.** `RawEthGroup` shares its device between a send half and a
+  receive half (`Rc<RefCell<D>>`, each borrowing it for one frame, the receive letting go before
+  it lends); `AppGroupTransport` holds its link in both halves (`Rc<Held>`, the link closed once
+  both let go); the host's `HostGroupTransport` split already. `GroupReceive::give_back_rx`
+  gives a lent buffer back with the half that holds it. The MCU loop's stacks (lwIP, Zephyr, the
+  POSIX `GroupSockets`) are not split: their loop owns its transport alone, and no send shares a
+  cell with its read.
+- **The engine joins a group as its halves.** `TransportState::open_group` answers
+  `GroupHalves` and refuses a stack's group that splits none (`LinkOpenError::Unsupported`);
+  every stack of the engine splits. The face's link is the send half alone
+  (`GroupLink<Box<dyn GroupTransport>>`); the session holds `GroupSide` in both forms, its
+  receive the half, and the round form's marks (the datagram taken, the round's lending, the
+  buffer given back) wrap the half (`RoundReceive`), where `Watched` wrapped the whole
+  transport. `ThroughCell` is gone.
+
+Held by `engine::group::split_tests::a_reply_sent_inside_the_sessions_read_leaves_on_the_socket`
+(both forms; red if the session reads through the face's cell, which the send then finds held,
+or a failed half does not end the carrier), `raweth_group::tests::a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`,
+`app_link`'s `a_datagram_sent_inside_the_split_receive_reaches_the_program` (red too if one
+half's leave closes the link under the other) and `wz-runtime-posix`'s
+`a_lent_buffer_goes_back_with_the_receive_half`.
+
+Expected: `pico-api-coop-nostd` and `pico-client-coop-nostd` 0 bytes (no group in either);
+host builds a few hundred bytes (the halves' forwards, the refusal); receive Ir none (the read
+borrows the same half it read through, one `RefCell` borrow where the cell was borrowed).
+
+### 20.3 Main's rulings on the switch's two questions, and a test repaired
+
+- **The runtime is named statically.** `GroupFace<W, C>` names the engine's link runtime by its
+  critical-section type, as the engine names it for its links (`engine.rs` @
+  `type LinkRuntime<C>`), and the types that hold the stage (the face's replies, reads and seat,
+  the records of its replies) follow. No trait object stands at the face: base-td's step 3
+  removed exactly such an indirect call from the send path, and the stage is a send path.
+- **The face owns the group's transport; the driver holds it weakly.** The driver and its pace
+  hold a weak handle on the face's `GroupLink` (`GroupSender`), whose send upgrades it for
+  the one datagram. Clearing the face's link (the leave, an ended carrier) then frees the
+  transport even while the stage, and the driver it holds, live on in a reply's record, and a
+  rejoin finds the stack's group table free. Held, with the switch, by a test that a rejoin
+  after a leave takes the table again.
+- **The raw Ethernet group's routing test, repaired** (ea03c2a318).
+  `raweth_group::tests::a_datagram_leaves_for_its_entry_and_a_named_source_is_read` was red
+  for a cause of the test and not of the split: `wz-runtime-coop`'s tests build the session
+  core without its default features, so the key matcher has no wildcards, a mapping's
+  `demo/b/**` met no key, and every datagram took the first entry. The mappings name their keys
+  literally (`demo/b/x`), in that test and in the reassembly test's `MAPPED`. The routing
+  under the group's split is unchanged.
+
+### 20.4 The switch, as landed
+
+- **The stage is the transmit state over the driver.** `GroupTxStage<R, D>` holds a
+  `GroupTx<R>` made from the driver's sink, numbered from 0, its limits read off
+  `MulticastParams` (no bound on a chain), the typed handle `D` on the driver, the parameters,
+  the quota, a drop count per conduit and the replies' drop count. `push_encoded` sends through
+  `GroupTx::send`: pushed is one network message counted into `GroupTx::stats`, congested or
+  held is a drop of the conduit, refused is answered, an error of the link is answered pushed. A
+  reply is admitted while `quota.admits(holds + 1)` and sent with `send_at_once`; one refused by
+  the quota or by the socket's room is counted in `dropped`. `drops_total` adds the driver's
+  `congested`. The lanes, `LaneRing`, `Record`, `next_out`, `StageQueue`, `Staged`,
+  `Writer`, `Through`, `SendNow` and `GroupLink::write_staged` and `push_encoded` are gone.
+- **The pump reads the stage through `GroupTxAnswers`** (`Rc<dyn ..>`, the pump's one object;
+  the send path never reads it): `offer_held` and `holds` at the step and the stop, `lost`,
+  `advertised` (`set_next` of every conduit and channel from `GroupTx::next_sn`, then the held
+  lane's number with the hold) into the announcer the JOIN is encoded from, `has_reply_slot` and
+  `admit_reply` at the pull seam, `batch_flush` before the beacon and the Close, and `stats`,
+  which a pump with a stage counts its receives and beacons into: the group's counters have one
+  home, and the face's `Rc<TransportStats>` and its `attach_stats` are gone.
+- **`transport-batching` of `wz-session-mcu`** forwards the core's and gates the stage's window
+  and the pump's flushes; `wz-capi-coop` names it in its dependency (it compiles the core's in
+  every build).
+- **The face names its runtime** (20.3): `GroupFace<W, C>`, its `GroupStage<W, C>` over
+  `LinkRuntime<C>` and `CellRc<FaceDriver<W>, LinkCount>`; `GroupReplies`, `GroupReads`,
+  `GroupSeat` and `GroupPump` follow, and the round form's join takes the face's `C`. The driver
+  is made on the heap with the face (`None` from the heap refuses the join:
+  `SpawnRefusal::HeapRefused` in the round form, `OpenError::HeapRefused` otherwise).
+- **The driver holds the transport weakly** (20.3): `GroupLink::sender` is a `GroupSender`
+  (`Weak`), which the driver sends through and `DriverPace` reads the group's end off
+  (`is_open`). `DriverPace` holds the session's pace, the stack's waits and the room the face
+  held, so the face no longer implements `GroupTxPace`. `GroupFace::write_staged`,
+  `GroupRecord::write_staged`, `TransportState::write_answers` and the engine's writes after a
+  settle and after a kept query's answers are gone: what is sent leaves at once.
+
+Held by `group_drive::stage::tests`: `a_message_leaves_as_it_is_sent_and_the_join_reads_past_it`
+(red if a send does not reach the socket in the call or the JOIN reads another number),
+`the_pumps_beacon_advertises_the_numbers_the_stage_handed_over` (red if the pump advertises its
+own numbers beside a stage), `a_rejoin_after_a_leave_takes_the_stacks_table_again` (red if the
+driver holds the transport, which leaves the table held), without the hold
+`a_reply_the_socket_has_no_room_for_is_a_counted_drop` (red if a reply waits or its drop is not
+counted), with the hold `a_held_frame_takes_a_reply_slot_and_its_number_is_advertised` (red if
+the quota does not count the held frame or the JOIN advertises past it), with `transport-stats`
+`each_message_and_reply_sent_is_counted_once`, with `transport-batching`
+`a_batch_window_holds_its_messages_in_one_frame_until_the_flush`; and by the driver's tests, whose
+host now holds the link the driver reaches weakly.
+
+Expected: the cases with no group (`pico-api-coop-nostd`, `pico-client-coop-nostd`) 0 bytes;
+a build that joins a group loses section 2's framer and stage (6,559 and 19,458 bytes) less the
+driver and the walk's second caller (2,000 to 4,000); receive Ir none (the read is not touched).
+Least sure before the build: the inference of the engine's `LinkSink` through the aliases, and
+engine tests that read the old staging's order or counts.
+
+Next: the D2 capability rows, F8b, T3c with the gate widening of 17.1.
+
+### 20.5 The pump's JOIN repaired, D2's rows, and F8b read again
+
+- **The pump's JOIN, repaired.** The switch left the beacon's arm half written: the step offered
+  a stage's held frame with the argument the old writer took (`GroupTxAnswers::offer_held` takes
+  none), offered it a second time inside the beacon's arm through a name the arm does not bind,
+  and encoded the JOIN from `advertised`, which no line made any more. The beacon's arm now
+  flushes a stage's batch window (`transport-batching`) and writes the stage's numbers into the
+  pump's own conduits (`GroupTxAnswers::advertised`), which a pump given a stage numbers nothing
+  with, and the JOIN is encoded from them. The core's `flush_conduit` took a conduit index beside
+  the priority it is the index of, and read it only under `transport-qos` and the lent arms, so
+  the session core with `transport-batching` and none of those (the build a group's stage now
+  asks of it) warned of it; the flush now takes the priority alone and reads the index off it
+  where it needs one, and `conduit_index` is compiled for `transport-tx-lend` too, which is that
+  reader's gate. Held by the stage's tests of 20.4, which build the pump (red while the arm did not
+  compile), `the_pumps_beacon_advertises_the_numbers_the_stage_handed_over` in particular.
+- **D2's rows, as landed.** Capability `multicast-send-hold` (`WZ_CAP_MULTICAST_SEND_HOLD`) in
+  `deploy/wz-config.toml`, as section 9.4 settled it: `upstream_off = ["zenoh-pico"]`,
+  `abis = ["core", "pico"]`, implying nothing. `wz-capi-core` carries the name (its group writes
+  from a task of its own), `wz-capi-pico` forwards it weakly to both engines, `wz-capi-coop`
+  forwards it to `wz-session-mcu/multicast-send-hold`; each has it in its default set. The host
+  profiles (`host-peer`, `host-peer-ext`, `host-peer-raweth`) keep it as they keep the send's
+  behaviours, and the fuzz package of the extension library forwards it. What derives from the
+  declaration is not written by hand: the main session runs `python3 scripts/lib/wz_config.py
+  --write` (Kconfig, the conformance items and statement vectors, `configs/zenoh-pico_defconfig`)
+  and `python3 scripts/lib/sce_feature_model.py --write` (no change expected: the step names no
+  feature of `wz-session-core`).
+- **The engine's tests of a full group socket follow the driver.** They were written for the
+  lanes, which are gone. `tests::group_congested` holds, with the hold: the first put's frame held
+  and no drop, each droppable put behind it dropped and counted after its `wait_before_drop`, the
+  held frame leaving at the group's next step once the socket is writable
+  (`a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted`); a blocking put
+  behind it waiting its `wait_before_close`, dropped, the group still joined, and the next put
+  offering the held frame before its own (`a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing`);
+  the held session's room and the pico profile's told drop, each behind a held frame. Without the
+  hold: a put on a full socket returns only once the socket took its frame, which another thread
+  frees after 100 ms (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
+  red if the put returns first or its frame is dropped). In both, with `transport-stats`: replies
+  are sent at once and each the full socket has no room for is the transport's drop, less the one
+  whose frame the driver holds (`replies_the_full_socket_has_no_room_for_are_the_transports_drops`,
+  red if a reply waits or is counted twice). The non-default tests gate names the reply test by its
+  new name and runs the module without the hold, over the crate's other defaults.
+- **F8b read again: moot as written.** Its premise was the stage's `Rc<RefCell>` cells and its
+  queue, which carried the language support of section 2's row G (`Rc` and its `RefCell` cells
+  831, the queue's growth 151). After 20.4 the queue and every `RefCell` of the stage are gone;
+  what is left is one `Rc<Inner>` of `Cell`s, which the face, the reply sinks and the pump share.
+  A group's join makes several such cells beside it (the members' rows, the link, the driver, the
+  stop and the take flags, the connectivity events), so moving the stage's alone into the
+  session's arena would remove none of `Rc`'s code from the build and would split one group's
+  memory between two homes. The gain row G names is the join's: its shared cells made as one
+  value in one place, which is a step of the group's face and not of its stage, and it is left to
+  the register with that name.
+
+Expected: glw16 0 bytes against the switch's expectation (it repairs what did not compile);
+D2 off in the zenoh-pico preset, where the group driver keeps no held slot and its hold's code
+(`offer_again`, `held_lane` and the frame head's decode it reads) leaves the build: 500 to
+1,500 bytes in a build that joins a group, 0 in the preset cases with none; receive Ir none.
+
+Next: T3c with the gate widening of 17.1.
+
+### 20.6 The reds of the switch repaired, and T3c's first piece
+
+- **A cut chain's drop marker was dropped** (4a0918a553). With the hold, the first fragment of a
+  chain the full socket refused was held, the next fragment's ask found no room and the walk cut
+  the chain with its drop marker, which it hands over without an ask, as upstream's stop batch is
+  outside its pool; the driver dropped any frame handed over while one was held, so the marker
+  never left and a member waited on a chain that never ended (`tests::group::cut`). The section
+  18 rule that made such a frame a drop is withdrawn: the held frames are a queue in the slots
+  they were written in (no more than the slots the driver lends), offered first to last, and a
+  frame handed over while others are held follows them. The JOIN advertises the first held
+  frame's number on each lane (`HeldFrame::held_lanes`, last to first, so the first of a lane is
+  told last). Held by `driver::tests::a_frame_handed_over_while_one_is_held_follows_it` (red if
+  it is dropped or overtakes) and `held_frames_answer_their_lanes_until_they_leave` (red if the
+  first held is handed before the frames behind it), and by the cut test itself.
+- **Clippy's type complexity** (6dd46b85b3): a step's hand (`StepHand`, `GroupRecords`) and a
+  group joined where the read steps it (`JoinedGroup`) are named by type aliases.
+- **`CoopEngine::rooms` dead in a build without the hold** (9c5c88b1b7): its one reader is a
+  test of the hold, so it takes `multicast-send-hold` too.
+- **T3c's first piece: the group's send keeps the dispatch's rules** (c935b1c55b). What the tokio
+  engine's group needs of `GroupTx` that the unicast dispatch already does: a droppable message
+  behind a holder follows the group's queue profile (`HeldDrop::WaitForRoom` asks the link for
+  room within the message's wait, under `tx-held-wait`; `DropAtOnce` is `PushOutcome::Held`);
+  `send_at_once` drops at once whatever the profile; a Control message fences the link
+  (`BoxedLinkDriver::tx_fence`); `try_reserve` and `send_reserved` are the reservation a
+  publish that reaches every destination or none takes; `advertise` reads each conduit under its
+  lock, hands a window's open frame over first, and fences the link, so the JOIN queued next
+  advertises numbers no frame it can pass is below. A group of `wz-session-mcu` keeps
+  `DropAtOnce` (its senders may share one thread with the holder). `TxConduits::conduit` is
+  compiled in every build, as `advertise` reads it. Held by `bundle_tests::group_tx_tests`:
+  `a_join_reads_past_the_frames_handed_over_and_fences_the_link`,
+  `a_join_hands_the_open_frame_over_before_it_reads_past_it` (batching),
+  `a_control_message_is_sent_behind_what_the_link_holds` (QoS),
+  `a_message_sent_under_reserved_room_asks_the_link_for_none`,
+  `behind_a_holder_picos_profile_drops_at_once` and
+  `behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait` (`tx-held-wait`). The
+  bundle tests' runtime tries its lock (`try_lock`) where it waited, so a test can send from
+  inside a send's body.
+
+Expected: 0 bytes on the pico preset cases (no group); a build that joins a group in the coop
+engine a few words (the fence's call, the queue of held frames); receive Ir none.
+
+### 20.7 T3c read again, and the open items
+
+- **"`push_frame` leaves every build" is not T3c's alone.** `push_frame` has a second caller
+  besides the tokio pipeline: `multicast_tx_emit` (over `UnboundedCollect`), which the MCU pump
+  given no stage frames its pull seam's items with (`multicast_tx_emit_offer` on the heap
+  profile, `wz-session-mcu::group_drive`'s TxData drain) and the lwIP group tests call. T3c moves
+  the tokio group onto `GroupTx` and removes what only it reads (`multicast_tx_push`,
+  `multicast_tx_push_batched`, `MulticastBatch`, `MulticastTxConduit`, the lent arm of
+  `MulticastTxQueue`); `push_frame` and `multicast_tx_emit` leave with a step of their own
+  (T3d), which gives the stageless pump a `GroupTx` over its socket.
+- **The tokio group's JOIN, as T3c is to write it.** The plane's record of what each lane queued
+  (`Stage::queued`, the written conduits `on_wire`) is how the JOIN avoids advertising past a
+  frame still queued behind it; upstream keeps the same by the latest number a written batch
+  carries (`io/zenoh-transport/src/multicast/link.rs` @ `if let Some(sn) = batch.codec.latest_sn.reliable {`).
+  The walk hands the driver bytes and not numbers, and a compressing group's bytes cannot be
+  read for them, so the record is replaced, not moved: the JOIN reads `GroupTx::advertise`,
+  which hands the open frames over and fences the lanes, and is queued as the Control message
+  the fence holds behind them. The written channel keeps only the counts.
+- **The rest of T3c**: the gate widening of 17.1 (an audit of `transport_tx`'s items against
+  a build with `session-multicast` and no `session-unicast` found the readers `GroupTx` does not
+  reach: `reset` of `TransportTx`, `BatchTx` and `TxConduits`, the fragment credit's setters,
+  `shape_lanes`, `send_wire_this_link` and its urgent twin, the windows' `is_active`,
+  `is_auto`, `set_auto`, `replies_held` and `caller_window_open`, the three lend sums and their
+  `add`s, `REPLIES_HOLD`; every `transport-multilink` arm, which names `LinkState`; and the doc
+  links into `session_actions` and `drive`. `transport-qos` implies `session-unicast`, so its
+  arms need nothing); then the tokio pipeline's `Link` over `GroupTx<TokioRuntime>` and a group
+  write driver over its lanes (the UDP write driver's shape, with its pool's lend), the tap over
+  the same, the reservation through `try_reserve`/`send_reserved`, the window kept as the
+  producer's and applied to each link it attaches.
+- **Open for the group's face: one value for the join's shared cells.** F8b's gain (section 20.5)
+  is the join's: the cells a group's join makes beside the stage (the members' rows, the link,
+  the driver, the stop and the take flags, the connectivity events) made as one value in one
+  place. Left to the register as a step of the group's face.
+- **Open: the tokio group's counters.** `GroupTx`'s emit counts what it hands the link into its
+  own `TransportStats`; the tokio loop counts what its writer wrote into its recorder. One home
+  a counter (as the MCU stage has) is a step after T3c.
+
+### 20.8 A numbered drop counted once, and T3c's gate
+
+- **A drop the driver decides is the transport's, counted once** (1cb75e6d3a). Without the hold a
+  frame whose ask allowed no wait and that a full socket refused was counted twice: the driver
+  answered the walk's emit `Dropped(NoTxSlot)`, which the emit counts in the group's
+  `TransportStats` as it counts every frame a link dropped, and the driver kept a count of its
+  own (`HeldFrame::congested`, section 20.1), which `GroupTxStage::drops_total` added. The
+  driver's count is gone: the emit is the one home of a frame dropped once it had its number, and
+  `drops_total` counts what was dropped before a number (the session's drops of each conduit and
+  the replies). Held by `stage::tests::a_reply_the_socket_has_no_room_for_is_the_transports_drop`
+  (no hold; red if `drops_total` counts the numbered drop, or, with `transport-stats`, the
+  transport does not count it once), `driver::tests::a_frame_asked_at_once_is_not_waited_for_on_a_full_socket`
+  (red if the at-once frame is answered anything but the drop, or counted as lost), and by the
+  engine's `tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops`.
+- **T3c's gate, as landed** (6f79365718). `transport_tx` compiles with the storage profile and
+  either transport. Section 17.1 read the module as dead code without a unicast session until the
+  tokio group sends through it; read again, `GroupTx` is public, so the walk it reaches has a
+  reader in any build that compiles it, and what needs a gate is what only a unicast session
+  reads. An audit of the module over twenty-odd builds with `session-multicast` and no
+  `session-unicast` (each item's reachability from the public items under the build's `cfg`, the
+  fields read, the names a live item calls) gave the conjuncts: `session-unicast` on the reopen's
+  resets (`TransportTx`, `TxConduits`, `BatchTx`), the fragment credit's setter and reader,
+  `shape_lanes`, `send_wire_this_link` and its urgent twin, the windows' `is_active`,
+  `is_auto`, `set_auto`, `replies_held`, `caller_window_open` and `REPLIES_HOLD`, the three
+  lend sums and their `add`s, every `transport-multilink` arm (which names `LinkState`), and the
+  session's arms of the emit's, the refusal's and the lend's gates (the establishment codecs, the
+  Close, the keepalive); `any(session-unicast, <a sending codec>)` on what a send reads too (the
+  fragment credit's cell, `windows`, `WINDOW_LINK`, `WINDOW_REPLIES`, the fragment and frame
+  lend counts' fields), and `any(session-unicast, <a sending codec>, transport-batching)`, the
+  emit's own gate without the session, on what only the emit reads (the registry partition, its
+  accessor and `record_on_link`, `compresses_batches`). Doc links into `session_actions` and
+  `drive` are words. `MulticastTxMeta::group_message` and its test drop `session-unicast`.
+  No behaviour changes in a build with `session-unicast`; the window tests that name
+  `WINDOW_REPLIES` take its gate.
+
+Expected: the no-hold group builds 0 to a few words (a counter cell and its add gone); T3c's gate
+0 bytes in every build (generic code is instantiated only where called); receive Ir none.
+
+Next: T3c-3, the tokio group over `GroupTx`.
+
+### 20.9 T3c-3: the tokio group onto its transmit state, as landed
+
+- **A group's limits and its items' bodies read in one place** (02aba257d0).
+  `GroupTxLimits::of_group` reads a group's limits off its `MulticastParams` (the frame budget,
+  the ring, the conduits, the compression, the queue's waits, no bound on a chain); the MCU stage
+  takes them and overrides only its held-drop rule. `MulticastTxMeta` (`of_item`, `conduit`,
+  `group_message`) and `multicast_tx_item_body` compile for every item a group sends (the gate
+  that makes `MulticastTxItem` inhabited), where they asked for `codec-push`; `of_encoded`,
+  `of_reply` and the arms of the items only `codec-push` builds keep it. Held by
+  `bundle_tests::group_tx_tests::a_groups_limits_are_read_off_its_parameters` (red if a limit is
+  read off another parameter or a chain is bounded).
+- **The tokio group sends through `GroupTx<TokioRuntime>`** (8d52217e3d). The pipeline's `Link`
+  holds the group's transmit state over `GroupWriteDriver`, its lanes as a `BoxedLinkDriver`:
+  their room, their reservation and their fence, and under `runtime-zero-copy` the pool's slots
+  lent through `LendTable` up to the group's batch, as `UdpWriteDriver` lends them. A push is
+  namespaced, framed by `MulticastTxMeta::of_item(..).group_message(multicast_tx_bytes(..))` and
+  sent with `GroupTx::send` and the item's body; an error of the link (its lanes closed) is
+  answered pushed, lost with the link, as before. A reservation is `GroupTx::try_reserve` of the
+  item's `multicast_tx_frames` (a `RoomPermit`), and the push under it `send_reserved`. What a
+  push did behind a held conduit is `GroupTx`'s (`HeldDrop` and its sender flags), where the
+  pipeline kept its own (`droppable_stage`, `SenderInside`).
+- **The JOIN and the Close leave behind what they pass.** `MulticastTxPlane::enqueue_control`
+  takes the encoder of the message: `Link::enqueue_control` calls `GroupTx::advertise` (the
+  window's open frames handed over, each conduit read under its lock, the lanes fenced), encodes
+  the message from those numbers and queues it on the Control lane. The Close takes the same way
+  and ignores the numbers, so a window's frames still leave before it.
+- **Gone**: `Stage`, `Stages`, `Queued`, `StageQueue`, `SenderInside`, `droppable_stage`,
+  `Link::flush_window`, the tap's settling of stage records, the plane's `on_wire` and its
+  per-priority report: the written channel carries each written datagram's size alone.
+- **The batch window** stays the producer's (`window_open`, now under `transport-batching`, which
+  the producer's `batch_*` take, as the session's callers already did). It is applied to a link's
+  transmit state when the link is attached, under the slot's write lock, and to the attached link
+  after the flag is written, so a window opened or closed while a link attaches reaches it.
+- **Tests.** Three tokio tests that held a stage's lock or called `droppable_stage` are removed
+  (`under_the_pico_profile_a_droppable_push_behind_a_held_stage_asks_nothing`,
+  `under_the_pico_profile_a_droppable_push_waits_for_a_holder_that_is_not_a_push`,
+  `a_droppable_push_whose_lane_has_room_waits_for_a_held_stage`): a conduit of `GroupTx` cannot
+  be held from outside the core, and the behaviour is `GroupTx::send_within`'s, held there by
+  `behind_a_holder_picos_profile_drops_at_once` and
+  `behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait`. The tests that wait
+  for a blocking push to hold its conduit read `GroupTx::sending`. Added, in
+  `multicast_pipeline::tests`: `a_join_reads_past_what_was_handed_over_and_leaves_behind_it`
+  (QoS; red if the JOIN is not fenced behind the data or reads numbers before the frame handed
+  over), `a_join_hands_the_windows_open_frame_over_first` and
+  `a_window_opened_before_the_link_attaches_holds_its_messages` (batching; red if the open frame
+  stays behind the JOIN, or an attach leaves the producer's window off the link). The window tests
+  take `transport-batching`.
+- **Allocation figures, predicted from the walk's code and not measured by this lane**
+  (`tests/datagram_tx_pool_allocations.rs`): the heap queue allocates two per datagram (the frame
+  the walk encodes when no slot is lent, and the queue's copy of it; one before), and the fragments
+  of a frame past the batch are written into lent slots from the message's encoder (none per push;
+  four before, from the heap). The pooled steady state, burst and large class stay at none.
+
+Expected: the pico preset cases 0 bytes (no tokio). A tokio build with both transports loses the
+pipeline's own push (`multicast_tx_push_in` over `StageQueue`, `MulticastBatch`), its walk being
+the unicast session's, already instantiated; a multicast-only tokio build trades that push for the
+walk. Receive Ir none (the receive path is untouched).
+
+Residue, stated:
+- The heap queue's second copy: a `BoxedLinkDriver` takes a frame by borrow, so a heap link copies
+  it, unicast and group alike. An owned send on the driver would remove it for both.
+- `GroupTx`'s emit counts into its own `TransportStats` beside the plane's recorder: the open item
+  of 20.7 (one home for the tokio group's counters).
+- A JOIN takes each conduit's lock, so it waits behind a blocking push that waits for room under
+  it, as the plane's record of stages did before.
+- A reservation on a link whose lanes are closed is answered no room, where it was `Unlinked`.
+
+Next: T3c-4 (`multicast_tx_push`, `multicast_tx_push_batched`, `MulticastBatch`,
+`MulticastTxConduit` and the lent arm of `MulticastTxQueue` out of the core, which no build reads
+now but the stageless pump's emit), then T3d.
+
+### 20.10 T3c-4: the queue walk out of the core, and T3d read
+
+- **What only a queue read leaves the core** (4938f518e8). No build reads `MulticastTxQueue`
+  since the tokio group sends through `GroupTx` (20.9): its one implementation was the collector
+  under `multicast_tx_emit`, which always had room and lent nothing. Gone with it:
+  `multicast_tx_push`, `multicast_tx_push_batched`, `multicast_tx_push_encoded`,
+  `multicast_tx_push_meta`, `multicast_tx_push_staged`, `multicast_tx_encode_into`,
+  `multicast_tx_encoded_conduit`, `multicast_tx_conduit`, `multicast_tx_droppable`,
+  `MulticastTxDatagram`, `MulticastBatch`, `MulticastTxMint`, `MulticastTxConduit`, the
+  lent arm (`enqueue_lent`), `push_frame` and its `FramedBody`, `enqueue_wire`, and
+  `MulticastTxLanes`, whose one reader was a test since the coop group's stage moved onto
+  `GroupTx`. `push_body` loses its group arm (no group writes a Push with it now).
+- **The heap emit is the frame and its chain, with no queue.** `multicast_tx_emit` reads the
+  item's framing once (`frame_meta`, the reading `MulticastTxMeta::of_item` gives `GroupTx`),
+  mints, writes the frame with the item's one writer (`multicast_tx_item_body` over
+  `encode_frame_envelope`, one instance for every kind where the walk was instantiated per kind),
+  cuts it with `multicast_frame_or_fragments` at the group's frame budget, and makes each datagram
+  a batch when the group compresses. A body its encoder refuses sends nothing and skips its number,
+  as before. The bytes and the numbers are the ones the collector took.
+- **Tests.** The tests of the queue (room asked before a number, the waits a congestion control
+  names, a chain stopped by a drop marker, the window, the held conduit, the lend's slots and its
+  fallbacks, the lanes) went with it: `GroupTx` holds that behaviour, in
+  `bundle_tests::group_tx_tests` and the walk's own tests. Rewritten against what is left:
+  `a_message_is_counted_no_fewer_datagrams_than_it_is_sent_as` (fragmentation; red if a chain is
+  counted one), `a_lent_message_is_framed_as_the_owned_one_is` and
+  `a_response_final_written_from_its_numbers_is_framed_as_the_owned_one_is` (red if the lent form
+  hands `GroupTx` another band, channel, congestion control, bound or body than the owned item),
+  `a_chain_is_the_frame_its_message_fragments_into` (fragmentation; red if the emit mints or
+  writes otherwise), `a_compressing_group_sends_its_frame_as_a_batch` and
+  `a_compressing_groups_fragments_fit_the_batch_with_their_header` (compression), and a new
+  `a_message_mints_on_the_ring_of_its_channel` (red if the channel is read off anything but the
+  item's framing).
+
+Expected: no group builds 0 bytes; a heap build whose pump frames its pull seam's items loses the
+per-kind instances of the walk (each kind's closure instantiated `push_frame` with the queue's
+room, lend and window arms) for one frame writer and the chain cutter it already links; the coop
+and tokio groups 0 (they reached none of it); receive Ir none.
+
+**T3d read: the stageless pump over a `GroupTx` is not a step of its own.** `push_frame` left
+every build with T3c-4. What frames the pull seam's items of a pump with no stage is now the
+emit above on the heap and `multicast_tx_emit_lent` with no allocator, both over the frame and
+fragment writers every send uses. Putting a `GroupTx` under that pump does not hold as one step:
+- the slot profile's runtime names a concrete driver (`SlotSink<D>`), so a group there would
+  compile a second instance of the walk beside the unicast one (section 18), which grows the
+  no-heap cases that carry a group; the no-allocator emit is the smaller framer there;
+- a heap build without `codec-push` has no stage (the stage's gate), and its items are replies;
+- a heap pump with `codec-push` needs a driver over its socket and a pace of its host
+  (`GroupDriver`, `GroupTxPace`), which the coop engine's face makes with the join's other
+  shared cells. For `wz-session-lwip`'s pump that is the open item of 20.7 (one value for the
+  join's shared cells, made in `wz-session-mcu` and not in the engine), and T3d follows it: the
+  pump makes its stage from that value when its host attaches none, and `multicast_tx_emit` then
+  has no heap caller but the tests.
+
+**Debt, one item for both transports: the heap link's second copy.** A `BoxedLinkDriver` takes a
+frame by borrow (`send`), so a link with no lent slot copies the frame the walk built into a
+vector of its own: the unicast link and the group alike (20.9, the tokio group's two allocations
+a datagram). The repayment is one door on the driver, an owned send that takes the frame the walk
+built, which the walk calls where it holds an owned frame; it removes the copy on every heap link
+at once, so it is one item and not one a transport.
+
+Next: the join's shared cells as one value in `wz-session-mcu`, then T3d over it; the tokio
+group's counters in one home (20.7).
+
+### 20.11 The join's shared cells as one value
+
+- **One value for the cells a group's join shares** (2b911bff12). `GroupShared<X>`
+  (`wz_session_mcu::group_drive`) is what the holder of a group session and the session share,
+  made where the group is joined: the JOIN the holder asks for between two beacons (`ask_join`, taken by the
+  session's step), when the session is next due (`due_us`, published after each step), the meter
+  the session spaces what it receives on (`resource-snapshot`), and the holder's own cells `X`,
+  its last field, in one allocation. The session holds the same value with `X` unnamed
+  (`GroupShared<dyn Any>`, `GroupShared::unnamed`), so `MulticastSessionSeed`,
+  `MulticastSessionPlace` and the task keep their types. It replaces `JoinAsk`, `GroupDue`,
+  `with_join_ask`, `with_due` and `with_meter` (one `with_shared`); the pump's meter is read
+  off it (`attach_meter` takes the value), and a slot build, whose holder steps its group itself
+  and never attached a meter, keeps none.
+- **The coop face's cells are its `X`** (`FaceCells`): the members' rows, the keyexpr asks of
+  the members, the mark of input, the stop, where the read leaves how the session ended (without
+  `wz_round`; the face keeps only whether it read that end), and the connectivity events. A join
+  made nine allocations for these (eight under `wz_round`), each its own `Rc` type with its own
+  drop; it makes one. The read's `GroupReads` and the task's closures hold one clone of it where
+  they held up to eight.
+- **What stays apart, and why.** The link (`GroupLink`) is freed by the face that lets it go
+  while the stage still lives, so a join of the group again finds the stack's table free; the
+  driver lives in the link arena (`CellRc`, counted against the links); the stage is shared by
+  the reply sinks. Three lifetimes, three values; folding them into the join's cells would tie the
+  transport's release to the last reply sink.
+- **Tests.** `group_drive::shared::tests::the_sessions_clone_is_the_holders_value` (red if the
+  unnamed clone copies the cells, or a look leaves an ask standing; two asks before a look are one
+  JOIN) and `the_meter_the_session_spaces_on_is_the_one_the_holder_reads` (`resource-snapshot`).
+  The place's tests (`a_session_held_in_its_place_steps_as_its_task_would_and_is_joined_again_there`,
+  `a_session_let_go_of_in_its_place_leaves_the_place_for_the_next_join`) and the pump's meter test
+  read the new value; the coop engine's group tests hold the face unchanged.
+
+Expected: a coop build that joins a group loses the per-type reference-count code of eight cells
+(their `Rc::new`, drop and `drop_slow` instances) for one; the zenoh-pico preset cases that
+carry the coop group shrink by that, those with none 0. Receive Ir: the unicast receive 0; a group
+step reads the join ask and publishes the due through the unnamed value, whose field offset is
+computed from its alignment (a few instructions a step where the two `Rc<Cell>`s were read
+directly).
+
+Next: T3d over a one-place construction of a group's link, driver and stage.
+
+### 20.12 The reds of T3c-3 and T3c-4 repaired
+
+- **A group's send gate in a group-only build** (0a7251c3fe). `GroupTx::new` opens its link's
+  send gate at once, and `SendGate::open` was compiled only with `session-unicast` (the doors
+  that settle a unicast link's limits), so a build with `session-multicast` alone did not compile.
+  The gate's opener now takes the transmit state's own gate (`storage-profile` and either
+  transport): a group's limits are its own from the start, so the rule that an open gate has its
+  limits in place holds for it too. Held by the multicast-only build of `wz-session-core`.
+- **The tokio producer's link read compiled for its readers** (3cd7d23cfb). Since a push reaches
+  the link through the shared state (20.9), `MulticastTxProducer::attached` is read only by the
+  batch window and the reservation; it takes `any(transport-batching, codec-push)`.
+- **A pooled frame takes its own class at once** (280e2e65c0). The slot choice is right and the
+  test's premise was the queue walk's: that walk encoded into a small slot first and gave it back
+  when the frame did not fit (`returned` 2). `GroupWriteDriver` asks the pool for the frame's own
+  size and `TxPool::acquire` gives the smallest class that holds it, so no slot goes back
+  unwritten. `every_pooled_multicast_slot_comes_home_through_its_lifecycle` now expects
+  `returned` 0 (red if a frame is tried in a class too small for it first).
+
+Expected: 0 bytes in every build that compiled before; the group-only core build compiles.
+
+### 20.13 T3d: a group's link, driver and stage made in one place; the stageless pump read
+
+- **One constructor for a joined group** (36dd6e750e). `GroupTxStage::joined`
+  (`wz_session_mcu::group_drive`) takes the group's transport, its parameters, the session's
+  limits and a pace made from the link's weak handle, and returns the link the session opens and
+  the holder keeps, with the stage over a counted driver that reaches the link weakly. It reads the
+  transport's datagram budget once (`MulticastParams::framed_to`): a transport that carries less
+  than the group's batch has the stage's frames and the driver's slots cut to it, where the coop
+  face read it itself before. The driver's count kind is the runtime's (`LinkSink` names it), so
+  the coop engine's driver is still counted against its links and a test's on the heap. The coop
+  face's join (`GroupFace::made`) and the stage's tests make the group through it; the face keeps
+  only its pace (`DriverPace`), the one part that is the host's.
+- **Tests.** `stage::tests::a_transport_that_carries_less_than_the_batch_has_its_frames_cut_to_it`
+  (red if the stage is framed by the group's batch where the transport names less: the long put
+  would leave whole, past the budget); every other stage test makes its group through the
+  constructor, so one whose driver held the link strongly turns
+  `a_rejoin_after_a_leave_takes_the_stacks_table_again` red.
+- **The stageless pump does not take it, and why (the premise of T3d's second half does not
+  hold).** A driver must reach the group's transport while the pump holds it, so the transport
+  has to be shared (`GroupLink`, an `Rc`) and the driver erased into a `'static` sink. Only the
+  task forms own their transport (`multicast_session_task`, its seeded form and
+  `MulticastSessionPlace`); `run_multicast_session`, its shutdown form and `MulticastPump::new`
+  borrow it (`&mut T`), and `run_multicast_session_rejoining` lends it to the shutdown form at
+  each join. The lwIP crate's loops (`wz_session_lwip::multicast_drive::run_multicast_session` and
+  its shutdown and rejoining forms) and the multicast end-to-end image drive their group through
+  the borrowing forms. A stage made by the task forms alone would leave the framer
+  (`multicast_tx_emit_offer` and `TxBacklog`) compiled in every heap build with `codec-push`,
+  add a second walk and driver beside it, and give one pump two transmit disciplines by entry
+  point: its pull seam's items kept for the next step when the socket is full through a borrowing
+  form, dropped as a reply at once through an owning one. That is two facts where there was one,
+  for no byte saved in any image. The heap without `codec-push` has no stage at all (its items
+  are replies, `multicast_tx_emit` frames them), and the slot profile frames with no allocator.
+- **What would make it true**: the borrowing entry points taking their transport by value (the
+  rejoining form already does, for the lwIP bind it must drop), so that every heap pump owns what
+  its stage's driver reaches; then the pump makes its stage with `GroupTxStage::joined` when its
+  holder attaches none, and the framer leaves the heap builds with `codec-push`. It changes the
+  lwIP crate's public loop and its end-to-end image, and no zenoh-pico preset case carries that
+  pump, so it is left to the register as an item of its own and not taken here.
+
+Expected: the coop face's join compiles the same calls in the same order (the budget read, the
+link, the driver, the stage), now in one generic function instantiated once per runtime and driver
+the build holds: 0 bytes in the zenoh-pico preset cases that carry the coop group, up to the few
+bytes of a call not inlined; those with no group 0. Receive Ir none (no receive path is touched).
+
+Next: the tokio group's counters in one home (20.7).
+
+### 20.14 The tokio group's counters, read: two homes, and the choice before the step
+
+What the code does now (`transport-stats`), read before any commit:
+- **The walk counts each frame into the group's transmit state.** `GroupTx`'s emit charges every
+  write the driver accepted to `TransportTx::stats` (`inc_tx`, one transport message and its
+  bytes) and every refused one to its drops, and would charge the registry partition
+  `TransportTx::metrics` too if the link had a slot; a group's `LinkTx` is made with none
+  (`GroupTx::new`). The MCU stage reads these counters as the group's (`GroupTxStage::stats`), and
+  its pump counts its receives and beacons into the same value: one home.
+- **The tokio loop counts the same frames again, elsewhere.** `MulticastTxPlane` forwards each
+  push's tally and outcome (`pushed`) and each datagram its writer wrote (`written`) over two
+  channels to the loop's recorder (`MulticastTransportStats`, the registry's `MulticastMetrics`
+  partition, or none). No reader in the tokio crates reads `GroupTx::stats` of the pipeline's
+  link: on the tokio group every frame is counted twice and one count is never read.
+- **The two do not count the same moment.** The walk charges a frame when the driver accepts it
+  (for the tokio driver, when it is on the lanes), as it charges a unicast session's frames on the
+  same tokio lanes; the recorder charges a datagram once the writer's socket took it, upstream's
+  moment (`io/zenoh-transport/src/multicast/link.rs` @ `stats.inc_transport_message(zenoh_stats::Tx,  1);`
+  for the JOIN, the batch's own count for data). A refused socket write is a drop in neither the
+  recorder nor the walk today (the writer drops it uncounted).
+
+The choice, which decides the step's shape:
+- **(a) The walk's partition is the group's home.** `GroupTx` is made with a link slot in its
+  `TransportMetrics` partition (the one `MulticastMetrics` wraps today), the walk counts the TX
+  side there as it does a unicast link's, the network messages are counted at the push as the MCU
+  stage counts them, and the recorder counts only what the walk does not see (receives, peers,
+  the JOIN and the Close it queues past the walk). The `pushed` and `written` channels and their
+  record go. Cost: the registry's TX bytes move from the write to the hand-over, as a unicast
+  tokio session's already are; the registry partition moves into the transmit state, so a rejoin
+  (a new `Link`, a new `GroupTx`) must hand the partition on rather than start at zero.
+- **(b) The recorder is the group's home.** The walk does not count a group's frames (a counting
+  switch on `GroupTx` or its `LinkTx`), the MCU stage counts through the recorder as the tokio
+  plane does, and the driver of each runtime counts what its socket took. Cost: a switch in the
+  walk's write seam, which the unicast session shares, and 20.8's ruling (the emit is the one home
+  of a numbered drop) taken back for groups.
+
+(a) keeps one counting seam for every transport (the walk's write) and removes code from the
+tokio group; (b) keeps upstream's moment and adds a switch to the shared seam. This lane reads (a)
+as the structure the rest of the transmit path already has, and takes it only on main's ruling,
+since it moves when the registry's TX bytes are charged.
+
+### 20.15 The tokio group's counters in one home; two reds of 2a0a6cf77d
+
+Main ruled (a) of 20.14. What landed:
+
+- **Two reds, fixed at the root.** 52948c1149: `multicast_tx`'s `Priority` import was
+  unconditional, while every user of it is gated by a codec; a group build with no codec
+  (`wz-runtime-tokio` with only `transport-multicast`) found it unused. It is gated as its users
+  are. 045670ccb6: `GroupShared::unnamed` cloned with `Rc::clone` under the unnamed type, which
+  infers the argument as that type too; it clones as the typed handle and unsizes the clone.
+- **One definition of a write handed over** (609fbf22c0). The walk's emit charged a write through
+  a closure; it is `TransportTx::count_wire` now, compiled with `transport-stats` alone, as is the
+  transmit state's registry partition, so a group with no codec counts its JOIN where a unicast
+  session counts a frame. `GroupTx::with_partition` makes a group's transmit state over a
+  partition and its link's cells, `GroupTx::partition` lends it, `GroupTx::take_partition`
+  takes it back and `GroupTx::count_control` charges a transport message handed to the link past
+  the walk. `GroupCells` are a group's own cells wherever its partition is held;
+  `MulticastMetrics` counts through them, and lends and takes back its group partition.
+- **The tokio group counts in one home** (e54dc39566). A transport
+  (`MulticastTransportStats`) the producer counts into (`MulticastTxProducer::count_into`, set by
+  each join's `GroupFaceRecorder`) lends its group partition to the transmit state of each link
+  the plane makes, and the link's last holder hands it back from its drop, which runs before the
+  lanes close, so a finished plane has handed back every count. A reader that meets a link
+  handing it back waits for it (a condition variable), so the partition is never read in two
+  places or in none. The walk counts each frame where it is handed to the lanes, the JOIN and
+  the Close are counted where the plane hands them over, and each push counts its message where
+  it is pushed (sent in the wire counters and the registry, a drop in the registry), as the MCU
+  stage does. The `pushed` and `written` channels, `GroupWrites`, `GroupInline` and the plane's
+  `record` are gone; the recorder hears only what the loop receives and who comes and goes.
+- **The rejoin, read.** The partition is handed from link to link of one transport, which is the
+  hand-over the ruling asked for. A group face's re-join is not that: it opens a new transport in
+  the node's registry (`node_stats.rs` @ `a re-join is a new transport`, as upstream deletes a
+  transport whose link failed), so each join installs its own transport on the producer and
+  counts from zero, and the closed one keeps its last counts. Handing the old partition to it
+  would count every earlier frame again under the new transport.
+- **Tests.** `a_second_link_of_a_transport_counts_on_from_the_first` (two drives of one transport
+  through one producer: the second reading is the sum of both links' written bytes and
+  datagrams and two puts; red if a link does not hand its counts back, or a datagram is counted
+  where handed over and again where written). `the_drive_loop_records_each_count_where_upstream_takes_it`
+  holds the TX bytes and transport messages equal to what the link wrote, now from the walk's
+  count. The gated-group tests count each push by what it answered, since the loop no longer
+  hears it; `a_datagram_written_by_its_producer_is_noted_as_the_transmit_task_notes_one` went
+  with `GroupInline`: a producer's inline write is counted at its hand-over like any other.
+
+Expected: no zenoh-pico preset case carries the tokio group, so 0 bytes there; the emit's count is
+the same code as a method. Receive Ir none (the receive path of a group counts as before, into
+whichever holds the partition).
+
+### 20.16 The lane onto main after integration j
+
+Main landed the lane at 8794590753 in integration j (`int-j-merges.md`); the lane's later
+commits were brought onto main by a merge (fd223f83f9), not a rebase. Main's resolutions are the
+ground truth; where the lane and main met, the result reads as follows.
+
+- **Telling a member came or went** (`engine/group.rs`). Main made `MemberRows::came` and
+  `went` hand back the member and `GroupFace::tell_came` / `tell_went` its row, read as
+  `member_row` reads one; the lane holds the members and the label in the join's one value of
+  cells. Both kept: main's bodies read `self.cells().members` and `self.cells().events.label`.
+- **A group's receive buffer** (`app_link.rs`, `raweth_group.rs`). Main gives a group what
+  the session gave it (`GroupBuffer`: lent, sized or the widest) and refuses a buffer the heap
+  does not give before anything is opened; the lane splits a group's transport into the half
+  that sends and the half that receives. Both kept: the buffer is taken first
+  (`GroupRx::of_heap` for the program's transport, `GroupRx::given` for raw Ethernet, whose
+  `new` returns `None` on a refused heap), then the link or the device is opened and shared by
+  the two halves, and the receive half holds the buffer.
+- **Derived files.** The two host profiles keep the lane's `multicast-send-hold` line beside
+  main's comment on the advanced plane's behaviours. `statement_vectors.json` is main's: its
+  digests are computed by `scripts/lib/wz_config.py --emit statement-vectors`, which this lane
+  does not run, so the vectors do not yet name `multicast-send-hold`; main regenerates every
+  derived file with `wz_config.py --write` (the textually merged `items_generated.rs`,
+  `Kconfig.capabilities` and the zenoh-pico defconfig included) before `--check`.
+
+Nothing was built. The tests that hold the two resolutions are main's and the lane's own, unchanged:
+`told_tests` (the member handed back); in `app_link.rs`,
+`a_group_over_a_lent_buffer_reads_into_it_and_drops_what_it_cannot_hold` and
+`links_lent_group_buffers_give_each_group_one`; in `raweth_group.rs`,
+`a_reth_group_opens_its_interface_and_another_is_the_wrapped_joiners` and
+`a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`.
+
+### 20.17 The lane onto integration k: one shell for a group over the lane's stage
+
+Integration k (`05e2911339`, landed on main as `b5a09705b1`) was merged into the lane, not
+rebased. Its peer-rows lane had already stepped a group's dispatcher and stage in the group's own
+place in the engine (`feat-mcast.md` F4, T6 above; `peer-rows.md` 7.11 to 7.13: the group's row
+in the face table, made at its join, stepped in the read's walk, its seat owed to that row), while
+this lane had made the group's stage one constructor over the transmit walk (`GroupTxStage::joined`),
+split the transport's halves, folded the join's cells into one value (`GroupShared`) and counted
+in one home. Both are kept: k's placement and walk, carrying the lane's stage and cells.
+
+- **The MCU crate** (`group_drive.rs`, `group_drive/shared.rs`, `stage.rs`).
+  `MulticastSessionPlace` and its two tests go, as k removed them: the engine steps its group in
+  its own place and nothing else held one. `JoinAsk` and `GroupDue` stay gone (the lane's
+  `GroupShared` holds both); the two calls k made public on them for the engine's shell are
+  public on the value instead (`GroupShared::take_join_ask`, `GroupShared::publish_due`), and
+  `perform_link_duties` is public as k made it. The stage is the lane's: no writer is left on it
+  for a shell to call (`on_wire`, `offer_held`, `write` of the old stage), since the driver
+  sends each frame on the thread that pushed it.
+- **The engine's group place** (`engine/group.rs`). k's `GroupPlace` and `GroupRun` stay, now
+  read as the MCU pump reads a stage: the run holds the join's cells as the session holds them
+  (`GroupShared`, unnamed) and the stage's answers (`GroupTxAnswers`, from `GroupTxStage::answers`),
+  taken from the join's seed. A step offers the driver's held frame first; the beacon flushes the
+  batch window and advertises `GroupTxAnswers::advertised` into conduits of the group's ring; the
+  stop flushes, offers the held frame and sends the Close; nothing else is written by the step.
+  Its counters are the stage's (`GroupTxAnswers::stats`), its meter the join's. The turn carries
+  the clock, the stop and the bounds alone.
+- **The face** (`GroupFace<W, C>`). The lane's typed stage (`GroupStage<W, C>`, the runtime named
+  by its driver object), `DriverPace`, the split halves (`GroupSide` in both forms, `RoundReceive`)
+  and `FaceCells` in `JoinCells` replace k's `Watched`, `ThroughCell` and its own cell of
+  the join; k's seat in the face (`take_seat`, `GroupSeat<W, C>`), `awaited_input`, `in_run` and
+  `run_entry` stay. One body makes a join's face and its session's parts (`GroupFace::made`, k's
+  `GroupParts`), `None` where the heap refuses the driver; the read form's `join` answers
+  `Option<Self>`, its seed built of those parts, and the round's form builds the MCU task's seed
+  with `with_shared` and `with_tx_stage` as the lane did.
+- **The hand** (`engine/direct.rs`). k's `GroupHand` trait stays and the lane's `StepHand` alias
+  goes; the trait is generic over the face's waits and clock (`GroupHand<W, C>`, records
+  `GroupRecords<W, C>`), and the row's pump and seat are named `GroupPump<L::Waits, C>`,
+  `GroupSeat<L::Waits, C>`.
+- **The engine's join** (`engine.rs`). The read slots' places moved to the face table's rows with
+  k, so the lane's `group_pumps` and `seat_group` on the core go, and with them the
+  `JoinedGroup` alias; `join_group` answers the face, refused as `HeapRefused` where the driver
+  is. The transport's `open_group` (`transport/state.rs`) keeps the lane's two halves beside
+  k's placed halves import.
+
+**Held by** the tests already standing, read against the merged code: `place_tests`' three of k
+(the beacon and an asked JOIN, the place kept across a leave, the Close and a lost link) and the
+Router's bound, now over a stage made by `GroupTxStage::joined` in the engine's own runtime that
+sends nothing (`idle_stage`), the join's cells shared as the session holds them; `side_tests`'
+`run_entry` and awaited-read tests; `split_tests`' reply inside the read; the stage's and
+driver's tests of this lane in `wz-session-mcu`; and the engine's group tests of both lanes
+(`tests::group`, `tests::one_thread`, `tests::group_congested`, `tests::host_group`).
+
+**Expected.** Bytes: the builds with `group` lose the MCU crate's place (`MulticastSessionPlace`
+and its pump instance in the engine were already gone in k) and k's old stage writer; the run's
+step reads the stage through one object, a handful of indirect calls a step. The zenoh-pico preset
+cases that join no group compile none of it. Receive Ir: none on the unicast paths; a group step
+does what k's did less its writes of the stage, which the driver now makes at the push.
+
+Nothing was built or run.
+
+### 20.18 The owned writers off the stage's table: the API twin's codec growth read and taken back
+
+Integration l (main, driver-diet and this lane at 622854f918) measured `pico-api-coop-nostd` by
+area against main: codec 69,886 -> 76,431 (+6,545, past its ratchet) and language +1,176, while
+the driver lost 15,101 in `group_drive::stage`. The brief read the growth as a second
+monomorphised copy of the codecs' encoders for the group's writer type. The symbol lines say
+otherwise: unicast and the group write through one sink type (`TxSink` in both readings). What is
+new is the writers of the OWNED messages and their drop glue:
+`DeclareWire::write_source::<DeclareIn<Heap>, TxSink>` (2,604 with what it inlines),
+`MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` (1,153),
+`QueryWire::write_source::<QueryIn<Heap>, TxSink>` (925), `<ItemBody as WireWrite>::write_wire`
+(1,252), and `drop_glue` of `Box<DeclareIn<Heap>>` (810), `MsgPutIn<Heap>` (241) and
+`QueryIn<Heap>` (31), which the language area counts. The premise of a second instance per sink
+does not hold, and no step makes the encode entry non-generic over its sink.
+
+**Why they were reached.** Integration k's run reads the stage as `Rc<dyn GroupTxAnswers>`
+(20.17), and the trait carried `admit_reply(MulticastTxItem)`, whose body measures, frames and
+writes an owned item with `ItemBody`. A table of methods keeps every method it names, whether or
+not a call reaches it, so the owned writers of every kind came in with the table. Main's pump held
+its stage by type, and with the engine's pull seam `|| None` the call folded away with the item
+it never had. The engine sends nothing owned on a group; these bytes were dead.
+
+**What was done.**
+
+- 5e2f98ffb1 `refactor(session-core)`: an owned item's framing is read once,
+  `MulticastTxFraming::of_item`, the framing a message written from its parts already names.
+  `frame_meta` and `declare_frame_meta` go: the emit and `MulticastTxMeta::of_item` read
+  `of_item(item).meta(params)`, and a `Declare`'s framing is `MulticastTxFraming::of_declare`.
+  `MulticastTxFraming` and the three readings under it are compiled wherever an item is (the
+  item's own gate), no longer with `codec-push` alone. Test
+  `an_item_is_framed_as_its_kind_reads_its_band` (a Push on its publisher's band and channel, a
+  terminator on its own band and the reliable channel, a `Declare` as a control message).
+- 1f0f5e8242 `refactor(session-mcu)`: `GroupTxAnswers::admit_reply` takes the reply lent for
+  the call (`&MulticastTxEncoded`), its body the one `admit_lent_reply` had, which goes.
+  `multicast_tx_item_encoded` hands an owned item as that message (its framing, its count, its
+  one writer, its tally); the pump hands what its seam pulls through it, so the owned writers are
+  compiled with the seam and with none for a seam that yields nothing, and the stage's `enqueue`
+  does the same. Tests `an_item_handed_as_a_lent_message_is_handed_as_the_item` (wz-session-core:
+  framing, bound, bytes and tally of a Put on each channel, a `Declare` and a terminator) and
+  `a_reply_the_pump_pulls_is_sent_through_the_stage` (wz-session-mcu: the pulled reply leaves
+  after the step's JOIN, numbered by the stage, which advertises the number past it).
+- b51f2b936d `refactor(session-mcu)`: the stage writes a declaration reply from its parts in a
+  group build without `liveliness-token` too. The core states `enqueue_declaration_reply` where
+  it declares subscribers as well, and every MCU group build carries `client-subscriber`; the
+  stage's body was gated on `liveliness-token` alone, so such a build took the default, which
+  builds the owned `Declare` and writes it with `ReplyBody`. Test
+  `a_declaration_reply_leaves_as_its_owned_declare_would`.
+
+**Expected.** `pico-api-coop-nostd`: codec back by about the four writers and what only they
+reach (`wz_codecs::{declare, msg_put, query, response, interest}`, `sce_forge_runtime::bounded`,
+the owned arms' share of `ext_view`), about 6 KB, and language by the drop glue, about 1.1 KB;
+`nm -C` holds no `ItemBody`, no `write_source::<...In<...Heap>, ...TxSink>` and no
+`<GroupTxStage<...> as MulticastReplyEnqueue>::enqueue`. The client cases join no group and do
+not compile the stage: unchanged to the byte. A zenoh-pico preset with multicast and without
+liveliness loses the owned `Declare` path of its declaration replies. Receive Ir: nothing on a
+receive path moved; a reply pulled by the pump is sent by the same `admit_reply_body`.
+`<ResponseWriter>::encode_tx::<dyn TxBuf>` is one instance shared by the unicast writer and the
+group's `enqueue_reply_parts`, outlined once it has two callers; it is not a second copy.
+
+**Open.** The stage's overrides of `MulticastReplyEnqueue` are gated by this crate's features,
+which imply the core's; a build that turns the core's feature on through another crate alone
+takes the trait's owned default. The trait whose lent methods have no owned default, each backing
+that queues owned items building them itself, closes that; it moves the tokio and lwIP backings.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features
+  session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats
+  multicast_tx`, and again with `liveliness-token` alone of the declaration planes, with
+  `declare-subscriber` alone, and with `tx-lend-only` added.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive`; and with `client-subscriber` in place of `liveliness-token`.
+- Clippy of both crates with those sets, and `wz-capi-coop`'s group tests with
+  `group,query,queryable,liveliness` and with `group,query,queryable`.
+
+Nothing was built or run.
+
+### 20.19 A member's ask answered behind the JOIN it asked for
+
+**Red.** Main bisected `tests::group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`
+to this lane: `wz-capi-coop` with `tables-on-use,group,app-transport,threads` timed out waiting
+for the put by the declaration, three runs of three, on d71a0fd802 and on integration l, and passed
+on main and without `tables-on-use`.
+
+**Root.** A member that joins late asks the group for its keyexprs as it comes up, before it has
+heard a JOIN of the member it asks; a frame of a member it has not admitted is dropped
+(`MulticastDispatcher`'s `UnknownPeer`). zenoh-pico therefore pushes a JOIN before it answers an
+interest (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`),
+and `GroupKeyexprAnswers` states the same contract (answers after the JOIN the interest asked
+for). While the stage queued replies, `answer_asks` asked the next step for the JOIN and the step
+wrote it ahead of what was queued. Since 20.17 a reply is sent at once, inside the read that
+delivered the ask, and the JOIN still waited for the next step: the answer left first, the asker
+dropped it, and its one ask was spent, so the declared key never mapped and every put named by
+it was dropped. Whether the asker heard a cadence JOIN between its join and its ask decided the
+outcome, which is why one form passed and the other did not; the order itself was wrong in both.
+Which of the two forms' timing makes the on-use form lose every run was not traced further: the
+fix removes the dependence on it.
+
+**Step.**
+
+- 1a607c3463 `fix(session-mcu)`: `GroupTxStage::join_ahead` sends the group's JOIN at once
+  through the stage's driver (`HeldFrame::send_unframed`, offered with no wait and held nowhere),
+  so every answer sent at once after it, the keyexpr answers and the dispatch's, follows it; where
+  the socket still refuses a held frame, refuses the JOIN, or the link is not held open, the JOIN
+  is asked of the next step (`GroupShared::ask_join`) as before. `answer_asks` calls it before
+  any answer. The JOIN is written by `GroupTxAnswers::write_join` (window flushed, the numbers
+  `advertised` writes, the group's own parameters), which the place's beacon (`GroupRun::step`)
+  now calls too, so what a group's JOIN states is the stage's one fact; the stage keeps the
+  group's own parameters and cuts only its frames to the transport's datagram
+  (`GroupTxStage::new` takes `framing` beside `params`). The MCU pump still encodes its own
+  beacon from `advertised`, as it does for a pump with no stage.
+  Tests: `a_join_ahead_leaves_before_what_follows_and_advertises_its_number` (wz-session-mcu: the
+  JOIN leaves before a put sent after it and states the number the put took; no step owes another
+  JOIN), `a_join_ahead_that_cannot_leave_now_is_asked_of_the_step` (wz-session-mcu: a full socket
+  and a closed link leave the JOIN to the step and send nothing; CONTROL a socket with room), and
+  `group::mapped::a_members_ask_for_keyexprs_is_answered_behind_a_join_of_the_member_asked`
+  (wz-capi-coop: in the group's own record of what each member sent, in order, a JOIN of the
+  member asked lies between the late member's ask and the answer; an order, not a time). The
+  in-memory group records every datagram now, not only under `query`.
+
+**Expected.** Client cases join no group: unchanged to the byte. A group build gains
+`join_ahead`, `join_at_once` and `write_join`, and in the form that steps the group itself
+loses the beacon's inline encode to `write_join`; a task-form group build (`wz_round`) keeps the
+pump's encode beside it, a second caller of `encode_join_into_slice`, about a hundred bytes.
+Receive Ir: unchanged for every receive but an interest that asks what is declared now, which
+writes one JOIN inside the read instead of at the next step.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  tables-on-use,group,app-transport,threads tests::group::mapped`, and without `tables-on-use`.
+- Clippy of both crates with those sets.
+
+Nothing was built or run.
+
+### 20.20 A member's first JOIN ahead of anything it sends, its ask included
+
+**Defect.** The other half of 20.19: the joining member's side. A join asks the group for its
+members' keyexprs once (`Core::ask_groups_for_keyexprs`, from the round's bookkeeping and from
+the read's poll of the groups), through the group's stage, which writes at once. A member drops a
+frame of a session whose JOIN it has not heard (`MulticastDispatcher`'s unknown peer), and one
+that still holds an earlier join of the same session reads the new join's numbers as stale until
+its JOIN re-seeds them; zenoh-pico sends its JOIN as it opens the group
+(`vendor/zenoh-pico/src/transport/multicast/transport.c` @ `z_result_t _z_multicast_open_peer(`),
+before it pulls its peers' resources (`_z_interest_pull_resource_from_peers`). Read in the code, two ways put the ask out of that
+order. Where the read steps the group's session itself, a join made again owes its row the
+session, which the row's next read builds and opens; the poll that made the join asked at once,
+on a link not yet open, so the ask was lost and spent. And where the read's reading of the clock
+precedes the build's, the first step skips its beacon, so an ask, or anything else sent before
+the next step, left ahead of the join's first JOIN. Where the faces are tasks of one set the
+join's task opens and beacons before the poll asks, so neither way is reached there, and the rule
+below holds it all the same.
+
+**Step.**
+
+- a76a7a9db3 `fix(session-mcu)`: the rule is the stage's, the one place every frame of the
+  group passes: no frame of a `GroupTxStage` leaves before a JOIN of the group left through it
+  (`GroupTxStage::announced`). `Inner::lead`, at the head of `push_encoded` and of every reply,
+  sends the JOIN at once (`join_at_once`, the seam `join_ahead` uses) ahead of the stage's first
+  frame; where it cannot leave now (a full socket, a link not held open) the frame leaves neither
+  and is a drop, counted on its conduit (`Congested`) or among the replies, since no member could
+  take it. `GroupTxAnswers::write_join` hands its `send` the JOIN and hears whether it left; the
+  first that left marks the stage. The holder's beacon is the stage's JOIN in both forms: the
+  read's `GroupRun::step` already wrote it through `write_join`, and the MCU pump with a stage
+  attached now does too in place of encoding its own from `advertised` (a pump with no stage
+  encodes its own as before). In `wz-capi-coop`, `GroupFace::owes_keyexpr_ask` answers only once
+  the join's stage is announced, so the one ask is made after the join's first JOIN and never
+  spent on a link not yet up, and a quiet read's run counts the ask owed by the same rule
+  (`GroupFace::in_run`).
+  Tests: `nothing_leaves_a_stage_ahead_of_its_first_join` (wz-session-mcu: a message and a reply
+  sent first take the JOIN out ahead of them, the JOIN advertising the number the message took;
+  on a full socket and on a closed link neither leaves and each is a drop; CONTROL the socket
+  with room; one JOIN only, ahead of the first frame), `a_beacon_of_the_holder_is_the_stages_first_join`
+  (wz-session-mcu: a beacon that left marks the stage, one that did not does not), and
+  `group::mapped::a_member_joined_again_asks_for_keyexprs_behind_its_first_join` (wz-capi-coop:
+  a member whose link is cut joins again; the first datagram of its new join is a JOIN, and its
+  ask reaches the other member, which answers it; an order and an answer, not a time). The stage
+  tests whose stage sent before any beacon now read the stage's JOIN first
+  (`a_message_leaves_as_it_is_sent_and_the_join_reads_past_it`,
+  `the_pumps_beacon_advertises_the_numbers_the_stage_handed_over`, the reply, hold, rejoin,
+  datagram-budget and batch-window tests).
+
+**Expected.** Client cases join no group: unchanged to the byte, receive Ir of the pico-compare
+subprofile unchanged. A group build gains one flag on its stage, a test of it at the head of a
+send and a reply, and `announced`; the task-form group's beacon calls `write_join` in place of
+`batch_flush` and `advertised`, beside the stageless encode it keeps. A receive pays one flag
+read per reply it answers.
+
+**Verification (main's).**
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features
+  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
+  group_drive::stage`, and with `multicast-send-hold`, and with `transport-batching,transport-stats`.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  tables-on-use,group,app-transport,threads tests::group::mapped`, without `tables-on-use`, and
+  without `threads` (the read that steps the group's session itself without a quiet run).
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features
+  group,app-transport,threads tests::group` (the beacon counts and the cut-lane JOIN numbers).
+- Clippy of both crates with those sets.
+
+Nothing was built or run.
+
+### Register: the MCU group loops take their transport by value
+
+Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
+its shutdown form and `MulticastPump::new` borrow their transport, and the lwIP crate's loops and
+the multicast end-to-end image drive their group through them. Taking it by value would let every
+heap pump own what its stage's driver reaches, make its stage with `GroupTxStage::joined`, and
+take the framer (`multicast_tx_emit_offer`, `TxBacklog`) out of the heap builds with
+`codec-push`. It changes the lwIP crate's public loop and its end-to-end image.

@@ -32,7 +32,7 @@
 //! the other's address). Delivery is a router-CONFIRMED BARRIER, not a race: the wz
 //! publisher is spawned only after the ROUTER logs `learned a client sub` — its
 //! `client_subs_seen()` readiness witness (R311y139), the data-plane twin of the
-//! query tests' `learned a queryable` barrier — so the pico subscription is provably
+//! query tests' `holds N queryable(s)` barrier — so the pico subscription is provably
 //! installed in `client_subs` before the first Put (a strictly stronger gate than the
 //! zenohd sibling's burst tolerance).
 //!
@@ -95,7 +95,7 @@ fn wz_router_hat_routes_wz_publish_to_pico_zsub() {
     // cannot outrun declare-propagation. The router polls client_subs_seen() on its
     // ~250 ms app tick; the pico's client-side declare above only proves pico EMITTED
     // it, so this gates on the router-side install (the data-plane twin of the query
-    // tests' "learned a queryable" barrier).
+    // tests' "holds N queryable(s)" barrier).
     wait_for_substring(
         &mut r_reader,
         "router-hat: learned a client sub",

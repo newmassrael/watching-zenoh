@@ -2807,9 +2807,10 @@ pub struct SharedSession {
     /// (`vendor/zenoh-pico/src/api/api.c`, the publisher put and delete, the querier get, the
     /// query replies and the batch calls).
     closed: Arc<std::sync::atomic::AtomicBool>,
-    /// What each connectivity listener whose history is being replayed was told of the faces
-    /// ([`wz_capi_port::SessionEngine::told_ledger`]), on the heap, as the faces are read.
-    pub(crate) told: wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>,
+    /// The faces as the session's watchers through its port were last told them, and the one
+    /// teller of their changes, which a history of them is read from
+    /// ([`wz_capi_port::face_record`]).
+    pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
     /// ([`wz_capi_port::QueryHolder::keep_query`]), each under the id its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
@@ -3344,7 +3345,7 @@ impl SharedSession {
             policy,
             aggregation,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            told: wz_capi_port::os::Mutex::new(wz_capi_port::told::ToldLedger::new()),
+            face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
             kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
             #[cfg(feature = "advanced")]
@@ -3687,6 +3688,10 @@ impl SharedSession {
     /// it names has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses the
     /// copy of the key its entity keeps), and when every entity id was handed out
     /// (`NoEntityId`). The rows held, for the entry to keep.
+    ///
+    /// A caller answers a refusal with `?`: the lock it holds is a local of its body and goes
+    /// first, and the key and sink it was handed, its parameters, go after it, so what they keep
+    /// may re-enter the session as it drops.
     fn admit_entry(
         guard: &mut Inner,
         named: [KeyexprRef; 2],
@@ -5761,14 +5766,7 @@ impl SharedSession {
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = match Self::admit_entry(&mut guard, declarations_named(&wire, None)) {
-            Ok(admitted) => admitted,
-            Err(refused) => {
-                drop(guard);
-                drop(wire);
-                return Err(refused);
-            }
-        };
+        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
 
         // R2580 — the local plane is in this walk. MEASURED against
         // `libzenohc.so` before the repair: a token declared here and a
@@ -5910,14 +5908,7 @@ impl SharedSession {
         sink: LivelinessSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = match Self::admit_entry(&mut guard, declarations_named(&wire, None)) {
-            Ok(admitted) => admitted,
-            Err(refused) => {
-                drop(guard);
-                drop(wire);
-                return Err(refused);
-            }
-        };
+        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
 
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
@@ -6842,15 +6833,7 @@ impl SharedSession {
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = match Self::admit_entry(&mut guard, declarations_named(&wire, retraction))
-        {
-            Ok(admitted) => admitted,
-            Err(refused) => {
-                drop(guard);
-                drop(wire);
-                return Err(refused);
-            }
-        };
+        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} declares subscriber key={keyexpr} to faces {:?}",
             zid_text(&self.zid),
@@ -7886,15 +7869,7 @@ impl SharedSession {
         sink: QueryableSink,
     ) -> Result<wz_capi_port::Declared<QblId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = match Self::admit_entry(&mut guard, declarations_named(&wire, retraction))
-        {
-            Ok(admitted) => admitted,
-            Err(refused) => {
-                drop(guard);
-                drop(wire);
-                return Err(refused);
-            }
-        };
+        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
 
         // R311y557 — the LOCAL PLANE is in this walk, which is what an
         // in-process `z_get` reaches. The sink factory receives each target's

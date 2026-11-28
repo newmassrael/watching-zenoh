@@ -48,6 +48,9 @@ use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 const ITER_CAP: usize = 4096;
+/// How long a wait for a delivery may run before the test names it stalled: a guard against a
+/// hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 fn ns(s: &str) -> OwnedNonWildKeyExpr {
     OwnedNonWildKeyExpr::new(s).expect("valid non-wild namespace")
@@ -58,9 +61,10 @@ fn ns(s: &str) -> OwnedNonWildKeyExpr {
 /// (the initiator). Returns the number of subscriber deliveries observed.
 ///
 /// `expect_deliver` shapes only the WAIT, never the assertion (the caller
-/// asserts): a delivery is polled-until-seen (no fixed-window flake); a NON
-/// delivery waits a generous settle window — comfortably longer than the
-/// ~150 ms a real delivery takes — then reports the (expected-zero) count.
+/// asserts): a delivery is waited for until seen, and a NON delivery until the
+/// acceptor's namespace has dropped the put (its trace counts the pushes its
+/// ingress drops), each under a stall guard (`STALL`) that only names a hang.
+/// The put is the one push the initiator sends, so the count names it.
 async fn run_pubsub(
     acc_ns: Option<&str>,
     init_ns: Option<&str>,
@@ -163,26 +167,36 @@ async fn run_pubsub(
     );
 
     let fired_probe = fired.clone();
+    let acc_actions = opened_acc.actions.clone();
     let scenario = async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Both sessions are established and their drives run beside this: what the
+        // publish sends waits in the link until the acceptor's drive reads it, so
+        // nothing is waited for first.
         let local = publisher
             .publish(pub_ke, &payload, PublishOptions::put())
             .expect("publish builds + routes through the egress seam");
         assert_eq!(local, 0, "no local subscriber on the publisher side");
+        let stall = tokio::time::Instant::now() + STALL;
         if expect_deliver {
-            // ~12s budget (matched to the query e2e) so full-CI shared load
-            // cannot starve a true delivery into a spurious FAIL; the early-out
-            // keeps the happy path fast.
-            for _ in 0..400 {
-                if fired_probe.load(Ordering::SeqCst) > 0 {
-                    return;
-                }
+            while fired_probe.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    tokio::time::Instant::now() < stall,
+                    "stalled waiting for the subscriber to fire"
+                );
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         } else {
-            // No early-out: confirm the drop holds across a window comfortably
-            // longer than a real delivery would take.
-            tokio::time::sleep(Duration::from_millis(800)).await;
+            // The put is read and dropped once the trace counts it; a put the
+            // namespace let through ends the wait as a delivery the caller sees.
+            while acc_actions.trace_snapshot().namespace_dropped_pushes == 0
+                && fired_probe.load(Ordering::SeqCst) == 0
+            {
+                assert!(
+                    tokio::time::Instant::now() < stall,
+                    "stalled waiting for the namespace to drop the put"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
         }
     };
 

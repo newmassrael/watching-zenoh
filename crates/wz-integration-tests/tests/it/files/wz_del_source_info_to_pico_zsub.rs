@@ -83,6 +83,9 @@ const PUBLISH_KEYEXPR: &str = "demo/del";
 const SUB_KEYEXPR: &str = "demo/**";
 const SRC_EID: u32 = 44;
 const SRC_SN: u32 = 55;
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: pubsub-delete wz->pico
 // wz-proves: pubsub-source-info wz->pico partial
@@ -185,39 +188,39 @@ async fn wz_del_source_info_decoded_by_pico_zsub_attachment() {
     let kind_witness = "with kind: 1";
     // eid 44 + sn 55; a dropped source_info prints NO `with source_info` line.
     let source_info_witness = "with source_info eid: 44 sn: 55";
-    let subscribed_witness = "Declaring Subscriber on";
+    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
+    // subscriber is installed in pico before the Delete is made (the line it prints
+    // before the call, "Declaring Subscriber on", is not).
+    let subscribed_witness = "Press CTRL-C to quit...";
     // The Del ignores its payload arg (zenoh-pico `_z_n_msg_make_push_del`
     // carries no payload); source_info rides the Del body ext.
     let source_info = SourceInfo::new(&[0x11, 0x22], SRC_EID, SRC_SN);
     let scenario = async {
-        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        let ready_stall = Instant::now() + STALL;
         loop {
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(subscribed_witness) {
                 break;
             }
-            if Instant::now() >= ready_deadline {
+            if Instant::now() >= ready_stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not declare its subscriber within 10s.\n\
+                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Republish the source_info-bearing Delete on a 150 ms cadence until
-        // pico prints the received line AND `with kind: 1` AND the exact
-        // source_info line (idempotent; one landing after the subscription is
-        // installed suffices).
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // One Delete: pico's subscriber is installed and the link is a stream, so
+        // it arrives, and what is waited for below is pico's lines.
+        publisher
+            .publish(
+                PUBLISH_KEYEXPR,
+                &[],
+                PublishOptions::del().with_source_info(source_info.clone()),
+            )
+            .expect("source_info Delete builds and routes through the send seam");
+        let stall = Instant::now() + STALL;
         loop {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    &[],
-                    PublishOptions::del().with_source_info(source_info.clone()),
-                )
-                .expect("source_info Delete builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(150)).await;
             let captured = read_captured(&mut z_sub_stdout_reader);
             if captured.contains(received_witness)
                 && captured.contains(kind_witness)
@@ -225,15 +228,16 @@ async fn wz_del_source_info_decoded_by_pico_zsub_attachment() {
             {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= stall {
                 return Err(format!(
-                    "pico z_sub_attachment did not decode wz's source_info Delete within 12s.\n\
+                    "stalled waiting for pico z_sub_attachment to decode wz's source_info Delete.\n\
                      Expected '{received_witness}' + '{kind_witness}' (DELETE) + \
                      '{source_info_witness}' (a dropped source_info would print NO \
                      'with source_info' line; a mis-sent Put would print 'with kind: 0').\n\
                      --- captured stdout ---\n{captured}"
                 ));
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
 

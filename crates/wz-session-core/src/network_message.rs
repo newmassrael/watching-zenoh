@@ -7839,8 +7839,8 @@ mod repeated_extension_tests {
         use crate::query_mode::TARGET_EXT_HEADER as TARGET;
         // `pub type Timestamp = zextzbuf!(0x2, false);`
         const TIMESTAMP: u8 = 0x42;
-        // A timestamp is a time, the length of an id and the id; an id of zero is no id.
-        let (stamp_good, stamp_zero) = ([0x05, 0x01, 0x01], [0x05, 0x01, 0x00]);
+        // A timestamp is a time, the length of an id and the id; an id cut short is no id.
+        let (stamp_good, stamp_cut) = ([0x05, 0x01, 0x01], [0x05, 0x02, 0x01]);
         let push = |last: &[u8]| {
             let mut push = crate::push_build::build_push_del_literal("k").expect("a literal del");
             push.extensions = Some(chain(alloc::vec![
@@ -7887,7 +7887,7 @@ mod repeated_extension_tests {
             (
                 "push timestamp",
                 push(&stamp_good),
-                push(&stamp_zero),
+                push(&stamp_cut),
                 TIMESTAMP,
             ),
             ("request target", request(2), request(3), ext_eid(TARGET)),

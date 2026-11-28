@@ -78,6 +78,26 @@ const QABL_RECEIVED: &str = ">> [Queryable ] Received Query";
 /// The querier's per-reply marker.
 const GET_RECEIVED: &str = ">> Received (";
 
+/// The wz router's line, said by each write of its tables that moves how many
+/// queryables it holds: `router: holds N queryable(s) node=...`.
+const ROUTER_HOLDS: &str = "router: holds ";
+
+/// How long a wait for the router may run before the test names it stalled: a
+/// guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(10);
+
+/// The most queryables the wz router has said it holds.
+fn queryables_held(router_stderr: &str) -> usize {
+    router_stderr
+        .match_indices(ROUTER_HOLDS)
+        .filter_map(|(at, marker)| {
+            let rest = &router_stderr[at + marker.len()..];
+            rest.split_once(" queryable(s)")?.0.parse::<usize>().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// The `z_get -o` deadline, in milliseconds, and the wall-clock the harness
 /// allows on top.
 ///
@@ -286,19 +306,21 @@ fn wz_router_honours_the_query_target_against_real_zenoh_queryables() {
     let (mut partial, mut partial_reader) =
         spawn_declared_zenoh_queryable(&z_queryable, PARTIAL_ANSWER, false, &endpoint);
     // Both declarations have to have REACHED the router before the first query,
-    // or leg 1 would be measuring a race rather than a routing decision.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        if read_captured(&mut router_reader)
-            .matches("queryable")
-            .count()
-            >= 2
-        {
+    // or leg 1 would be measuring a race rather than a routing decision. A zenoh
+    // client declares to its router only what its application declares, so the
+    // router holding two queryables is holding these two.
+    let stall = std::time::Instant::now() + STALL;
+    loop {
+        let router_stderr = read_captured(&mut router_reader);
+        if queryables_held(&router_stderr) >= 2 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            std::time::Instant::now() < stall,
+            "stalled waiting for the wz router to hold both queryables; its stderr:\n{router_stderr}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(500));
 
     assert_eq!(
         queries_seen(&mut partial_reader),

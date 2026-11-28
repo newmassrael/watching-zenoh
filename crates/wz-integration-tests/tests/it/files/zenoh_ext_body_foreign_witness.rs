@@ -99,7 +99,7 @@ use wz_integration_tests::common::{
     read_captured, run_query_until_answered, wait_for_tcp_accept_alive, zenoh_core_example_binary,
     zenohd_binary, ChildGuard, PortReservation, QueryAttempts, ZENOHD_TCP_ACCEPT_BUDGET,
 };
-use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Recording, Side};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Recording, Side};
 use wz_session_core::passive::Direction;
 
 /// The synthesised endpoint ports, on `zenohd_wire_dissection.rs`'s rule: they
@@ -408,7 +408,8 @@ fn the_z64_body_walkers_read_what_a_stock_zenohd_and_queryable_wrote() {
         panic!("zenohd never accepted: {e}");
     }
 
-    let (proxy_port, recording) = tap_proxy(zenohd_port);
+    let relay = tap_relay(zenohd_port);
+    let proxy_port = relay.port;
 
     // THE OBSERVED FACE: a stock zenoh queryable, through the tap. Its
     // `Declare` carries `queryable_info`; the router's forwarded `Request`
@@ -417,7 +418,7 @@ fn the_z64_body_walkers_read_what_a_stock_zenohd_and_queryable_wrote() {
     let (mut queryable, mut qabl_reader) =
         spawn_declared_queryable(&z_queryable, &format!("tcp/127.0.0.1:{proxy_port}"));
     assert!(
-        wait_for_both_directions(&recording, Duration::from_secs(15)),
+        wait_for_both_directions(&relay.recording, Duration::from_secs(15)),
         "the tap never saw both directions, so no stock session reached it. \
          z_queryable said:\n{}",
         read_captured(&mut qabl_reader)
@@ -450,9 +451,9 @@ fn the_z64_body_walkers_read_what_a_stock_zenohd_and_queryable_wrote() {
     let _ = queryable.child_mut().wait();
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
-    std::thread::sleep(Duration::from_millis(200));
 
-    let segments = recording.lock().expect("recording lock").clone();
+    // The recording is read once the relay has seen both streams end.
+    let segments = relay.ended();
 
     // ── ANTI-VACUITY FIRST ────────────────────────────────────────────────
     assert!(

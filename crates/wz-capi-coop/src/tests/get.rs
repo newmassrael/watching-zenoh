@@ -247,6 +247,30 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
+/// A get's leg carries the request id of the get's row in the session's tables, and a get asked
+/// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
+/// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
+/// by the link's serial, or by an id that leaves out the row's generation.
+#[test]
+fn a_gets_leg_carries_the_id_of_its_row() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "CONTROL: the first get to end", || ended(&first));
+        let (issued, second) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the second get to end", || ended(&second));
+        // The first get takes the table's first row at its first generation, the second the same
+        // row at the next: the handle's word, its index in the low half and its generation above.
+        assert_eq!(
+            router.seen(|s| s.request_ids.clone()),
+            vec![1, (1 << 16) | 1]
+        );
+    });
+}
+
 /// A get of the link's peer alone reads the session's timestamp policy, holds its leg and finds that
 /// no other link is up under one hold of the session; a build that asks groups takes one more to
 /// find that no group is asked. The CONTROL is the leg's end, which says the get was asked. Turned

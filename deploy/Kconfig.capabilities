@@ -625,6 +625,13 @@ config WZ_CAP_QUERY_REPLIES_WITH_FINAL
 	  The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent.
 	  Exported by: pico.
 
+config WZ_CAP_MULTICAST_SEND_HOLD
+	bool "multicast-send-hold"
+	default y
+	help
+	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
+	  Exported by: pico.
+
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
 	default y
@@ -662,6 +669,13 @@ config WZ_CAP_HANDSHAKE_REGIONS
 	default y
 	help
 	  The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced.
+	  Exported by: pico.
+
+config WZ_CAP_EXT_BODY_RULES
+	bool "ext-body-rules"
+	default y
+	help
+	  The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted.
 	  Exported by: pico.
 
 endmenu

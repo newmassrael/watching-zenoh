@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The droppable publishes a session that holds every face under one lock owes its other faces.
+//! The droppable publishes a session that holds every face under one lock owes its other faces:
+//! the hand-off of a dropped publish, kept in rows of the session's region (layer L2 of
+//! `docs/c-abi-architecture.md`).
 //!
 //! Each of zenoh's transports has a transmission queue of its own, so a message one transport's
 //! full queue drops is still queued on the others. A session that holds its faces under one lock
@@ -22,16 +24,35 @@
 //! rooms ([`FaceSlots`]), with the mark of when the set was read: a face that took a place after
 //! that is not one the publish was dropped on, whatever place it holds.
 
-#[cfg(not(feature = "session-slot"))]
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "session-slot"))]
-use wz_session_core::bounded::OnUse;
-use wz_session_core::bounded::{BoundedVec, CapacityFull, Lent, Storage};
-use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
-use wz_session_core::publish_options::{PublishEncoding, PublishOptions};
-use wz_session_core::qos::Priority;
-use wz_session_core::sample::BoundedEncoding;
+use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, Storage};
+use crate::byte_cells::{zeroed_bytes, ByteBuf, LentByteCells};
+use crate::publish_options::{PublishEncoding, PublishOptions};
+use crate::qos::Priority;
+use crate::sample::BoundedEncoding;
+
+/// How many dropped publishes of each priority a session keeps for the faces they are still owed
+/// to: the sizes of its transmission queues, as a message that finds its queue full is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandedLimits {
+    at_most: [usize; Priority::NUM],
+}
+
+impl HandedLimits {
+    /// At most `at_most[p]` publishes of priority `p` kept at once.
+    pub const fn new(at_most: [usize; Priority::NUM]) -> Self {
+        Self { at_most }
+    }
+
+    /// Whether a publish of `priority` is kept beside the `held` of its priority kept already;
+    /// one that is not is dropped on every face, the drop it already is.
+    pub fn keeps(&self, priority: Priority, held: usize) -> bool {
+        self.at_most
+            .get(usize::from(priority.wire_byte()))
+            .is_some_and(|most| held < *most)
+    }
+}
 
 /// A set of the places of a session's table of rooms, `WORDS` words of bits, read when the
 /// table's mark stood at [`Self::as_of`]: the faces a droppable publish was dropped on.
@@ -218,7 +239,6 @@ impl LegStorage for Lent {
 /// session's batch, taken of the heap when a publish finds every place taken before held, at most
 /// as many as the table has rows, and kept once its publish is sent for the next. Unsized
 /// ([`Default`]), it gives no place.
-#[cfg(not(feature = "session-slot"))]
 #[derive(Debug, Default)]
 pub struct OwnPlaces {
     /// The bytes of each place.
@@ -231,7 +251,6 @@ pub struct OwnPlaces {
     spare: Vec<Vec<u8>>,
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl OwnPlaces {
     /// At most `count` places of `bytes` each, none taken.
     pub const fn sized(bytes: usize, count: usize) -> Self {
@@ -244,7 +263,6 @@ impl OwnPlaces {
     }
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl LegStorage for OnUse {
     type Places = OwnPlaces;
     type Place = Vec<u8>;
@@ -258,7 +276,7 @@ impl LegStorage for OnUse {
         if places.taken >= places.count {
             return None;
         }
-        let place = crate::link_storage::zeroed_bytes(places.bytes)?;
+        let place = zeroed_bytes(places.bytes)?;
         places.taken = places.taken.saturating_add(1);
         Some(place)
     }
@@ -308,7 +326,6 @@ unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, Lent> {}
 // SAFETY: the table's places and rows are allocations of its own, reached by nothing but this
 // table, and its holder reaches the table only under one lock, as the lent form's; a leg keeps no
 // borrow, its encoding and attachment copied into the leg (`HandedLegs::keep`).
-#[cfg(not(feature = "session-slot"))]
 unsafe impl<const WORDS: usize> Send for HandedLegs<WORDS, OnUse> {}
 
 impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
@@ -324,7 +341,6 @@ impl<const WORDS: usize> HandedLegs<WORDS, Lent> {
     }
 }
 
-#[cfg(not(feature = "session-slot"))]
 impl<const WORDS: usize> HandedLegs<WORDS, OnUse> {
     /// At most `legs` publishes, each in a place of `place_bytes`: the rows taken at the first
     /// publish kept, all of them at once, and each place as it is first needed.
@@ -397,6 +413,22 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
         }
     }
 
+    /// Keep the publish as [`Self::keep`] does, within `limits`: `false`, keeping nothing, where
+    /// its priority keeps as many publishes already as `limits` allows it, as a message that
+    /// finds its transmission queue full is dropped.
+    pub fn keep_within(
+        &mut self,
+        limits: &HandedLimits,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions<'_>,
+        dropped_on: FaceSlots<WORDS>,
+    ) -> bool {
+        let priority = options.priority_band();
+        limits.keeps(priority, self.held_at(priority))
+            && self.keep(keyexpr, payload, options, dropped_on)
+    }
+
     /// The first publish kept, taken out to be sent. Its taker gives it back under the same lock it
     /// took it under ([`Self::give_back`]), so that its place is free for the next.
     pub fn take_first(&mut self) -> Option<HandedLeg<WORDS, P>> {
@@ -439,9 +471,10 @@ fn write_parts(into: &mut [u8], parts: [&[u8]; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{Arena, ARENA_ALIGN};
+    use crate::sample::QosLevel;
     use core::alloc::Layout;
     use core::ptr::NonNull;
-    use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
     const WORDS: usize = 2;
 
@@ -476,7 +509,6 @@ mod tests {
     /// The same where the table takes its memory on use: its rows and its places its own, two of
     /// each, places of 32 bytes. Turned red by a place given back that the next publish does not
     /// find, or a place taken past the count.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_publish_kept_in_its_own_place_reads_back_whole_and_its_place_comes_back() {
         reads_back_whole(HandedLegs::<WORDS, OnUse>::counted(32, 2));
@@ -534,6 +566,53 @@ mod tests {
         );
     }
 
+    /// A publish is kept below its priority's limit and not at it; a priority with no room keeps
+    /// none, and the limits of the priorities are apart.
+    #[test]
+    fn a_publish_is_kept_below_its_prioritys_limit() {
+        let mut at_most = [2; Priority::NUM];
+        at_most[usize::from(Priority::Background.wire_byte())] = 0;
+        let limits = HandedLimits::new(at_most);
+        assert!(limits.keeps(Priority::Data, 0));
+        assert!(limits.keeps(Priority::Data, 1));
+        assert!(!limits.keeps(Priority::Data, 2));
+        assert!(!limits.keeps(Priority::Data, 3));
+        assert!(!limits.keeps(Priority::Background, 0));
+        assert!(limits.keeps(Priority::RealTime, 1));
+    }
+
+    /// A publish past its priority's limit is not kept and takes no place, while a publish of
+    /// another priority still is, and a place given back makes room again. Red if the limit is
+    /// read off the whole table rather than the priority, or a refused publish holds a place.
+    #[test]
+    fn a_publish_past_its_prioritys_limit_is_not_kept() {
+        let mut arena = arena(1 << 14);
+        let mut handed = table(&mut arena, 3, 32);
+        let mut at_most = [1; Priority::NUM];
+        at_most[usize::from(Priority::Background.wire_byte())] = 0;
+        let limits = HandedLimits::new(at_most);
+        let put = PublishOptions::put();
+        assert_eq!(put.priority_band(), Priority::Data);
+        assert!(handed.keep_within(&limits, "demo/a", b"one", &put, FaceSlots::none(0)));
+        assert!(
+            !handed.keep_within(&limits, "demo/b", b"two", &put, FaceSlots::none(0)),
+            "the priority keeps its one already"
+        );
+        assert_eq!(handed.held_at(Priority::Data), 1);
+        let mut urgent = PublishOptions::put();
+        urgent.qos = Some(QosLevel::DEFAULT.with_priority(Priority::RealTime));
+        assert!(
+            handed.keep_within(&limits, "demo/c", b"three", &urgent, FaceSlots::none(0)),
+            "another priority has a limit of its own"
+        );
+        let mut idle = PublishOptions::put();
+        idle.qos = Some(QosLevel::DEFAULT.with_priority(Priority::Background));
+        assert!(!handed.keep_within(&limits, "demo/d", b"four", &idle, FaceSlots::none(0)));
+        let first = handed.take_first().expect("the first kept");
+        handed.give_back(first);
+        assert!(handed.keep_within(&limits, "demo/b", b"two", &put, FaceSlots::none(0)));
+    }
+
     /// A set names a place's face only when that face held the place when the set was read, and
     /// the publish is owed only to a face that was there then and is not named. Turned red by a set
     /// that names a face that came after it, or a publish owed to a face that came after it.
@@ -582,7 +661,6 @@ mod tests {
     /// publish, a place for each publish that finds every place taken before held and none past its
     /// count, and keeps a place given back for the next. Turned red by rows taken when the table is
     /// made, a place taken past the count, or a place given back let go of.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn an_own_table_takes_its_rows_at_its_first_publish_and_no_place_past_its_count() {
         let mut handed = HandedLegs::<WORDS, OnUse>::counted(32, 2);
@@ -628,7 +706,6 @@ mod tests {
     /// A table sized to nothing keeps nothing, and a place the heap has no room for is a publish not
     /// kept, which takes no row: the refusal is a value. Turned red by a place made by a path that
     /// ends the process when the heap refuses it, or rows taken before the place they would hold.
-    #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_place_the_heap_refuses_keeps_nothing_and_takes_no_row() {
         let mut none = HandedLegs::<WORDS, OnUse>::default();

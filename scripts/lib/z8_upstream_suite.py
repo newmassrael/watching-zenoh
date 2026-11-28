@@ -615,8 +615,9 @@ def generate(src: pathlib.Path, out: pathlib.Path) -> list[str]:
 PARITY_EXAMPLES = ("z_put", "z_sub", "z_get", "z_queryable", "z_pub_thr", "z_sub_thr", "z_ping", "z_pong")
 #: The programs of the host comparison that are this repository's own rather than upstream's: built into
 #: the same package beside PARITY_EXAMPLES, so both arms compile each from one source, as they do
-#: upstream's. `wz_fanin` is the fan-in probe of `scripts/pico-compare.sh fanin`.
-WZ_PARITY_PROGRAMS = ("wz_fanin",)
+#: upstream's. `wz_fanin` is the fan-in probe of `scripts/pico-compare.sh fanin`; `ap_load` drives the
+#: workloads of the AP matrix none of upstream's examples drives (`scripts/host-bench/ap_matrix.py`).
+WZ_PARITY_PROGRAMS = ("wz_fanin", "ap_load")
 #: Where WZ_PARITY_PROGRAMS live, one `<name>.rs` each: under `conformance`, the root of the wz-authored
 #: source built over upstream's crates, which the store's citation validator scans.
 WZ_PARITY_SOURCES = ROOT / "conformance" / "host-bench"

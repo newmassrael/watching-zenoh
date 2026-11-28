@@ -771,40 +771,6 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  its MAX_GROUP_MEMBERS members when the session opens. The default is
 	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
 
-config WZ_LIMIT_MAX_CONNECTIVITY_REPLAY_EVENTS
-	int "MAX_CONNECTIVITY_REPLAY_EVENTS"
-	default 8
-	help
-	  The transport or link events a connectivity listener declared with history
-	  holds while its history is replayed, each told after it in order. A put
-	  followed by a delete of the same transport cancel out, and a delete then a
-	  put of it (a reconnect) are both told. When every row is held, the rest of
-	  the replay's window is told by comparing the transports that stand with
-	  those the listener was told, which may lose one reconnect.
-
-config WZ_LIMIT_MAX_FACE_WATCH_ROWS
-	int "MAX_FACE_WATCH_ROWS"
-	default 16
-	help
-	  The rows of transports and links that came or went a session holds for the
-	  program's watchers of its faces between two deliveries, reserved when the
-	  session opens; a session that holds fewer faces reserves fewer. A row that
-	  finds every row held is not kept and nothing is allocated for it: the
-	  watchers are told, once, how many rows were lost after the last row kept.
-	  It must be at least 1.
-
-config WZ_LIMIT_MAX_CONNECTIVITY_TOLD_ROWS
-	int "MAX_CONNECTIVITY_TOLD_ROWS"
-	default 8
-	help
-	  The transports and links a session's connectivity plane keeps as it told
-	  its listeners they came, reserved with the plane. When the queue of face
-	  events loses rows, the listeners are told what the lost rows changed by
-	  comparing these with the transports and links that stand: one that left is
-	  told left, one that came is told came. A row past them is told and not
-	  kept: it is told came again at each loss, and its departure is not told
-	  when a loss carries it.
-
 config WZ_LIMIT_MAX_SCOUT_INTERFACES
 	int "MAX_SCOUT_INTERFACES"
 	default 10

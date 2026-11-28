@@ -82,11 +82,13 @@ impl<T> Lock<T> {
     }
 
     /// Run `f` on the value with the lock held, and hand back what it returns, which is released
-    /// after the lock is.
+    /// after the lock is. On a host the take and the release are each a call of the host lock's one
+    /// body (`with_called`): the port's sets are reached at a declaration or a get, never at a
+    /// sample, and each of their many sites would otherwise carry the lock's exchange in line.
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         #[cfg(any(feature = "std", feature = "os-sys"))]
         {
-            f(&mut self.inner.lock())
+            self.inner.with_called(f)
         }
         #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
         {

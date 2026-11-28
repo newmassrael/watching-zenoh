@@ -306,6 +306,13 @@ pub trait StreamLink<S, B, X>: BoxedLinkDriver + SessionDatagramLink + Sized {
     /// Have the link's owner wait on it, where the link lies ([`StreamDriver::wait_by_owner`]).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn wait_by_owner(&mut self);
+
+    /// `sent`, what the copying send answered for a frame of this link handed over as bytes by
+    /// a closed set's own type (`crate::ip_link::IpLink`), checked as the link checks its own;
+    /// as it is where the link checks nothing.
+    fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
+        sent
+    }
 }
 
 /// Whether a stream link over `stream` names both its ends in the rows of the build
@@ -1478,6 +1485,22 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         }
     }
 
+    /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
+    /// checked in a debug build against what the link holds: whether the send went through this
+    /// driver's table or through a closed set's own type ([`StreamLink::copied`]).
+    fn check_copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
+        // A link that owes its stream nothing has every slot out with the session, which holds one
+        // for each of its conduits at most: one that lends the slots its session needs has one
+        // more for this frame.
+        debug_assert!(
+            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+                || self.owes()
+                || self.tx.slots() < SESSION_TX_SLOTS,
+            "a stream link that lends its session's slots and owes nothing had none for a frame"
+        );
+        sent
+    }
+
     /// [`Self::owes`], under `tx`, the hold of the send half.
     #[cfg(feature = "tx-stream-owed")]
     fn owes_held(&self, tx: &TxHold<'_, T>) -> bool {
@@ -1691,6 +1714,10 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
     }
 }
 
+// Where a stack's links are one closed type (`crate::ip_link::IpLink`), its tag test calls these
+// entries directly while this driver's table holds them too (the copying send reads four of them,
+// `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
+// there, so the test calls the body the table holds and copies none of it in.
 impl<S, B, T, F, W> BoxedLinkDriver for StreamDriver<S, B, T, F, W>
 where
     S: StreamSocket + 'static,
@@ -1702,17 +1729,12 @@ where
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        let sent = crate::link_storage::copied_send(self, bytes, reliability, Priority::DEFAULT);
-        // A link that owes its stream nothing has every slot out with the session, which holds one
-        // for each of its conduits at most: one that lends the slots its session needs has one
-        // more for this frame.
-        debug_assert!(
-            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-                || self.owes()
-                || self.tx.slots() < SESSION_TX_SLOTS,
-            "a stream link that lends its session's slots and owes nothing had none for a frame"
-        );
-        sent
+        self.check_copied(crate::link_storage::copied_send(
+            self,
+            bytes,
+            reliability,
+            Priority::DEFAULT,
+        ))
     }
 
     // The room is the stream's: the session asks before it builds a frame, and a stream that
@@ -1781,6 +1803,7 @@ where
     // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
     // the slot that frees. One the stream frees none for is refused, as before.
     #[cfg(feature = "tx-stream-owed")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         let tx = self.tx.hold();
         if let Some(grant) = tx.lender().acquire(F::HEADROOM) {
@@ -1826,14 +1849,17 @@ where
     // The link keeps no slot past the send that wrote its frame, so one that finds none free has
     // every slot with the session, and no write of its own here would give one back.
     #[cfg(not(feature = "tx-stream-owed"))]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         self.tx.hold().lender().acquire(F::HEADROOM)
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
         self.tx.storage(slot)
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -1857,6 +1883,7 @@ where
         }
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         self.tx.hold().lender().release(slot);
     }
@@ -1877,6 +1904,7 @@ where
     // reads the end. What the link still owes is tried once more, without waiting, and what the
     // stream does not take then is not written: the peer reads a frame cut short by the end of
     // the stream, which it takes as the end.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn close_blocking(&self) {
         let tx = self.tx.hold();
         self.framing.closing();
@@ -1886,6 +1914,7 @@ where
         self.drop_owed(&tx);
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         Some(F::link_ends(self.socket.ends()))
     }
@@ -1908,6 +1937,7 @@ where
     // length's room out of the batch itself, `batch_envelope_bytes`), so the bound is the whole
     // slot. One that lends nothing builds no frame in its storage and takes any batch the session
     // hands it.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_mtu(&self) -> usize {
         if self.tx.lends() {
             F::mtu(self.tx.slot_len())
@@ -2048,6 +2078,10 @@ where
 
     fn over_in(place: &mut MaybeUninit<Self>, socket: S, rx: B, tx: X) -> &mut Self {
         Self::framed_in(place, socket, rx, 0, tx, LengthPrefix)
+    }
+
+    fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
+        self.check_copied(sent)
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

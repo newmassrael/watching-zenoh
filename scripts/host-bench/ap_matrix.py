@@ -17,6 +17,12 @@ TWO PAIRS, each measured on one host in one run, its two arms alternating by rep
             one manifest and upstream's release profile for both). A cell through a router uses
             zenohd in both arms, so a difference is the API's.
 
+The workloads upstream's examples do not drive (a thousand keys at mixed rates, a looping getter,
+liveliness token churn) are roles of one program of wz's own, conformance/host-bench/ap_load.rs, written
+against the zenoh API and generated into both arms' examples package beside upstream's programs, so the
+same source runs over either crate. The plugin rows give zenohd's storage manager and REST plugin
+configuration to each router and compare what each answers to one scripted exchange.
+
     ap_matrix.py --selftest
         every rule of the gate and every reader of the runner, on synthetic input
     ap_matrix.py --check-table [TABLE]
@@ -33,7 +39,7 @@ TWO PAIRS, each measured on one host in one run, its two arms alternating by rep
         the cells of the matrix, each with its kind and, where it has none, why it has no harness
     ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus 4-7]
                      [--server-cpus 8-11] [--router-cpus 12-19] [--warmup-s 3] [--window-s 10]
-                     [--pings 20000] [--bin-dir DIR] [--table TABLE]
+                     [--pings 20000] [--queries 20000] [--bin-dir DIR] [--table TABLE]
         build both sides (unless --bin-dir names the programs of an earlier run), measure the
         selected cells and write DIR/reading.json, then judge it. SELECTOR is a shell pattern over
         cell keys (<pair>/<workload>/<topology>/<parameter>), or all.
@@ -56,6 +62,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fnmatch
+import http.client
 import json
 import math
 import os
@@ -78,7 +85,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(LIB))
 
 import perf_matrix as pm  # noqa: E402  -- D10's reading, verdict and ratchet
-from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list  # noqa: E402
+from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, foreign_tasks, task_seconds  # noqa: E402
 from parity import BARE_NUMBER, MIN_REPORTS, RTT_TAGGED, Lost, Process  # noqa: E402
 
 TABLE = ROOT / "deploy" / "ap_superiority.json"
@@ -100,7 +107,7 @@ METRICS = {
     "rtt_p99_us": ("lower", "microseconds"),
     "query_rtt_p50_us": ("lower", "microseconds"),
     "query_rtt_p99_us": ("lower", "microseconds"),
-    "queries_per_s": ("higher", "replies a second"),
+    "queries_per_s": ("higher", "queries answered a second"),
     "tokens_per_s": ("higher", "liveliness tokens declared and undeclared a second"),
     "open_us": ("lower", "microseconds"),
     "heap_peak_kib": ("lower", "KiB held through the C allocator at its peak"),
@@ -110,13 +117,18 @@ METRICS = {
 
 #: How a cell is read. TIMED: a figure of time or CPU, valid only while the pinned CPUs were used by
 #: nothing else. FUNCTIONAL: a figure of memory, read once per repetition. SINGLE: one figure per
-#: build. STATIC: a figure the tree states, read with no build.
-TIMED, FUNCTIONAL, SINGLE, STATIC = "timed", "functional", "single", "static"
+#: build. STATIC: a figure the tree states, read with no build. PROBED: a completeness figure a run
+#: reads once by asking both routers the same questions (PLUGIN_CELLS).
+TIMED, FUNCTIONAL, SINGLE, STATIC, PROBED = "timed", "functional", "single", "static", "probed"
 WORKLOAD_KIND = {
     "thr": TIMED, "lat": TIMED, "fanout": TIMED, "multihop": TIMED, "scaling": TIMED, "flows": TIMED,
     "query": TIMED, "churn": TIMED, "open": TIMED, "idle": FUNCTIONAL, "heap": FUNCTIONAL,
     "size": SINGLE, "complete": STATIC,
 }
+#: The completeness cells that are probed, not read from the tree, and the plugin of zenohd's
+#: configuration each starts on both routers.
+PLUGIN_CELLS = {"router/complete/plugin-storage-manager/0": "storage_manager",
+                "router/complete/plugin-rest/0": "rest"}
 
 SIZES = (8, 1024, 65536)
 LAT_SIZES = (8, 1024)
@@ -129,26 +141,51 @@ LAT = ("rtt_p50_us", "rtt_p99_us")
 #: peer to peer, and through one router.
 STREAMS = (("api", "p2p"), ("api", "r1"), ("router", "r1"))
 
-#: The cells no harness measures yet, and why; each row of them is NOT-MEASURED and a debt.
-NO_HARNESS = (
-    ("router/flows/*", "upstream's example programs publish on one key at one rate; a load program "
-                       "written against the zenoh API, compiled against each crate, that drives a "
-                       "thousand keys at mixed rates is owed"),
-    ("*/query/*", "upstream's z_get makes one query and exits, so a round trip or a rate would hold its "
-                  "session open; a looping getter written against the zenoh API is owed"),
-    ("*/churn/*", "no program of upstream's examples declares and undeclares liveliness tokens in a "
-                  "loop; a churn program written against the zenoh API is owed"),
-    ("router/complete/plugin-storage-manager/*",
-     "no harness starts the storage manager configuration zenohd accepts on the wz router and "
-     "compares what each accepts and serves"),
-    ("router/complete/plugin-rest/*",
-     "no harness starts the REST plugin configuration zenohd accepts on the wz router and compares "
-     "what each accepts and serves"),
-)
+#: The cells no harness measures, as (shell pattern, why): each row of them is NOT-MEASURED in every
+#: run and listed as a debt. Every cell of the matrix has a harness now; a cell added without one
+#: names itself here.
+NO_HARNESS: tuple[tuple[str, str], ...] = ()
 
 #: The programs of upstream's examples package both API arms are built with (z8_upstream_suite.py
 #: PARITY_EXAMPLES).
 PROGRAMS = ("z_put", "z_sub", "z_get", "z_queryable", "z_pub_thr", "z_sub_thr", "z_ping", "z_pong")
+#: wz's own program of the workloads upstream's examples do not drive, one of the programs
+#: z8_upstream_suite.py generates into both arms' package beside upstream's (WZ_PARITY_PROGRAMS); its
+#: roles are its first argument.
+LOAD = "ap_load"
+#: The microseconds between two probes of the flows driver, and the fewest probe round trips a window
+#: must hold for its 99th percentile.
+PROBE_US = 1000
+MIN_PROBES = 100
+#: The share of a side's CPUs over a stream's window at which that side, not the one the figure reads, bound it.
+SIDE_SATURATED = 0.9
+#: The keys the churn declarer cycles its tokens through.
+CHURN_KEYS = 1000
+#: The queries the getter keeps outstanding in its rate phase.
+QUERY_INFLIGHT = 16
+#: What the getter may take past its warm-up and its rate window.
+QUERY_BOUND_S = 120.0
+#: zenohd's plugin libraries, installed beside it by scripts/build-zenohd.sh from a source tree (a
+#: crates.io zenohd has none); a run without one does not measure its plugin cell.
+PLUGIN_LIBRARIES = {"storage_manager": "libzenoh_plugin_storage_manager.so", "rest": "libzenoh_plugin_rest.so"}
+#: The questions each plugin cell asks both routers, in order (Runner.storage_answers,
+#: Runner.rest_answers); a check whose answer differs is one item of the shortfall.
+PLUGIN_CHECKS = {
+    "storage_manager": ("starts", "get-one", "get-wild", "overwrite", "admin"),
+    "rest": ("starts", "get-json", "get-raw", "put", "delete", "admin", "delivered"),
+}
+#: The key spaces of the plugin probes.
+STORE = "ap/store"
+REST = "ap/rest"
+#: How an answer that shows no behaviour starts (no reply, a refused connection, an HTTP error, a router
+#: that did not start). zenohd may give none: such a check would measure nothing.
+FAILED = "! "
+#: The seconds a router is given, once it listens, for the plugins of its document to start.
+PLUGIN_START_S = 2.0
+#: The seconds a storage is given to take a put before it is asked.
+STORE_SETTLE_S = 1.0
+#: The longest one of upstream's client programs may take in a probe.
+CLIENT_BOUND_S = 30.0
 #: The wz router preset: wz-ap-demo's default features with the router run-mode and the reader of a
 #: stock zenohd configuration document. The declaration has no zenohd original whose defconfig
 #: would derive these (docs/ap-superiority-matrix.md, section 7), so they are stated here.
@@ -222,7 +259,7 @@ def workload_of(cell: str) -> str:
 
 
 def kind_of(cell: str) -> str:
-    return WORKLOAD_KIND[workload_of(cell)]
+    return PROBED if cell in PLUGIN_CELLS else WORKLOAD_KIND[workload_of(cell)]
 
 
 def is_complete(key: str) -> bool:
@@ -404,8 +441,10 @@ def completeness_figures(tests_text: str | None = None, examples_text: str | Non
     return out
 
 
-def judge_complete(figures: dict[str, tuple[int, str]], rows: dict[str, object]) -> list[pm.Judged]:
-    """Every completeness row of the table and every completeness figure read, judged."""
+def judge_complete(figures: dict[str, tuple[int, str]], rows: dict[str, object],
+                   unread: dict[str, str] | None = None) -> list[pm.Judged]:
+    """Every completeness row of the table and every completeness figure read, judged. `unread` says
+    why a run could not read a cell it tried (a probe whose reference showed nothing)."""
     out: list[pm.Judged] = []
     keys = {f"{cell}/shortfall" for cell in figures} | set(rows)
     for key in sorted(keys, key=row_order):
@@ -413,8 +452,10 @@ def judge_complete(figures: dict[str, tuple[int, str]], rows: dict[str, object])
         got = figures.get(cell)
         if got is None:
             why = no_harness(cell)
-            out.append(pm.Judged(key, "NOT-MEASURED",
-                                 f"no harness: {why}" if why else "this run did not read the figure"))
+            said = (unread or {}).get(cell)
+            out.append(pm.Judged(key, "NOT-MEASURED", f"no harness: {why}" if why else
+                                 f"this run could not read the figure: {said}" if said else
+                                 "this run did not read the figure"))
             continue
         value, said = got
         fill = {"locked": True} if value == 0 else {"shortfall_at_most": value}
@@ -557,7 +598,8 @@ def grade(doc: dict, rows: dict[str, dict], tolerance: float) -> list[pm.Judged]
         judged.append(j)
     figures = {name: (int(value["shortfall"]), str(value.get("said", "")))
                for name, value in doc.get("completeness", {}).items()}
-    judged += judge_complete(figures, {key: row["held"] for key, row in rows.items() if is_complete(key)})
+    judged += judge_complete(figures, {key: row["held"] for key, row in rows.items() if is_complete(key)},
+                             doc.get("not_measured") or {})
     out = []
     for j in judged:
         row = rows.get(j.key)
@@ -679,7 +721,9 @@ def check_table(path: pathlib.Path) -> int:
     except Fatal as why:
         print(f"ap-gate table: refused: a completeness figure cannot be read: {why}", file=sys.stderr)
         return 2
-    filled = {key: row["held"] for key, row in rows.items() if is_complete(key) and row["held"] is not None}
+    # A probed row is held by a run's reading (--gate), not by the tree.
+    filled = {key: row["held"] for key, row in rows.items()
+              if is_complete(key) and kind_of(cell_of(key)) == STATIC and row["held"] is not None}
     held = [j for j in judge_complete(figures, filled) if j.key in filled]
     failed = [j for j in held if j.outcome == "FAIL"]
     for j in failed:
@@ -734,6 +778,171 @@ def open_gap(stamps: list[tuple[float, str]]) -> float:
                     return (later - at) * 1e6
             break
     raise Lost("z_put did not print its line before and its line after the open")
+
+
+#: A line of ap_load: `ap <figure> <value>`, and `ap error <why>` before a non-zero exit.
+AP_FIGURE = re.compile(r"^ap ([a-z_]+) (\d+(?:\.\d+)?)\s*$")
+AP_ERROR = re.compile(r"^ap error (.*)$")
+
+
+def ap_values(lines: list[str], figure: str) -> list[float]:
+    """The values of one figure ap_load printed, in the order it printed them."""
+    return [float(m.group(2)) for m in map(AP_FIGURE.match, lines) if m and m.group(1) == figure]
+
+
+def ap_error(lines: list[str]) -> str | None:
+    """Why ap_load gave up, when it said so."""
+    for line in lines:
+        m = AP_ERROR.match(line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def window_median(lines: list[str], figure: str) -> float:
+    """The median of the rate reports of a window: at least MIN_REPORTS of them, and above 0, since a
+    role that delivered nothing over the window gave no figure."""
+    reports = ap_values(lines, figure)
+    if len(reports) < MIN_REPORTS:
+        raise Lost(f"{len(reports)} report(s) of {figure} in the window, fewer than {MIN_REPORTS}")
+    median = statistics.median(reports)
+    if median <= 0:
+        raise Lost(f"the median of {len(reports)} report(s) of {figure} is 0: nothing was delivered")
+    return median
+
+
+def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, window_s: float, router_cpus: int,
+                  server_cpus: int) -> str | None:
+    """Why a stream's figure reads the harness rather than the preset, or None. The router pair's figure is the
+    router's, so its subscribers, upstream's programs on the server side, must have had CPU to spare; the API pair's
+    is the programs', so its router, zenohd in both arms, must have. A side that used at least SIDE_SATURATED of
+    its CPUs over the window bounded the stream, and the cell says so instead of crediting either arm with it."""
+    if pair == "router":
+        side, used, cpus = "subscribers' (server)", subscriber_cpu_s, server_cpus
+    else:
+        side, used, cpus = "router", router_cpu_s, router_cpus
+    share = used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
+    if share < SIDE_SATURATED:
+        return None
+    return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream read "
+            f"that side, not the {pair}'s: give it more CPUs")
+
+
+def flows_figures(sink: list[str], driver: list[str]) -> dict[str, float]:
+    """The flows cell from two windows' lines: the sink's median delivery rate under the whole load, and the 99th
+    percentile of the round trips of the probes the driver mixed into the paced keys alone (`--paced-only`). Under
+    the whole load the publisher holds back on a full queue, so a probe's round trip there is the queue's depth over
+    the rate, a figure of the rate already read; over the paced keys it is the router's latency under a thousand
+    keys."""
+    rtts = ap_values(driver, "rtt_us")
+    if len(rtts) < MIN_PROBES:
+        raise Lost(f"{len(rtts)} probe round trip(s) in the window, fewer than {MIN_PROBES}")
+    return {"msgs_per_s": window_median(sink, "msgs_per_s"), "rtt_p99_us": percentile(rtts, 0.99)}
+
+
+def query_figures(lines: list[str], queries: int) -> dict[str, float]:
+    """The query cell from the getter's output: the percentiles of the queries it timed one at a time,
+    every one of them, and the one rate it completed queries at with several outstanding."""
+    rtts = ap_values(lines, "query_rtt_us")
+    if len(rtts) != queries:
+        raise Lost(f"the getter printed {len(rtts)} round trips of {queries}")
+    rates = ap_values(lines, "queries_per_s")
+    if len(rates) != 1 or rates[0] <= 0:
+        raise Lost(f"the getter printed {len(rates)} rate(s) of queries, not one above 0")
+    return {"query_rtt_p50_us": percentile(rtts, 0.50), "query_rtt_p99_us": percentile(rtts, 0.99),
+            "queries_per_s": rates[0]}
+
+
+#: A reply upstream's z_get prints, and a sample its z_sub prints.
+Z_GET_REPLY = re.compile(r"^>> Received \('([^']*)': '(.*)'\)$")
+Z_SUB_SAMPLE = re.compile(r"^>> \[Subscriber\] Received (\w+) \('([^']*)': '(.*)'\)")
+#: The zenoh id an admin key names its node by: the one part of it two routers cannot share.
+ADMIN_ZID = re.compile(r"^@/[0-9a-f]+/")
+
+
+def admin_key(key: str) -> str:
+    return ADMIN_ZID.sub("@/<zid>/", key)
+
+
+def plugin_document(plugin: str, port: int, library: str, http_port: int | None) -> dict:
+    """The configuration both routers of a plugin cell start on: the router document with zenohd's
+    section of the plugin, required (zenohd exits when it cannot load it) and loaded from the library
+    beside it. The storage manager hosts one storage of the memory volume; the REST plugin serves HTTP
+    on the loopback."""
+    section: dict = {"__required__": True, "__path__": library}
+    if plugin == "storage_manager":
+        section["storages"] = {"ap": {"key_expr": f"{STORE}/**", "volume": "memory"}}
+    else:
+        section["http_port"] = f"127.0.0.1:{http_port}"
+    return dict(router_document(port, None), plugins={plugin: section})
+
+
+def z_get_answer(text: str, keys_only: bool = False) -> str:
+    """What one z_get received, comparable across the two routers: its replies sorted, each
+    `key: value`, or for an admin query only the keys (the values carry each implementation's
+    version), the zenoh id in an admin key replaced."""
+    found = sorted(admin_key(m.group(1)) if keys_only else f"{m.group(1)}: {m.group(2)}"
+                   for m in map(Z_GET_REPLY.match, text.splitlines()) if m)
+    return "; ".join(found) if found else f"{FAILED}no reply"
+
+
+def z_sub_answer(text: str) -> str:
+    """What one z_sub received, in the order it arrived: each `KIND key: value`."""
+    found = [f"{m.group(1)} {m.group(2)}: {m.group(3)}" for m in map(Z_SUB_SAMPLE.match, text.splitlines()) if m]
+    return "; ".join(found) if found else f"{FAILED}nothing delivered"
+
+
+def http_answer(status: int, content_type: str, body: bytes, keys_only: bool = False) -> str:
+    """One HTTP exchange with the REST plugin, comparable across the two routers: its status and its
+    body, with what each run mints dropped (a sample's timestamp, the zenoh id of an admin key) and,
+    for an admin query, only the keys kept. A status that is no success shows no behaviour."""
+    text = body.decode("utf-8", errors="replace")
+    if content_type.split(";")[0].strip() == "application/json":
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            doc = None
+        if isinstance(doc, list) and all(isinstance(item, dict) for item in doc):
+            rows: list[object] = []
+            for item in doc:
+                kept = {k: v for k, v in item.items() if k != "timestamp"}
+                if "key" in kept:
+                    kept["key"] = admin_key(str(kept["key"]))
+                rows.append(kept["key"] if keys_only and "key" in kept else kept)
+            text = json.dumps(sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True)
+    said = f"{status} {text}".rstrip()
+    return said if 200 <= status < 300 else FAILED + said
+
+
+def http_exchange(port: int, method: str, path: str, body: bytes | None = None, keys_only: bool = False) -> str:
+    """One request to a REST plugin on the loopback, answered as http_answer reads it; no connection is
+    an answer too, one that shows no behaviour."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request(method, path, body=body, headers={"Content-Type": "text/plain"} if body else {})
+        response = connection.getresponse()
+        return http_answer(response.status, response.getheader("Content-Type", ""), response.read(), keys_only)
+    except (OSError, http.client.HTTPException) as why:
+        return f"{FAILED}{type(why).__name__}: {why}"
+    finally:
+        connection.close()
+
+
+def plugin_shortfall(plugin: str, answers: dict[str, dict[str, str]]) -> tuple[int, str, dict]:
+    """A plugin cell's figure: the checks the wz router (W) answers unlike zenohd (U), what that says,
+    and both answers of each check. Lost when zenohd showed nothing in a check, since such a check
+    would measure nothing and agreeing with it would be no completeness."""
+    checks = PLUGIN_CHECKS[plugin]
+    ref, wz = answers["U"], answers["W"]
+    for name in checks:
+        said = ref.get(name, f"{FAILED}no answer")
+        if said.startswith(FAILED):
+            raise Lost(f"zenohd showed nothing in the check {name} of {plugin}: {said}")
+    short = [name for name in checks if wz.get(name) != ref[name]]
+    table = {name: {"U": ref[name], "W": wz.get(name, f"{FAILED}no answer"), "same": name not in short}
+             for name in checks}
+    return len(short), (f"{len(checks) - len(short)} of {len(checks)} checks of zenohd's {plugin} configuration "
+                        f"answer on the wz router as on zenohd; the rest: {short_list(short)}"), table
 
 
 def vm_rss_kib(status: str) -> int | None:
@@ -866,9 +1075,9 @@ def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
                  "--core-features", core], logs / f"generate-{arm}.log",
                 {"Z8_UPSTREAM_SRC": str(root), "Z8_OUT": str(pkg)})
         report = capture(["cargo", "build", "--release", "--target-dir", str(pkg / "target"),
-                          *[w for p in PROGRAMS for w in ("--example", p)],
+                          *[w for p in (*PROGRAMS, LOAD) for w in ("--example", p)],
                           "--message-format", "json-render-diagnostics"], logs / f"build-{arm}.log", cwd=pkg)
-        for program in PROGRAMS:
+        for program in (*PROGRAMS, LOAD):
             exe = z8.executable_of(report, program)
             if exe is None:
                 raise Refusal(f"the {arm} examples built no {program} (see {logs / f'build-{arm}.log'})")
@@ -879,6 +1088,9 @@ def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
     if version not in said:
         raise Refusal(f"{zenohd} answers {said!r}, not zenoh {version}: the matrix compares with that version only")
     shutil.copy2(zenohd, bins / "router_U")
+    plugins = [lib for lib in PLUGIN_LIBRARIES.values() if (zenohd.parent / lib).is_file()]
+    for library in plugins:
+        shutil.copy2(zenohd.parent / library, bins / library)
     profile = upstream_release_profile((root / "Cargo.toml").read_text(encoding="utf-8"))
     target = artifact("target/ap-matrix/router")
     report = capture(["cargo", "build", "--release", "-p", "wz-ap-demo", "--features", ",".join(ROUTER_FEATURES),
@@ -894,18 +1106,22 @@ def build(run: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict]:
     rustc = capture(["rustc", "-V"], logs / "rustc.log", cwd=ROOT / "crates").strip()
     record = {"upstream_version": version, "upstream_root": str(root), "zenohd": said,
               "router_features": list(ROUTER_FEATURES), "router_profile": profile,
-              "api_core_features": core, "rustc": rustc}
+              "api_core_features": core, "rustc": rustc, "plugin_libraries": plugins}
     return given_bins(bins), record
 
 
 def given_bins(directory: pathlib.Path) -> dict[str, pathlib.Path]:
-    """The programs a run measures, from a directory of an earlier build; refused when one lacks."""
-    names = ([f"{p}_{a}" for p in PROGRAMS for a in ARMS] + [f"router_{a}" for a in ARMS]
+    """The programs a run measures, from a directory of an earlier build; refused when one lacks. zenohd's
+    plugin libraries are taken when they are there and not asked for: without one, its plugin cell is
+    not measured and the others are."""
+    names = ([f"{p}_{a}" for p in (*PROGRAMS, LOAD) for a in ARMS] + [f"router_{a}" for a in ARMS]
              + ["heap_peak.so", "fork_rss"])
     missing = [n for n in names if not (directory / n).is_file()]
     if missing:
         raise Refusal(f"{directory} lacks {', '.join(missing)}")
-    return {n: directory / n for n in names}
+    found = {n: directory / n for n in names}
+    found.update({lib: directory / lib for lib in PLUGIN_LIBRARIES.values() if (directory / lib).is_file()})
+    return found
 
 
 @dataclasses.dataclass
@@ -919,6 +1135,7 @@ class Stream:
     window_s: float
     routers: list[Process]
     clients: list[Process]
+    cpu_subscribers: float = 0.0
 
     @property
     def delivered(self) -> float:
@@ -960,9 +1177,10 @@ class Runner:
         return Process([str(self.bins[f"{program}_{arm}"]), *argv], cpus, out, env, str(self.bins["fork_rss"]))
 
     def router(self, arm: str, port: int, connect: int | None, label: str, cpus: str | None = None,
-               heap: bool = False) -> Process:
+               heap: bool = False, document: dict | None = None) -> Process:
         doc = self.logs / f"{label}.json5"
-        doc.write_text(json.dumps(router_document(port, connect)), encoding="utf-8")
+        doc.write_text(json.dumps(router_document(port, connect) if document is None else document),
+                       encoding="utf-8")
         flag = "-c" if arm == "U" else "--config"
         proc = self.start("router", arm, [flag, str(doc)], cpus or self.args.router_cpus, label, heap)
         deadline = time.monotonic() + ROUTER_WAIT_S
@@ -1027,8 +1245,10 @@ class Runner:
         finally:
             for p in publishers + subscribers + routers[::-1]:
                 p.stop()
-        if None in cpu0 or None in cpu1:
-            raise Lost("a program of the stream ended inside the window")
+        ended = [p for p, a, b in zip(routers + subscribers + publishers, cpu0, cpu1) if a is None or b is None]
+        if ended:
+            more = f" and {len(ended) - 1} other program(s)" if len(ended) > 1 else ""
+            raise Lost(f"{ended[0].out_path.name} ended inside the window ({pm.last_words(ended[0].text())}){more}")
         rates = []
         for i, (lines, mark) in enumerate(zip(texts, marks)):
             reports = window_rates(lines, mark)
@@ -1037,7 +1257,7 @@ class Runner:
             rates.append(statistics.median(reports))
         used = [b - a for a, b in zip(cpu0, cpu1)]
         return Stream(rates, sum(used[:len(routers)]), sum(used[len(routers):]), window, routers,
-                      subscribers + publishers)
+                      subscribers + publishers, sum(used[len(routers):len(routers) + len(subscribers)]))
 
     def pingpong(self, pair: str, topo: str, arm: str, label: str, size: int) -> tuple[list[float], list[Process]]:
         """z_pong and z_ping of the cell's arm around its routers: the round trips z_ping printed."""
@@ -1122,18 +1342,166 @@ class Runner:
                 p.stop()
         return samples, own + sum(p.own_seconds() for p in standing)
 
+    def windowed(self, pair: str, topo: str, arm: str, label: str, standing: list[str],
+                 driving: list[str]) -> tuple[list[str], list[str], list[Process]]:
+        """ap_load of the cell's arm around its routers, its standing role (the sink, the watcher) started
+        before its driving one: the lines each printed over the window after the warm-up."""
+        ca = client_arm(pair, arm)
+        routers, drive_port, stand_port = self.routers(pair, topo, arm, label)
+        roles: list[Process] = []
+        try:
+            port = free_port()
+            where = peer_args("listen", port) if topo == "p2p" else client_args(stand_port)
+            roles.append(self.start(LOAD, ca, [*standing, *where], self.args.server_cpus, f"{label}.stand"))
+            time.sleep(SETTLE_S)
+            where = peer_args("connect", port) if topo == "p2p" else client_args(drive_port)
+            roles.append(self.start(LOAD, ca, [*driving, *where], self.args.client_cpus, f"{label}.drive"))
+            time.sleep(self.args.warmup_s)
+            marks = [len(p.text().splitlines()) for p in roles]
+            time.sleep(self.args.window_s)
+            ended = [p for p in roles if p.cpu_seconds() is None]
+            texts = [p.text().splitlines() for p in roles]
+        finally:
+            for p in roles[::-1] + routers[::-1]:
+                p.stop()
+        if ended:
+            said = ap_error([line for text in texts for line in text]) or pm.last_words(ended[0].text())
+            raise Lost(f"{LOAD} ended inside the window ({said})")
+        return texts[0][marks[0]:], texts[1][marks[1]:], roles + routers
+
+    def asked(self, pair: str, topo: str, arm: str, label: str) -> tuple[list[str], list[Process]]:
+        """ap_load's queryable and getter of the cell's arm around its routers: what the getter printed,
+        once it ended by itself."""
+        ca = client_arm(pair, arm)
+        routers, get_port, serve_port = self.routers(pair, topo, arm, label)
+        roles: list[Process] = []
+        done = False
+        try:
+            port = free_port()
+            where = peer_args("listen", port) if topo == "p2p" else client_args(serve_port)
+            roles.append(self.start(LOAD, ca, ["query-serve", *where], self.args.server_cpus, f"{label}.serve"))
+            time.sleep(SETTLE_S)
+            where = peer_args("connect", port) if topo == "p2p" else client_args(get_port)
+            roles.append(self.start(LOAD, ca, ["query-get", "-w", f"{self.args.warmup_s:g}", "-n",
+                                               str(self.args.queries), "--window", f"{self.args.window_s:g}",
+                                               "--inflight", str(QUERY_INFLIGHT), *where],
+                                    self.args.client_cpus, f"{label}.get"))
+            done = roles[1].reap(self.args.warmup_s + self.args.window_s + QUERY_BOUND_S)
+        finally:
+            for p in roles[::-1] + routers[::-1]:
+                p.stop()
+        getter = roles[1]
+        lines = getter.text().splitlines()
+        if not done:
+            raise Lost("the getter did not finish in time")
+        if getter.popen.returncode != 0:
+            said = ap_error(lines) or pm.last_words(getter.text())
+            raise Lost(f"the getter exited {getter.popen.returncode} ({said})")
+        return lines, roles + routers
+
+    def client(self, program: str, argv: list[str], label: str) -> str:
+        """One of upstream's client programs, built against upstream zenoh, run to its end: what it
+        printed."""
+        command = ["taskset", "-c", self.args.client_cpus, str(self.bins[f"{program}_U"]), *argv]
+        try:
+            done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=CLIENT_BOUND_S, check=False)
+            text = done.stdout.decode("utf-8", errors="replace")
+        except subprocess.TimeoutExpired as late:
+            text = (late.stdout or b"").decode("utf-8", errors="replace") + f"\n(stopped after {CLIENT_BOUND_S:g} s)"
+        self.log(label).write_text(text, encoding="utf-8")
+        return text
+
+    def storage_answers(self, port: int, label: str) -> dict[str, str]:
+        """The storage manager's checks, asked through the router on `port` with upstream's z_put and
+        z_get: a put read back, a wildcard over two, an overwrite, and the plugin's admin keys."""
+        where = client_args(port)
+
+        def put(key: str, value: str, tag: str) -> None:
+            self.client("z_put", ["-k", key, "-p", value, *where], f"{label}.put-{tag}")
+            time.sleep(STORE_SETTLE_S)
+
+        def get(selector: str, tag: str, keys_only: bool = False) -> str:
+            text = self.client("z_get", ["-s", selector, "-o", "3000", *where], f"{label}.get-{tag}")
+            return z_get_answer(text, keys_only)
+
+        out = {"starts": "listening"}
+        put(f"{STORE}/a", "one", "a")
+        out["get-one"] = get(f"{STORE}/a", "one")
+        put(f"{STORE}/b", "two", "b")
+        out["get-wild"] = get(f"{STORE}/**", "wild")
+        put(f"{STORE}/a", "three", "again")
+        out["overwrite"] = get(f"{STORE}/a", "overwrite")
+        out["admin"] = get("@/*/router/status/plugins/storage_manager/**", "admin", keys_only=True)
+        return out
+
+    def rest_answers(self, port: int, http_port: int, label: str) -> dict[str, str]:
+        """The REST plugin's checks over HTTP on `http_port`, around upstream's z_queryable and z_sub as
+        clients of the router on `port`: a GET rendered as JSON and raw, a PUT and a DELETE delivered
+        to the subscriber, and the plugin's admin keys."""
+        where = client_args(port)
+        standing = [self.start("z_queryable", "U", ["-k", f"{REST}/q", "-p", "answer", *where],
+                               self.args.server_cpus, f"{label}.queryable"),
+                    self.start("z_sub", "U", ["-k", f"{REST}/**", *where], self.args.server_cpus, f"{label}.sub")]
+        try:
+            time.sleep(SETTLE_S)
+            out = {"starts": "listening",
+                   "get-json": http_exchange(http_port, "GET", f"/{REST}/q"),
+                   "get-raw": http_exchange(http_port, "GET", f"/{REST}/q?_raw=true"),
+                   "put": http_exchange(http_port, "PUT", f"/{REST}/p", b"one"),
+                   "delete": http_exchange(http_port, "DELETE", f"/{REST}/p"),
+                   "admin": http_exchange(http_port, "GET", "/@/local/router/status/plugins/rest/**", keys_only=True)}
+            time.sleep(SETTLE_S)
+        finally:
+            for p in standing[::-1]:
+                p.stop()
+        out["delivered"] = z_sub_answer(standing[1].text())
+        return out
+
+    def plugin_answers(self, plugin: str, arm: str, library: pathlib.Path, label: str) -> dict[str, str]:
+        """Every check of a plugin cell asked of one router started on the plugin's document. A router
+        that does not start on it answers every check so."""
+        port = free_port()
+        http_port = free_port() if plugin == "rest" else 0
+        document = plugin_document(plugin, port, str(library), http_port or None)
+        try:
+            router = self.router(arm, port, None, f"{label}.{arm}.router", document=document)
+        except Lost as why:
+            return {name: f"{FAILED}the router did not start on the document: {why}" for name in PLUGIN_CHECKS[plugin]}
+        try:
+            time.sleep(PLUGIN_START_S)
+            if plugin == "storage_manager":
+                return self.storage_answers(port, f"{label}.{arm}")
+            return self.rest_answers(port, http_port, f"{label}.{arm}")
+        finally:
+            router.stop()
+
+    def probe(self, cell: str) -> tuple[int, str, dict]:
+        """A plugin cell: zenohd's configuration of the plugin given to each router, the same checks
+        asked of both, and the shortfall of the wz router's answers against zenohd's."""
+        plugin = PLUGIN_CELLS[cell]
+        library = self.bins.get(PLUGIN_LIBRARIES[plugin])
+        if library is None:
+            raise Lost(f"no {PLUGIN_LIBRARIES[plugin]} beside zenohd (scripts/build-zenohd.sh installs it from a "
+                       f"source tree only)")
+        label = cell.replace("/", "_")
+        return plugin_shortfall(plugin, {arm: self.plugin_answers(plugin, arm, library, label) for arm in ARMS})
+
     def timed(self, body) -> dict[str, float]:
         """The figures of body() from a run in which the pinned CPUs were used by nothing else
         (nodrop.py's rule), up to MAX_RUNS runs; a program's own failure is lost at once."""
         reasons = []
+        mine = {int(tid) for tid in os.listdir("/proc/self/task")}
         for _ in range(MAX_RUNS):
+            tasks0 = task_seconds()
             busy0, wall0 = busy_seconds(self.cpus), time.monotonic()
             figures, own = body()
             wall = time.monotonic() - wall0
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
             if foreign <= FOREIGN_LIMIT:
                 return figures
-            reasons.append(f"the pinned CPUs were {foreign * 100:.0f}% used by something else")
+            who = foreign_tasks(tasks0, task_seconds(), set(self.cpus), mine)
+            reasons.append(f"the pinned CPUs were {foreign * 100:.0f}% used by something else ({who})")
             time.sleep(5)
         raise pm.Disturbed("no valid run in " + str(MAX_RUNS) + ": " + "; ".join(reasons))
 
@@ -1154,6 +1522,7 @@ class Runner:
 
             def body():
                 s = self.stream(pair, topo, arm, label, size, subs=subs)
+                self.refuse_harness_bound(pair, s)
                 return self.stream_figures(pair, s), s.own()
             return self.timed(body)
         if workload == "lat":
@@ -1177,7 +1546,29 @@ class Runner:
 
             def body():
                 s = self.stream(pair, topo, arm, label, 8, subs=value, pubs=value, cpus=cpus)
+                self.refuse_harness_bound(pair, s, len(side[:value]))
                 return {"msgs_per_s": s.delivered}, s.own()
+            return self.timed(body)
+        if workload == "flows":
+            drive = ["flows-drive", "--keys", str(value), "--probe-us", str(PROBE_US)]
+
+            def body():
+                sink, _, loaded = self.windowed(pair, topo, arm, f"{label}.load", ["flows-sink"], drive)
+                _, probes, paced = self.windowed(pair, topo, arm, f"{label}.paced", ["flows-sink"],
+                                                 [*drive, "--paced-only"])
+                return flows_figures(sink, probes), sum(p.own_seconds() for p in loaded + paced)
+            return self.timed(body)
+        if workload == "query":
+            def body():
+                lines, procs = self.asked(pair, topo, arm, label)
+                return query_figures(lines, self.args.queries), sum(p.own_seconds() for p in procs)
+            return self.timed(body)
+        if workload == "churn":
+            def body():
+                watched, _declared, procs = self.windowed(pair, topo, arm, label, ["churn-watch"],
+                                                          ["churn-declare", "--keys", str(CHURN_KEYS)])
+                return ({"tokens_per_s": window_median(watched, "tokens_per_s")},
+                        sum(p.own_seconds() for p in procs))
             return self.timed(body)
         if workload == "open":
             def body():
@@ -1191,6 +1582,14 @@ class Runner:
             held = s.routers if pair == "router" else s.clients
             return {"heap_peak_kib": sum(heap_peak(p) for p in held) / 1024}
         raise Lost(f"no harness measures {cell}")
+
+    def refuse_harness_bound(self, pair: str, s: Stream, router_cpus: int | None = None) -> None:
+        """Skipped when the side a stream's figure does not read was saturated (`harness_bound`)."""
+        bound = harness_bound(pair, s.cpu_routers, s.cpu_subscribers, s.window_s,
+                              router_cpus or len(cpu_list(self.args.router_cpus)),
+                              len(cpu_list(self.args.server_cpus)))
+        if bound is not None:
+            raise Skipped(bound)
 
     def idle(self, pair: str, arm: str, label: str) -> dict[str, float]:
         if pair == "router":
@@ -1272,7 +1671,8 @@ def host_record(args: argparse.Namespace) -> dict:
             "kernel": os.uname().release, "cpu": cpu, "threads": os.cpu_count(),
             "tree": first(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
             "client_cpus": args.client_cpus, "server_cpus": args.server_cpus, "router_cpus": args.router_cpus,
-            "reps": args.reps, "warmup_s": args.warmup_s, "window_s": args.window_s, "pings": args.pings}
+            "reps": args.reps, "warmup_s": args.warmup_s, "window_s": args.window_s, "pings": args.pings,
+            "queries": args.queries}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1321,6 +1721,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             if kind_of(cell) == SINGLE:
                 doc["sizes"][cell] = runner.size(cell)
                 print(f"  ap-matrix {cell}: {doc['sizes'][cell]}", flush=True)
+            elif kind_of(cell) == PROBED:
+                try:
+                    shortfall, said, checks = runner.probe(cell)
+                except Lost as why:
+                    doc["not_measured"][cell] = str(why)
+                    print(f"  ap-matrix {cell}: not measured, {why}", flush=True)
+                    continue
+                doc["completeness"][cell] = {"shortfall": shortfall, "said": said, "checks": checks}
+                print(f"  ap-matrix {cell}: {said}", flush=True)
         with (run / "cells.jsonl").open("a", encoding="utf-8") as sink:
             def keep(record: dict) -> None:
                 sink.write(json.dumps(record, sort_keys=True) + "\n")
@@ -1329,7 +1738,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"  ap-matrix {record['cell']} {record['arm']} r{record['rep']}: {record['status']} {said}",
                       flush=True)
 
-            doc["cells"] = measure_all(runner, [c for c in measured if kind_of(c) != SINGLE], args.reps, keep)
+            doc["cells"] = measure_all(runner, [c for c in measured if kind_of(c) in (TIMED, FUNCTIONAL)], args.reps,
+                                       keep)
     reading = run / "reading.json"
     reading.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"ap-matrix: the reading is {reading}", flush=True)
@@ -1352,6 +1762,8 @@ def cmd_cells(spec: str) -> int:
 # -- the selftest -----------------------------------------------------------------------------------
 
 def cmd_selftest() -> int:
+    # The harnessless path is exercised under a synthetic entry while every cell has a harness.
+    global NO_HARNESS
     ok = 0
     bad = 0
 
@@ -1382,8 +1794,17 @@ def cmd_selftest() -> int:
     expect("every pattern of NO_HARNESS names a cell",
            all(any(fnmatch.fnmatchcase(c, p) for c in cells) for p, _ in NO_HARNESS))
     expect("the runner measures exactly the workloads that have a harness",
-           {workload_of(c) for c in cells if not no_harness(c) and kind_of(c) not in (STATIC, SINGLE)}
-           == {"thr", "fanout", "lat", "multihop", "scaling", "open", "idle", "heap"})
+           {workload_of(c) for c in cells if not no_harness(c) and kind_of(c) not in (STATIC, SINGLE, PROBED)}
+           == {"thr", "fanout", "lat", "multihop", "scaling", "flows", "query", "churn", "open", "idle", "heap"})
+    expect("every cell of the matrix has a harness", not any(no_harness(c) for c in cells))
+    expect("the plugin cells are the probed ones, each with its checks, the other completeness cells static",
+           {c for c in cells if kind_of(c) == PROBED} == set(PLUGIN_CELLS)
+           and set(PLUGIN_CELLS.values()) == set(PLUGIN_CHECKS) == set(PLUGIN_LIBRARIES)
+           and all(PLUGIN_CHECKS[p][0] == "starts" for p in PLUGIN_CHECKS)
+           and kind_of("router/complete/config-keys/0") == STATIC)
+    import z8_upstream_suite as z8
+    expect("the load program is one of the programs the examples package builds, its source in the tree",
+           LOAD in z8.WZ_PARITY_PROGRAMS and (z8.WZ_PARITY_SOURCES / f"{LOAD}.rs").is_file())
     expect("both pairs carry throughput, latency, fan-out, memory and size cells",
            all(any(c.startswith(f"{pair}/{w}/") for c in cells) for pair in PAIRS
                for w in ("thr", "lat", "fanout", "idle", "heap", "size", "complete")))
@@ -1467,18 +1888,30 @@ def cmd_selftest() -> int:
 
     # The gate.
     def judged_of(cells_read: list[dict], rows: dict, sizes_read: dict | None = None,
-                  complete: dict | None = None) -> dict[str, pm.Judged]:
-        reading = check_reading(reading_document(cells_read, sizes_read, complete), "the selftest's reading")
+                  complete: dict | None = None, unread: dict | None = None) -> dict[str, pm.Judged]:
+        reading = check_reading(reading_document(cells_read, sizes_read, complete, not_measured=unread),
+                                "the selftest's reading")
         return {j.key: j for j in grade(reading, rows, 0.05)}
 
     j = judged_of(fast, blank)
     expect("a null row the run measured fails and prints its lock",
            j[f"{rate}/msgs_per_s"].outcome == "FAIL" and j[f"{rate}/msgs_per_s"].edit == {"locked": True})
     expect("a row the run did not measure is NOT-MEASURED", j[f"{lat}/rtt_p50_us"].outcome == "NOT-MEASURED")
+    rest_row = "router/complete/plugin-rest/0/shortfall"
+    unread_rest = judged_of(fast, blank, unread={cell_of(rest_row): "zenohd showed nothing"})[rest_row]
+    expect("a probed row the run did not read is NOT-MEASURED, with the run's reason when it tried",
+           j[rest_row].outcome == "NOT-MEASURED" and j[rest_row].sentence == "this run did not read the figure"
+           and unread_rest.outcome == "NOT-MEASURED" and unread_rest.sentence.endswith("zenohd showed nothing"))
+    probed = judged_of(fast, blank, complete={cell_of(rest_row): {"shortfall": 3, "said": "3 short"}})[rest_row]
+    expect("a probed figure is judged as a completeness figure",
+           probed.outcome == "FAIL" and probed.edit == {"shortfall_at_most": 3})
+    saved, NO_HARNESS = NO_HARNESS, (("router/flows/*", "a synthetic reason"),)
+    try:
+        flows_row = judged_of(fast, blank)["router/flows/r1/1000/msgs_per_s"]
+    finally:
+        NO_HARNESS = saved
     expect("a row with no harness is NOT-MEASURED and says so, never a pass",
-           j["router/flows/r1/1000/msgs_per_s"].outcome == "NOT-MEASURED"
-           and j["router/flows/r1/1000/msgs_per_s"].sentence.startswith("no harness")
-           and j["router/complete/plugin-rest/0/shortfall"].outcome == "NOT-MEASURED")
+           flows_row.outcome == "NOT-MEASURED" and flows_row.sentence == "no harness: a synthetic reason")
     locked = dict(blank, **{f"{rate}/{m}": {"held": {"locked": True}, "debt": None} for m in THR})
     expect("a locked row that reads a WIN passes",
            all(judged_of(fast, locked)[f"{rate}/{m}"].outcome == "PASS" for m in THR))
@@ -1508,14 +1941,25 @@ def cmd_selftest() -> int:
         up = [{m: 2.0 if METRICS[m][0] == "lower" else 0.5 for m in metrics_of(cell)}] * 3
         return cells_of(cell, wz, up)
 
-    every = []
-    for cell in cells:
-        if kind_of(cell) in (TIMED, FUNCTIONAL) and not no_harness(cell):
-            every += won_by_wz(cell)
     all_locked = {key: {"held": {"locked": True}, "debt": None} for key in rows_all}
-    full = list(judged_of(every, all_locked, {c: {"W": 1, "U": 2} for c in cells if kind_of(c) == SINGLE},
-                          {c: {"shortfall": 0, "said": "met"} for c in cells
-                           if kind_of(c) == STATIC and not no_harness(c)}).values())
+
+    def whole_run() -> list[pm.Judged]:
+        every = []
+        for cell in cells:
+            if kind_of(cell) in (TIMED, FUNCTIONAL) and not no_harness(cell):
+                every += won_by_wz(cell)
+        return list(judged_of(every, all_locked, {c: {"W": 1, "U": 2} for c in cells if kind_of(c) == SINGLE},
+                              {c: {"shortfall": 0, "said": "met"} for c in cells
+                               if kind_of(c) in (STATIC, PROBED) and not no_harness(c)}).values())
+
+    full = whole_run()
+    expect("a run that wins every cell and meets every completeness figure passes",
+           pm.outcome_of(full) == "PASS" and pm.exit_status([pm.outcome_of(full)]) == 0)
+    saved, NO_HARNESS = NO_HARNESS, (("router/flows/*", "a synthetic reason"),)
+    try:
+        full = whole_run()
+    finally:
+        NO_HARNESS = saved
     expect("a run that wins every measured cell is still NOT-MEASURED while a cell has no harness",
            pm.outcome_of(full) == "NOT-MEASURED" and not any(j.outcome == "FAIL" for j in full)
            and pm.exit_status([pm.outcome_of(full)]) == 3)
@@ -1550,8 +1994,8 @@ def cmd_selftest() -> int:
            and "(1 empty, 1 fail, 1 pass, 1 unmeasured)" in figures["api/complete/z8-tests/0"][1])
     expect("the shortfall of zenohd's configuration is the keys the reader does not honour",
            figures["router/complete/config-keys/0"][0] == 2)
-    expect("every completeness cell has a reader or a reason it has none",
-           all(c in figures or no_harness(c) for c in cells if kind_of(c) == STATIC))
+    expect("every static completeness cell has a reader",
+           all(c in figures for c in cells if kind_of(c) == STATIC))
     expect("a table of the API-compatibility program with no row is refused",
            raises(Fatal, lambda: completeness_figures("# nothing\n", examples_tsv, [])))
 
@@ -1580,7 +2024,7 @@ def cmd_selftest() -> int:
            raises(Lost, lambda: open_gap([(1.0, "Opening session...")])))
     with tempfile.TemporaryDirectory(prefix="ap-matrix-selftest-") as tmp:
         earlier = pathlib.Path(tmp)
-        for name in [f"{p}_{a}" for p in PROGRAMS for a in ARMS] + [f"router_{a}" for a in ARMS] + ["heap_peak.so"]:
+        for name in [f"{p}_{a}" for p in (*PROGRAMS, LOAD) for a in ARMS] + [f"router_{a}" for a in ARMS] + ["heap_peak.so"]:
             (earlier / name).write_bytes(b"")
         refused = raises(Refusal, lambda: given_bins(earlier))
         (earlier / "fork_rss").write_bytes(b"")
@@ -1622,6 +2066,92 @@ def cmd_selftest() -> int:
            and raises(pm.Refused, lambda: check_reading(reading_document([{"cell": rate, "arm": "W"}]), "r")))
     expect("the reading the runner starts from is one the gate reads",
            check_reading(reading_document([], record={"host": "h"}), "r")["cells"] == [])
+
+    # The readers of the load program and of the plugin probes.
+    load_lines = ["Opening", "ap msgs_per_s 10.0", "ap rtt_us 12.5", "ap error a put was refused: x",
+                  "ap msgs_per_s 30"]
+    expect("ap_load's lines are read by figure, and its reason to give up is found",
+           ap_values(load_lines, "msgs_per_s") == [10.0, 30.0] and ap_values(load_lines, "rtt_us") == [12.5]
+           and ap_error(load_lines) == "a put was refused: x" and ap_error(load_lines[:3]) is None)
+    sink = [f"ap msgs_per_s {r}" for r in (100, 300, 200, 250, 150)]
+    probes = [f"ap rtt_us {v}" for v in range(1, 201)]
+    expect("the flows figures are the sink's median rate and the probes' 99th percentile",
+           flows_figures(sink, probes) == {"msgs_per_s": 200.0, "rtt_p99_us": 198.0})
+    expect("a flows window of too few reports, of no delivery or of too few probes is lost",
+           raises(Lost, lambda: flows_figures(sink[:MIN_REPORTS - 1], probes))
+           and raises(Lost, lambda: flows_figures(["ap msgs_per_s 0"] * MIN_REPORTS, probes))
+           and raises(Lost, lambda: flows_figures(sink, probes[:MIN_PROBES - 1])))
+    asked = [f"ap query_rtt_us {v}" for v in range(1, 101)] + ["ap queries_per_s 5000.0"]
+    expect("the query figures are the percentiles of every timed query and the one rate",
+           query_figures(asked, 100) == {"query_rtt_p50_us": 50.0, "query_rtt_p99_us": 99.0,
+                                         "queries_per_s": 5000.0})
+    expect("a getter that printed fewer round trips, or no rate, is lost",
+           raises(Lost, lambda: query_figures(asked, 101)) and raises(Lost, lambda: query_figures(asked[:-1], 100)))
+    expect("the churn figure is the watcher's median rate",
+           window_median([f"ap tokens_per_s {r}" for r in (5, 1, 3, 4, 2)], "tokens_per_s") == 3.0)
+    expect("a router-pair stream whose subscribers' side was saturated read the harness, not the router",
+           harness_bound("router", 1.0, 36.0, 10.0, 8, 4) is not None
+           and harness_bound("router", 79.0, 35.0, 10.0, 8, 4) is None)
+    expect("an API-pair stream whose router was saturated read the router, not the programs",
+           harness_bound("api", 72.0, 39.0, 10.0, 8, 4) is not None
+           and harness_bound("api", 0.0, 40.0, 10.0, 0, 4) is None)
+    import nodrop
+    stat_line = "4242 (kworker/12:1-events) S 2 0 0 0 -1 69238880 0 0 0 0 30 20 " + " ".join(["0"] * 23) + " 12 0"
+    parsed = nodrop.task_stat(stat_line)
+    expect("a task's stat line gives its name, the CPU it last ran on and its CPU seconds",
+           parsed is not None and parsed[0] == "kworker/12:1-events" and parsed[1] == 12
+           and abs(parsed[2] - 50 / nodrop.CLOCK_TICKS) < 1e-9 and nodrop.task_stat("4242 (cut") is None)
+    before = {1: ("kworker/12:1", 12, 1.0), 2: ("cc1", 13, 0.0), 3: ("runner", 12, 0.0), 4: ("elsewhere", 2, 0.0)}
+    after = {1: ("kworker/12:1", 12, 1.5), 2: ("cc1", 13, 2.0), 3: ("runner", 12, 9.0), 4: ("elsewhere", 2, 9.0),
+             5: ("born-late", 12, 7.0)}
+    expect("the foreign tasks are those that lived through the run on a pinned CPU, not the runner's, most first",
+           foreign_tasks(before, after, {12, 13}, {3}) == "cc1 2.00 s, kworker/12:1 0.50 s"
+           and foreign_tasks(before, before, {12}, set()) == "no task that lived through the run")
+    store = plugin_document("storage_manager", 7447, "/z/libzenoh_plugin_storage_manager.so", None)
+    rest = plugin_document("rest", 7447, "/z/libzenoh_plugin_rest.so", 8000)
+    expect("a plugin document is the router document with zenohd's section of the plugin, required",
+           {k: v for k, v in store.items() if k != "plugins"} == router_document(7447, None)
+           and store["plugins"] == {"storage_manager": {
+               "__required__": True, "__path__": "/z/libzenoh_plugin_storage_manager.so",
+               "storages": {"ap": {"key_expr": "ap/store/**", "volume": "memory"}}}}
+           and rest["plugins"] == {"rest": {"__required__": True, "__path__": "/z/libzenoh_plugin_rest.so",
+                                            "http_port": "127.0.0.1:8000"}})
+    expect("z_get's replies are compared sorted, an admin query's by key with the zenoh id replaced",
+           z_get_answer(">> Received ('ap/store/b': 'two')\n>> Received ('ap/store/a': 'one')\nother\n")
+           == "ap/store/a: one; ap/store/b: two"
+           and z_get_answer(">> Received ('@/0a1b/router/status/plugins/x/version': 'v1')\n", keys_only=True)
+           == "@/<zid>/router/status/plugins/x/version"
+           and z_get_answer("Opening session...\n") == f"{FAILED}no reply")
+    expect("z_sub's deliveries are compared in the order they arrived",
+           z_sub_answer(">> [Subscriber] Received PUT ('ap/rest/p': 'one')\n"
+                        ">> [Subscriber] Received DELETE ('ap/rest/p': '')\n")
+           == "PUT ap/rest/p: one; DELETE ap/rest/p: " and z_sub_answer("") == f"{FAILED}nothing delivered")
+    sample = b'[{"key":"ap/rest/q","value":"answer","encoding":"zenoh/string","timestamp":"7/0a"}]'
+    admin = b'[{"key":"@/0a1b/router/status/plugins/rest/port","value":8000}]'
+    expect("an HTTP answer drops what each run mints, keeps the rest, and a failed status shows nothing",
+           http_answer(200, "application/json", sample)
+           == '200 [{"encoding": "zenoh/string", "key": "ap/rest/q", "value": "answer"}]'
+           and http_answer(200, "text/plain", b"answer") == "200 answer"
+           and http_answer(200, "application/json; charset=utf-8", admin, keys_only=True)
+           == '200 ["@/<zid>/router/status/plugins/rest/port"]'
+           and http_answer(404, "text/plain", b"").startswith(FAILED))
+    checked = PLUGIN_CHECKS["storage_manager"]
+    reference = {name: f"answer {name}" for name in checked}
+    unlike = dict(reference, **{"get-one": f"{FAILED}no reply", "admin": "other"})
+    short, said, table = plugin_shortfall("storage_manager", {"U": reference, "W": unlike})
+    expect("a plugin's shortfall counts the checks the wz router answers unlike zenohd",
+           short == 2 and said.startswith(f"{len(checked) - 2} of {len(checked)} checks")
+           and said.endswith("get-one, admin") and table["admin"] == {"U": "answer admin", "W": "other", "same": False}
+           and plugin_shortfall("storage_manager", {"U": reference, "W": dict(reference)})[0] == 0)
+    expect("a check zenohd itself showed nothing in is refused, never counted",
+           raises(Lost, lambda: plugin_shortfall("storage_manager", {"U": unlike, "W": reference})))
+    try:
+        given_bins(pathlib.Path("/nonexistent-ap-matrix-bins"))
+        lacked = ""
+    except Refusal as why:
+        lacked = str(why)
+    expect("a run's programs include ap_load of each arm, and zenohd's plugin libraries are not required",
+           f"{LOAD}_U" in lacked and f"{LOAD}_W" in lacked and "libzenoh_plugin" not in lacked)
     print(f"  ap-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -1656,6 +2186,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--warmup-s", type=float, default=3.0)
     parser.add_argument("--window-s", type=float, default=10.0)
     parser.add_argument("--pings", type=int, default=20000)
+    parser.add_argument("--queries", type=int, default=20000)
     parser.add_argument("--bin-dir", default="")
     parser.add_argument("--table", default=str(TABLE))
     return cmd_run(parser.parse_args(argv[2:]))

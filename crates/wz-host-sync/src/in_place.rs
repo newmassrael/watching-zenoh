@@ -96,6 +96,19 @@ impl<T> Mutex<T> {
         }
     }
 
+    /// `f` on the value with the lock held, the take and the release each a call of
+    /// [`RawLock`]'s one body ([`RawLock::lock_called`], [`RawLock::unlock_called`]) and not the
+    /// word's exchange in line. What `f` returns is let go of after the lock is. For a caller off
+    /// the receive's path whose sites are many; poisoned as a guard poisons it.
+    pub fn with_called<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        self.raw.lock_called();
+        let _held = Called::taken(self);
+        // SAFETY: the lock is held until `_held` drops, after `f`, the one user of the reference,
+        // has returned.
+        let value = unsafe { &mut *self.value.get() };
+        f(value)
+    }
+
     /// Whether a holder panicked while it held the lock. Always false without `std`, where a
     /// panic aborts.
     pub fn is_poisoned(&self) -> bool {
@@ -184,6 +197,39 @@ impl<T> Drop for MutexGuard<'_, T> {
         }
         // SAFETY: this guard holds the lock it lets go.
         unsafe { self.mutex.raw.unlock() }
+    }
+}
+
+/// The hold of [`Mutex::with_called`]: it lets the lock go through [`RawLock::unlock_called`] when
+/// dropped, the unwind of a panic that began after the take included, and poisons the lock then
+/// as [`MutexGuard`] does.
+struct Called<'a, T> {
+    mutex: &'a Mutex<T>,
+    #[cfg(feature = "std")]
+    panicking: bool,
+}
+
+impl<'a, T> Called<'a, T> {
+    /// The hold of `mutex`, which the calling thread has just taken.
+    fn taken(mutex: &'a Mutex<T>) -> Self {
+        Self {
+            mutex,
+            #[cfg(feature = "std")]
+            panicking: std::thread::panicking(),
+        }
+    }
+}
+
+impl<T> Drop for Called<'_, T> {
+    fn drop(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            if !self.panicking && std::thread::panicking() {
+                self.mutex.poisoned.store(true, Ordering::Relaxed);
+            }
+        }
+        // SAFETY: this hold took the lock it lets go, by `RawLock::lock_called`.
+        unsafe { self.mutex.raw.unlock_called() }
     }
 }
 
@@ -527,6 +573,43 @@ mod tests {
 
     use std::sync::Arc;
     use std::time::Instant;
+
+    /// A take through `with_called` holds the lock for the closure alone: inside it the lock is
+    /// held (a try is refused), after it the lock is free, and the closure's value is handed back.
+    #[test]
+    fn a_called_take_holds_the_lock_for_its_closure_and_lets_it_go() {
+        let mutex = Mutex::new(1_u32);
+        let held_inside = mutex.with_called(|value| {
+            *value += 1;
+            mutex.try_lock().is_none()
+        });
+        assert!(held_inside, "the lock is held while the closure runs");
+        assert!(mutex.try_lock().is_some(), "the lock is free after it");
+        assert_eq!(*mutex.lock(), 2, "the closure wrote the value");
+        assert_eq!(mutex.with_called(|value| *value * 10), 20);
+    }
+
+    /// A closure that panics under `with_called` lets the lock go and poisons it, as a guard does.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_called_take_whose_closure_panics_lets_the_lock_go_poisoned() {
+        let mutex = Arc::new(Mutex::new(1_u32));
+        let holder = {
+            let mutex = Arc::clone(&mutex);
+            std::thread::spawn(move || {
+                mutex.with_called(|value| {
+                    *value = 3;
+                    if *value == 3 {
+                        panic!("the closure panics with the lock held");
+                    }
+                    *value
+                })
+            })
+        };
+        assert!(holder.join().is_err(), "the closure panicked");
+        assert!(mutex.is_poisoned());
+        assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
+    }
 
     /// A mutex made in its place holds the value its maker wrote there, inside the mutex's own
     /// bytes, and its lock is the lock a mutex made by value has.

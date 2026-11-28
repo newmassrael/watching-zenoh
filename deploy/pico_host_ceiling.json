@@ -1,5 +1,5 @@
 {
-  "about": "The pico ceiling of the host libraries (docs/upstream-parity.md decision D9; the rule of a row is scripts/lib/pico_host_ceiling.py's). One row per case of the two lanes that read it: each pico case of scripts/lib/capability_cost_gate.py (Layer C1cs), the Linux cdylib, pico-release-windows-x64 and pico-release-windows-x86, the DLL a Windows release ships, which scripts/lib/pico_windows_package.py --size-judge grades in the Platform workflow's Windows package job, and pico-api-windows-x64 and pico-api-windows-x86, the like-for-like verdict of that DLL (its profile without wz's own doors, built as it is), with pico-api-windows-WIDTH-with-DOOR, each door over it alone, which --size-features grades in the same job against the same reading; each against zenoh-pico built as the same build. What is held is the RATIO of the two texts, not a byte count: both libraries are built on the same host in the same run, so what a host moves alike on both sides (its linker, its libc, its section layout) cancels, and one tree's ratio reads the same on two hosts within the gate's tolerance, where its bytes do not. A row is either locked, {\"verdict\": \"win\"} (the case must read wz smaller than pico, decision D1; a TIE or a LOSS fails, and no row or budget move clears it), or a ratchet, {\"ratio_at_most\": r} with the reading r was set from (r is that reading's ratio rounded up to four places, and the gate refuses any other r) and the open-debt item the case is registered under (decision D5: every case that is no WIN is a debt, paid largest ratio first). A ratchet only moves down: a reading over r by more than the tolerance fails, a reading under it by more prints the tighter row to commit, and a ratchet case that reads WIN fails until its row is locked. A row whose ratio_at_most is null is unfilled and fails its lane with the row to paste: capability_cost_gate.py --check and --measure print the rows of the cases they build, --size-judge the row of its reading.",
+  "about": "The pico ceiling of the host libraries (docs/upstream-parity.md decision D9; the rule of a row is scripts/lib/pico_host_ceiling.py's). One row per case of the two lanes that read it: each pico case of scripts/lib/capability_cost_gate.py (Layer C1cs), the Linux cdylib, pico-release-windows-x64 and pico-release-windows-x86, the DLL a Windows release ships, which scripts/lib/pico_windows_package.py --size-judge grades in the Platform workflow's Windows package job, and pico-api-windows-x64 and pico-api-windows-x86, the like-for-like verdict of that DLL (its profile without wz's own doors, built as it is), with pico-api-windows-WIDTH-with-DOOR, each door over it alone, which --size-features grades in the same job against the same reading; each against zenoh-pico built as the same build. What is held is the RATIO of the two texts, not a byte count: both libraries are built on the same host in the same run, so what a host moves alike on both sides (its linker, its libc, its section layout) cancels, and one tree's ratio reads the same on two hosts within the gate's tolerance, where its bytes do not. A case held to WIN (its row states no target: every case of capability_cost_gate.py but pico-default, and pico-api-windows-x64 and pico-api-windows-x86, zenoh-pico's own preset bundle compared like for like) has a row that is either locked, {\"verdict\": \"win\"} (the case must read wz smaller than pico, decision D1; a TIE or a LOSS fails, and no row or budget move clears it), or a ratchet, {\"ratio_at_most\": r} with the reading r was set from (r is that reading's ratio rounded up to four places, and the gate refuses any other r) and the open-debt item the case is registered under (decision D5: every case that is no WIN is a debt, paid largest ratio first). A ratchet only moves down: a reading over r by more than the tolerance fails, a reading under it by more prints the tighter row to commit, and a ratchet case that reads WIN fails until its row is locked. A case with no win target (docs/upstream-parity.md D9 rule 10, owner 2026-11-28) is declared so by the lane that grades it and its row states it: {\"target\": \"ratchet\", \"ratio_at_most\": r} with the reading r was set from and no debt is the release DLL whole (pico-release-windows-x64, pico-release-windows-x86), which carries work zenoh-pico does not. It only refuses growth (a reading over r by more than the tolerance fails, a reading under it by more prints the tighter row), is never locked, owes no debt, and is no condition of a release; a row that states another target than its lane declares fails. pico-default, which carries every extension door and is no zenoh-pico bundle, has the same target and form. A door over the like-for-like library (pico-api-windows-WIDTH-with-DOOR) has no win target either: it is held to a size budget of its own, the bytes it may add over that library for each width, which the owner approves ({\"target\": \"budget\", \"budget\": b}, b null while none is approved). Until what the door adds (door_bytes, read in the same run beside the library without it) is within b, its row is a ratchet at its reading, {\"ratio_at_most\": r} beside b, which refuses growth and prints the distance to b; a reading within b fails until the row is locked at it, {\"verdict\": \"budget\"} beside b with the reading that reached it, and a locked door that adds more than b fails. A budget moves only by the owner's ruling. A row whose ratio_at_most is null is unfilled and fails its lane with the row to paste: capability_cost_gate.py --check and --measure print the rows of the cases they build, --size-judge the row of its reading.",
   "schema": 1,
   "cases": {
     "pico-client": {
@@ -113,11 +113,11 @@
       }
     },
     "pico-client-coop-local-queryable": {
-      "ratio_at_most": 1.0106,
+      "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-27",
-        "wz_text": 444894,
+        "date": "2026-11-28",
+        "wz_text": 421142,
         "pico_text": 440232,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
@@ -157,8 +157,8 @@
       }
     },
     "pico-default": {
+      "target": "ratchet",
       "ratio_at_most": 1.934,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-27",
         "wz_text": 1174269,
@@ -179,8 +179,8 @@
       }
     },
     "pico-release-windows-x64": {
+      "target": "ratchet",
       "ratio_at_most": 4.797,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-24",
         "wz_text": 1963810,
@@ -190,8 +190,8 @@
       }
     },
     "pico-release-windows-x86": {
+      "target": "ratchet",
       "ratio_at_most": 5.6461,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-24",
         "wz_text": 1793955,
@@ -223,8 +223,9 @@
       }
     },
     "pico-api-windows-x64-with-app-transport": {
+      "target": "budget",
+      "budget": 24000,
       "ratio_at_most": 2.7718,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1134710,
@@ -234,8 +235,9 @@
       }
     },
     "pico-api-windows-x64-with-config-document": {
+      "target": "budget",
+      "budget": 22000,
       "ratio_at_most": 2.7536,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1127242,
@@ -245,8 +247,9 @@
       }
     },
     "pico-api-windows-x64-with-config-policy": {
+      "target": "budget",
+      "budget": 12000,
       "ratio_at_most": 2.6908,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1101554,
@@ -256,8 +259,9 @@
       }
     },
     "pico-api-windows-x64-with-conformance-digest": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.6211,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1073034,
@@ -267,8 +271,9 @@
       }
     },
     "pico-api-windows-x64-with-device-requires": {
+      "target": "budget",
+      "budget": 4000,
       "ratio_at_most": 2.7192,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1113170,
@@ -278,8 +283,9 @@
       }
     },
     "pico-api-windows-x64-with-e2e-receiver": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.8002,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1146326,
@@ -289,8 +295,9 @@
       }
     },
     "pico-api-windows-x64-with-e2e-sender": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.8066,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1148950,
@@ -300,8 +307,9 @@
       }
     },
     "pico-api-windows-x64-with-e2e-sender-demux": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.8018,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1146994,
@@ -311,8 +319,9 @@
       }
     },
     "pico-api-windows-x64-with-e2e-supervision": {
+      "target": "budget",
+      "budget": 8000,
       "ratio_at_most": 2.6438,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1082302,
@@ -322,8 +331,9 @@
       }
     },
     "pico-api-windows-x64-with-instance-key": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.8931,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1184366,
@@ -333,8 +343,9 @@
       }
     },
     "pico-api-windows-x64-with-message-catalog": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.9252,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1197494,
@@ -344,8 +355,9 @@
       }
     },
     "pico-api-windows-x64-with-message-payload": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.2337,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1323806,
@@ -355,8 +367,9 @@
       }
     },
     "pico-api-windows-x64-with-remote-declaration-watch": {
+      "target": "budget",
+      "budget": 7000,
       "ratio_at_most": 2.6617,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1089650,
@@ -366,8 +379,9 @@
       }
     },
     "pico-api-windows-x64-with-replay-cache": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.0312,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1240910,
@@ -377,8 +391,9 @@
       }
     },
     "pico-api-windows-x64-with-shared-key-ids": {
+      "target": "budget",
+      "budget": 11000,
       "ratio_at_most": 2.678,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1096294,
@@ -388,8 +403,9 @@
       }
     },
     "pico-api-windows-x64-with-time-base": {
+      "target": "budget",
+      "budget": 5000,
       "ratio_at_most": 2.7284,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-27",
         "wz_text": 1113549,
@@ -399,8 +415,9 @@
       }
     },
     "pico-api-windows-x86-with-app-transport": {
+      "target": "budget",
+      "budget": 23000,
       "ratio_at_most": 3.3057,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1050331,
@@ -410,8 +427,9 @@
       }
     },
     "pico-api-windows-x86-with-config-document": {
+      "target": "budget",
+      "budget": 20000,
       "ratio_at_most": 3.2726,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1039831,
@@ -421,8 +439,9 @@
       }
     },
     "pico-api-windows-x86-with-config-policy": {
+      "target": "budget",
+      "budget": 11000,
       "ratio_at_most": 3.2054,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1018475,
@@ -432,8 +451,9 @@
       }
     },
     "pico-api-windows-x86-with-conformance-digest": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.1262,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 993299,
@@ -443,8 +463,9 @@
       }
     },
     "pico-api-windows-x86-with-device-requires": {
+      "target": "budget",
+      "budget": 4000,
       "ratio_at_most": 3.2162,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1021911,
@@ -454,8 +475,9 @@
       }
     },
     "pico-api-windows-x86-with-e2e-receiver": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.3321,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1058707,
@@ -465,8 +487,9 @@
       }
     },
     "pico-api-windows-x86-with-e2e-sender": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.3356,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1059819,
@@ -476,8 +499,9 @@
       }
     },
     "pico-api-windows-x86-with-e2e-sender-demux": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.3342,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1059379,
@@ -487,8 +511,9 @@
       }
     },
     "pico-api-windows-x86-with-e2e-supervision": {
+      "target": "budget",
+      "budget": 8000,
       "ratio_at_most": 3.1525,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1001647,
@@ -498,8 +523,9 @@
       }
     },
     "pico-api-windows-x86-with-instance-key": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.4324,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1090583,
@@ -509,8 +535,9 @@
       }
     },
     "pico-api-windows-x86-with-message-catalog": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.4615,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1099847,
@@ -520,8 +547,9 @@
       }
     },
     "pico-api-windows-x86-with-message-payload": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.8177,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1213011,
@@ -531,8 +559,9 @@
       }
     },
     "pico-api-windows-x86-with-remote-declaration-watch": {
+      "target": "budget",
+      "budget": 7000,
       "ratio_at_most": 3.1777,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1009667,
@@ -542,8 +571,9 @@
       }
     },
     "pico-api-windows-x86-with-replay-cache": {
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 3.611,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1147335,
@@ -553,8 +583,9 @@
       }
     },
     "pico-api-windows-x86-with-shared-key-ids": {
+      "target": "budget",
+      "budget": 10000,
       "ratio_at_most": 3.1854,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-25",
         "wz_text": 1012119,
@@ -564,8 +595,9 @@
       }
     },
     "pico-api-windows-x86-with-time-base": {
+      "target": "budget",
+      "budget": 5000,
       "ratio_at_most": 3.238,
-      "debt": "debt-pico-host-size-ceiling",
       "reading": {
         "date": "2026-11-27",
         "wz_text": 1026452,

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Which face holds each place of the session's faces, the mark of each row of the table of
-//! places: the face's id, free (`NO_FACE`) or kept for a departed face's tomb (`KEPT`). The
+//! places: the face's id, free (`NO_FACE`) or kept for a departed face's departure untold (`KEPT`). The
 //! dial role's face holds the first place for the table's life, so its mark is no row of memory;
 //! the rows past it are the registry's description's line of the held marks
 //! (`RowCount::HeldSets`, a row for each set past the dial role's), lent from the arena or taking
@@ -23,7 +23,7 @@ use wz_session_core::bounded::RegionLines;
 
 #[cfg(any(feature = "listen", feature = "group"))]
 use super::Others;
-#[cfg(any(feature = "connectivity", feature = "listen", feature = "group"))]
+#[cfg(any(feature = "listen", feature = "group"))]
 use super::NO_FACE;
 #[cfg(any(feature = "listen", feature = "group"))]
 use crate::arena::MAX_FACE_SETS;
@@ -192,8 +192,8 @@ impl HeldPlaces {
         self.past_dial.get_mut(at.checked_sub(1)?)
     }
 
-    /// The first place no face holds and no tomb keeps.
-    #[cfg(any(feature = "connectivity", feature = "listen", feature = "group"))]
+    /// The first place no face holds and no departed face keeps.
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn free(&self) -> Option<usize> {
         let past = self
             .past_dial

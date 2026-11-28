@@ -33,6 +33,8 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
+#[cfg(all(feature = "reassembly", feature = "group"))]
+pub use state::GroupHalves;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RouterOf,
@@ -360,9 +362,6 @@ pub trait GroupRecord {
         None
     }
 
-    /// Write on the group what the answers to its queries put on its stage outside its step.
-    fn write_staged(&self) {}
-
     /// How many rows of members the group reports.
     fn member_rows(&self) -> usize {
         0
@@ -489,7 +488,6 @@ mod tests {
         let group = Bare;
         assert!(!group.asks_queries());
         assert!(group.answer_sink(3).is_none());
-        group.write_staged();
         assert_eq!(group.member_rows(), 0);
         assert!(group.member_row(0).is_none());
         assert!(group.member_snapshots().is_empty());

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A member whose group socket fills: the session's puts follow the stage rule the tokio
-//! engine's group does, on a queue bounded by its lanes. Nothing reads the session until a test
-//! says so, so what moves the group's stage is the session's own puts. Each test but one runs in
-//! both forms of the engine's calls: where a read task steps the session (`threads`), and where
-//! the program's own reads step each group's session itself.
+//! A member whose group socket fills. Each put is written through the group's transmit state on
+//! the putting thread and offered to the socket from where it was encoded; what a full socket
+//! makes of it is the build's `multicast-send-hold`: with it the frame is held in the driver's
+//! slot and the next put offers it first and waits for the socket within its own wait, without
+//! it the put waits on the socket until it takes the frame. Nothing reads the session until a
+//! test says so. Each test but one runs in both forms of the engine's calls: where a read task
+//! steps the session (`threads`), and where the program's own reads step each group's session
+//! itself.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +34,7 @@ use crate::{CoopConfig, EngineHold};
 const DROP_WAIT: Duration = Duration::from_millis(20);
 /// What a blocking put waits for room, at most.
 const CLOSE_WAIT: Duration = Duration::from_millis(300);
-/// A payload two of which fill a lane of one 2 KiB batch.
+/// A payload that fills most of a frame of its own.
 const PAYLOAD: [u8; 1_500] = [0x5a; 1_500];
 
 /// A stack whose group socket takes every datagram until it is told it is full, and then
@@ -68,7 +71,7 @@ impl AppPort for FillingPort {
     }
 }
 
-/// A member over a filling stack whose lanes hold one batch each, with the two waits above.
+/// A member over a filling stack, with the two waits above.
 fn open_filling() -> (EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>) {
     let stack = Arc::new(Filling::default());
     let transport = Arc::new(AppTransport::new(
@@ -77,7 +80,6 @@ fn open_filling() -> (EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>) {
     ));
     let config = CoopConfig {
         tx_queue: TxQueueConf {
-            sizes: [1; Priority::NUM],
             wait_before_drop_us: DROP_WAIT.as_micros() as u64,
             wait_before_close_us: CLOSE_WAIT.as_micros() as u64,
             no_progress_us: None,
@@ -116,6 +118,7 @@ fn put_with(engine: &Engine, congestion: CongestionControl) -> Duration {
 /// Read `member` until `done`, for at most five seconds, as its form reads it: by its read task
 /// where its reads run beside the program's calls (`threads`), and by the test's own reads, on
 /// the thread that opened and calls it, where they do not.
+#[cfg(feature = "multicast-send-hold")]
 fn read_until(member: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     #[cfg(feature = "threads")]
     SessionDrive::start_read_task(member).expect("the read task starts");
@@ -136,69 +139,115 @@ fn writable(stack: &Filling, transport: &AppTransport) {
     let _ = transport.event(link, ProgramEvent::Writable);
 }
 
-/// On a full socket the lane fills with what the session puts, and a droppable put that
-/// finds it full waits its `wait_before_drop` for room and is dropped and counted; the lane's
-/// mark then drops the next one at once. Once the socket takes datagrams again, the group's
-/// session, stepped by the session's read, drains what was queued. Turned red, in either form,
-/// by a group leg that drops a put uncounted.
+/// On a full socket the first put's frame is held in the driver's slot and the put returns, no
+/// drop; each droppable put after it offers the held frame first, waits its `wait_before_drop`
+/// for the socket and is dropped and counted. Once the socket takes datagrams again, the group's
+/// step, moved by the session's read, offers the held frame and it leaves. Turned red, in either
+/// form, by a held frame counted as a drop, a droppable put dropped uncounted or before its wait,
+/// or a held frame the group's step never offers again.
+#[cfg(feature = "multicast-send-hold")]
 #[test]
-fn a_droppable_put_on_a_full_group_is_dropped_within_its_wait_and_counted() {
+fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() {
     let (member, stack, transport) = open_filling();
     stack.full.store(true, Ordering::SeqCst);
 
-    // The first put's own write takes it off its lane, and the socket keeps it from writing
-    // it; the two after it fill the lane.
-    for _ in 0..3 {
-        let took = put_with(&member, CongestionControl::Drop);
-        assert!(
-            took < Duration::from_secs(1),
-            "a put on a lane with room took {took:?}"
-        );
-    }
-    assert_eq!(member.group_congestion_drops(Priority::DEFAULT), 0);
-
     let took = put_with(&member, CongestionControl::Drop);
-    assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
-        1,
-        "a droppable put on the full lane is dropped and counted"
-    );
-    assert!(took >= DROP_WAIT, "dropped after {took:?}, before its wait");
     assert!(
         took < Duration::from_secs(1),
-        "a droppable put waited {took:?}"
+        "the put whose frame is held took {took:?}"
+    );
+    assert_eq!(
+        member.group_congestion_drops(Priority::DEFAULT),
+        0,
+        "a frame the driver holds is no drop"
     );
 
-    let took = put_with(&member, CongestionControl::Drop);
-    assert_eq!(member.group_congestion_drops(Priority::DEFAULT), 2);
+    for dropped in 1..=2 {
+        let took = put_with(&member, CongestionControl::Drop);
+        assert_eq!(
+            member.group_congestion_drops(Priority::DEFAULT),
+            dropped,
+            "a droppable put behind the held frame is dropped and counted"
+        );
+        assert!(took >= DROP_WAIT, "dropped after {took:?}, before its wait");
+        assert!(
+            took < Duration::from_secs(1),
+            "a droppable put waited {took:?}"
+        );
+    }
     #[cfg(feature = "transport-stats")]
     assert_eq!(
         member.transport_stats().tx.n_dropped,
         2,
         "the group's drops are the transport's, as the tokio group counts them"
     );
-    assert!(
-        took < DROP_WAIT,
-        "the lane's mark drops a put at once, not after {took:?}"
-    );
 
     let before = stack.sent.load(Ordering::SeqCst);
     writable(&stack, &transport);
-    read_until(&member, "what was queued to leave", || {
-        stack.sent.load(Ordering::SeqCst) >= before + 3
+    read_until(&member, "the held frame to leave", || {
+        stack.sent.load(Ordering::SeqCst) > before
     });
+    assert_eq!(
+        member.group_congestion_drops(Priority::DEFAULT),
+        2,
+        "the held frame leaves as it was sent, not as a drop"
+    );
     SessionDrive::close(&*member);
 }
 
-/// The replies a group's dispatch stages past the reply limit are dropped and charged to the
-/// transport's drops, beside the session's own messages its lanes had no room for, as the tokio
-/// engine's group charges every message it drops. No read runs, so nothing staged leaves.
+/// Without the hold a put on a full socket waits inside its send until the socket takes its
+/// frame, droppable or not, as zenoh-pico's group send blocks on its socket: nothing is held and
+/// nothing is dropped. The socket is freed by another thread, as a program's stack says it is
+/// writable from its own. Turned red by a send that returns before the socket took the frame, or
+/// one that drops it.
+#[cfg(not(feature = "multicast-send-hold"))]
+#[test]
+fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
+    /// How long the socket stays full under the put.
+    const FULL_FOR: Duration = Duration::from_millis(100);
+    let (member, stack, transport) = open_filling();
+    stack.full.store(true, Ordering::SeqCst);
+    let before = stack.sent.load(Ordering::SeqCst);
+    let freeing = {
+        let stack = Arc::clone(&stack);
+        let transport = Arc::clone(&transport);
+        std::thread::spawn(move || {
+            std::thread::sleep(FULL_FOR);
+            writable(&stack, &transport);
+        })
+    };
+
+    let took = put_with(&member, CongestionControl::Drop);
+    freeing.join().expect("the socket is freed");
+    assert!(
+        took >= FULL_FOR,
+        "the put returned after {took:?}, before the socket took its frame"
+    );
+    assert_eq!(
+        stack.sent.load(Ordering::SeqCst),
+        before + 1,
+        "the frame left once the socket took datagrams"
+    );
+    assert_eq!(
+        member.group_congestion_drops(Priority::DEFAULT),
+        0,
+        "a put that waited for the socket is no drop"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// The replies a group's dispatch answers with are sent at once, with no wait, since they are
+/// answered inside the wait a sender of the group waits with: on a full socket each is dropped
+/// and charged to the transport's drops, as the tokio engine's group charges every message it
+/// drops, but the first, whose frame the driver holds where the build has the hold. No read runs,
+/// so the held frame does not leave. Turned red by a reply that waits for the socket, or one
+/// dropped uncounted or counted twice.
 #[cfg(feature = "transport-stats")]
 #[test]
-fn replies_past_the_reply_limit_are_the_transports_drops() {
-    use wz_session_core::caps::MAX_MULTICAST_REPLIES;
+fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
     use wz_session_core::multicast_tx::MulticastTxItem;
-    let (member, _stack, _transport) = open_filling();
+    const REPLIES: usize = 3;
+    let (member, stack, _transport) = open_filling();
     let reply = || {
         let push = wz_session_core::push_build::build_push_literal_with_meta(
             "demo/group/reply",
@@ -212,17 +261,25 @@ fn replies_past_the_reply_limit_are_the_transports_drops() {
             priority: Priority::DEFAULT,
         }
     };
-    member.stage_group_replies(MAX_MULTICAST_REPLIES, reply);
+    member.stage_group_replies(1, reply);
     assert_eq!(
         member.transport_stats().tx.n_dropped,
         0,
-        "CONTROL: the reply limit holds this many"
+        "CONTROL: a socket with room takes a reply"
     );
-    member.stage_group_replies(2, reply);
+    stack.full.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    member.stage_group_replies(REPLIES, reply);
+    assert!(
+        started.elapsed() < DROP_WAIT,
+        "the replies waited {:?}",
+        started.elapsed()
+    );
+    let held = usize::from(cfg!(feature = "multicast-send-hold"));
     assert_eq!(
         member.transport_stats().tx.n_dropped,
-        2,
-        "the replies past the limit are the transport's drops"
+        REPLIES - held,
+        "each reply the socket had no room for is the transport's drop"
     );
     SessionDrive::close(&*member);
 }
@@ -230,7 +287,7 @@ fn replies_past_the_reply_limit_are_the_transports_drops() {
 /// A droppable put that finds the session held asks the group's socket for room as it asks a
 /// link's: the session's waits for room hold the group's, which answers congestion while the
 /// socket is full and room once it takes datagrams again.
-#[cfg(feature = "tx-held-wait")]
+#[cfg(all(feature = "tx-held-wait", feature = "multicast-send-hold"))]
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
     use crate::engine::Room;
@@ -241,10 +298,8 @@ fn a_held_session_asks_the_group_socket_for_room() {
         "CONTROL: a socket with room"
     );
     stack.full.store(true, Ordering::SeqCst);
-    // Each put offers the socket a datagram, which it refuses.
-    for _ in 0..3 {
-        put_with(&member, CongestionControl::Drop);
-    }
+    // The put offers the socket its frame, which it refuses and the driver holds.
+    put_with(&member, CongestionControl::Drop);
     assert!(
         matches!(member.rooms().within(1_000), Room::Congested(faces) if faces.len() == 1),
         "the group's socket is the congestion, and the session's only face"
@@ -258,15 +313,15 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// waiting for room on the full group, is dropped at once and its caller is told, as pico's
 /// put fails when its held transmit lock drops the message: the group's leg reports the held
 /// session as a link's does.
-// The session is held by a put of another thread, which only a session of several threads has.
-#[cfg(feature = "threads")]
+// The session is held by a put of another thread, which only a session of several threads has,
+// waiting behind a held frame, which only the hold makes.
+#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
     let (member, stack, _transport) = open_filling();
     stack.full.store(true, Ordering::SeqCst);
-    for _ in 0..3 {
-        put_with(&member, CongestionControl::Drop);
-    }
+    // The driver holds this put's frame, which the blocking put below waits behind.
+    put_with(&member, CongestionControl::Drop);
     let blocking = {
         let member = member.clone();
         std::thread::spawn(move || put_with(&member, CongestionControl::Block))
@@ -300,17 +355,23 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
     SessionDrive::close(&*member);
 }
 
-/// A blocking put that finds the lane full waits its whole `wait_before_close` for room, and
+/// A blocking put behind a held frame waits its whole `wait_before_close` for the socket, and
 /// is then dropped and counted, as the tokio engine's group drops it: a multicast transport
-/// closes nothing on a congestion drop. The group is still joined, and carries the next put
-/// once the socket takes datagrams again.
+/// closes nothing on a congestion drop. The group is still joined, and once the socket takes
+/// datagrams again the next put offers the held frame first and then leaves itself. Turned red
+/// by a blocking put that returns before its wait, one dropped uncounted, a drop that leaves the
+/// group, or a held frame the next put does not offer.
+#[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     let (member, stack, transport) = open_filling();
     stack.full.store(true, Ordering::SeqCst);
-    for _ in 0..3 {
-        put_with(&member, CongestionControl::Drop);
-    }
+    put_with(&member, CongestionControl::Drop);
+    assert_eq!(
+        member.group_congestion_drops(Priority::DEFAULT),
+        0,
+        "CONTROL: the first frame is held, not dropped"
+    );
 
     let took = put_with(&member, CongestionControl::Block);
     assert!(took >= CLOSE_WAIT, "a blocking put returned after {took:?}");
@@ -329,6 +390,10 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     let before = stack.sent.load(Ordering::SeqCst);
     writable(&stack, &transport);
     put_with(&member, CongestionControl::Block);
-    assert!(stack.sent.load(Ordering::SeqCst) >= before + 2);
+    assert_eq!(
+        stack.sent.load(Ordering::SeqCst),
+        before + 2,
+        "the held frame, then the put's own"
+    );
     SessionDrive::close(&*member);
 }

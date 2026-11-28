@@ -2353,7 +2353,7 @@ Every pico case is the D12 form, and so is every case of the size ledger (C1cs:
   as its D12 twin (the moment is no capability). It has no budget until its first reading, which the
   gate's own rule fails `--check` with and `--measure` prints, and its row of
   `deploy/pico_host_ceiling.json` is set from that reading.
-- Presence and absence: a body only the on-use form links (`wz_session_core::on_use::take_rows`,
+- Presence and absence: a body only the on-use form links (`wz_session_core::on_use::take_column`,
   out of line by `#[inline(never)]`) is REQUIRED of the on-use case and FORBIDDEN in every D12 pico
   case; a body of the D12 open's lay-out (`wz_capi_coop::region::StateRegion::place` for the
   client form) is REQUIRED of `pico-client-coop-nostd` and FORBIDDEN in the on-use case. Each is the
@@ -2700,7 +2700,7 @@ every budget and ceiling row it fixes are the main session's:
    "os-host,link-udp,tables-on-use", <the measured budget>, forbid=<pico-client-coop-nostd's>,
    require=<its> + (ON_USE_ROWS,), exports=443, **NOSTD_RELEASE_FORM, note=...)`, the client of the
    zenoh-pico preset in the form that preset ships, divided by the same reference (10.2). Its
-   patterns: `ON_USE_ROWS = r"wz_session_core::on_use::take_rows"` (`#[inline(never)]`,
+   patterns: `ON_USE_ROWS = r"wz_session_core::on_use::take_column"` (`#[inline(never)]`,
    `crates/wz-session-core/src/on_use.rs`), REQUIRED of the on-use case and FORBIDDEN in every D12
    pico case; and a body of the D12 open's lay-out, REQUIRED of `pico-client-coop-nostd` and
    FORBIDDEN in the on-use case. Neither `StateRegion::place` nor `RegistryRegion::bind` is out of

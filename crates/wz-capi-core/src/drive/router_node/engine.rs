@@ -28,7 +28,7 @@ use wz_capi_port::{
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
-use wz_session_core::face::{FaceEventSink, FaceSnapshot};
+use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -138,9 +138,9 @@ pub(super) struct EngineState {
     /// `queryables` names its queryables.
     tokens: Mutex<HashMap<TokenId, u64>>,
     jobs: Mutex<HashMap<u64, PeriodicJob>>,
-    /// What each connectivity listener whose history is being replayed was told of the node's
-    /// faces ([`SessionEngine::told_ledger`]).
-    told: wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>,
+    /// The node's faces as the program's watchers were last told them, and the one teller of their
+    /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
+    face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries the program keeps past the handlers of the node's queryables, each under the
     /// id its keep answers ([`wz_capi_port::QueryHolder::keep_query`]).
     kept: Arc<HeldSlab<RouterKept>>,
@@ -160,7 +160,7 @@ impl EngineState {
             queryables: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
-            told: wz_capi_port::os::Mutex::new(wz_capi_port::told::ToldLedger::new()),
+            face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             kept: Arc::new(HeldSlab::new()),
             deliveries: Deliveries::new(),
         }
@@ -280,6 +280,18 @@ impl wz_capi_port::Tickers for RouterState {
     }
 }
 
+/// The node's faces as the record of its port's watches reads them: the forwarder's watch, and
+/// its faces.
+impl wz_capi_port::face_record::FaceFeed for RouterState {
+    fn feed_faces(&self, sink: FaceEventSink) {
+        self.forwarder.watch_faces(sink);
+    }
+
+    fn standing_faces(&self) -> Vec<FaceSnapshot> {
+        self.forwarder.face_snapshots()
+    }
+}
+
 impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
@@ -319,19 +331,37 @@ impl SessionEngine for RouterState {
         self.forwarder.face_snapshots()
     }
 
-    fn told_ledger(&self) -> Option<&wz_capi_port::os::Mutex<wz_capi_port::told::ToldLedger>> {
-        Some(&self.engine.told)
-    }
-
+    // Every watch of the port is the record's, which watches the node once: the node tells a face
+    // from the thread that released the tables, so only the record orders what a history reads
+    // against what is told after it.
     fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Refusal> {
         if RouterState::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        Ok(self.forwarder.watch_faces(sink))
+        Ok(self.engine.face_record.watch_faces(self, sink))
+    }
+
+    fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Refusal> {
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        Ok(self.engine.face_record.watch_face_rows(self, sink))
     }
 
     fn unwatch_faces(&self, id: u64) -> bool {
-        self.forwarder.unwatch_faces(id)
+        self.engine.face_record.unwatch(id)
+    }
+
+    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
+        self.engine.face_record.begin_history(self, register);
+    }
+
+    fn announced_face_link_at(&self, at: usize) -> Option<FaceLinkRow> {
+        self.engine.face_record.announced_face_link_at(at)
+    }
+
+    fn end_face_history(&self) {
+        self.engine.face_record.end_history();
     }
 
     fn listen_locators(&self) -> Vec<String> {

@@ -23,9 +23,7 @@ use core::ops::Deref;
 
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use crate::face::{FaceEventKind, FaceLinkRow};
-#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use crate::face_plane::FaceReports;
+use crate::face_plane::{FaceReports, Untold};
 use crate::pending_get::SessionFaces;
 use crate::replay_pacing::ReplayPacing;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -156,12 +154,23 @@ where
         <P::Watchers as FaceReports>::WATCHES && self.watchers.watched()
     }
 
-    /// Tell the watchers of the faces a row of a face that came up or went, with the session's
-    /// other deliveries ([`Self::faces_watched`] says whether there is anyone to tell).
-    // Out of line: the face lost and the face up each tell, a row at a time.
-    #[inline(never)]
-    pub fn report_face_row(&self, kind: FaceEventKind, row: FaceLinkRow) {
-        self.watchers.happened(kind, row);
+    /// Hold untold in `place`, a place of the session's faces, that its face came, to be told to
+    /// the watchers of the faces with the session's other deliveries ([`Self::faces_watched`]
+    /// says whether there is anyone to tell).
+    pub fn note_came<T>(&self, place: &mut Untold<T>) {
+        self.watchers.came(place);
+    }
+
+    /// Hold untold in `place` that its face went, as `of`, as [`Self::note_came`] holds an
+    /// arrival.
+    pub fn note_went<T>(&self, place: &mut Untold<T>, of: T) {
+        self.watchers.went(place, of);
+    }
+
+    /// Count a face refused for want of a place that a departure untold held
+    /// ([`crate::face_plane::FacePlane::refused_for_untold`]).
+    pub fn note_refused_for_untold(&self) {
+        self.watchers.refused_for_untold();
     }
 }
 
@@ -374,7 +383,7 @@ mod tests {
         fn default() -> Self {
             // SAFETY: the box's place is valid for writes of the plane, which stays there.
             Self(crate::plane_lock::boxed_at(|at| unsafe {
-                crate::face_plane::FacePlane::init_at(at, crate::caps::MAX_FACE_WATCH_ROWS)
+                crate::face_plane::FacePlane::init_at(at)
             }))
         }
     }
@@ -396,8 +405,16 @@ mod tests {
             self.0.watched()
         }
 
-        fn happened(&self, kind: FaceEventKind, row: FaceLinkRow) {
-            crate::face_plane::FaceReports::happened(&*self.0, kind, row);
+        fn came<T>(&self, place: &mut crate::face_plane::Untold<T>) {
+            self.0.came(place);
+        }
+
+        fn went<T>(&self, place: &mut crate::face_plane::Untold<T>, of: T) {
+            self.0.went(place, of);
+        }
+
+        fn refused_for_untold(&self) {
+            self.0.refused_for_untold();
         }
     }
 
@@ -612,57 +629,41 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    fn row() -> FaceLinkRow {
-        FaceLinkRow {
-            zid: [7; 16],
-            whatami: 0,
-            is_qos: false,
-            is_multicast: false,
-            is_shm: false,
-            link: 0,
-            links: 1,
-            ends: crate::face::RowEnds::Lent {
-                kind: crate::link::LinkKind::Tcp,
-                src: crate::face::LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 1))),
-                dst: crate::face::LentEnd::Ip(core::net::SocketAddr::from(([127, 0, 0, 1], 2))),
-            },
-            kind: None,
-            mtu: 0,
-            group_endpoint: None,
-            lost_after: 0,
-        }
-    }
-
-    /// A state whose build watches no face is never watched, and a row reported to it is kept
-    /// nowhere.
+    /// A state whose build watches no face is never watched, and a change held through it is
+    /// held nowhere.
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     #[test]
     fn a_state_that_watches_no_face_is_never_watched() {
         let state = new_state::<Unwatched>();
         assert!(!state.faces_watched(), "no row is read for nobody");
-        state.report_face_row(FaceEventKind::Up, row());
+        let mut place = Untold::<u8>::new();
+        state.note_came(&mut place);
+        assert!(place.is_empty());
     }
 
-    /// A state with a plane is watched only while something watches, and a row reported to it is
-    /// queued there. Turned red by a state that reads itself watched with no watcher, which would
-    /// read every face's rows for nobody.
+    /// A state with a plane is watched only while something watches, and a change held through it
+    /// is held in its place and owed by the plane. Turned red by a state that reads itself watched
+    /// with no watcher, which would read every face's rows for nobody.
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     #[test]
-    fn a_state_reports_a_face_row_to_its_plane_while_it_is_watched() {
+    fn a_state_holds_a_faces_change_in_its_place_while_it_is_watched() {
         let state = new_state::<Watched>();
         assert!(!state.faces_watched(), "nothing watches yet");
         let watched =
             state
                 .watchers
                 .watch(crate::face::FaceRowSink::of_arc(alloc::sync::Arc::new(
-                    |_: FaceEventKind, _: &crate::face::FaceLinkRow| {},
+                    |_: crate::face::FaceEventKind, _: &crate::face::NumberedRow| {},
                 )));
         assert!(watched.is_ok(), "a plane with room takes the watch");
         assert!(state.faces_watched());
-        state.report_face_row(FaceEventKind::Down, row());
-        let (kind, told) = state.watchers.next_event().unwrap();
-        assert_eq!((kind, told.zid), (FaceEventKind::Down, [7; 16]));
-        assert!(state.watchers.next_event().is_none(), "one row, one event");
+        let mut place = Untold::<u8>::new();
+        state.note_went(&mut place, 7);
+        assert!(state.watchers.owed());
+        assert_eq!(
+            place.take_first(),
+            Some(crate::face_plane::UntoldChange::Went(7))
+        );
+        assert!(place.is_empty(), "one change, held once");
     }
 }

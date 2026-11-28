@@ -64,6 +64,11 @@ pub struct ActionTrace {
     /// guard returned true the FSM advances to Established, if
     /// false it stays at SentInitAck.
     pub cookie_valid_check: u32,
+    /// The pushes the session's namespace dropped on ingress, being under no
+    /// namespace of its own (`SessionLinkActions::apply_namespace_ingress`). A
+    /// test reads it to know a put the namespace refuses has been read and
+    /// refused, where no delivery and no answer can say so.
+    pub namespace_dropped_pushes: u32,
 }
 
 impl ActionTrace {
@@ -90,6 +95,7 @@ impl ActionTrace {
             set_close_reason_count: self.set_close_reason_count,
             record_established_at: self.record_established_at,
             cookie_valid_check: self.cookie_valid_check,
+            namespace_dropped_pushes: self.namespace_dropped_pushes,
         }
     }
 }

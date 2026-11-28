@@ -2687,6 +2687,13 @@ layer_c0_test_discipline() {
     # a round (every sample put under block arrives; none corrupt, behind or foreign), over synthetic lines.
     # The rounds are a build host's, which builds both Rust arms of the probe.
     _runci_leg fanin.selftest -- python3 scripts/host-bench/fanin.py --selftest
+    # The stages of an operation of `scripts/pico-compare.sh opprofile`: the callgrind reader, the hand-up of a
+    # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
+    # whole. The runs are a quiet host's, under callgrind.
+    _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
+    # every byte of the peak to the code that asked, over synthetic output. The runs are a quiet host's.
+    _runci_leg heap_sites.selftest -- python3 scripts/host-bench/heap_sites.py --selftest
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
@@ -7717,7 +7724,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # third reads an interest keyexpr's mapping off the body header's `M` bit
     # instead of the decoded variant, which the generated decoder tags `Local`
     # unconditionally.
-    _runci_guarded_test "C1AX namespace 22" 22 \
+    # 22 -> 23: the session counts the pushes its namespace drops on ingress
+    # (`ActionTrace::namespace_dropped_pushes`), read by the bundle test
+    # `a_push_the_namespace_ingress_drops_is_counted_and_nothing_else`.
+    _runci_guarded_test "C1AX namespace 23" 23 \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
     _runci_guarded_test "C1AX namespace_e2e 4" 4 \

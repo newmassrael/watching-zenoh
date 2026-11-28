@@ -34,7 +34,7 @@ use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 #[cfg(feature = "connectivity")]
-use wz_session_core::face::{FaceEventKind, FaceLinkRow};
+use wz_session_core::face::{FaceEventKind, NumberedRow};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::WhatAmI;
@@ -147,7 +147,6 @@ impl PicoSessionExt {
             // alive through its own watcher.
             let watch = HubWatch {
                 hub: connectivity.clone(),
-                faces: crate::session::EngineHold::downgrade(engine),
             };
             SessionEngine::watch_face_rows(
                 crate::session::EngineHold::as_ref(engine),
@@ -262,21 +261,16 @@ fn lodging_place<T>(_engine: &EngineHold) -> Option<Lent<T>> {
     Lent::try_boxed().ok()
 }
 
-/// The watch of the session's faces its connectivity hub is told through: the hub, and a reach of
-/// the engine that keeps nothing of it standing, through which the hub reads the faces that stand.
+/// The watch of the session's faces its connectivity hub is told through.
 #[cfg(feature = "connectivity")]
 struct HubWatch {
     hub: Strong<Connectivity>,
-    faces: crate::session::EngineHandle,
 }
 
 #[cfg(feature = "connectivity")]
 impl RowWatcher for HubWatch {
-    fn row(&self, kind: FaceEventKind, row: &FaceLinkRow) {
-        self.hub.on_face_row(kind, row, |at| {
-            let engine = self.faces.upgrade()?;
-            SessionEngine::face_link_at(crate::session::EngineHold::as_ref(&engine), at)
-        });
+    fn row(&self, kind: FaceEventKind, row: &NumberedRow) {
+        self.hub.on_face_row(kind, row);
     }
 }
 

@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The sending side of a session's faces as a value: whether a publish may be dropped, what one
-//! that finds the session held does, whether a publish dropped on some faces is kept for the
-//! others, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
+//! that finds the session held does, the order of a publish's sends and where its fan-out goes on after a wait for a slot,
 //! and what each face of a fan-out is sent, with no I/O in any of it.
 //!
-//! The executor holds the session's lock, the rooms of its faces and the mark of who holds the
-//! session, the publishes kept for other faces, the clock and the sends. It asks here what each of
-//! them comes to, does it, and reports back what the sends found; the decisions are here once,
-//! testable without a link, as a face's link life is (`wz_session_core::link_life`).
+//! The transport's half of a face's sending (layer L2 of `docs/c-abi-architecture.md`): the
+//! driver holds the session's lock, the rooms of its faces and the mark of who holds the session,
+//! the publishes kept for other faces, the clock and the sends. It asks here what each of them
+//! comes to, does it, and reports back what the sends found; the decisions are here once,
+//! testable without a link, as a face's link life is ([`crate::link_life`]).
 //!
 //! What a droppable publish that finds the session held does, by what the rooms answered:
 //!
@@ -26,9 +26,8 @@
 //! slot waited for, within the publish's `wait_before_close`, and the fan-out goes on from that
 //! face, each time with what was handed meanwhile sent after it.
 
-use wz_session_core::qos::{CongestionControl, Priority};
-
-use crate::faces::FaceId;
+use crate::qos::CongestionControl;
+use crate::session_tables::FaceId;
 
 /// Whether a publish may be dropped: a best-effort one, or one whose congestion control is
 /// `Drop`, as zenoh's `is_droppable` reads a message
@@ -105,25 +104,96 @@ impl<S> Room<S> {
     }
 }
 
-/// How many dropped publishes of each priority a session keeps for the faces they are still owed
-/// to: the sizes of its transmission queues, as a message that finds its queue full is dropped.
+/// Who holds the session, as a droppable publish that finds it held reads it: what the holder
+/// marked itself as ([`Self::mark`]) when it took the session, and put back when it let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandedLimits {
-    at_most: [usize; Priority::NUM],
+pub enum Holder {
+    /// What is not a publish: a read step, a timer, the drive. It lets go once its step is done.
+    Step,
+    /// A publish, between its sends.
+    Publish,
+    /// A read working out its wait: it holds no send, and lets go within its take.
+    Waiting,
+    /// A send on the face whose place marks this ([`mark_of_place`]), a publish's or what a read
+    /// step sends of the legs handed to it.
+    Sending(FaceId),
 }
 
-impl HandedLimits {
-    /// At most `at_most[p]` publishes of priority `p` kept at once.
-    pub const fn new(at_most: [usize; Priority::NUM]) -> Self {
-        Self { at_most }
+/// The mark of [`Holder::Step`]: what the mark holds while no publish sends. A send marks the
+/// place of the face it sends on, and no session has a place this far up.
+const NOT_SENDING: u64 = u64::MAX - 2;
+
+/// The mark of [`Holder::Publish`]: a publish holds the session and sends on no face, before its
+/// first send and between two. No face has the place.
+const PUBLISHING: u64 = u64::MAX;
+
+/// The mark of [`Holder::Waiting`]: a read holds the session to work out its wait. No face has
+/// the place either.
+const WAITING: u64 = u64::MAX - 1;
+
+/// The place `at` as a send marks it ([`Holder::Sending`]) and as a fan-out orders its faces
+/// ([`Pass::face_send`]).
+pub fn mark_of_place(at: usize) -> u64 {
+    u64::try_from(at).unwrap_or(NOT_SENDING)
+}
+
+/// The place a send's mark names ([`mark_of_place`]): one past every place for a mark that names
+/// none.
+pub fn place_of_mark(mark: u64) -> usize {
+    usize::try_from(mark).unwrap_or(usize::MAX)
+}
+
+impl Holder {
+    /// The one word the holder of the session writes to say who it is, and a publish that finds
+    /// the session held reads back by [`Self::of_mark`].
+    pub const fn mark(self) -> u64 {
+        match self {
+            Holder::Step => NOT_SENDING,
+            Holder::Publish => PUBLISHING,
+            Holder::Waiting => WAITING,
+            Holder::Sending(place) => place,
+        }
     }
 
-    /// Whether a publish of `priority` is kept beside the `held` of its priority kept already;
-    /// one that is not is dropped on every face, the drop it already is.
-    pub fn keeps(&self, priority: Priority, held: usize) -> bool {
-        self.at_most
-            .get(usize::from(priority.wire_byte()))
-            .is_some_and(|most| held < *most)
+    /// The holder a mark names: every word that is none of the three holders that send on no face
+    /// is a send on the face of that place.
+    pub const fn of_mark(mark: u64) -> Self {
+        match mark {
+            NOT_SENDING => Holder::Step,
+            PUBLISHING => Holder::Publish,
+            WAITING => Holder::Waiting,
+            place => Holder::Sending(place),
+        }
+    }
+
+    /// Whether a droppable publish behind this holder asks the faces for room, under the queue
+    /// profile's `held_drop`: zenoh's asks them, within its `wait_before_drop`, behind any holder
+    /// but a read working out its wait, which waits on no face and lets go in a moment. Pico's asks
+    /// nothing.
+    #[cfg(feature = "storage-profile")]
+    pub fn asks_room(self, held_drop: crate::session_init_params::HeldDrop) -> bool {
+        held_drop == crate::session_init_params::HeldDrop::WaitForRoom && self != Holder::Waiting
+    }
+
+    /// What a droppable publish behind this holder is told where no face is asked for room
+    /// ([`Self::asks_room`] false): on the face a send holds it is dropped at once
+    /// ([`Room::Held`]), as pico's try of a held transmit lock fails; behind a publish between
+    /// its sends, or a read working out its wait, it tries the session again ([`Room::Free`]);
+    /// and behind what is not a publish it waits for the session ([`Room::Stepping`]).
+    ///
+    /// A leg that holds the send place of its one face, at place `leg`, answers for that face
+    /// alone, as each of zenoh's transports drops on its own queue: it is dropped only behind a
+    /// send on that face, and a send on another face lets go of the session once it is done, so
+    /// the session is tried again.
+    pub fn room<S>(self, leg: Option<usize>) -> Room<S> {
+        match self {
+            Holder::Waiting | Holder::Publish => Room::Free,
+            Holder::Sending(face) => match leg {
+                Some(at) if mark_of_place(at) != face => Room::Free,
+                _ => Room::Held(face),
+            },
+            Holder::Step => Room::Stepping,
+        }
     }
 }
 
@@ -385,19 +455,54 @@ mod tests {
         );
     }
 
-    /// A publish is kept below its priority's limit and not at it; a priority with no room keeps
-    /// none, and the limits of the priorities are apart.
+    /// Each holder's mark reads back as that holder, a send's as the place it was marked at: red if
+    /// two holders share a mark, or a place's mark is read as a holder that sends on no face.
     #[test]
-    fn a_publish_is_kept_below_its_prioritys_limit() {
-        let mut at_most = [2; Priority::NUM];
-        at_most[usize::from(Priority::Background.wire_byte())] = 0;
-        let limits = HandedLimits::new(at_most);
-        assert!(limits.keeps(Priority::Data, 0));
-        assert!(limits.keeps(Priority::Data, 1));
-        assert!(!limits.keeps(Priority::Data, 2));
-        assert!(!limits.keeps(Priority::Data, 3));
-        assert!(!limits.keeps(Priority::Background, 0));
-        assert!(limits.keeps(Priority::RealTime, 1));
+    fn each_holders_mark_reads_back_as_that_holder() {
+        for holder in [
+            Holder::Step,
+            Holder::Publish,
+            Holder::Waiting,
+            Holder::Sending(0),
+            Holder::Sending(mark_of_place(3)),
+        ] {
+            assert_eq!(Holder::of_mark(holder.mark()), holder);
+        }
+        assert_eq!(Holder::of_mark(mark_of_place(5)), Holder::Sending(5));
+        assert_eq!(place_of_mark(mark_of_place(5)), 5);
+        assert_ne!(Holder::Step.mark(), Holder::Publish.mark());
+        assert_ne!(Holder::Step.mark(), Holder::Waiting.mark());
+        assert_ne!(Holder::Publish.mark(), Holder::Waiting.mark());
+    }
+
+    /// Behind each holder a droppable publish asked nothing is told its room: tried again behind a
+    /// publish or a read working out its wait, waited for behind a step, dropped on the face a send
+    /// holds, and, for a leg of one face, dropped only behind a send on that face. Red if a leg is
+    /// dropped behind a send on another face, or a step's holder is tried again.
+    #[test]
+    fn behind_each_holder_a_publish_is_told_its_room() {
+        assert_eq!(Holder::Waiting.room::<u8>(None), Room::Free);
+        assert_eq!(Holder::Publish.room::<u8>(None), Room::Free);
+        assert_eq!(Holder::Step.room::<u8>(None), Room::Stepping);
+        assert_eq!(Holder::Step.room::<u8>(Some(1)), Room::Stepping);
+        assert_eq!(Holder::Sending(7).room::<u8>(None), Room::Held(7));
+        assert_eq!(Holder::Sending(1).room::<u8>(Some(1)), Room::Held(1));
+        assert_eq!(Holder::Sending(0).room::<u8>(Some(1)), Room::Free);
+    }
+
+    /// The profile that waits for room asks the faces behind every holder but a read working out
+    /// its wait; the one that drops at once asks behind none. Red if a read's wait is asked about,
+    /// which would block a publish on the faces while the read lets go in a moment.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn only_the_profile_that_waits_asks_and_never_behind_a_reads_wait() {
+        use crate::session_init_params::HeldDrop;
+        for holder in [Holder::Step, Holder::Publish, Holder::Sending(2)] {
+            assert!(holder.asks_room(HeldDrop::WaitForRoom));
+            assert!(!holder.asks_room(HeldDrop::DropAtOnce));
+        }
+        assert!(!Holder::Waiting.asks_room(HeldDrop::WaitForRoom));
+        assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
     }
 
     /// The dial role's face comes first, the others by number.

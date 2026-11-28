@@ -684,32 +684,10 @@ pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 /// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 
-/// The transport or link events a connectivity listener declared with history holds while its
-/// history is replayed. Past them, the rest of the replay's window is told by comparing the
-/// transports that stand with those the listener was told.
-pub const MAX_CONNECTIVITY_REPLAY_EVENTS: usize = generated::MAX_CONNECTIVITY_REPLAY_EVENTS;
-
-/// The face rows a connectivity plane keeps as it told its listeners they came, so the rows its
-/// queue of face events lost ([`MAX_FACE_WATCH_ROWS`]) are told against the rows that stand. A
-/// row past them is told and not kept: told came again at each loss, its departure not told when a
-/// loss carries it.
-pub const MAX_CONNECTIVITY_TOLD_ROWS: usize = generated::MAX_CONNECTIVITY_TOLD_ROWS;
-
 /// The interfaces a scouting window asks on: the rows its ask sockets are held in, beside the
 /// group's socket. An interface past them is left out and counted, as zenoh-pico's scout leaves
 /// out one past `Z_MAX_NUM_SCOUT_INTERFACES`.
 pub const MAX_SCOUT_INTERFACES: usize = generated::MAX_SCOUT_INTERFACES;
-
-/// The rows of faces that came or went a session holds for the program's watchers of its faces
-/// between two deliveries, reserved at its open: a session that holds fewer faces reserves fewer.
-/// A row past them is let go of and counted on the last row kept, which tells the watchers of it
-/// once (`face::FaceLinkRow::lost_after`). At least `1`.
-pub const MAX_FACE_WATCH_ROWS: usize = generated::MAX_FACE_WATCH_ROWS;
-
-const _: () = assert!(
-    MAX_FACE_WATCH_ROWS >= 1,
-    "a queue of no row has no row to tell a watcher it lost one"
-);
 
 /// Maximum number of static-scouting peer locators
 /// ([`crate::scout_static::synth_static_locators`] output capacity =

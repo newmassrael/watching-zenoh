@@ -38,21 +38,21 @@
 //! seam ([`crate::inbound::inbound_to_fsm_event`]) consults it, and the decode
 //! is unchanged.
 //!
-//! ## The reserved encoding, refused here for the same reason
+//! ## The reading zenoh-pico's reader also does, and the rules it does not have
 //!
-//! An entry whose encoding bits are `0b11` has no body shape. zenoh 1.10.2's
-//! reader of an extension it does not declare answers it with `DidntRead`
-//! before it looks at the `M` bit
-//! (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`),
-//! and no declared extension has that encoding, so every chain reader refuses
-//! the whole message whatever the `M` bit says. The chain decode reads such an
-//! entry as a unit (`sources/codecs/ext_entry.scxml`, the default arm), because
-//! the analyzer must still show it; the refusal is
-//! [`ExtAdmission::ReservedEncoding`](crate::ext_admit::ExtAdmission::ReservedEncoding), one
-//! layer up, like the mandatory one.
-//! zenoh-pico reads the same entry as a body-less one and accepts the message
-//! (`_z_msg_ext_unknown_body_decode`, its `default:` arm): the two presets
-//! disagree, and this rule follows zenoh 1.10.2.
+//! This module is the reading zenoh-pico's reader also does. It walks a chain entry by entry,
+//! reads past an extension that is not mandatory and refuses a mandatory one the message does not
+//! declare (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_skip_non_mandatory(_z_msg_ext_t *extension, void *ctx) {`),
+//! and reads each declared extension whose reader can refuse a body from the bytes the
+//! extension's length covers, refusing a body whose fields run past them or whose values that
+//! reader refuses (`BodyRule`).
+//!
+//! The rules of a chain zenoh-pico's reader does not have are contract switch C33: the module
+//! `ext_body_rules`, behind the session core's `ext-body-rules`, which the zenoh-pico preset
+//! leaves off. They refuse the reserved encoding, read a timestamp stack, hold a zid to an id, a
+//! suffix to UTF-8 and a schema to 255 bytes, and refuse the bytes a body's fields leave over. This
+//! module asks each where the fact it judges is read (`AddedRules`), so a build without the
+//! switch carries none of them and admits what zenoh-pico's reader admits.
 //!
 //! ## Why header bytes rather than decoded entries
 //!
@@ -66,39 +66,28 @@
 //!
 //! One refusal is not in the header. zenoh 1.10.2 reads each extension a network
 //! message or a zenoh body declares with that extension's own typed reader, as the
-//! chain walk meets it, and propagates what the reader refuses with `?`: a Push
-//! whose timestamp names the zid zero, a Request whose target is `3`, a Put whose
-//! source info is cut short is refused whole, exactly as one that does not decode
+//! chain walk meets it, and propagates what the reader refuses with `?`: a Request
+//! whose target is `3`, a Put whose source info is cut short is refused whole, exactly
+//! as one that does not decode
 //! (`commons/zenoh-codec/src/network/push.rs` @
-//! `let (t, ext): (ext::TimestampType, bool) = eodec.read(&mut *reader)?;`). The
+//! `let (t, ext): (ext::TimestampType, bool) = eodec.read(&mut *reader)?;`), and zenoh-pico
+//! refuses the same two (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `if (msg->_ext_target > 2) {`,
+//! `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_source_info_decode(_z_source_info_t *info, _z_zbuf_t *zbf) {`). The
 //! refusal is of EVERY entry the reader meets, not the one a reader of the chain
 //! then keeps: an earlier entry the last one supersedes is read, and refused, all
 //! the same. wz's chain decode reads an entry by its encoding alone (a ZInt, a
 //! length and bytes), so such an entry decodes; the readers of the chain used to
 //! read it as absent, which acted on a message upstream never delivers.
 //!
-//! The length of such an extension's body is its extent. wz reads the fields of a timestamp, a
-//! timestamp stack, a responder and a source info from the bytes the length covers and from
-//! nothing else, and a body those fields do not fill exactly is malformed, in both directions by
-//! one rule: fields that run past the length, and bytes the fields leave in the body, are each
-//! [`ExtAdmission::MalformedExt`]. zenoh 1.10.2 reads the header and the length of each of these
-//! and then reads the fields from the message's reader rather than from the body, so it never
-//! holds the fields to the length (`commons/zenoh-codec/src/network/mod.rs` @
-//! `let (_, more): (ZExtZBufHeader<{ ID }>, bool) = self.read(&mut *reader)?;`, followed by
-//! `let timestamp: uhlc::Timestamp = self.codec.read(&mut *reader)?;`; the same shape in
-//! `commons/zenoh-codec/src/zenoh/mod.rs` @ `let sn: u32 = self.codec.read(&mut *reader)?;` and
-//! `commons/zenoh-codec/src/network/timestamp_stack.rs` @
-//! `let ts_stack: TimestampStack = self.codec.read(&mut *reader)?;`). For a sender whose length
-//! agrees with its fields the two readings are one. For one whose length disagrees, upstream reads
-//! the fields across the end of the body into what follows it, or reads the bytes the fields leave
-//! as the next extension or as the message's own body: a reading that depends on bytes the
-//! extension does not own, which is why it is not the preset's contract and wz refuses the
-//! message. An undeclaration's wire expression and a Query's value are read inside the body by
-//! upstream as well (`commons/zenoh-codec/src/network/declare.rs` @
+//! The length of such an extension's body bounds its fields. wz reads the fields of a timestamp,
+//! a responder and a source info from the bytes the length covers and from nothing else, so fields
+//! that run past the length are [`ExtAdmission::MalformedExt`], as zenoh-pico reads each from the
+//! extension's own body (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `ret = _z_timestamp_decode(&msg->_timestamp, &zbf);`).
+//! The bytes the fields leave in the body are a rule zenoh-pico's reader does not have, and
+//! `ext_body_rules` holds it. An undeclaration's wire expression and a Query's value are read
+//! inside the body by upstream as well (`commons/zenoh-codec/src/network/declare.rs` @
 //! `let mut zeader = ext.value.reader();`), so wz reads them as upstream does: the suffix and the
-//! payload are the rest of the body. The differential test
-//! `conformance/differential/tests/zenoh_ext_body_extent.rs` records both answers on bodies one
-//! byte shorter and one byte longer than their fields.
+//! payload are the rest of the body.
 //!
 //! [`judge_ext_entries`] judges the entries of a network or zenoh-body chain,
 //! headers and bodies, in chain order, and answers
@@ -117,8 +106,8 @@
 //! judges ([`judge_ext_chain`], [`judge_ext_entries`]) stay generic over what they walk, so
 //! a held slice, a walk where the frame lies and a single header are all accepted, but each
 //! of their instances is the walk and one call; the carrier lookup, the header rule, the body
-//! rules and their readers are compiled once whatever number of entry types and walks a build
-//! judges. Two parts of the rule are inlined, because they decide without a lookup: the screen
+//! rules and their readers, and the added rules a build asks inside them, are compiled once
+//! whatever number of entry types and walks a build judges. Two parts of the rule are inlined, because they decide without a lookup: the screen
 //! (`may_refuse`), which reads past an entry no reader of any carrier can refuse (an extension
 //! that is not mandatory and has no body rule, such as a Push's QoS) with no call, and the
 //! verdict on a chain whose every entry reads (`judge_end`), which a caller that names its
@@ -128,7 +117,7 @@
 //! [`judge_ext_chain`]: crate::ext_admit::judge_ext_chain
 //! [`ExtAdmission::MalformedExt`]: crate::ext_admit::ExtAdmission::MalformedExt
 
-use crate::ext_header::{ext_eid, EXT_ENC_MASK, EXT_FLAG_M};
+use crate::ext_header::{ext_eid, EXT_FLAG_M};
 use wz_codecs::wire_const;
 
 /// What a conforming PARTICIPANT must do with a decoded extension chain.
@@ -447,9 +436,10 @@ fn reads_mandatory(carrier: ExtCarrier, declared: &[u8], eid: u8) -> bool {
 /// `skip_all` loop and pico's `_z_msg_ext_decode_iter` both abort at the first
 /// unknown mandatory extension rather than surveying the rest.
 ///
-/// An entry with the reserved encoding is judged before its `M` bit, in
-/// upstream's order: its reader fails on the encoding while it reads the body,
-/// and only a body that was read is asked whether it is mandatory.
+/// A build with `ext-body-rules` judges an entry with the reserved encoding
+/// before its `M` bit, in zenoh's order: its reader fails on the encoding while
+/// it reads the body, and only a body that was read is asked whether it is
+/// mandatory.
 pub fn judge_ext_chain(carrier: ExtCarrier, headers: impl IntoIterator<Item = u8>) -> ExtAdmission {
     for header in headers {
         if let Some(verdict) = judge_one_header(carrier, header) {
@@ -460,11 +450,13 @@ pub fn judge_ext_chain(carrier: ExtCarrier, headers: impl IntoIterator<Item = u8
 }
 
 /// The verdict on one entry's header, `None` for one a participant may read on past: the rule
-/// [`judge_entry`] applies to each entry before its body.
+/// [`judge_entry`] applies to each entry before its body. A header rule this build adds
+/// ([`AddedRules::header`]) is asked first, as zenoh's reader fails on an encoding before it
+/// asks whether the entry is mandatory.
 fn judge_header(carrier: ExtCarrier, declared: &[u8], header: u8) -> Option<ExtAdmission> {
     let eid = ext_eid(header);
-    if (eid & EXT_ENC_MASK) == EXT_ENC_MASK {
-        return Some(ExtAdmission::ReservedEncoding { eid });
+    if let Some(refusal) = Added::header(eid) {
+        return Some(refusal);
     }
     if (eid & EXT_FLAG_M) != 0 && !reads_mandatory(carrier, declared, eid) {
         return Some(ExtAdmission::UnknownMandatory { eid });
@@ -575,16 +567,14 @@ pub(crate) fn judge_one_header(carrier: ExtCarrier, header: u8) -> Option<ExtAdm
 }
 
 /// The rule's screen: whether ANY carrier's rule can refuse the entry whose header is `header`.
-/// The header rule refuses only the reserved encoding and a mandatory extension, and a body rule
-/// exists only for the identities of [`BODY_RULED`], so an entry that is none of these is read
-/// past on every message this build names, and on one it cannot name the chain's verdict is
-/// unjudged whatever its entries are (`judge_end`).
+/// The header rule refuses a mandatory extension, a body rule exists only for the identities of
+/// [`BODY_RULED`], and the rules this build adds only for those of [`AddedRules::SCREENED`], so
+/// an entry that is none of these is read past on every message this build names, and on one it
+/// cannot name the chain's verdict is unjudged whatever its entries are (`judge_end`).
 #[inline(always)]
 const fn may_refuse(header: u8) -> bool {
     let eid = ext_eid(header);
-    (eid & EXT_ENC_MASK) == EXT_ENC_MASK
-        || (eid & EXT_FLAG_M) != 0
-        || (BODY_RULED & eid_bit(eid)) != 0
+    (eid & EXT_FLAG_M) != 0 || (SCREENED & eid_bit(eid)) != 0
 }
 
 /// One entry of a chain as the rule reads it: its header, and its body in the shape a declared
@@ -598,7 +588,7 @@ struct JudgedEntry<'a> {
 
 /// The body of a [`JudgedEntry`], as far as a body rule reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JudgedBody<'a> {
+pub(crate) enum JudgedBody<'a> {
     /// The value of a z64 body.
     Zint(u64),
     /// A ZBuf body that is a plain run of bytes.
@@ -653,9 +643,11 @@ fn judge_entry(carrier: ExtCarrier, entry: JudgedEntry<'_>) -> Option<ExtAdmissi
         return None;
     }
     let eid = ext_eid(entry.header);
-    body_rule(carrier, eid)
-        .filter(|rule| !body_reads(*rule, entry.body))
-        .map(|_| ExtAdmission::MalformedExt { eid })
+    let reads = match body_rule(carrier, eid) {
+        Some(rule) => body_reads(rule, entry.body),
+        None => Added::body(carrier, eid, entry.body)?,
+    };
+    (!reads).then_some(ExtAdmission::MalformedExt { eid })
 }
 
 /// The verdict on a chain whose every entry [`judge_entry`] read past, an empty one included:
@@ -670,47 +662,132 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     }
 }
 
-/// How upstream's reader of a declared extension reads its body, for the extensions whose reader
-/// can refuse one. Every other declared extension is read by a reader that cannot: a QoS, a node
-/// id, a budget, a timeout and a queryable's info take any ZInt (`ext.into()`, `as u32`), an
-/// attachment any bytes (`reader.read_zbuf(h.len)`), and a marker has no body.
+/// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
+/// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
+/// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module
+/// `ext_body_rules`, which refuses as well what zenoh 1.10.2 refuses of the same chains and the
+/// bytes a body's fields leave over; without it, as the zenoh-pico preset builds the session core,
+/// `PicoReader`, which adds nothing.
+pub(crate) trait AddedRules {
+    /// The identities an added rule may refuse an entry of where zenoh-pico's reader reads past
+    /// it, one bit each ([`eid_bit`]): the screen ([`may_refuse`]) hands the rule no other entry.
+    const SCREENED: u128;
+
+    /// The refusal of the entry whose identity is `eid` by its header alone, before its `M` bit is
+    /// asked.
+    fn header(eid: u8) -> Option<ExtAdmission>;
+
+    /// Whether `body` reads as the extension `eid` of the message `carrier` names, for an
+    /// extension zenoh-pico's reader reads past unread and an added rule reads; `None` for any
+    /// other.
+    fn body(carrier: ExtCarrier, eid: u8, body: JudgedBody<'_>) -> Option<bool>;
+
+    /// Whether the bytes a body gives a zid, read within its length, are an id.
+    fn id(zid: &[u8]) -> bool;
+
+    /// Whether the suffix of an undeclaration's wire expression, the rest of its body, is one.
+    fn suffix(suffix: &[u8]) -> bool;
+
+    /// Whether the schema of a Query's value, read within its length, is one.
+    fn schema(schema: &[u8]) -> bool;
+
+    /// Whether a body whose fields, read by `rule`, leave `left` bytes of it unread is read.
+    fn rest(rule: BodyRule, left: usize) -> bool;
+}
+
+/// The rules this build adds to zenoh-pico's reading: C33's.
+#[cfg(feature = "ext-body-rules")]
+type Added = crate::ext_body_rules::BodyRules;
+
+/// The rules this build adds to zenoh-pico's reading: none.
+#[cfg(not(feature = "ext-body-rules"))]
+type Added = PicoReader;
+
+/// The rules of zenoh-pico's reader, which add nothing to this module's reading: the set of a
+/// build without `ext-body-rules`, as the zenoh-pico preset builds the session core.
+#[cfg(not(feature = "ext-body-rules"))]
+enum PicoReader {}
+
+#[cfg(not(feature = "ext-body-rules"))]
+impl AddedRules for PicoReader {
+    const SCREENED: u128 = 0;
+
+    /// An entry of the reserved encoding is read as one with no body
+    /// (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`).
+    fn header(_: u8) -> Option<ExtAdmission> {
+        None
+    }
+
+    /// No reader of a network message has an arm for a timestamp stack, which is read past as an
+    /// extension that is not mandatory (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`).
+    fn body(_: ExtCarrier, _: u8, _: JudgedBody<'_>) -> Option<bool> {
+        None
+    }
+
+    /// The bytes are copied as they are, none and zeros included
+    /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_RETURN_IF_ERR(_z_zbuf_read_exact(zbf, id->id, len));`).
+    fn id(_: &[u8]) -> bool {
+        true
+    }
+
+    /// The bytes are copied as they are
+    /// (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @ `_z_zbuf_read_bytes(zbf, (uint8_t *)_z_string_data(&ke->_suffix), 0, len);`).
+    fn suffix(_: &[u8]) -> bool {
+        true
+    }
+
+    /// A schema of any length the body holds is read
+    /// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_Z_RETURN_IF_ERR(_z_string_decode(&en->schema, zbf));`).
+    fn schema(_: &[u8]) -> bool {
+        true
+    }
+
+    /// Each body is read from a reader of its own, and what its fields leave is not read
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `_z_zbuf_t zbf = _z_slice_as_zbuf(extension->_body._zbuf._val);`).
+    fn rest(_: BodyRule, _: usize) -> bool {
+        true
+    }
+}
+
+/// How the reader of a declared extension reads its body, for the extensions whose reader can
+/// refuse one, as zenoh-pico's reader of each also reads it. Every other declared extension is
+/// read by a reader that cannot: a QoS, a node id, a budget, a timeout and a queryable's info take
+/// any ZInt (`ext.into()`, `as u32`), an attachment any bytes (`reader.read_zbuf(h.len)`), and a
+/// marker has no body. What zenoh's readers refuse of these bodies beyond that is [`AddedRules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BodyRule {
+pub(crate) enum BodyRule {
     /// A `TimestampType` (`commons/zenoh-codec/src/network/mod.rs` @
     /// `let timestamp: uhlc::Timestamp = self.codec.read(&mut *reader)?;`): a ZInt time, a ZInt
-    /// length of at most sixteen and that many bytes of an id that is not zero
-    /// (`commons/zenoh-codec/src/core/timestamp.rs` @
-    /// `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+    /// length of at most sixteen and that many bytes of an id, as zenoh-pico reads it
+    /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `if (len > sizeof(id->id)) {`). Whether
+    /// the id is one is [`AddedRules::id`].
     Timestamp,
-    /// A `TsStackType` (`commons/zenoh-codec/src/network/timestamp_stack.rs` @
-    /// `let ts_stack: TimestampStack = self.codec.read(&mut *reader)?;`): flags that are not zero,
-    /// a count of at most `MAX_STACK_SIZE` (255) and that many interceptions, each a flags byte
-    /// and a length-prefixed run of bytes.
-    TsStack,
     /// A Request's `QueryTarget` (`commons/zenoh-codec/src/network/request.rs` @
-    /// `_ => return Err(DidntRead),`): `0`, `1` or `2`.
+    /// `_ => return Err(DidntRead),`): `0`, `1` or `2`, as zenoh-pico refuses any other
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `if (msg->_ext_target > 2) {`).
     QueryTarget,
     /// An `EntityGlobalIdType`, a Response's responder (`commons/zenoh-codec/src/network/mod.rs`
     /// @ `RCodec<(ext::EntityGlobalIdType<{ ID }>, bool), &mut R>`): a flags byte whose high
-    /// nibble is the zid's length less one, a zid that is not zero
-    /// (`commons/zenoh-codec/src/core/zenohid.rs` @
-    /// `ZenohIdProto::try_from(&id[..self.length]).map_err(|_| DidntRead)`), and a ZInt entity id
-    /// ([`read_low_u32`]).
+    /// nibble is the zid's length less one, that many bytes of a zid, and a ZInt entity id
+    /// ([`read_low_u32`]), as zenoh-pico reads it within the body
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `_Z_RETURN_IF_ERR(_z_zbuf_read_exact(zbf, msg->_ext_responder._zid.id, zidlen));`).
     EntityGlobalId,
     /// An undeclaration's `WireExprType` (`commons/zenoh-codec/src/network/declare.rs` @
-    /// `String::from_utf8(buff).map_err(|_| DidntRead)?`): a flags byte, a ZInt scope of at most
-    /// 16 bits (`ExprLen`), and, when the flags say a suffix follows, the rest of the body as
-    /// UTF-8.
+    /// `let mut zeader = ext.value.reader();`): a flags byte, a ZInt scope of at most 16 bits
+    /// (`ExprLen`), and, when the flags say a suffix follows, the rest of the body, as zenoh-pico
+    /// reads it (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @ `_Z_RETURN_IF_ERR(_z_zint16_decode(&ke->_id, zbf));`).
+    /// Whether the suffix is UTF-8 is [`AddedRules::suffix`].
     WireExpr,
     /// A `SourceInfoType` (`commons/zenoh-codec/src/zenoh/mod.rs` @
     /// `RCodec<(ext::SourceInfoType<{ ID }>, bool), &mut R>`): the entity id of
-    /// [`Self::EntityGlobalId`] and a ZInt sequence number ([`read_low_u32`]).
+    /// [`Self::EntityGlobalId`] and a ZInt sequence number ([`read_low_u32`]), as zenoh-pico reads
+    /// it within the body (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_source_info_decode(_z_source_info_t *info, _z_zbuf_t *zbf) {`).
     SourceInfo,
     /// A Query's value read as bytes (`commons/zenoh-codec/src/zenoh/mod.rs` @
     /// `let Some(len) = header.len.checked_sub(start - end) else {`): an `Encoding` that fits the
-    /// body, a ZInt id of at most 32 bits and, when its low bit says so, a schema of at most 255
-    /// bytes (`commons/zenoh-codec/src/core/encoding.rs` @
-    /// `let zodec = Zenoh080Bounded::<u8>::new();`).
+    /// body, a ZInt id of at most 32 bits and, when its low bit says so, a schema of the length its
+    /// ZInt gives, as zenoh-pico reads it (`vendor/zenoh-pico/src/protocol/codec.c` @ `_Z_RETURN_IF_ERR(_z_zint32_decode(&id, zbf));`).
+    /// Whether the schema is one is [`AddedRules::schema`].
     QueryValue,
 }
 
@@ -725,9 +802,6 @@ fn body_rule(carrier: ExtCarrier, eid: u8) -> Option<BodyRule> {
     use ZenohBody as Z;
     let rule = match (carrier, eid) {
         (ExtCarrier::Network(_), TIMESTAMP_EID) => BodyRule::Timestamp,
-        (ExtCarrier::Network(N::Push | N::Request | N::Response), TS_STACK_EID) => {
-            BodyRule::TsStack
-        }
         (ExtCarrier::Network(N::Request), TARGET_EID) => BodyRule::QueryTarget,
         (ExtCarrier::Network(N::Response), network_eid::RESPONDER) => BodyRule::EntityGlobalId,
         (
@@ -746,9 +820,6 @@ fn body_rule(carrier: ExtCarrier, eid: u8) -> Option<BodyRule> {
 /// `pub type Timestamp = zextzbuf!(0x2, false);` on every network message.
 const TIMESTAMP_EID: u8 =
     crate::ext_header::ext_identity(0x2, false, crate::ext_header::EXT_ENC_ZBUF);
-/// `pub type TsStack = zextzbuf!(0x7, false);` on a Push, a Request and a Response.
-const TS_STACK_EID: u8 =
-    crate::ext_header::ext_identity(0x7, false, crate::ext_header::EXT_ENC_ZBUF);
 /// `pub type Target = zextz64!(0x4, true);` on a Request.
 const TARGET_EID: u8 = crate::ext_header::ext_identity(0x4, true, crate::ext_header::EXT_ENC_Z64);
 /// `pub type WireExprExt = zextzbuf!(0x0f, true);` on the three undeclarations that carry it.
@@ -759,27 +830,26 @@ const WIRE_EXPR_EID: u8 =
 /// the identities whose body a reader can refuse. The arms of `body_rule` and this set are held
 /// together by the test `no_entry_the_screen_passes_is_refused`.
 const BODY_RULED: u128 = eid_bit(TIMESTAMP_EID)
-    | eid_bit(TS_STACK_EID)
     | eid_bit(TARGET_EID)
     | eid_bit(crate::ext_header::network_eid::RESPONDER)
     | eid_bit(WIRE_EXPR_EID)
     | eid_bit(crate::ext_header::body_eid::SOURCE_INFO)
     | eid_bit(crate::ext_header::body_eid::QUERY_VALUE);
 
+/// Every identity a rule of this build may refuse an entry of that is not mandatory: the body
+/// rules' and the added rules'. What the screen ([`may_refuse`]) reads.
+const SCREENED: u128 = BODY_RULED | <Added as AddedRules>::SCREENED;
+
 /// The bit of an identity, which is seven bits wide, in a set of identities.
-const fn eid_bit(eid: u8) -> u128 {
+pub(crate) const fn eid_bit(eid: u8) -> u128 {
     1u128 << (eid & 0x7f)
 }
 
 /// Whether the reader `rule` names reads `body`. A body this build holds as something
 /// other than the encoding the rule reads (no ZInt for a ZInt rule, no plain bytes for a ZBuf
-/// one) is not this reader's to judge, and reads.
-///
-/// The fields of a timestamp, a responder, a source info and a timestamp stack must fill the body
-/// exactly ([`fields_fill_the_body`]): fields that run past the length and bytes the fields leave
-/// over are both refused, where upstream reads on into what follows the body or reads the leftover
-/// bytes as the next extension (the module's section on a declared extension whose body its reader
-/// refuses says why the bounded reading is the contract).
+/// one) is not this reader's to judge, and reads. The fields are read from the body and from
+/// nothing else, so fields that run past it are refused; the bytes they leave over are
+/// [`AddedRules::rest`]'s.
 fn body_reads(rule: BodyRule, body: JudgedBody<'_>) -> bool {
     let bytes = match body {
         JudgedBody::Zint(target) => return rule != BodyRule::QueryTarget || target <= 2,
@@ -789,7 +859,6 @@ fn body_reads(rule: BodyRule, body: JudgedBody<'_>) -> bool {
     let mut cursor = sce_forge_runtime::codec::SceCursor::new(bytes);
     let read = match rule {
         BodyRule::Timestamp => read_timestamp(&mut cursor),
-        BodyRule::TsStack => read_ts_stack(&mut cursor),
         BodyRule::EntityGlobalId => read_entity_global_id(&mut cursor),
         BodyRule::WireExpr => read_wire_expr(&mut cursor),
         BodyRule::SourceInfo => {
@@ -798,29 +867,18 @@ fn body_reads(rule: BodyRule, body: JudgedBody<'_>) -> bool {
         BodyRule::QueryValue => read_encoding(&mut cursor),
         BodyRule::QueryTarget => Some(()),
     };
-    read.is_some() && (!fields_fill_the_body(rule) || cursor.remaining() == 0)
-}
-
-/// Whether the fields the reader `rule` names are the whole of the extension's body, so that a
-/// body they end before is malformed. An undeclaration's suffix and a Query's payload are the rest
-/// of the body, which upstream also reads inside the body, and a Request's target is a ZInt with
-/// no length.
-const fn fields_fill_the_body(rule: BodyRule) -> bool {
-    matches!(
-        rule,
-        BodyRule::Timestamp | BodyRule::TsStack | BodyRule::EntityGlobalId | BodyRule::SourceInfo
-    )
+    read.is_some() && Added::rest(rule, cursor.remaining())
 }
 
 /// One byte.
-fn read_u8(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<u8> {
+pub(crate) fn read_u8(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<u8> {
     let byte = cursor.peek_u8().ok()?;
     cursor.advance(1).ok()?;
     Some(byte)
 }
 
 /// `len` bytes.
-fn read_bytes<'a>(
+pub(crate) fn read_bytes<'a>(
     cursor: &mut sce_forge_runtime::codec::SceCursor<'a>,
     len: usize,
 ) -> Option<&'a [u8]> {
@@ -830,7 +888,7 @@ fn read_bytes<'a>(
 }
 
 /// A ZInt length, as upstream reads a `usize`.
-fn read_len(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<usize> {
+pub(crate) fn read_len(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<usize> {
     usize::try_from(cursor.read_vle_u64().ok()?).ok()
 }
 
@@ -841,12 +899,9 @@ fn read_low_u32(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<
     cursor.read_vle_u64().ok().map(|_| ())
 }
 
-/// `len` bytes of a zid: one to sixteen of them, not all zero, as upstream's `ZenohIdProto` and
-/// `uhlc::ID` take them (`crate::session_zid::SessionZid::new` holds the same rule).
+/// `len` bytes of a zid, asked of [`AddedRules::id`].
 fn read_zid(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>, len: usize) -> Option<()> {
-    crate::session_zid::SessionZid::new(read_bytes(cursor, len)?)
-        .ok()
-        .map(|_| ())
+    Added::id(read_bytes(cursor, len)?).then_some(())
 }
 
 /// [`BodyRule::Timestamp`].
@@ -859,26 +914,6 @@ fn read_timestamp(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Optio
     read_zid(cursor, size)
 }
 
-/// [`BodyRule::TsStack`].
-fn read_ts_stack(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
-    /// `commons/zenoh-protocol/src/network/timestamp_stack.rs` @
-    /// `pub const MAX_STACK_SIZE: usize = 255;`.
-    const MAX_STACK_SIZE: usize = 255;
-    if read_u8(cursor)? == 0 {
-        return None;
-    }
-    let count = read_len(cursor)?;
-    if count > MAX_STACK_SIZE {
-        return None;
-    }
-    for _ in 0..count {
-        read_u8(cursor)?;
-        let len = read_len(cursor)?;
-        read_bytes(cursor, len)?;
-    }
-    Some(())
-}
-
 /// [`BodyRule::EntityGlobalId`].
 fn read_entity_global_id(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
     let flags = read_u8(cursor)?;
@@ -886,33 +921,176 @@ fn read_entity_global_id(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -
     read_low_u32(cursor)
 }
 
-/// [`BodyRule::WireExpr`].
+/// [`BodyRule::WireExpr`]: the suffix, when the flags say one follows, is asked of
+/// [`AddedRules::suffix`].
 fn read_wire_expr(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
     let flags = read_u8(cursor)?;
     cursor.read_vle_u16().ok()?;
-    if flags & 0x01 != 0 {
-        let rest = cursor.remaining();
-        core::str::from_utf8(read_bytes(cursor, rest)?).ok()?;
+    if flags & 0x01 == 0 {
+        return Some(());
     }
-    Some(())
+    let rest = cursor.remaining();
+    Added::suffix(read_bytes(cursor, rest)?).then_some(())
 }
 
-/// [`BodyRule::QueryValue`]: the encoding; the payload is the rest of the body.
+/// [`BodyRule::QueryValue`]: the encoding, its schema asked of [`AddedRules::schema`]; the payload
+/// is the rest of the body.
 fn read_encoding(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
     let id = cursor.read_vle_u32().ok()?;
-    if id & 0x01 != 0 {
-        let len = read_len(cursor)?;
-        if len > usize::from(u8::MAX) {
-            return None;
-        }
-        read_bytes(cursor, len)?;
+    if id & 0x01 == 0 {
+        return Some(());
     }
-    Some(())
+    let len = read_len(cursor)?;
+    Added::schema(read_bytes(cursor, len)?).then_some(())
+}
+
+/// Entries of a chain built from their parts, and the checks the tests of this module and of
+/// `ext_body_rules` share.
+#[cfg(test)]
+pub(crate) mod test_entries {
+    use super::*;
+
+    /// An entry as a reader of a chain sees it, made of its header and the body this build holds:
+    /// the rule asks nothing else, so the tests need no storage profile to build one.
+    pub(crate) struct Entry {
+        pub(crate) header: u8,
+        zint: Option<u64>,
+        zbuf: Option<&'static [u8]>,
+    }
+
+    impl crate::ext_view::ExtEntryView for Entry {
+        fn header(&self) -> u8 {
+            self.header
+        }
+
+        fn ext_id(&self) -> u8 {
+            self.header & 0x0F
+        }
+
+        fn enc(&self) -> u8 {
+            (self.header >> 5) & 0x03
+        }
+
+        fn plain_zbuf(&self) -> Option<&[u8]> {
+            self.zbuf
+        }
+
+        fn zint(&self) -> Option<u64> {
+            self.zint
+        }
+    }
+
+    pub(crate) fn zbuf(header: u8, body: &'static [u8]) -> Entry {
+        Entry {
+            header,
+            zint: None,
+            zbuf: Some(body),
+        }
+    }
+
+    pub(crate) fn zint(header: u8, value: u64) -> Entry {
+        Entry {
+            header,
+            zint: Some(value),
+            zbuf: None,
+        }
+    }
+
+    pub(crate) fn unit(header: u8) -> Entry {
+        Entry {
+            header,
+            zint: None,
+            zbuf: None,
+        }
+    }
+
+    /// The carriers a network message or a zenoh body names, each with a chain of its own.
+    pub(crate) fn network_carriers() -> [ExtCarrier; 21] {
+        use DeclarationKind as K;
+        use NetworkEnvelope as N;
+        use ZenohBody as Z;
+        [
+            ExtCarrier::Network(N::Push),
+            ExtCarrier::Network(N::Request),
+            ExtCarrier::Network(N::Response),
+            ExtCarrier::Network(N::ResponseFinal),
+            ExtCarrier::Network(N::Interest),
+            ExtCarrier::Network(N::Declare),
+            ExtCarrier::Network(N::Oam),
+            ExtCarrier::Declaration(K::KeyExpr),
+            ExtCarrier::Declaration(K::UndeclKeyExpr),
+            ExtCarrier::Declaration(K::Subscriber),
+            ExtCarrier::Declaration(K::UndeclSubscriber),
+            ExtCarrier::Declaration(K::Queryable),
+            ExtCarrier::Declaration(K::UndeclQueryable),
+            ExtCarrier::Declaration(K::Token),
+            ExtCarrier::Declaration(K::UndeclToken),
+            ExtCarrier::Declaration(K::Final),
+            ExtCarrier::Zenoh(Z::Put),
+            ExtCarrier::Zenoh(Z::Del),
+            ExtCarrier::Zenoh(Z::Query),
+            ExtCarrier::Zenoh(Z::Reply),
+            ExtCarrier::Zenoh(Z::Err),
+        ]
+    }
+
+    /// For each carrier in `carriers`, the extension `header` is read with the body its fields fill
+    /// exactly and refused with a body one byte `shorter` than its fields. A body one byte
+    /// `longer` is refused by the rule of the bytes left over, which a build has with
+    /// `ext-body-rules` alone, and read without it, as zenoh-pico reads it.
+    #[track_caller]
+    pub(crate) fn assert_the_length_is_the_extent(
+        carriers: &[ExtCarrier],
+        header: u8,
+        exact: &'static [u8],
+        shorter: &'static [u8],
+        longer: &'static [u8],
+    ) {
+        assert_eq!(
+            shorter.len() + 1,
+            exact.len(),
+            "{header:#04x}: one byte short"
+        );
+        assert_eq!(
+            longer.len(),
+            exact.len() + 1,
+            "{header:#04x}: one byte over"
+        );
+        let refused = ExtAdmission::MalformedExt {
+            eid: ext_eid(header),
+        };
+        let left_over = if cfg!(feature = "ext-body-rules") {
+            refused
+        } else {
+            ExtAdmission::Admissible
+        };
+        for &carrier in carriers {
+            assert_eq!(
+                judge_ext_entries(carrier, [zbuf(header, exact)]),
+                ExtAdmission::Admissible,
+                "{carrier:?}: {header:#04x}: the body its fields fill"
+            );
+            assert_eq!(
+                judge_ext_entries(carrier, [zbuf(header, shorter)]),
+                refused,
+                "{carrier:?}: {header:#04x}: fields past the length"
+            );
+            assert_eq!(
+                judge_ext_entries(carrier, [zbuf(header, longer)]),
+                left_over,
+                "{carrier:?}: {header:#04x}: a byte the fields leave over"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::test_entries::{
+        assert_the_length_is_the_extent, network_carriers, unit, zbuf, zint, Entry,
+    };
     use super::*;
+    use crate::ext_header::EXT_ENC_MASK;
 
     /// The rule's whole job, on the message space that has NO mandatory
     /// extension at all: a `KEEP_ALIVE` whose chain carries one must be
@@ -1016,63 +1194,6 @@ mod tests {
         );
     }
 
-    /// The reserved encoding is refused on every judged carrier, with the `M`
-    /// bit clear as well as set, and before an unknown mandatory entry that
-    /// precedes nothing: zenoh's reader fails on the encoding while it reads
-    /// the body (`commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {`).
-    /// The `M`-clear leg is the one that was admitted before.
-    #[test]
-    fn the_reserved_encoding_is_refused_whatever_the_mandatory_bit_says() {
-        let carriers = [
-            ExtCarrier::Transport(wire_const::T_MID_INIT),
-            ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
-            ExtCarrier::Transport(wire_const::T_MID_FRAME),
-            ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
-            ExtCarrier::Network(NetworkEnvelope::Push),
-            ExtCarrier::Declaration(DeclarationKind::Final),
-            ExtCarrier::Zenoh(ZenohBody::Reply),
-        ];
-        for carrier in carriers {
-            for id in 0u8..16 {
-                for m in [0u8, EXT_FLAG_M] {
-                    let eid = id | m | EXT_ENC_MASK;
-                    for z in [0u8, crate::ext_header::EXT_FLAG_Z] {
-                        let verdict = judge_ext_chain(carrier, [eid | z]);
-                        assert_eq!(
-                            verdict,
-                            ExtAdmission::ReservedEncoding { eid },
-                            "{carrier:?} {eid:#04x}"
-                        );
-                        assert!(verdict.is_refusal());
-                    }
-                }
-            }
-        }
-        // Behind an admissible entry it is still the one reported.
-        assert_eq!(
-            judge_ext_chain(
-                ExtCarrier::Transport(wire_const::T_MID_INIT),
-                [0x81u8, 0x6F]
-            ),
-            ExtAdmission::ReservedEncoding { eid: 0x6F }
-        );
-        // The three encodings that have a body are not refused for it.
-        for enc in [0x00u8, 0x20, 0x40] {
-            assert_eq!(
-                judge_ext_chain(
-                    ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
-                    [0x0F | enc]
-                ),
-                ExtAdmission::Admissible
-            );
-        }
-        // A carrier this build cannot name is still unjudged.
-        assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(0x1F), [0x6F]),
-            ExtAdmission::Unjudged
-        );
-    }
-
     /// Each verdict maps to the refusal it is reported as, and the two that a
     /// participant may proceed past map to none.
     #[test]
@@ -1113,7 +1234,8 @@ mod tests {
 
     /// Every carrier admits EXACTLY the mandatory identities its reader
     /// declares, and refuses every other header with the M bit set, the reserved
-    /// encoding included. The admitted bytes are literals read from the
+    /// encoding included: as that encoding with `ext-body-rules`, and as an
+    /// unknown mandatory extension without it, as zenoh-pico refuses it. The admitted bytes are literals read from the
     /// declarations, on purpose: the rule derives them from the naming table, and
     /// a test that derived them the same way would only prove the derivation
     /// agrees with itself.
@@ -1167,7 +1289,8 @@ mod tests {
         ];
         for (carrier, admitted) in cases {
             for eid in (0u8..0x80).filter(|h| h & EXT_FLAG_M != 0) {
-                let want = if eid & EXT_ENC_MASK == EXT_ENC_MASK {
+                let reserved = eid & EXT_ENC_MASK == EXT_ENC_MASK;
+                let want = if reserved && cfg!(feature = "ext-body-rules") {
                     ExtAdmission::ReservedEncoding { eid }
                 } else if admitted.contains(&eid) {
                     ExtAdmission::Admissible
@@ -1181,90 +1304,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// An entry as a reader of a chain sees it, made of its header and the body this build holds:
-    /// the rule asks nothing else, so the tests need no storage profile to build one.
-    struct Entry {
-        header: u8,
-        zint: Option<u64>,
-        zbuf: Option<&'static [u8]>,
-    }
-
-    impl crate::ext_view::ExtEntryView for Entry {
-        fn header(&self) -> u8 {
-            self.header
-        }
-
-        fn ext_id(&self) -> u8 {
-            self.header & 0x0F
-        }
-
-        fn enc(&self) -> u8 {
-            (self.header >> 5) & 0x03
-        }
-
-        fn plain_zbuf(&self) -> Option<&[u8]> {
-            self.zbuf
-        }
-
-        fn zint(&self) -> Option<u64> {
-            self.zint
-        }
-    }
-
-    fn zbuf(header: u8, body: &'static [u8]) -> Entry {
-        Entry {
-            header,
-            zint: None,
-            zbuf: Some(body),
-        }
-    }
-
-    fn zint(header: u8, value: u64) -> Entry {
-        Entry {
-            header,
-            zint: Some(value),
-            zbuf: None,
-        }
-    }
-
-    fn unit(header: u8) -> Entry {
-        Entry {
-            header,
-            zint: None,
-            zbuf: None,
-        }
-    }
-
-    /// The carriers a network message or a zenoh body names, each with a chain of its own.
-    fn network_carriers() -> [ExtCarrier; 21] {
-        use DeclarationKind as K;
-        use NetworkEnvelope as N;
-        use ZenohBody as Z;
-        [
-            ExtCarrier::Network(N::Push),
-            ExtCarrier::Network(N::Request),
-            ExtCarrier::Network(N::Response),
-            ExtCarrier::Network(N::ResponseFinal),
-            ExtCarrier::Network(N::Interest),
-            ExtCarrier::Network(N::Declare),
-            ExtCarrier::Network(N::Oam),
-            ExtCarrier::Declaration(K::KeyExpr),
-            ExtCarrier::Declaration(K::UndeclKeyExpr),
-            ExtCarrier::Declaration(K::Subscriber),
-            ExtCarrier::Declaration(K::UndeclSubscriber),
-            ExtCarrier::Declaration(K::Queryable),
-            ExtCarrier::Declaration(K::UndeclQueryable),
-            ExtCarrier::Declaration(K::Token),
-            ExtCarrier::Declaration(K::UndeclToken),
-            ExtCarrier::Declaration(K::Final),
-            ExtCarrier::Zenoh(Z::Put),
-            ExtCarrier::Zenoh(Z::Del),
-            ExtCarrier::Zenoh(Z::Query),
-            ExtCarrier::Zenoh(Z::Reply),
-            ExtCarrier::Zenoh(Z::Err),
-        ]
     }
 
     /// A body is judged only for an extension its message declares: upstream reads any other
@@ -1291,8 +1330,6 @@ mod tests {
                 0x42,
                 BodyRule::Timestamp,
             ),
-            (ExtCarrier::Network(N::Push), 0x47, BodyRule::TsStack),
-            (ExtCarrier::Network(N::Response), 0x47, BodyRule::TsStack),
             (ExtCarrier::Network(N::Request), 0x34, BodyRule::QueryTarget),
             (
                 ExtCarrier::Network(N::Response),
@@ -1316,25 +1353,25 @@ mod tests {
             );
         }
         // The same identity on another message is another extension: a Put's attachment is a
-        // run of any bytes, and an Interest carries no timestamp stack.
+        // run of any bytes. A timestamp stack is no rule of zenoh-pico's reader.
         assert_eq!(body_rule(ExtCarrier::Zenoh(Z::Put), 0x43), None);
-        assert_eq!(body_rule(ExtCarrier::Network(N::Interest), 0x47), None);
+        assert_eq!(body_rule(ExtCarrier::Network(N::Push), 0x47), None);
     }
 
-    /// Each reader that can refuse a body refuses the bodies upstream's refuses, and reads the
-    /// ones it reads. Every malformed body is a structurally whole entry, which the chain decode
-    /// reads: only its reader can tell.
+    /// Each reader that can refuse a body refuses the bodies zenoh-pico's and zenoh's both refuse:
+    /// fields that run past the body, a target past `2`, a scope past 16 bits, and reads the ones
+    /// zenoh reads (an entity id past 32 bits among them, which zenoh-pico's reader refuses). Every malformed body is a structurally whole entry, which the chain decode reads:
+    /// only its reader can tell. Turned red by a reader that reads past the end of its body, or by
+    /// `body_reads` admitting a target of `3`.
     #[test]
-    fn each_declared_reader_refuses_the_bodies_upstreams_refuses() {
+    fn each_declared_reader_refuses_the_bodies_both_upstreams_refuse() {
         use DeclarationKind as K;
         use NetworkEnvelope as N;
         use ZenohBody as Z;
         let push = ExtCarrier::Network(N::Push);
-        let cases: [(ExtCarrier, Entry, bool); 20] = [
-            // A timestamp: a time, a length, an id of that length that is not zero.
+        let cases: [(ExtCarrier, Entry, bool); 14] = [
+            // A timestamp: a time, a length of at most sixteen, an id of that length.
             (push, zbuf(0x42, &[0x05, 0x01, 0x01]), true),
-            (push, zbuf(0x42, &[0x05, 0x01, 0x00]), false),
-            (push, zbuf(0x42, &[0x05, 0x00]), false),
             (push, zbuf(0x42, &[0x05, 0x02, 0x01]), false),
             (
                 push,
@@ -1346,15 +1383,11 @@ mod tests {
                 ),
                 false,
             ),
-            // A timestamp stack: flags that are not zero, then its interceptions.
-            (push, zbuf(0x47, &[0x01, 0x01, 0x02, 0x01, 0xAA]), true),
-            (push, zbuf(0x47, &[0x00, 0x00]), false),
-            (push, zbuf(0x47, &[0x01, 0x01, 0x02, 0x02, 0xAA]), false),
             // A Request's target: 0, 1 or 2.
             (ExtCarrier::Network(N::Request), zint(0x34, 2), true),
             (ExtCarrier::Network(N::Request), zint(0x34, 3), false),
-            // A responder: a zid that is not zero and an entity id, any ZInt upstream cuts to 32
-            // bits, so one past them is read.
+            // A responder: a zid of the length its flags give and an entity id, any ZInt upstream
+            // cuts to 32 bits, so one past them is read.
             (
                 ExtCarrier::Network(N::Response),
                 zbuf(0x43, &[0x00, 0x01, 0x07]),
@@ -1362,7 +1395,7 @@ mod tests {
             ),
             (
                 ExtCarrier::Network(N::Response),
-                zbuf(0x43, &[0x00, 0x00, 0x07]),
+                zbuf(0x43, &[0x10, 0x01]),
                 false,
             ),
             (
@@ -1370,16 +1403,11 @@ mod tests {
                 zbuf(0x43, &[0x00, 0x01, 0x80, 0x80, 0x80, 0x80, 0x10]),
                 true,
             ),
-            // An undeclaration's key: a 16-bit scope and a suffix that is UTF-8.
+            // An undeclaration's key: a 16-bit scope and a suffix.
             (
                 ExtCarrier::Declaration(K::UndeclSubscriber),
                 zbuf(0x5F, &[0x01, 0x00, b'a']),
                 true,
-            ),
-            (
-                ExtCarrier::Declaration(K::UndeclSubscriber),
-                zbuf(0x5F, &[0x01, 0x00, 0xFF]),
-                false,
             ),
             (
                 ExtCarrier::Declaration(K::UndeclQueryable),
@@ -1483,53 +1511,11 @@ mod tests {
         );
     }
 
-    /// For each carrier in `carriers`, the extension `header` is read with the body its fields fill
-    /// exactly, and refused with a body one byte `shorter` than its fields and one a byte `longer`.
-    #[track_caller]
-    fn assert_the_length_is_the_extent(
-        carriers: &[ExtCarrier],
-        header: u8,
-        exact: &'static [u8],
-        shorter: &'static [u8],
-        longer: &'static [u8],
-    ) {
-        assert_eq!(
-            shorter.len() + 1,
-            exact.len(),
-            "{header:#04x}: one byte short"
-        );
-        assert_eq!(
-            longer.len(),
-            exact.len() + 1,
-            "{header:#04x}: one byte over"
-        );
-        let refused = ExtAdmission::MalformedExt {
-            eid: ext_eid(header),
-        };
-        for &carrier in carriers {
-            assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, exact)]),
-                ExtAdmission::Admissible,
-                "{carrier:?}: {header:#04x}: the body its fields fill"
-            );
-            assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, shorter)]),
-                refused,
-                "{carrier:?}: {header:#04x}: fields past the length"
-            );
-            assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, longer)]),
-                refused,
-                "{carrier:?}: {header:#04x}: a byte the fields leave over"
-            );
-        }
-    }
-
-    /// A timestamp's length is the extent of its time, the length of its id and the id, on every
-    /// network message. Turned red by `fields_fill_the_body` leaving out `BodyRule::Timestamp`,
-    /// which reads past the byte a longer body leaves over.
+    /// A timestamp's length bounds its time, the length of its id and the id, on every network
+    /// message. Turned red by `read_timestamp` reading past the body, or by the added rule of the
+    /// bytes left over (`AddedRules::rest`) leaving out `BodyRule::Timestamp`.
     #[test]
-    fn a_timestamp_body_its_fields_do_not_fill_is_refused_both_ways() {
+    fn a_timestamp_body_is_read_within_its_length() {
         use NetworkEnvelope as N;
         let carriers = [
             N::Push,
@@ -1550,25 +1536,11 @@ mod tests {
         );
     }
 
-    /// A timestamp stack's length is the extent of its flags, its count and its interceptions.
-    /// Turned red by `fields_fill_the_body` leaving out `BodyRule::TsStack`.
+    /// A responder's length bounds its flags, its zid and its entity id. Turned red by
+    /// `read_entity_global_id` reading past the body, or by the added rule of the bytes left over
+    /// leaving out `BodyRule::EntityGlobalId`.
     #[test]
-    fn a_timestamp_stack_body_its_fields_do_not_fill_is_refused_both_ways() {
-        use NetworkEnvelope as N;
-        let carriers = [N::Push, N::Request, N::Response].map(ExtCarrier::Network);
-        assert_the_length_is_the_extent(
-            &carriers,
-            TS_STACK_EID,
-            &[0x01, 0x01, 0x02, 0x01, 0xAA],
-            &[0x01, 0x01, 0x02, 0x01],
-            &[0x01, 0x01, 0x02, 0x01, 0xAA, 0x00],
-        );
-    }
-
-    /// A responder's length is the extent of its flags, its zid and its entity id. Turned red by
-    /// `fields_fill_the_body` leaving out `BodyRule::EntityGlobalId`.
-    #[test]
-    fn a_responder_body_its_fields_do_not_fill_is_refused_both_ways() {
+    fn a_responder_body_is_read_within_its_length() {
         assert_the_length_is_the_extent(
             &[ExtCarrier::Network(NetworkEnvelope::Response)],
             crate::ext_header::network_eid::RESPONDER,
@@ -1578,11 +1550,11 @@ mod tests {
         );
     }
 
-    /// A source info's length is the extent of its flags, its zid, its entity id and its sequence
-    /// number, on every zenoh body that declares it. Turned red by `fields_fill_the_body` leaving
-    /// out `BodyRule::SourceInfo`.
+    /// A source info's length bounds its flags, its zid, its entity id and its sequence number, on
+    /// every zenoh body that declares it. Turned red by the sequence number read past the body, or
+    /// by the added rule of the bytes left over leaving out `BodyRule::SourceInfo`.
     #[test]
-    fn a_source_info_body_its_fields_do_not_fill_is_refused_both_ways() {
+    fn a_source_info_body_is_read_within_its_length() {
         use ZenohBody as Z;
         let carriers = [Z::Put, Z::Del, Z::Query, Z::Err].map(ExtCarrier::Zenoh);
         assert_the_length_is_the_extent(
@@ -1625,7 +1597,8 @@ mod tests {
     /// The readers whose last field is the rest of the body keep reading it: an undeclaration's
     /// wire expression with no suffix ignores the bytes after its scope, and a Query's payload is
     /// whatever follows its encoding, as upstream reads both inside the body. Turned red by
-    /// `fields_fill_the_body` taking in `BodyRule::WireExpr` or `BodyRule::QueryValue`.
+    /// the rule of the bytes left over (`AddedRules::rest`) taking in `BodyRule::WireExpr` or
+    /// `BodyRule::QueryValue`.
     #[test]
     fn a_reader_whose_last_field_is_the_rest_of_the_body_reads_what_is_left() {
         assert_eq!(
@@ -1696,7 +1669,7 @@ mod tests {
             Some(ExtAdmission::UnknownMandatory { eid: 0x14 })
         );
         assert_eq!(
-            judge_entry(push, JudgedEntry::of(&zbuf(0x42, &[0x05, 0x01, 0x00]))),
+            judge_entry(push, JudgedEntry::of(&zbuf(0x42, &[0x05, 0x02, 0x01]))),
             Some(ExtAdmission::MalformedExt { eid: 0x42 })
         );
         assert_eq!(
@@ -1826,5 +1799,93 @@ mod tests {
             judge_declare_chains(Some(&[unit(0x04)][..]), DeclarationKind::Final, None),
             ExtAdmission::Admissible
         );
+    }
+
+    /// A build without `ext-body-rules`, as the zenoh-pico preset builds the session core: none of
+    /// the rules zenoh-pico's reader does not have is compiled.
+    #[cfg(not(feature = "ext-body-rules"))]
+    mod without_the_added_rules {
+        use super::*;
+
+        /// A Query's value whose schema is 256 bytes: its encoding id with the schema bit, the
+        /// schema's length as a ZInt and the schema.
+        static SCHEMA_256: [u8; 259] = {
+            let mut body = [b'a'; 259];
+            body[0] = 0x01;
+            body[1] = 0x80;
+            body[2] = 0x02;
+            body
+        };
+
+        /// The screen passes to the rule no identity beyond the body rules' and the mandatory
+        /// ones, so an entry of the reserved encoding or a timestamp stack is read past with no
+        /// call. Turned red by a build that adds a rule's identities without the switch.
+        #[test]
+        fn the_screen_holds_the_body_rules_alone() {
+            assert_eq!(SCREENED, BODY_RULED);
+            assert!(!may_refuse(0x6F), "the reserved encoding, not mandatory");
+            assert!(!may_refuse(0x47), "a timestamp stack");
+            assert!(may_refuse(0x7F), "the reserved encoding, mandatory");
+        }
+
+        /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: an entry of
+        /// the reserved encoding that is not mandatory, a timestamp whose id is zero or has no
+        /// byte, a malformed timestamp stack, a responder whose zid is zero, a suffix that is not
+        /// UTF-8, a schema of 256 bytes and a byte a timestamp's fields leave over. One of the
+        /// reserved encoding that is mandatory is refused as an unknown mandatory extension, as
+        /// zenoh-pico refuses it. Turned red by any rule of `ext_body_rules` compiled into a build
+        /// without the switch.
+        #[test]
+        fn a_build_without_the_switch_admits_what_zenoh_pico_admits() {
+            use DeclarationKind as K;
+            use NetworkEnvelope as N;
+            use ZenohBody as Z;
+            for carrier in [
+                ExtCarrier::Transport(wire_const::T_MID_INIT),
+                ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
+                ExtCarrier::Transport(wire_const::T_MID_FRAME),
+                ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
+                ExtCarrier::Network(N::Push),
+                ExtCarrier::Declaration(K::Final),
+                ExtCarrier::Zenoh(Z::Reply),
+            ] {
+                assert_eq!(
+                    judge_ext_chain(carrier, [0x6F]),
+                    ExtAdmission::Admissible,
+                    "{carrier:?}"
+                );
+                assert_eq!(
+                    judge_ext_chain(carrier, [0x7F]),
+                    ExtAdmission::UnknownMandatory { eid: 0x7F },
+                    "{carrier:?}"
+                );
+            }
+            let push = ExtCarrier::Network(N::Push);
+            let cases: [(ExtCarrier, Entry); 9] = [
+                (push, zbuf(0x42, &[0x05, 0x01, 0x00])),
+                (push, zbuf(0x42, &[0x05, 0x00])),
+                (push, zbuf(0x42, &[0x05, 0x02, 0x01, 0x8E, 0x8E])),
+                (push, zbuf(0x47, &[0x00, 0x00])),
+                (push, zbuf(0x47, &[0x01, 0x01, 0x02, 0x02, 0xAA])),
+                (
+                    ExtCarrier::Network(N::Response),
+                    zbuf(0x43, &[0x00, 0x00, 0x07]),
+                ),
+                (
+                    ExtCarrier::Declaration(K::UndeclSubscriber),
+                    zbuf(0x5F, &[0x01, 0x00, 0xFF]),
+                ),
+                (ExtCarrier::Zenoh(Z::Query), zbuf(0x43, &SCHEMA_256)),
+                (ExtCarrier::Zenoh(Z::Query), unit(0x6F)),
+            ];
+            for (carrier, entry) in cases {
+                let eid = ext_eid(entry.header);
+                assert_eq!(
+                    judge_ext_entries(carrier, [entry]),
+                    ExtAdmission::Admissible,
+                    "{carrier:?}: {eid:#04x}"
+                );
+            }
+        }
     }
 }

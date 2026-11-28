@@ -914,7 +914,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 
 /// A group the config names, `udp/239.7.7.7:7447` on `lan7`, sending batches of `batch_size`.
 #[cfg(feature = "group")]
-fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
+pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     GroupJoin {

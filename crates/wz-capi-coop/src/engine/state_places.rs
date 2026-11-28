@@ -255,18 +255,18 @@ impl StatePlaces {
         }
     }
 
-    /// The plane of the watchers of the faces, its queue of `room` rows, made in its field of the
-    /// places at `at` with its locks.
+    /// The plane of the watchers of the faces, made in its field of the places at `at` with its
+    /// locks.
     ///
     /// # Safety
     /// As [`Self::steps`], for the faces' field.
     #[cfg(feature = "connectivity")]
-    pub(super) unsafe fn faces(at: NonNull<Self>, room: usize) -> Placed<FacePlane> {
+    pub(super) unsafe fn faces(at: NonNull<Self>) -> Placed<FacePlane> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
         unsafe {
             Placed::written_at(value_at(addr_of_mut!((*at.as_ptr()).faces)), |place| {
-                FacePlane::init_at(NonNull::new_unchecked(place), room)
+                FacePlane::init_at(NonNull::new_unchecked(place))
             })
         }
     }

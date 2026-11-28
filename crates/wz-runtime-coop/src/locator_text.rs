@@ -134,10 +134,19 @@ impl NamedLink {
 }
 
 impl<'a> NamedHost<'a> {
-    /// The host name as the dial's text wrote it: at most [`HOST_NAME_MAX`] bytes, no 0 byte, its
-    /// last label opening with a letter ([`read_dial_target`]).
+    /// The host as the dial's text wrote it: at most [`HOST_NAME_MAX`] bytes, no 0 byte; a name
+    /// ([`Self::is_name`]) where the reader of addresses read the text first ([`read_dial_target`]),
+    /// and an address as well where the resolver reads every host (`read_dial_host`).
     pub fn host(&self) -> &'a str {
         self.host
+    }
+
+    /// Whether the host is a name the resolver looks up in the system's host files and name
+    /// servers, rather than an address it reads by the C library's grammar (`192.0.2.1`, `127.1`,
+    /// an IPv6 address), which asks neither: told by the host's text, the same whichever reading
+    /// handed the host on.
+    pub fn is_name(&self) -> bool {
+        is_host_name(self.host.as_bytes())
     }
 
     /// The port the dial reaches at every address of the host; never 0.
@@ -281,7 +290,9 @@ fn is_host_name(host: &[u8]) -> bool {
     let mut at_label = true;
     for &byte in host.strip_suffix(b".").unwrap_or(host) {
         match byte {
-            0 => return false,
+            // No byte of a name (RFC 1123 section 2.1); a C resolver reads a host that holds a
+            // `:` as an IPv6 address, whose first digit may be a letter.
+            0 | b':' => return false,
             b'.' => {
                 at_label = true;
                 opening = None;
@@ -847,6 +858,33 @@ mod tests {
             read_dial_address("tcp/router.example:7447"),
             Err(DialRefused::NoResolver)
         );
+    }
+
+    /// A host is a name the resolver looks up only by its text, whether or not the reader of
+    /// addresses read it first: an address the C library's grammar reads (`192.0.2.1`, `127.1`, an
+    /// IPv6 address whose first digit is a letter) is handed to the resolver as no name where every
+    /// host is handed to it, and is read as an address or refused, never handed on, where the
+    /// reader of addresses reads first. Turned red by a name told by the reading that handed the
+    /// host on rather than by its text.
+    #[test]
+    fn a_host_is_a_name_by_its_text_whichever_reading_hands_it_on() {
+        let named = |text: &str| match read_dial_target(text, true) {
+            Ok(DialTarget::Named(name)) => Some(name.is_name()),
+            _ => None,
+        };
+        std::assert_eq!(named("tcp/router.example:7447"), Some(true));
+        let address = if cfg!(feature = "dial-address-reader") {
+            None
+        } else {
+            Some(false)
+        };
+        for text in [
+            "tcp/192.0.2.1:7447",
+            "tcp/127.1:7447",
+            "tcp/[fe80::1%eth0]:7447",
+        ] {
+            std::assert_eq!(named(text), address, "{text}");
+        }
     }
 
     /// An IPv6 address is read in the brackets zenoh writes it in, with a numeric scope inside

@@ -603,12 +603,11 @@ object-pool|files::ext_handles_across_threads::"
     # capability the preset leaves out (`config-limits`), so the row names it.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,config-limits|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
     # The same build without the key, as the zenoh-pico preset builds it: the insert records the key
-    # as any other and the open reads none of it (`config::tests::`), and a session of the peer
-    # build opens each table at the preset's bound (`session::opening_limits_tests::`), each test
-    # gated `not(feature = "config-limits")`. Two tests. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|without_the_limits_key"
-    # refused, the run of expiries being one of them (`config_limits::`).
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
+    # as any other and the open reads none of it, and a session of the peer build opens each table
+    # at the preset's bound, each test gated `not(feature = "config-limits")` and named by its path,
+    # since a name both share would cover whatever test next takes it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config::tests::a_build_without_the_limits_key_records_it_unread"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::opening_limits_tests::a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
@@ -721,6 +720,10 @@ files::decl_watch_doors::"
     # advanced subscriber's host and the Rust API make and a build without them never does: the
     # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
     "wz-capi-port|hook|key-anchors|tests::a_kept_"
+    # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
+    # Rust API and the advanced subscriber's host make and a C library never does: the rest is
+    # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
+    "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
@@ -905,13 +908,22 @@ files::decl_watch_doors::"
     # The second row adds the members' keyexprs read member by member.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|tests::group::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable,transport-stats|tests::group::"
-    # What a group's dispatch stages past the reply limit is dropped and charged to the transport's
-    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's stage's
+    # A reply a group's full socket had no room for is dropped and charged to the transport's
+    # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
     # (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
     # reach, and the one test of it that `transport-stats` compiles; over the first row's build.
     # NOT YET MEASURED.
     "wz-capi-coop|hook|app-transport,group,query,queryable,transport-stats|\
-tests::group_congested::replies_past_the_reply_limit_are_the_transports_drops"
+tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops"
+    # The same module without the group send socket's hold (`multicast-send-hold`, a default of
+    # the crate), as the zenoh-pico preset builds the engine: a put on a full socket waits inside
+    # its send until the socket takes its frame, and each reply it has no room for is a drop. The
+    # crate's other defaults are named, so the hold is the one switch the row leaves out.
+    # NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
+engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
@@ -1068,9 +1080,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # without these rows no host build compiles `crate::round`, the gate it holds each link
     # behind, or the round's tests (`tests::round::`). The features are those the round's tests
     # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers. The first row runs the round's tests before a push; the
-    # second the whole suite in that form, scope `lane`: its seconds are not measured on a build
-    # host yet.
+    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
+    # build without it has no read task and no round): each row compiles every test the round's
+    # form with `threads` builds. The first row runs the round's tests before a push; the second
+    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
@@ -1413,6 +1426,39 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |dial::tests::an_address_without_its_reader_is_the_resolvers_to_read"
+    # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
+    # an address dialled over the program's transport beside the host's resolving sockets is that
+    # stack's to dial, not a resolver's (`either_links::tests`). The row above, on that test.
+    "wz-runtime-coop|hook|\
+        -default,\
+        alloc,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        host-lock,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        keyexpr-wildcard-double,\
+        keyexpr-wildcard-single,\
+        listen,\
+        reassembly,\
+        resource-snapshot,\
+        rx-in-place,\
+        scouting-static,\
+        serial,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        switchboard,\
+        transport-batching,\
+        transport-keepalive,\
+        transport-qos,\
+        udp-listen,\
+        unixpipe,\
+        ws\
+        |either_links::tests::a_dial_is_planned_by_the_chosen_stacks_network"
     # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
     # its own because the selector swaps the task pool, the join handles, the local
     # set and the timer queue for their static forms (and drops the tests that build
@@ -1980,6 +2026,38 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::the_reply_hold_is_raised_only_with_its_switch"
+    # The rules of an extension chain zenoh-pico's reader does not have left out (`ext-body-rules`,
+    # contract switch C33, a default of the crate), as the zenoh-pico preset builds the session
+    # core: the rows' features above. The chain is read as zenoh-pico's reader reads it, and the
+    # module's tests hold that each rule is absent (`ext_admit::tests::without_the_added_rules::`)
+    # and that the rest of the reading is the same. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        tx-lend-only\
+        |ext_admit::"
     # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
     # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
     # what the two rows differ by from the lend-only rows above. The first is the accepting

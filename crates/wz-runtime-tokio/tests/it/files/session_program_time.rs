@@ -5,10 +5,16 @@
 //! waits and its timeouts follow the program's time and not the wall clock, and so does the lease
 //! of a session the drive loop times with it.
 //!
-//! Each wait is held for several times its length of the wall clock while the program's time
+//! Each wait is held for several times its length of the runtime's clock while the program's time
 //! stands still, and must not end; then the program's time passes it and the program says so,
-//! and it must. A wait that ran on the wall clock would end in the first half, and one that the
-//! program's word did not wake would not end in the second.
+//! and it must. A wait that ran on the runtime's clock would end in the first half, and one that
+//! the program's word did not wake would not end in the second.
+//!
+//! The runtime's clock stands for the wall clock, and it is paused (`start_paused`): it reads
+//! where `TokioTime::new` and every tokio timer read, and a sleep of the test moves it only once
+//! every task is idle, firing each timer it passes in order. So when the test's sleep returns,
+//! every task a timer of that clock could wake has run: the first half is an observed state, not
+//! a while, and it costs no wall time.
 
 #![cfg(feature = "program-time")]
 
@@ -98,7 +104,7 @@ fn drive_to_established(engine: &mut Engine<SessionFsmUnicastPolicy<SessionActio
     assert_eq!(engine.get_current_state(), S::Established);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_clock_on_a_program_time_base_reads_that_time_from_when_it_was_made() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -115,7 +121,7 @@ async fn a_clock_on_a_program_time_base_reads_that_time_from_when_it_was_made() 
     assert_eq!(clock.now_monotonic_us(), 1_234_000);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_wait_ends_when_the_programs_time_passes_it_and_the_program_says_so() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -134,7 +140,7 @@ async fn a_wait_ends_when_the_programs_time_passes_it_and_the_program_says_so() 
         .expect("the waiting task");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_timeout_on_a_program_time_base_runs_on_that_time() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -160,7 +166,7 @@ async fn a_timeout_on_a_program_time_base_runs_on_that_time() {
 
 /// `timeout_on`, the bound for a future that borrows, holds on the program's time as the clock's
 /// own timeout does: a local the bounded future reads is still borrowed when the bound passes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_bound_for_a_borrowing_future_runs_on_the_programs_time() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -189,7 +195,7 @@ async fn a_bound_for_a_borrowing_future_runs_on_the_programs_time() {
 /// An open bounded on the session's clock (`open_within_on`, the bound of a dial and its
 /// handshake) is not given up while the program's time stands still, and is given up with the
 /// bound it was held to once that time passes it and the program says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_open_bounded_on_the_programs_time_is_given_up_only_when_that_time_passes() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -222,7 +228,7 @@ async fn an_open_bounded_on_the_programs_time_is_given_up_only_when_that_time_pa
 /// A connect phase on the session's clock (`drive_phase_on`, the retries of a dial and a redial)
 /// waits between its attempts on the program's time: a refused first attempt is not followed by
 /// a second while that time stands still, and is once it passes the wait.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_retry_on_the_programs_time_waits_for_that_time_between_attempts() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -266,7 +272,7 @@ async fn a_retry_on_the_programs_time_waits_for_that_time_between_attempts() {
 
 /// A phase's budget on the session's clock cuts an attempt that never answers off only when the
 /// program's time passes the budget.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -297,10 +303,10 @@ async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
     assert_eq!((failed.attempts, failed.last), (1, None));
 }
 
-/// A silent peer and a lease of 20 ms: over a second of the wall clock with the program's time
+/// A silent peer and a lease of 20 ms: over a second of the runtime's clock with the program's time
 /// standing still the drive loop checks no lease; once the program's time passes the lease the
 /// lease is found expired, and once it passes the close's bound too the session ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() {
     let (now, hold) = program_time();
     let clock = TokioTime::on_time_base(hold.time());
@@ -348,11 +354,12 @@ async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() 
 
     now.fetch_add(1_000 * MS, Ordering::SeqCst);
     hold.advanced();
-    let until = Instant::now() + Duration::from_secs(5);
+    // A stall guard on the host's own clock, which the paused runtime does not move.
+    let stall = Instant::now() + Duration::from_secs(5);
     while !expired() {
         assert!(
-            Instant::now() < until,
-            "the lease was not found expired once the program's time passed it"
+            Instant::now() < stall,
+            "stalled waiting for the lease to be found expired once the program's time passed it"
         );
         let _ = tokio::time::timeout(Duration::from_millis(20), &mut drive).await;
     }

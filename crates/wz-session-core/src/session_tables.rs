@@ -1402,12 +1402,11 @@ impl<Cb> MatchingRow<Cb> {
     }
 }
 
-/// A get the session waits on: the request id its legs carry, the key its replies must
-/// intersect, how they are consolidated over every leg, how many legs still owe their Final, when
-/// it ends unanswered, and whether it ended.
+/// A get the session waits on: the key its replies must intersect, how they are consolidated
+/// over every leg, how many legs still owe their Final, when it ends unanswered, and whether it
+/// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
 #[derive(Debug)]
 pub struct PendingGetRow<Key, Cb> {
-    request: RequestId,
     /// `None` for a get that takes a reply on any key (pico's `_anyke`).
     gate: Option<Key>,
     /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
@@ -1437,9 +1436,17 @@ pub enum GetEnd {
 }
 
 impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
-    /// The request id its query carries on every leg.
-    pub fn request(&self) -> RequestId {
-        self.request
+    /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
+    /// tokens.
+    pub fn is_query(&self) -> bool {
+        #[cfg(feature = "liveliness-get")]
+        {
+            self.kind == GetKind::Query
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        {
+            true
+        }
     }
 
     /// The key a reply must intersect, `None` when any key is taken.
@@ -1896,6 +1903,13 @@ pub enum ReplyAdmitted<C> {
     Dropped,
 }
 
+/// The request id the get `handle` names carries on every leg: the handle's word, never zero. A
+/// row held again is taken at another generation, so the id of the get it held before names no
+/// get; an id is held again only once its row's generation wraps.
+pub fn request_of(handle: PendingGetHandle) -> RequestId {
+    handle.to_bits().get()
+}
+
 /// A get begun: its row and the request id its query carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetBegun {
@@ -1913,7 +1927,6 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The next key expression id to try: 0 is tried as 1, so tables of all zero bytes mint 1
     /// first.
     next_expr: ExprId,
-    next_request: RequestId,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]).
     subscriber_epoch: u64,
@@ -2484,7 +2497,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
-            next_request: 0,
             subscriber_epoch: 0,
             memo,
             key_gate: KeyGate::of_build(),
@@ -3560,8 +3572,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// one at a time begins it with one, its own, which it ends once it has issued them
     /// ([`Self::add_leg`]).
     ///
-    /// Refused in the order the other declarations are, so a refused get spends no request id
-    /// and keeps no key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
+    /// Refused in the order the other declarations are, so a refused get keeps no row and no
+    /// key: table room for its kind ([`Self::has_room_for_get`]), then the gate's
     /// key (`KeyexprTooLong` past what a row holds, `TableFull` when the key arena has no room),
     /// and the callback is handed back.
     pub fn begin_get(
@@ -3593,9 +3605,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
             }
         };
-        let request = self.mint_request();
         let row = PendingGetRow {
-            request,
             gate,
             mode,
             legs,
@@ -3614,7 +3624,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match gets.insert(row) {
             Ok(handle) => {
                 self.lower_get_due(deadline);
-                Ok(GetBegun { handle, request })
+                Ok(GetBegun {
+                    handle,
+                    request: request_of(handle),
+                })
             }
             Err(CapacityFull(row)) => Err(Refused {
                 why: RegisterError::TableFull,
@@ -3623,29 +3636,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next request id, past any still pending.
-    fn mint_request(&mut self) -> RequestId {
-        let mut id = self.next_request;
-        let Some(gets) = <F::GetPresence as Presence>::get::<PendingGets<F, P>>(&self.pending_gets)
-        else {
-            self.next_request = id.wrapping_add(1);
-            return id;
-        };
-        for _ in 0..=gets.len() {
-            id = self.next_request;
-            self.next_request = id.wrapping_add(1);
-            if !gets.iter().any(|(_, row)| row.request == id) {
-                return id;
-            }
-        }
-        id
+    /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
+    /// it came by, as zenoh-pico finds a reply's query among the session's by its id alone
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `_z_pending_query_t *_z_unsafe_get_pending_query_by_id(_z_session_t *zn, const _z_zint_t id) {`).
+    /// A liveliness snapshot's row is answered by tokens and its Final, never by a Response, so an
+    /// id that names one names no query.
+    pub fn pending_query(&self, request: RequestId) -> Option<PendingGetHandle> {
+        let (handle, row) = self.pending_get(request)?;
+        row.is_query().then_some(handle)
     }
 
-    /// The get whose legs carry `request`.
+    /// The get whose legs carry `request`: one look at the row the id names, its generation
+    /// compared, so an id of a get retired since names no later get of the same row.
     pub fn pending_get(&self, request: RequestId) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
-        self.kept_pending_gets()?
-            .iter()
-            .find(|(_, row)| row.request == request)
+        let handle = PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)?;
+        let row = self.kept_pending_gets()?.get(handle)?;
+        Some((handle, row))
     }
 
     /// One more leg of the standing get `handle` names, owing its Final: whether it was counted.
@@ -4472,7 +4479,6 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
-            next_request: 0,
             subscriber_epoch: 0,
             // The memory a table of fixed size keeps (`memo_slots`): the build's
             // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.

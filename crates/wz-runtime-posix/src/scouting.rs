@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn an_address_past_the_bound_opens_no_socket() {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 76));
-        let locals = core::iter::repeat(Ipv4Addr::LOCALHOST).take(MAX_SCOUT_INTERFACES + 2);
+        let locals = core::iter::repeat_n(Ipv4Addr::LOCALHOST, MAX_SCOUT_INTERFACES + 2);
         let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_476, locals);
         assert_eq!(members.askers(), MAX_SCOUT_INTERFACES);
         assert_eq!(members.left_out(), 2);
@@ -613,7 +613,7 @@ mod tests {
         let group = IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78));
         let locals = crate::interfaces::multicast_interface_addresses().unwrap_or_default();
         let members = ScoutMembers::<PosixUdpSocket>::open(group, 47_478, locals.iter().copied());
-        for member in &members.members {
+        for member in members.members.iter() {
             assert_eq!(member.peer, SocketAddr::new(group, 47_478));
         }
         assert!(members.askers() <= locals.len().max(1));

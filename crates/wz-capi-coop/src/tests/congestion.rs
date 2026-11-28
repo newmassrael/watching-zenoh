@@ -24,9 +24,10 @@ use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use crate::arena::{AllocatorMemory, SessionArena};
 #[cfg(not(wz_on_use))]
 use crate::engine::RoomPlace;
-use crate::engine::{Holder, LinkRooms, Room, RoomPlaces};
+use crate::engine::{LinkRooms, Room, RoomPlaces};
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::Arena;
+use wz_session_core::face_send::Holder;
 
 /// One face's handle in a test stack: the room it answers, as the test set it, and how long each
 /// ask of it was for.

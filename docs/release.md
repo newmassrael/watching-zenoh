@@ -41,7 +41,10 @@ of that commit's `release.yml`.
 Only the maintainer pushes a tag.
 
 1. Pick a commit on `main`. Its Platform run's `package-windows` rows `nostd` show whether the
-   packages build and pass their test there; a red row there will be a red release.
+   packages build and pass their test there; a red build or test there will be a red release. The
+   size steps of those rows grade the rows of `deploy/pico_host_ceiling.json` and the release
+   workflow runs none of them: the release DLL's own rows are a ratchet that only refuses growth
+   and no condition of a release (owner, 2026-11-28; `docs/upstream-parity.md` D9 rule 10).
 2. Tag it and push the tag:
 
    ```
