@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Repay the reds the landing of integration m left on main, each at its cause: nine gate reds the integration's files brought (six measured on main by a peer session, one by main's whole nondefault-tests run, two found while repaying), all in one landing.
+
+The preset regions read the session's opening policy through one function, which the snapshot composer reads too, so the build defaults are read in one place. A door judges a key by the session core's outbound key gate, so the replay doors no longer name a pico-internal helper across the layer line. The TLS provider's test reads a refused client's ping as unanswered whether its dial or its first write was refused, since under TLS 1.3 which one meets the refusal is not promised; the vouched client stays strict. The face departures, off by default since integration m, and the group drive's batch window are each run by a leg of their own. The lent writer's stack anchor follows its call into the transmit module.
+'''
+changes = '''
+crates/wz-capi-pico: opening_policy() for the preset regions and the snapshot composer, the replay doors through keyexpr_canon::outbound_key_gate. crates/wz-session-core: outbound_key_gate. crates/wz-session-mcu: the stage's comment says the full socket. crates/wz-capi-coop/tests/tls_provider.rs: Unanswered { Dial, Write }. scripts/lib: policy_read ALLOWED rows, script_exercise_census DECLARED row, released_port rows, nondefault-tests legs (group drive batching, face departures in link_life, multicast_dispatch and group_drive). deploy/stack_call_contracts.json: lent-write anchor. docs/c-abi-migration/m-reds.md.
+'''
+verification = '''
+In a pool tree at the lane's tip, on bx: wz-capi-pico lib suites (default 561, peer preset 433, replay-cache 17), wz-session-mcu group_drive with batching (27), wz-session-core lib (1953), the TLS provider test (10), the new legs (link_life with session-unicast and face-departures 28, multicast_dispatch 49, group_drive 26), clippy of wz-capi-pico (default, replay-cache, peer preset), wz-session-mcu and wz-session-core, all green; the size ledger unchanged on both preset cases (182,670 and 658,075). Locally: policy_read check and selftest, self_report_lint, script_exercise_census, nondefault_feature_legs, released_port, layer_direction, limit_read, feature_public_surface, upstream_citation_anchor and logic_census_coverage all pass.
+'''
+carry = '''
+The split doors library (wz-capi-pico-ext built alone) judges keys with the outbound gate off, so a non-canon key there answers Z_EINVAL where the built-in doors answer Z_ERR_INVALID; whether that crate forwards the switch is open (m-reds.md section 5).
+'''
