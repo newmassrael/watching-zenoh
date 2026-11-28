@@ -1013,6 +1013,8 @@ fn lend_session(
     let mut plan = ArenaPlan::vacant();
     match from {
         OpenFrom::Region(region) => region.rows().lay_out_on(&mut plan, config)?,
+        #[cfg(feature = "runtime-plan")]
+        OpenFrom::Admitted(region) => region.rows().lay_admitted_on(&mut plan),
         #[cfg(any(feature = "runtime-plan", test))]
         OpenFrom::Config(holds) => {
             plan.count(config, resolve_limits(config))?;
@@ -5123,6 +5125,10 @@ pub(crate) struct OpenHolds<'h> {
 /// places the open's holds name.
 enum OpenFrom<'h> {
     Region(&'h OpenRegion),
+    /// A region whose admission of the config the open asked already, as it chose it over the
+    /// config's own rows (`PlanFrom::RegionElseConfig`).
+    #[cfg(feature = "runtime-plan")]
+    Admitted(&'h OpenRegion),
     #[cfg(any(feature = "runtime-plan", test))]
     Config(OpenHolds<'h>),
 }
@@ -5132,6 +5138,8 @@ impl OpenFrom<'_> {
     fn places(&self) -> OpenPlaces {
         match self {
             Self::Region(region) => region.places(),
+            #[cfg(feature = "runtime-plan")]
+            Self::Admitted(region) => region.places(),
             #[cfg(any(feature = "runtime-plan", test))]
             Self::Config(holds) => OpenPlaces {
                 #[cfg(not(wz_on_use))]
@@ -7406,6 +7414,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// The plan of an open laid out from its config ([`OpenFrom::Config`]): after the rows its
+    /// limits size, the cells of `links`, the span the runtime's `tables` are placed in and the
+    /// ABI's places `held` names ([`Self::open_holds`]).
+    #[cfg(any(feature = "runtime-plan", test))]
+    fn from_config<'h>(
+        #[cfg(not(wz_on_use))] links: &L,
+        held: &'h HeldPlaces,
+        #[cfg(not(wz_on_use))] tables: RuntimeTables,
+    ) -> Result<OpenFrom<'h>, OpenError> {
+        #[cfg(not(wz_on_use))]
+        let holds = Self::open_holds(
+            links.link_cell_bytes(),
+            held,
+            tables
+                .placed_bytes::<C>()
+                .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
+        );
+        #[cfg(wz_on_use)]
+        let holds = Self::open_holds(held);
+        Ok(OpenFrom::Config(holds))
+    }
+
     /// `Self::open_in` (a build with `runtime-plan`), its config read from `source` inside the
     /// open, once, before anything else: a host that builds the config from its own values hands
     /// the source (a maker of the config is one), so neither the config nor its endpoints' texts
@@ -7518,16 +7548,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
                 OpenFrom::Region(region)
             }
-            #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
-            PlanFrom::Config(held) => OpenFrom::Config(Self::open_holds(
-                links.link_cell_bytes(),
+            #[cfg(any(feature = "runtime-plan", test))]
+            PlanFrom::Config(held) => Self::from_config(
+                #[cfg(not(wz_on_use))]
+                &links,
                 held,
-                tables
-                    .placed_bytes::<C>()
-                    .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
-            )),
-            #[cfg(all(any(feature = "runtime-plan", test), wz_on_use))]
-            PlanFrom::Config(held) => OpenFrom::Config(Self::open_holds(held)),
+                #[cfg(not(wz_on_use))]
+                tables,
+            )?,
+            // The region where it admits the config, asked once here; the config's own rows
+            // otherwise, as an open handed the config alone lays them out.
+            #[cfg(feature = "runtime-plan")]
+            PlanFrom::RegionElseConfig { region, held } => match region.admit(&config) {
+                Ok(()) => {
+                    #[cfg(not(wz_on_use))]
+                    debug_assert_eq!(region.cell_bytes(), link_cells::<C, L>(&links));
+                    debug_assert_eq!(region.places().engine, Shared::<Self>::layout().size());
+                    OpenFrom::Admitted(region)
+                }
+                Err(_) => Self::from_config(
+                    #[cfg(not(wz_on_use))]
+                    &links,
+                    held,
+                    #[cfg(not(wz_on_use))]
+                    tables,
+                )?,
+            },
         };
         #[cfg(not(wz_on_use))]
         let runtime_bytes = from.places().runtime;

@@ -3518,6 +3518,24 @@ fn other_than_preset() -> SessionLimits {
     other
 }
 
+/// `plan` as a region keeps it: where the open lays its plans out a region lists no row
+/// (`arena::RegionPlan`), as the open's plan that takes it on lists none, so what a region lays out
+/// is the plan's sums and its layers' rows, the number of its rows among them, and no list.
+fn as_a_region_keeps(plan: ArenaPlan) -> ArenaPlan {
+    #[cfg(feature = "runtime-plan")]
+    {
+        let mut open = crate::arena::OpenPlan::blank();
+        open.take_on(&plan);
+        let mut kept = ArenaPlan::vacant();
+        kept.take_on(&open);
+        kept
+    }
+    #[cfg(not(feature = "runtime-plan"))]
+    {
+        plan
+    }
+}
+
 /// A region lays out, for an open of a config of its shape and limits, the rows an open of its own
 /// shape lays out from the config, whether the config dials as many endpoints as the region holds
 /// rows for or fewer, and admits handshakes it never takes, listening on nothing. A config that
@@ -3533,7 +3551,8 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     let most = ArenaPlan::of(
         &preset_client(caps::MAX_STATIC_CONNECT),
         &SessionLimits::PICO_PRESET,
-    );
+    )
+    .map(as_a_region_keeps);
     assert!(most.is_ok(), "CONTROL: the preset lays a client out");
     assert_ne!(
         preset_client(1).accept_pending,
@@ -3624,7 +3643,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the places take bytes past the tables"
     );
-    assert_eq!(taken, at_open);
+    assert_eq!(taken, as_a_region_keeps(at_open.clone()));
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
@@ -3703,6 +3722,68 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
             0,
             "a refused open dials nothing"
         );
+    });
+}
+
+/// An open handed a region and the config's own rows beside it takes the region whole where the
+/// region admits the config, and lays the rows out from the config where it does not, a config an
+/// open handed the region alone refuses. Turned red by an open that refuses a config the region
+/// does not admit, or reserves for it the region's arena rather than its own.
+#[cfg(feature = "runtime-plan")]
+#[test]
+fn an_open_by_a_region_else_its_config_takes_the_region_it_admits_and_lays_out_any_other() {
+    use crate::arena::{ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom, PlanShape};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let own: &'static OpenRegion = Box::leak(Box::new(
+            SimEngine::open_region(
+                ArenaRegion::of(PlanShape::of(&sim.config()), sim.config().limits)
+                    .expect("the build's limits lay an arena out"),
+                HeldPlaces::NONE,
+            )
+            .expect("the engine's places lay out"),
+        ));
+        let open_by = |config: CoopConfig, plan: PlanFrom| {
+            sim.try_open_made_in(
+                sim.entropy(),
+                move || config,
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan,
+                },
+            )
+        };
+        let either = PlanFrom::RegionElseConfig {
+            region: own,
+            held: &HeldPlaces::NONE,
+        };
+        let engine = open_by(sim.config(), either).expect("the session opens by its region");
+        let own_plan = sim_plan(&sim.config()).expect("the build's limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
+        drop(engine);
+        let other = || CoopConfig {
+            limits: other_than_preset(),
+            ..sim.config()
+        };
+        assert_ne!(
+            other().limits,
+            sim.config().limits,
+            "CONTROL: the other config's limits are not the region's"
+        );
+        assert_eq!(
+            open_by(other(), PlanFrom::Region(own)).err(),
+            Some(OpenError::Arena(ArenaRefused::Limit {
+                limit: ArenaLimit::LimitsDifferFromBuild,
+                why: UnlentRows::NoCeiling,
+            })),
+            "CONTROL: the region alone refuses the other config"
+        );
+        let engine = open_by(other(), either).expect("the session opens by its config's rows");
+        let plan = sim_plan(&other()).expect("the other limits lay an arena out");
+        assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
     });
 }
 
