@@ -312,11 +312,27 @@ pub fn note_rx_dropped<R: SessionRuntime, T: TimeSource>(
 /// `wz-runtime-tokio::poll_and_dispatch_one` (whose sole `.await` —
 /// `driver.poll_event()` — stays in the tokio async wrapper). Generic over the
 /// runtime so the lwIP MCU loop dispatches through the same SSOT.
+///
+/// What is received is stamped at a reading of the session's clock taken here; a loop that
+/// holds the time of its turn hands it to [`dispatch_link_event_at`] instead.
 #[cfg(feature = "alloc")]
 pub fn dispatch_link_event<R: SessionRuntime, T: TimeSource>(
     event: LinkEvent,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+) -> DriverLoopOutcome {
+    dispatch_link_event_at(event, actions, engine, actions.clock.now_monotonic_ms())
+}
+
+/// [`dispatch_link_event`] at `received_ms`, the reading of the session's clock its caller took
+/// when the link returned `event`: the receipt the link is stamped with for every message the
+/// unit holds, so the dispatch reads no clock of its own.
+#[cfg(feature = "alloc")]
+pub fn dispatch_link_event_at<R: SessionRuntime, T: TimeSource>(
+    event: LinkEvent,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> DriverLoopOutcome {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     match event {
@@ -385,7 +401,7 @@ pub fn dispatch_link_event<R: SessionRuntime, T: TimeSource>(
             };
             #[cfg(not(feature = "transport-compression"))]
             let unit = rx.bytes.into_lent();
-            dispatch_unit(&unit, actions, engine)
+            dispatch_unit(&unit, actions, engine, received_ms)
         }
     }
 }
@@ -426,8 +442,9 @@ fn dispatch_unit<R: SessionRuntime, T: TimeSource>(
     unit: &crate::link::RxBytes,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> DriverLoopOutcome {
-    dispatch_unit_in(unit.as_slice(), Some(unit), actions, engine)
+    dispatch_unit_in(unit.as_slice(), Some(unit), actions, engine, received_ms)
 }
 
 /// [`dispatch_unit`] over a unit that is only BORROWED, on a build with no allocator: the bytes
@@ -455,13 +472,14 @@ fn dispatch_unit_borrowed<R: SessionRuntime, T: TimeSource>(
     consumed: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> DriverLoopOutcome {
-    dispatch_unit_in(bytes, consumed, actions, engine)
+    dispatch_unit_in(bytes, consumed, actions, engine, received_ms)
 }
 
 /// The body of [`dispatch_unit`] and `dispatch_unit_borrowed`: `bytes` is the
 /// unit, and `shared` is the same unit as a shareable value when the caller has
-/// one.
+/// one; `received_ms` is when the unit was received, which the message read off it stamps.
 ///
 /// It is three steps, and each one's frame is only as deep as its own work: the
 /// decode ([`decode_unit_in`]), the checks over the decoded message
@@ -486,15 +504,16 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource>(
     #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> DriverLoopOutcome {
     #[cfg(all(feature = "alloc", feature = "transport-lowlatency"))]
     if let Some(outcome) = dispatch_lean_unit(bytes, shared, actions, engine) {
         return outcome;
     }
     #[cfg(feature = "alloc")]
-    let (outcome, decided) = read_unit_in(bytes, shared, actions, engine);
+    let (outcome, decided) = read_unit_in(bytes, shared, actions, engine, received_ms);
     #[cfg(not(feature = "alloc"))]
-    let (outcome, decided) = read_unit_in(bytes, consumed_out, actions, engine);
+    let (outcome, decided) = read_unit_in(bytes, consumed_out, actions, engine, received_ms);
     // The engine takes the event the reading decided here, once the frame of the reading is
     // gone: its answer (the next handshake message, or the Close of a refused one, written and
     // sent) is the deepest path the receive reaches, and the decoded message was a slot under it
@@ -525,15 +544,16 @@ fn read_unit_in<R: SessionRuntime, T: TimeSource>(
     #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &SessionEngine<R, T>,
+    received_ms: u64,
 ) -> (
     DriverLoopOutcome,
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
 ) {
     let mut frame = InboundFrame::Unknown { mid: 0 };
     #[cfg(feature = "alloc")]
-    let parsed = decode_unit_in(bytes, shared, actions, &mut frame);
+    let parsed = decode_unit_in(bytes, shared, actions, &mut frame, received_ms);
     #[cfg(not(feature = "alloc"))]
-    let parsed = decode_unit_in(bytes, consumed_out, actions, &mut frame);
+    let parsed = decode_unit_in(bytes, consumed_out, actions, &mut frame, received_ms);
     let mut decided = None;
     let outcome = decide_unit_in(parsed, &mut frame, &mut decided, actions, engine);
     (outcome, decided)
@@ -639,6 +659,7 @@ fn decode_unit_in<R: SessionRuntime, T: TimeSource>(
     #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     frame: &mut InboundFrame,
+    received_ms: u64,
 ) -> DecodedUnit {
     // R311y632 (§17) — THE UNIT IS A BATCH. Take the message at the front and
     // park whatever follows it, so the next drive-loop turn dispatches that
@@ -649,11 +670,11 @@ fn decode_unit_in<R: SessionRuntime, T: TimeSource>(
     // do with a batch they cannot finish reading.
     #[cfg(feature = "alloc")]
     let parsed = match shared {
-        Some(unit) => actions.handle_inbound_consuming_in_into(unit, frame),
-        None => actions.handle_inbound_consuming_into(bytes, frame),
+        Some(unit) => actions.handle_inbound_consuming_in_into(unit, frame, received_ms),
+        None => actions.handle_inbound_consuming_into(bytes, frame, received_ms),
     };
     #[cfg(not(feature = "alloc"))]
-    let parsed = actions.handle_inbound_consuming_into(bytes, frame);
+    let parsed = actions.handle_inbound_consuming_into(bytes, frame, received_ms);
     if let Ok(consumed) = &parsed {
         // R2825 — one transport message decoded off the front of the unit.
         #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
@@ -1613,14 +1634,30 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// whenever it does. So the loops ask here first, and only reach for the link
 /// when nothing is parked.
 ///
-/// `None` is the ordinary answer: most units hold one message.
+/// `None` is the ordinary answer: most units hold one message. What is read is stamped at a
+/// reading of the session's clock taken when there is something parked; a loop that holds the
+/// time of its turn hands it to [`dispatch_pending_at`] instead.
 #[cfg(feature = "alloc")]
 pub fn dispatch_pending<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
 ) -> Option<DriverLoopOutcome> {
+    if !actions.holds_pending_batch() {
+        return None;
+    }
+    dispatch_pending_at(actions, engine, actions.clock.now_monotonic_ms())
+}
+
+/// [`dispatch_pending`] at `received_ms`, the time of the turn that reads the parked rest, which
+/// its message is stamped with.
+#[cfg(feature = "alloc")]
+pub fn dispatch_pending_at<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
+) -> Option<DriverLoopOutcome> {
     let residue = actions.take_pending_batch()?;
-    Some(dispatch_unit(&residue, actions, engine))
+    Some(dispatch_unit(&residue, actions, engine, received_ms))
 }
 
 /// [`dispatch_pending`] for a driver whose receive is in place ([`dispatch_datagram`],
@@ -1628,19 +1665,21 @@ pub fn dispatch_pending<R: SessionRuntime, T: TimeSource>(
 /// compressed batch, inflated into a buffer of its own and read by the copying path. Every other
 /// datagram is read where it lies to its end, or to where the link keeps it, and nothing of it is
 /// parked. A build that does not compress parks nothing in place, and this answers `None` with
-/// no copying path in its text.
+/// no copying path in its text. `received_ms` is the time of the turn, as for
+/// [`dispatch_pending_at`].
 #[cfg(all(feature = "alloc", feature = "codec-frame"))]
 pub fn dispatch_parked_in_place<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> Option<DriverLoopOutcome> {
     #[cfg(feature = "transport-compression")]
     {
-        dispatch_pending(actions, engine)
+        dispatch_pending_at(actions, engine, received_ms)
     }
     #[cfg(not(feature = "transport-compression"))]
     {
-        let _ = (actions, engine);
+        let _ = (actions, engine, received_ms);
         None
     }
 }
@@ -2239,16 +2278,22 @@ fn dispatch_datagram_unit<
         // Not produced when fragments are not asked for; were it, a path with
         // no Router to stage it into hands it up, which is the answer below.
         #[cfg(feature = "reassembly")]
-        Ok(InPlaceUnit::Fragment(..)) => fragment_handed_up(unit, actions, engine, on_event),
+        Ok(InPlaceUnit::Fragment(..)) => {
+            fragment_handed_up(unit, actions, engine, step.received_ms, on_event)
+        }
         #[cfg(all(feature = "alloc", feature = "reassembly"))]
-        Err(CopyReason::Fragment) => fragment_handed_up(unit, actions, engine, on_event),
+        Err(CopyReason::Fragment) => {
+            fragment_handed_up(unit, actions, engine, step.received_ms, on_event)
+        }
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
             lean_in_place(unit, actions, engine, record, on_event),
             unit.len(),
             false,
         ),
-        Err(reason) => dispatch_copied_of(unit, reason, actions, engine, on_event),
+        Err(reason) => {
+            dispatch_copied_of(unit, reason, actions, engine, step.received_ms, on_event)
+        }
     }
 }
 
@@ -2267,13 +2312,14 @@ fn fragment_handed_up<
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool) {
     #[cfg(feature = "alloc")]
     {
         let frame = crate::link::RxFrame::new(alloc::vec::Vec::from(unit));
         on_event.event(crate::driver_loop::IterationEvent::Poll(
-            &dispatch_link_event(LinkEvent::Rx(frame), actions, engine),
+            &dispatch_link_event_at(LinkEvent::Rx(frame), actions, engine, received_ms),
         ));
         (
             DatagramPath::Copied(CopyReason::Fragment),
@@ -2283,7 +2329,14 @@ fn fragment_handed_up<
     }
     #[cfg(not(feature = "alloc"))]
     {
-        dispatch_copied_of(unit, CopyReason::Fragment, actions, engine, on_event)
+        dispatch_copied_of(
+            unit,
+            CopyReason::Fragment,
+            actions,
+            engine,
+            received_ms,
+            on_event,
+        )
     }
 }
 
@@ -2299,9 +2352,10 @@ fn dispatch_copied_of<
     reason: CopyReason,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool) {
-    let (path, used) = dispatch_copied(unit, reason, actions, engine, on_event);
+    let (path, used) = dispatch_copied(unit, reason, actions, engine, received_ms, on_event);
     (path, used, false)
 }
 
@@ -2445,7 +2499,7 @@ where
         // copying loop's report.
         #[cfg(all(feature = "alloc", feature = "transport-compression"))]
         Err(CopyReason::Compressed) => {
-            let outcome = inflated_batch_outcome(unit, actions, engine);
+            let outcome = inflated_batch_outcome(unit, actions, engine, step.received_ms);
             // The observer type of every caller of the report, so it is one instance.
             let forward: &mut dyn FnMut(IterationEvent<'_, '_>) =
                 &mut |event: IterationEvent<'_, '_>| on_event.event(event);
@@ -2456,7 +2510,9 @@ where
                 false,
             )
         }
-        Err(reason) => dispatch_copied_of(unit, reason, actions, engine, on_event),
+        Err(reason) => {
+            dispatch_copied_of(unit, reason, actions, engine, step.received_ms, on_event)
+        }
     }
 }
 
@@ -2495,12 +2551,13 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
     reason: CopyReason,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
     on_event: &mut F,
 ) -> (DatagramPath, usize) {
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
     if reason == CopyReason::Compressed {
         on_event.event(crate::driver_loop::IterationEvent::Poll(
-            &inflated_batch_outcome(unit, actions, engine),
+            &inflated_batch_outcome(unit, actions, engine, received_ms),
         ));
         return (DatagramPath::Copied(reason), unit.len());
     }
@@ -2511,13 +2568,13 @@ fn dispatch_copied<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Even
     #[cfg(not(feature = "alloc"))]
     let (outcome, consumed) = {
         let mut consumed = unit.len();
-        let outcome = dispatch_unit_borrowed(unit, &mut consumed, actions, engine);
+        let outcome = dispatch_unit_borrowed(unit, &mut consumed, actions, engine, received_ms);
         (outcome, consumed)
     };
     #[cfg(feature = "alloc")]
     let (outcome, consumed) = match refused_data_unit(unit, reason, actions, engine) {
         Some(outcome) => (outcome, unit.len()),
-        None => dispatch_control_in_place(unit, actions, engine),
+        None => dispatch_control_in_place(unit, actions, engine, received_ms),
     };
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     (DatagramPath::Copied(reason), consumed)
@@ -2535,9 +2592,10 @@ fn inflated_batch_outcome<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> DriverLoopOutcome {
     let frame = crate::link::RxFrame::new(alloc::vec::Vec::from(unit));
-    dispatch_link_event(LinkEvent::Rx(frame), actions, engine)
+    dispatch_link_event_at(LinkEvent::Rx(frame), actions, engine, received_ms)
 }
 
 /// [`dispatch_copied`]'s answer to a `Frame` or a `Fragment` the in-place reader did not read,
@@ -2600,8 +2658,9 @@ fn dispatch_control_in_place<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> (DriverLoopOutcome, usize) {
-    let (outcome, decided, used) = read_control_in_place(unit, actions, engine);
+    let (outcome, decided, used) = read_control_in_place(unit, actions, engine, received_ms);
     if let Some(event) = decided {
         engine.process_event(event);
     }
@@ -2619,6 +2678,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &SessionEngine<R, T>,
+    received_ms: u64,
 ) -> (
     DriverLoopOutcome,
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
@@ -2639,7 +2699,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         }
     };
     let facts = message.facts();
-    actions.observe_control(facts);
+    actions.observe_control(facts, received_ms);
     // R2825 — one transport message read off the front of the unit.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);

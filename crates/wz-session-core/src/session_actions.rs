@@ -8941,7 +8941,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the 712-byte frame in the frame of whatever inlines this.
         let parsed = parse_inbound_consuming(bytes);
         if let Ok((frame, _)) = &parsed {
-            self.observe_inbound(frame);
+            self.observe_inbound(frame, self.clock.now_monotonic_ms());
         }
         parsed
     }
@@ -8953,13 +8953,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// parse is the deepest path of the fixed-memory client's stack.
     ///
     /// `out` is whatever it was when this returns `Err`; the handler records nothing then.
+    /// `received_ms` is when the unit was received, on this session's clock: the reading the
+    /// receive took for its turn, which the link's last receipt is stamped with.
     pub fn handle_inbound_consuming_into(
         &self,
         bytes: &[u8],
         out: &mut InboundFrame,
+        received_ms: u64,
     ) -> Result<usize, InboundParseError> {
         let used = crate::inbound::parse_inbound_consuming_into(bytes, out)?;
-        self.observe_inbound(out);
+        self.observe_inbound(out, received_ms);
         Ok(used)
     }
 
@@ -8970,9 +8973,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         unit: &crate::link::RxBytes,
         out: &mut InboundFrame,
+        received_ms: u64,
     ) -> Result<usize, InboundParseError> {
         let used = crate::inbound::parse_inbound_consuming_in_into(unit, out)?;
-        self.observe_inbound(out);
+        self.observe_inbound(out, received_ms);
         Ok(used)
     }
 
@@ -8987,7 +8991,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(InboundFrame, usize), InboundParseError> {
         let parsed = crate::inbound::parse_inbound_consuming_in(unit);
         if let Ok((frame, _)) = &parsed {
-            self.observe_inbound(frame);
+            self.observe_inbound(frame, self.clock.now_monotonic_ms());
         }
         parsed
     }
@@ -8996,14 +9000,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `InboundFrame` is 712 bytes on the fixed profile, and a by-value pass (a parameter, a
     /// destructuring, a returned tuple) is one more such slot in the frame of the dispatch that
     /// inlines it.
-    fn observe_inbound(&self, frame: &InboundFrame) {
-        self.observe_control(&frame.control_facts());
+    fn observe_inbound(&self, frame: &InboundFrame, received_ms: u64) {
+        self.observe_control(&frame.control_facts(), received_ms);
     }
 
     /// What the link records about one received transport message, whichever read it: the
-    /// handshake facts it carries and the RX-activity stamp. Total: a message read is always
-    /// taken, so it cannot fail.
-    pub(crate) fn observe_control(&self, facts: &crate::inbound::ControlFacts<'_>) {
+    /// handshake facts it carries and the RX-activity stamp, at `received_ms`, the time of the
+    /// turn of input that read it, which its reader holds. Total: a message read is always taken,
+    /// so it cannot fail.
+    pub(crate) fn observe_control(
+        &self,
+        facts: &crate::inbound::ControlFacts<'_>,
+        received_ms: u64,
+    ) {
         // Under `handshake-stray-message = ignore` an Init or Open that reaches an established
         // session belongs to an establishment that is over: it records no handshake fact and is
         // no sign of the peer's life, so it neither overwrites what the session negotiated nor
@@ -9141,26 +9150,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the FramingError projection anyway. R294 — the stamp shares
         // the monotonic epoch with the drive loop's clock.
         if !matches!(facts, crate::inbound::ControlFacts::Unread(_)) {
-            self.stamp_rx_activity();
+            self.stamp_rx_activity_at(received_ms);
         }
     }
 
-    /// The RX-activity stamp [`Self::observe_inbound`] takes for every decoded
-    /// transport message but an unknown one. A `Frame` read where its unit lies
-    /// (`drive::dispatch_datagram`, under `codec-frame`) takes
-    /// [`Self::stamp_rx_activity_at`] instead, and nothing else from it here: a Frame
-    /// carries no handshake fact.
-    // Out of line: every receive path takes the stamp, and the clock read and lock it inlines
-    // were copied into each.
-    #[inline(never)]
-    pub(crate) fn stamp_rx_activity(&self) {
-        self.link.note_received_at(self.clock.now_monotonic_ms());
-    }
-
-    /// [`Self::stamp_rx_activity`] at `now_ms`, a reading of this session's clock its caller
-    /// already holds: the receive in place stamps the time of the turn of input that read the
-    /// datagram, so a message on that path reads no clock.
-    #[cfg(feature = "codec-frame")]
+    /// The RX-activity stamp every decoded transport message but an unknown one takes, at
+    /// `now_ms`, a reading of this session's clock its caller already holds: each receive stamps
+    /// the time of the turn of input that read the unit, so a message reads no clock of its own.
+    /// A `Frame` read where its unit lies (`drive::dispatch_datagram`, under `codec-frame`) takes
+    /// it and nothing else of [`Self::observe_control`]: a Frame carries no handshake fact.
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
         self.link.note_received_at(now_ms);
