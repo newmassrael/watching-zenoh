@@ -79,7 +79,7 @@ column. That remainder is the work of this note's added structures (marked **new
 | J7 the put (hot) | `put_on_links` 2,249, `decide_alone` 501, `send_on_links` 361, `plain_put_params`, `live_to_publish`, `write_push` | about 4,890 | 535 | 535 | **SS-4 (new, with `arch-put.md`)**: S9 applied to the put. A build of one face (`faces::OneFace`, a client) has no set of faces to choose among, and no other face to hand a dropped publish to (policy C31). Its put is the face's batch write, chosen by a `const` of the build, and `put_on_links` with its hand-off is compiled only where the face set is a table | -2,500 to -3,500; instructions per put lower | +850 to +1,850 |
 | J8 a face's link life and dial, in the engine | `link_turn` 2,695, `drive_link` 1,028, `place_link_session` 658, `close` 827, the dial row's bodies | about 6,200 | 180 | 180 | SS-6: `arch-l0-driver.md` 6b-2 to 6b-6 (the life read by L2, one carrier), then S10: the face plane over `&mut SessionPlane`, returning a `PlaneVerdict` its one generic caller carries out | -1,500 to -2,750 | +3,300 to +4,500, see 3.2 |
 | J9 transport jobs written in session-core modules | `link_life` 2,055, `chain_staging` 876, `unicast_transport` 270, `datagram_peer` 278, `session_init_params` 254, `peer_init_caps` 232, `session_timeouts` 197 | about 4,160 | 0 (pico's transport) | 0 | SS-9: these modules are L2 by `c-abi-architecture.md` 3 and 5.6 (a face's link lifecycle). Named transport by the rules of `deploy/size_ledger.json`, as `drive` and `unicast_rx` are already (D9 ruling, 2026-11-28, built; section 8). The case's total does not move | -4,160 (transport +4,160) | 0 here; section 5 takes them |
-| J10 extension admission | `ext_admit::judge_entry` 989, `read_chain` 404, `read_declare` 426, `read_push`, `read_interest`, `read_oam` | 2,499 | 0 (pico's codec, 911) | 0 | SS-8a: C33, each `BodyRule` zenoh-pico's reader lacks behind a capability off in the preset (ruled 2026-11-27); SS-8b: `ext_admit` named codec by a ledger rule, beside `ext_chain` and `ext_view` (D9 ruling, built) | -600 to -989, then -1,500 to the codec | 0 |
+| J10 extension admission | `ext_admit::judge_entry` 989, `read_chain` 404, `read_declare` 426, `read_push`, `read_interest`, `read_oam` | 2,499 | 0 (pico's codec, 911) | 0 | SS-8a: C33, the rules zenoh-pico's reader lacks, moved to `ext_body_rules` behind the capability `ext-body-rules`, off in the preset (built); SS-8b: `ext_admit`, now only the reading zenoh-pico also does, named codec by a ledger rule beside `ext_chain` and `ext_view`, and `ext_body_rules` left in sessions (D9 split, built; section 8) | -600 to -989, then -1,500 to the codec | 0 |
 | J11 the slot map's inlined lines | `slot_map`'s lines in 54 bodies (5,975), largest in `declare_write_filter` 459, `undeclare_write_filter_quietly` 456, `Declaring::declare` 390, `deliver` 371 | 5,975 | 14 | 14 | **SS-10 (new, T-ROWS, S2)**: a row written in its slot and read where it lies. `insert_with_row` writes the row in place (it exists); `insert` returning `CapacityFull<T>` and `remove` returning `Removal<T>` move whole rows by value through every caller, and each caller inlines the move and the free list's bookkeeping. The typed face keeps `get`, `pin` and in-place writes, and the cold `take_free` / `retire` stay one body in `Core` (already out of line) | -1,500 to -2,500 | +3,500 to +4,500, in J2 to J4's bound once their rows are written in place |
 | J12 the rest | `wireexpr_resolve` 1,059, `pinned` 904, `in_place` 818, `declare::subscriber` 791, `id_map` 716, `locator_grammar` 622, `sample` 489, `runtime_cell` 434, `registry` 403, `publish_options` 394, `encoding_hint` 391, `region` 350, `one_thread_lock` 339 | about 7,700 | about 5,400 (`session.c`, `utils.c`, `resource.c` rest) | 5,400 | S7 (T-DECL's remote plane) for `declare::subscriber`, `id_map`, `wireexpr_resolve`; D10 for `locator_grammar` (section 4); `arch-l3-rows.md` D7 for `registry` | -1,000 to -2,000 | +300 to +1,300 |
 
@@ -229,10 +229,47 @@ at all). Proposed row for `contract-switches.md` section 3:
    `deploy/size_ledger.json`. The case totals do not move; the affected area rows (sessions,
    transport, codec, doors, language, driver) of all four cases are re-read once in that
    integration, and that re-reading is this ruling's, not a ratchet loosened. Rules:
-   `wz_session_core::ext_admit` codec; `link_life`, `chain_staging`, `unicast_transport`,
-   `datagram_peer`, `session_init_params`, `peer_init_caps`, `session_timeouts` (all
-   `wz_session_core::`) transport; `wz_capi_pico::handlers` language; `wz_capi_pico::os` and
-   `wz_capi_pico::platform` driver.
+   `link_life`, `chain_staging`, `unicast_transport`, `datagram_peer`, `session_init_params`,
+   `peer_init_caps`, `session_timeouts` (all `wz_session_core::`) transport;
+   `wz_capi_pico::handlers` language; `wz_capi_pico::os` and `wz_capi_pico::platform` driver.
+   **SS-8b is split (owner ruling, 2026-11-28).** The first commit moved `ext_admit` to the codec
+   whole; the principle covers only work zenoh-pico also does, and the rules of contract switch C33
+   (`contract-switches.md`, "extension body rules zenoh-pico's reader does not have") have no area
+   zenoh-pico counts them in. So `ext_admit` was split in two, and the codec rule now names only
+   the first half:
+   - **`wz_session_core::ext_admit`, codec.** The reading zenoh-pico also does, each part cited in
+     its source by the zenoh-pico file and needle it matches: the chain walk that reads past an
+     extension that is not mandatory and refuses an unknown mandatory one
+     (`src/protocol/codec/ext.c`, `_z_msg_ext_skip_non_mandatory`), and the typed readers of a
+     timestamp (a length of at most sixteen, `_z_id_decode_as_slice`), a Request's target (at
+     most 2), a responder, an undeclaration's scope (16 bits), a source info and a Query's
+     encoding, each read within the extension's length, so fields that run past it are refused.
+   - **`wz_session_core::ext_body_rules`, sessions (the crate's own area, no rule moves it).** The
+     rules zenoh-pico's reader does not have, behind the capability `ext-body-rules`
+     (`CONFIG_WZ_CAP_EXT_BODY_RULES`, `upstream_off = ["zenoh-pico"]`, abis core and pico; on in a
+     build that names nothing and in the three host profiles, off in `configs/zenoh-pico_defconfig`
+     once regenerated): the reserved encoding refused, a timestamp stack read, a zid held to an id
+     (not empty, not zero), a suffix held to UTF-8, a schema held to 255 bytes, and the bytes a
+     body's fields leave over refused. The first five are zenoh 1.10.2's readers'; the last is
+     neither upstream's and is wz's own. `ext_admit` asks each where its fact is read through one
+     trait, `AddedRules`, whose set the build chooses: `ext_body_rules::BodyRules` with the
+     feature, `ext_admit::PicoReader` (which adds nothing) without it.
+   Built as `47d8c68d07` (the split, the capability and its manifests) and `173052ef70` (the
+   ledger row `wz_session_core::ext_body_rules` sessions beside `ext_admit` codec). What the tests
+   hold: with the feature, `ext_body_rules::tests` (each rule refuses what zenoh refuses and
+   zenoh-pico reads, the reserved identities are 0x60 to 0x7F, the stack rule is of its declared
+   extension and screened, the bytes left over are refused); without it,
+   `ext_admit::tests::without_the_added_rules` (the screen is the body rules' alone, and every one
+   of those messages is admitted as zenoh-pico admits it), run by a new leg of
+   `nondefault-tests-gate.sh` at the zenoh-pico preset's session-core features; in both builds,
+   the rest of `ext_admit::tests` (the reading both upstreams share). Expected effect: the
+   zenoh-pico preset cases carry none of `ext_body_rules` (`judge_entry` 989 B less the stack
+   reader, the zid, UTF-8 and schema checks and the left-over test), and the receive's
+   instructions do not grow there: the screen passes the reserved encoding and the stack with no
+   call. Main re-reads the affected area rows once, after this lands. One rule goes the other way
+   and is not part of this ruling: zenoh-pico refuses a responder's or a source info's entity id,
+   and a source info's sequence number, past 32 bits (`_z_zint32_decode`, `_z_source_info_decode`),
+   which wz reads as zenoh does; the zenoh-pico preset admits them.
 
 Measurement cells this note adds: M-OPEN (the line reading of `assemble` and `lend_session`), and
 the per-job ledger rows (one per job of sections 3 to 6, the bound as its ratchet) once the gate can
