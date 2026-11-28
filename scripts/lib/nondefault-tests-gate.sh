@@ -603,12 +603,11 @@ object-pool|files::ext_handles_across_threads::"
     # capability the preset leaves out (`config-limits`), so the row names it.
     "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,config-limits|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
     # The same build without the key, as the zenoh-pico preset builds it: the insert records the key
-    # as any other and the open reads none of it (`config::tests::`), and a session of the peer
-    # build opens each table at the preset's bound (`session::opening_limits_tests::`), each test
-    # gated `not(feature = "config-limits")`. Two tests. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|without_the_limits_key"
-    # refused, the run of expiries being one of them (`config_limits::`).
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config_limits::tests::a_build_without_the_expiry_run_refuses_its_count"
+    # as any other and the open reads none of it, and a session of the peer build opens each table
+    # at the preset's bound, each test gated `not(feature = "config-limits")` and named by its path,
+    # since a name both share would cover whatever test next takes it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|config::tests::a_build_without_the_limits_key_records_it_unread"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp|session::opening_limits_tests::a_session_of_a_build_without_the_limits_key_opens_at_the_presets_bound"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
