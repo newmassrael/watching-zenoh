@@ -284,7 +284,7 @@ inside that sender's wait for room withheld (`Sim::beside_withheld_room`), on th
 the interleaving a second thread reached by its schedule is the script's.
 `tests::sim::an_end_whose_room_is_withheld_takes_nothing_until_it_is_given_back` holds the seam.
 
-**The stream seam, not built.** `tests::listen` and `tests::one_face` were planned on a stream
+**The stream seam, its datagram half built.** `tests::listen` and `tests::one_face` were planned on a stream
 listener, a second engine and a raw end beside the simulated datagram ends. Their subjects, read in the code, are the
 stream link's and the listener's own behaviour: the puts of one stream batch handed where they lie
 and input held across reads (`StreamDriver`), a connection past `max_faces` or past the
@@ -301,9 +301,21 @@ never writes, and the session opens over the real `IpLinks` with those sockets, 
 socket's `bind` takes no receiver, so the network a bind reaches is the world of the binding
 thread; and a second engine on the network is stepped by the world's turn as a stand-in is, so a
 test of two sessions stays one thread. The tests whose subject is the read task (its stop, its
-keep-alive timing) stay with the host's threads. It is the next seam to build; `tests::listen`,
-`tests::one_face`, `tests::app_listen`, `tests::arena_links` and the shared key ids' tests wait
-on it.
+keep-alive timing) stay with the host's threads.
+
+Built: the datagram half. `SimUdpSocket` is a `DatagramSocket` over the network: its bind reaches
+the network of the simulation on its thread (port 0 a port of the dynamic range nobody holds, an
+address held refused as in use), it names the network's handle of its address as its wait
+(`NAMES_INPUT_WAIT`), so the world's waits find it ready exactly while a datagram waits there, and
+a read takes the datagram first in line with who sent it, cut to the buffer. `Sim::open_ip` opens
+a session over the engine's own `IpLinks` of those sockets, no stream dial among them (`NoDial`),
+waited on by their owner: the links claim the buffers and slots the session's arena lends them and
+read and write through the drivers a host's do. The stand-in stays on its end of the network and
+meets those datagrams there. `tests::sim::a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait`
+and `tests::sim::a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_sockets`
+hold the half. Not built: the stream half (the stream sockets, their dial and listener, the
+bounded buffers, the listen queue and the held end) and a second engine stepped by the turn;
+`tests::listen`, `tests::one_face`, `tests::app_listen` and the shared key ids' tests wait on it.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are
@@ -450,7 +462,8 @@ no lane builds still counts.
    |---|---|
    | `tests::redial_wait`, `tests::dial_in_flight` | built (`DialLinks`, `Sim::open_dialling`); both moved |
    | `tests::queryable`, `tests::direct_receive`, `tests::get` | built (`StandIn::send` of any `Command`); all three moved. The helpers that ask a get (`get::ask`) are of any engine, and the host's `settle` is the test root's, so the modules still on the host ask through them |
-   | `tests::listen`, `tests::one_face`, `tests::arena_links` | the world's sockets under the real `IpLinks` (section 3, the stream seam): not built |
+   | `tests::arena_links` | built: the datagram half of the stream seam (`SimUdpSocket`, `Sim::open_ip`) |
+   | `tests::listen`, `tests::one_face` | the stream half of the stream seam (section 3): not built |
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`); moved |
 
    Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`

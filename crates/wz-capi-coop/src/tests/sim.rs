@@ -27,9 +27,15 @@
 //! (`Sim::withhold_room`), as the links to a peer that reads nothing fill: a wait for that room
 //! spends its whole bound of the clock and finds none, and what a test runs beside a blocking
 //! sender runs inside that sender's wait (`Sim::beside_withheld_room`).
+//!
+//! The network is also a platform's datagram sockets (`SimUdpSocket`), which the engine's own IP
+//! links are made over (`Sim::open_ip`) as the host's links are made over the host's: a test whose
+//! subject is what those links do (the buffers and slots the session's arena lends them) runs the
+//! links' own code here, where the world's ends would stand in for it.
 
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::c_int;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
@@ -37,12 +43,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
+use wz_runtime_coop::group_transport::NoGroups;
+use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::{copied_receive, RxDrops, TxLender, TxStore};
 use wz_runtime_coop::session_drive::{
     Dialled, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
     SessionDatagramLink, SessionLinks, SessionRole, WaitOn,
 };
+use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
@@ -266,6 +276,14 @@ impl NetState {
         self.ends.insert(id, at);
         Some((id, at))
     }
+
+    /// Let go of the end `id` bound at `at`: what waits there is lost, and the address is free.
+    fn release(&mut self, id: usize, at: SocketAddr) {
+        self.queues.remove(&at);
+        self.ends.remove(&id);
+        self.sent.remove(&at);
+        self.peers.remove(&id);
+    }
 }
 
 /// The in-memory network, shared by every end bound on it.
@@ -349,6 +367,16 @@ impl Net {
                 },
             );
         }
+    }
+
+    /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
+    /// datagram socket cuts one longer than the buffer it reads into): its length there and who
+    /// sent it. `None` when none waits.
+    fn take(&self, at: SocketAddr, buf: &mut [u8]) -> Option<Received> {
+        let datagram = self.state().queues.get_mut(&at)?.pop_front()?;
+        let len = datagram.bytes.len().min(buf.len());
+        buf[..len].copy_from_slice(&datagram.bytes[..len]);
+        Some((len, datagram.from))
     }
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
@@ -453,11 +481,7 @@ impl SimEnd {
 
 impl Drop for SimEnd {
     fn drop(&mut self) {
-        let mut state = self.net.state();
-        state.queues.remove(&self.local);
-        state.ends.remove(&self.id);
-        state.sent.remove(&self.local);
-        state.peers.remove(&self.id);
+        self.net.state().release(self.id, self.local);
     }
 }
 
@@ -646,6 +670,16 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
 #[derive(Clone)]
 pub(super) struct SimWaits {
     net: Net,
+}
+
+// The waits a stack of the world's sockets makes for itself (`DatagramSocket::Waits`): those of
+// the simulation on the thread that asks, as a host stack's waits are the host's.
+impl Default for SimWaits {
+    fn default() -> Self {
+        Self {
+            net: WORLD.with(World::net),
+        }
+    }
 }
 
 impl LinkWaits for SimWaits {
@@ -865,12 +899,97 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     }
 }
 
+/// A datagram socket of the world's network: the platform's socket the engine's own IP links
+/// (`IpLinks`) are made over, as the host's links are made over the host's. A bind reaches the
+/// network of the simulation on its thread, as a bind on a host reaches the host's stack, and a
+/// wait on it is the world's (`SimWaits`), which takes no time and turns the world.
+pub(super) struct SimUdpSocket {
+    net: Net,
+    local: SocketAddr,
+    id: usize,
+}
+
+/// Why a socket of the world's network was not bound: another end holds its address, or the
+/// dynamic range of its host is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AddressHeld;
+
+impl DatagramSocket for SimUdpSocket {
+    type Error = AddressHeld;
+
+    // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
+    fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
+        let net = WORLD.with(World::net);
+        let claim = if at.port() == 0 {
+            Claim::Ephemeral(at.ip())
+        } else {
+            Claim::At(at)
+        };
+        let (id, local) = net.state().claim(claim).ok_or(AddressHeld)?;
+        Ok(Self { net, local, id })
+    }
+
+    fn local(&self) -> SocketAddr {
+        self.local
+    }
+
+    fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), AddressHeld> {
+        self.net.deliver(self.local, to, bytes);
+        Ok(())
+    }
+
+    // A wait of the world is its owner's, which turns the world; the socket's own takes no time.
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn times_out(&self) -> bool {
+        false
+    }
+
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
+        self.try_recv(buf)
+    }
+
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AddressHeld> {
+        Ok(self.net.take(self.local, buf))
+    }
+
+    fn address_in_use(error: &AddressHeld) -> bool {
+        *error == AddressHeld
+    }
+
+    // Every socket of the world names the handle a wait finds it ready by.
+    const NAMES_INPUT_WAIT: bool = true;
+
+    wz_runtime_coop::with_heap_link_seams! {
+        type Waits = SimWaits;
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(self.id))
+        }
+    }
+}
+
+impl Drop for SimUdpSocket {
+    fn drop(&mut self) {
+        self.net.state().release(self.id, self.local);
+    }
+}
+
+/// The engine's own IP links over the world's datagram sockets, waited on by their owner as the
+/// host's links the engine opens are (`Sim::open_ip`).
+pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, NoDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+
+/// The engine a test opens over `SimIpLinks`.
+pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
+
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
 /// asked, and how many waits in a row found the world still. A thread no simulation runs on (a
 /// read task the engine started) turns nothing and records nothing.
 #[derive(Default)]
 struct World {
     live: Cell<bool>,
+    /// The network of the simulation on this thread, which a socket bound here reaches.
+    net: RefCell<Option<Net>>,
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
     waits: RefCell<Vec<u32>>,
     quiet: Cell<u32>,
@@ -883,6 +1002,15 @@ struct World {
 }
 
 impl World {
+    /// The network of the simulation on this thread: a socket of the world is bound, and its
+    /// stack waits, on the thread a simulation runs on.
+    fn net(&self) -> Net {
+        self.net
+            .borrow()
+            .clone()
+            .expect("a socket of the world is bound on the thread of a simulation")
+    }
+
     fn asked(&self, timeout_ms: u32) {
         if self.live.get() {
             self.waits.borrow_mut().push(timeout_ms);
@@ -976,6 +1104,7 @@ impl Sim {
             world.beside.borrow_mut().take();
         });
         let net = Net::default();
+        WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
         Self { net, clock, seed }
     }
@@ -1009,6 +1138,21 @@ impl Sim {
     ) -> EngineHold<DialEngine> {
         CoopEngine::open(
             self.dial_links(dials),
+            self.clock.clone(),
+            SeededEntropy(self.seed),
+            config,
+        )
+        .expect("the session opens")
+    }
+
+    /// The session `config` opens over the engine's own IP links on the world's sockets, bound on
+    /// the session's host, on the simulation's clock, its entropy the seed's: the session whose
+    /// links lend the buffers and slots its arena gives them, as a session on a host does.
+    pub(super) fn open_ip(&self, config: CoopConfig) -> EngineHold<IpEngine> {
+        CoopEngine::open(
+            IpLinks::new(SESSION_HOST, NoDial)
+                .counted_by::<crate::LinkCount>()
+                .waited_by_owner(),
             self.clock.clone(),
             SeededEntropy(self.seed),
             config,
@@ -1300,7 +1444,10 @@ impl Sim {
 
 impl Drop for Sim {
     fn drop(&mut self) {
-        WORLD.with(|world| world.live.set(false));
+        WORLD.with(|world| {
+            world.live.set(false);
+            world.net.borrow_mut().take();
+        });
     }
 }
 
@@ -1706,6 +1853,85 @@ fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
         router.send(Command::Close);
         sim.steps_until_closed(&engine, "the session to end with its link");
         let _after = sim.stand_in(CatchAll::None);
+    });
+}
+
+/// A socket of the world binds where it is asked, or at a port of the dynamic range for port 0,
+/// and refuses an address another end holds; what it is sent waits at its address and is read with
+/// who sent it, cut to the buffer it is read into; a wait finds it ready exactly while a datagram
+/// waits there, by the handle it names; let go of, it frees its address. The CONTROL is a read with
+/// nothing waiting. Turned red by a socket that binds a held address, reads what reached another
+/// end, or names no wait its stack can find it ready by.
+#[test]
+fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
+    let _sim = Sim::new(0x5eed_50c4);
+    let at = SocketAddr::new(SESSION_HOST, 7_000);
+    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    assert_eq!(socket.local(), at);
+    assert_eq!(
+        SimUdpSocket::bind(at).err(),
+        Some(AddressHeld),
+        "an address held is refused"
+    );
+    let dialling =
+        SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
+    assert!(dialling.local().port() >= FIRST_EPHEMERAL_PORT);
+    let mut buf = [0u8; 4];
+    assert_eq!(
+        socket.try_recv(&mut buf),
+        Ok(None),
+        "CONTROL: nothing waits"
+    );
+    let waits = SimWaits::default();
+    let on = socket
+        .input_wait()
+        .expect("a socket of the world names its wait");
+    let mut asked = [LinkWait::input(on)];
+    assert_eq!(
+        waits.wait_ready(&mut asked, 0),
+        0,
+        "nothing waits, so not ready"
+    );
+    dialling.send_to(at, b"a datagram").expect("sent");
+    assert_eq!(waits.wait_ready(&mut asked, 0), 1, "a datagram waits there");
+    assert_eq!(
+        socket.try_recv(&mut buf),
+        Ok(Some((4, dialling.local()))),
+        "cut to the buffer, with who sent it"
+    );
+    assert_eq!(&buf, b"a da");
+    assert_eq!(
+        waits.wait_ready(&mut asked, 0),
+        0,
+        "read, it is not ready again"
+    );
+    drop(socket);
+    assert!(
+        SimUdpSocket::bind(at).is_ok(),
+        "a socket let go of frees its address"
+    );
+}
+
+/// A session over the engine's own IP links on the world's sockets meets the stand-in as a
+/// session over the world's ends does: its link comes up, a subscriber it declares reaches the
+/// stand-in, and a push of the stand-in's reaches the subscriber. Turned red by a socket whose
+/// datagrams do not reach the network the stand-in is on, or a wait of the links' stack that never
+/// finds their socket ready. Run under each seed of `SEEDS`.
+#[test]
+fn a_session_over_the_engines_own_links_meets_the_stand_in_through_the_worlds_sockets() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        assert_eq!(engine.faces_up(), 1, "the dial role's link is up");
+        let received = counting_subscriber(&engine);
+        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        router.push("demo/ip", b"v");
+        sim.steps_until(&engine, 0, "the push", || {
+            received.load(Ordering::SeqCst) == 1
+        });
     });
 }
 
