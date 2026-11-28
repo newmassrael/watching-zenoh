@@ -529,8 +529,12 @@ pub trait AdvancedPublisherPlane: Send + Sync + 'static {
 
     /// Declare the plain publisher on `keyexpr`. The wire knobs in `options` are
     /// the advanced publisher's own, folded the way its puts carry them.
+    ///
+    /// Asked once, of the plane the composite holds by value: what the plane was handed for its
+    /// publisher alone (the pico plane's declared QoS and encoding) goes to the publisher here and
+    /// is not kept beside it.
     fn declare_publisher(
-        &self,
+        &mut self,
         keyexpr: &str,
         options: PublishOptions<'static>,
     ) -> Result<DeclaredPublisher<Self::Publisher>, AdvancedPublisherError>;
@@ -840,7 +844,7 @@ impl<P: AdvancedPublisherPlane> AdvancedPublisherOn<P> {
     /// unwritten and `plane` is let go.
     pub fn declare_in(
         place: &mut MaybeUninit<Self>,
-        plane: P,
+        mut plane: P,
         keyexpr: impl Into<String>,
         options: AdvancedPublisherOptions,
         local_zid: SessionZid,

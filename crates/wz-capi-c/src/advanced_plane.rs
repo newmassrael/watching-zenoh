@@ -119,7 +119,7 @@ impl AdvancedPublisherPlane for CPlane {
     }
 
     fn declare_publisher(
-        &self,
+        &mut self,
         keyexpr: &str,
         options: PublishOptions,
     ) -> Result<DeclaredPublisher<PublisherInterest>, AdvancedPublisherError> {
@@ -345,7 +345,7 @@ impl AdvancedPublisherPlane for NodePlane {
     }
 
     fn declare_publisher(
-        &self,
+        &mut self,
         _keyexpr: &str,
         _options: PublishOptions,
     ) -> Result<DeclaredPublisher<()>, AdvancedPublisherError> {
