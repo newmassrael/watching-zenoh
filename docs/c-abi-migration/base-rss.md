@@ -134,7 +134,7 @@ ledger's `--explain` of `pico-client-coop-nostd`; the capability cost gate's `pi
 | L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | R5's report first (M4) |
 | L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | design |
 | L5 `rss.md` R2 and R3 | `.rodata`, RELRO | form | up to -16 | `rss.md` 5.3.2's rule: no row that grows the size ledger's text | designed there |
-| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | design |
+| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | landed as the capability `accept-cookie`; its facts pinned (section 8) |
 | L7 `.bss` past the file | anonymous | form | 0 to -8 | | A3 landed; R0 reads it |
 
 **L1 decides the lane.** Laid together, E executed bytes span at most ceil(E / 64 KiB) + 1 windows, and
@@ -207,3 +207,44 @@ The first step is the readings: M1 to M5 on the current tree, then M6 once `rss-
 - **M6, the executed text (after `rss-2` lands).** Its cell R6: `perf_matrix.py run --trace-text`,
   `run-text` of `lib-P` (E of P, nothing written) and of `lib-W` (E of W, the list written), then M1
   and M2 again on the library linked by the list.
+
+## 8. The steps as they land
+
+Each step below records what landed, the test that holds its fact, and what it is expected to move;
+nothing here was built or run by this lane, and M1 reads every expectation.
+
+### L6: zenoh-pico's cookie in its preset
+
+**What landed, and in which form.** The behaviour got its switch as the capability `accept-cookie`
+(`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`, `CONFIG_WZ_CAP_ACCEPT_COOKIE=n` in
+`configs/zenoh-pico_defconfig`), not as a zenoh-pico value of the `handshake-cookie` policy as section
+5 designed it: one switch per behaviour, and the stateless acceptor is the behaviour, while the policy
+keeps choosing between the two forms in a build that has both. Without the capability the session core
+compiles no `accept_cookie` module, `CookieKey::draw` draws nothing, and every accept is held as under
+`fixed` whatever the policy states (`SessionActions::fixed_cookie`): the InitAck carries the configured
+cookie, empty, and an OpenSyn is admitted only while the accept is marked pending and only with that
+cookie (`fixed_cookie_echoed`).
+
+**What holds its facts.**
+
+- The bytes. The size gate's `pico-peer-coop` and `pico-peer` (`scripts/lib/capability_cost_gate.py`),
+  both listening builds without `accept-cookie`, forbid the cookie codec (`ACCEPT_HANDSHAKE`) and its
+  MAC (`COOKIE_MAC`: `signing_key::compute_hmac` or `sha2::sha256::`); `capic-default`, whose
+  acceptor mints, requires both as their control. The path the forbid holds, by the code: `sha2`
+  reaches the pico library through `wz-session-core` alone (`cargo tree -i sha2` of the case's
+  features), whose callers are `signing_key` (the MAC, and the hash of a key longer than a block),
+  `credential_identity::zid_from_spki_der` (a TLS or QUIC link's credential, none in these builds) and
+  the test stand-in of `sealed_command::witness` (`sealed-commands`, which these builds leave out). Turned red by any symbol of the cookie's sealing linked back into a
+  build that holds its accepts.
+- The refusal. `an_acceptor_without_the_stateless_cookie_holds_its_accept_from_another_cookie`
+  (`wz-session-core`, `session_actions::bundle_tests`): a held accept, marked pending, refuses an
+  OpenSyn whose cookie is one byte it never sent; under `stateless` with a dry source the same OpenSyn
+  is refused for want of a nonce. The non-default leg of the held build (`nondefault-tests-gate.sh`)
+  filters by `an_acceptor_without_the_stateless_cookie_holds_its_accept`, which runs both tests.
+
+**Expected.** The gate's two cases read no symbol of either pattern. Against a build with
+`accept-cookie`, the text a listening preset library loses is the MAC (1,108 B) and the rolled
+compression with its round constants (about 0.5 to 1 KB and 256 B, after C1), with the cookie codec,
+less the held state's compare: under one page of the library's text in each process, up to -8 KiB a
+cell, read by M1 on a run whose listener is the preset's. No anonymous row, stack frame of the
+receive or instruction of it changes.

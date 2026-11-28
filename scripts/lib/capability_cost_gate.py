@@ -481,6 +481,12 @@ ROUTER_NODE = r"drive::router_node::"
 # carries, which only a session that takes another's Init writes. A build that listens has it; a
 # client opens and never accepts, so the half is a plane it leaves out like the accept loop.
 ACCEPT_HANDSHAKE = r"accept_cookie::encode_accept_cookie"
+# The MAC that seals that cookie (`accept-cookie`): HMAC-SHA-256 over the state the cookie carries
+# (`signing_key::compute_hmac_sha256_full`) and the SHA-256 compression under it, 13,651 bytes of
+# text on the preset's first run before SHA-256 was compiled small (docs/win-budget/rss.md section
+# 5.2). Nothing else of a pico build without a TLS link hashes, so a listening build that holds each
+# accept, as zenoh-pico's peer does, links neither.
+COOKIE_MAC = r"signing_key::compute_hmac|sha2::sha256::"
 # wz's own doors that judge, emit and cost a configuration without opening it (`config-verdict`,
 # on by default): the emitter and the validators behind them are linked through these alone.
 CONFIG_VERDICT = r"^wz_capi_c_config_(validate|to_json5|device_requires|verdict_)"
@@ -1237,8 +1243,10 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
          "os-host,link-udp,peer", 1_208_400,
+         # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
+         # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE,
+                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1306,8 +1314,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
+         # Without `accept-cookie`, as pico-peer-coop: no cookie codec and no MAC.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, KECCAK,
+                 MULTICAST, TOKIO_ENGINE, KECCAK, ACCEPT_HANDSHAKE, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1724,7 +1733,7 @@ CASES: tuple[Case, ...] = (
     # budget is that reading and 3,500, to the hundred.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, 11_336_200,
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
-                  MULTICAST, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
+                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT),
          exports=838,
          note="838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
@@ -3636,6 +3645,8 @@ def cmd_selftest() -> int:
                (TOKIO_ENGINE, "wz_capi_core::faces::SharedSession::publish_on_wire_all"),
                (COOP_ENGINE, "wz_capi_coop::engine::CoopEngine<L,C>::open"),
                (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
+               (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
+               (COOKIE_MAC, "sha2::sha256::compress256"),
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
