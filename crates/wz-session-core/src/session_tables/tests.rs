@@ -1809,7 +1809,8 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
 
 /// A reply passes to a get that does not consolidate, and an Err to any get, each with a call
 /// begun on the get's row; one off the gate's key, or handed to a get that ended, is dropped, and
-/// what an ended get held stays for its end.
+/// what an ended get held stays for its end. The gate is a literal key, so what the build's
+/// matcher makes of a wildcard (`reply_acceptance`'s tests) is not what this reads.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
@@ -1827,7 +1828,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     let plain = tables
         .begin_get(
             GetKind::Query,
-            ReplyAcceptance::Matching("a/*"),
+            ReplyAcceptance::Matching("a/b"),
             ConsolidationMode::None,
             1,
             10,
