@@ -2433,12 +2433,16 @@ impl Drop for Registry {
 /// Drop the application's tables, then let go of the faces' sets: the one body every drop of a
 /// registry runs, whichever crate drops it (see the `Drop` of `Registry`), so never inlined.
 ///
-/// Where the arena holds the sets' rows (the lent and the region forms), a set given back holds
-/// nothing its drop would let go of: each of its tables' drops is the release `give_back` makes
-/// (`PeerTables::forget_peer`), and the storage the rows lie in is the arena's, let go of with the
-/// session's memory. Each set is given back and the sets are not dropped, so no drop glue of a set
-/// is compiled. Where the tables take their memory on use, a set given back keeps each table's
-/// allocation for the next face, which only its drop gives back: the sets are dropped.
+/// Where faces beside the dial role's come and go (`listen`, `group`) and the arena holds the
+/// sets' rows (the lent form), each set is given back by the body that empties a face's set as the
+/// face goes (`FaceTables::give_back`) and the sets are not dropped, so no drop glue of a set is
+/// compiled: a set given back holds nothing its drop would let go of, each of its tables' drops
+/// being the release `give_back` makes (`PeerTables::forget_peer`), and the storage its rows lie
+/// in is the arena's, let go of with the session's memory. A build of the dial role's face alone
+/// gives no set back while it runs, so there the set's drop is the one body that lets it go, and
+/// `give_back`, which also makes each table and stage ready for a next face, is not linked for it.
+/// Where the tables take their memory on use, a set given back keeps each table's allocation for
+/// the next face, which only its drop gives back: the sets are dropped.
 ///
 /// # Safety
 ///
@@ -2450,11 +2454,11 @@ unsafe fn let_go(
 ) {
     // SAFETY: the caller's contract.
     unsafe { ManuallyDrop::drop(app) };
-    #[cfg(not(wz_on_use))]
+    #[cfg(all(wz_lent, any(feature = "listen", feature = "group")))]
     for set in sets.iter_mut() {
         set.give_back();
     }
-    #[cfg(wz_on_use)]
+    #[cfg(not(all(wz_lent, any(feature = "listen", feature = "group"))))]
     {
         // SAFETY: the caller's contract.
         unsafe { ManuallyDrop::drop(sets) };
@@ -4225,8 +4229,9 @@ mod tests {
     }
 
     /// A registry dropped gives back the key of every row its faces' peers wrote, while the arena
-    /// it was lent from is still the session's: the faces' sets are dropped by the registry's own
-    /// drop (`let_go`), and not by their fields' glue. The CONTROL is the key the face's
+    /// it was lent from is still the session's: the faces' sets are let go of by the registry's
+    /// own drop (`let_go`), and not by their fields' glue, each given back where faces come and go
+    /// and dropped in a build of the dial role's face alone. The CONTROL is the key the face's
     /// subscriber holds before the drop. Turned red by a drop that leaves the sets.
     #[test]
     fn a_dropped_registry_gives_back_the_keys_of_its_faces() {
