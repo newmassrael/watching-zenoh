@@ -1028,7 +1028,7 @@ impl Topology {
 
 /// A wz node that connects to `router_addr` and declares `entities`, held
 /// until its guard drops. Returns once both declarations have gone out and the
-/// router has held the face.
+/// router holds them.
 fn spawn_provider(
     demo: &Path,
     router_addr: &str,
@@ -1068,11 +1068,18 @@ fn spawn_provider(
         let _ = guard.child_mut().kill();
         panic!("the router never held the provider's face:\n{captured}");
     }
-    // The router records the declarations when its own poll of the face yields
-    // them, which is asynchronous to the provider logging that it sent them
-    // (the same allowance `wz_router_forward` makes). Waiting on a router log
-    // line would be waiting on one it does not write.
-    std::thread::sleep(Duration::from_millis(500));
+    // The router says how many queryables it holds from the write of its tables
+    // that moves the count, and the provider declares its subscriber before its
+    // queryable on its one link, which the router reads in order: once it holds
+    // the queryable it holds both.
+    if let Err(captured) = wz_integration_tests::common::wait_for_substring(
+        router_log,
+        "router: holds ",
+        Duration::from_secs(10),
+    ) {
+        let _ = guard.child_mut().kill();
+        panic!("the router never held the provider's queryable:\n{captured}");
+    }
     guard
 }
 
