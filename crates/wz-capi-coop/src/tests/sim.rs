@@ -6,8 +6,10 @@
 //! drawn from the test's seed, and a router stand-in that runs on the test's own thread.
 //!
 //! The stand-in runs when the session under test waits on its links, or when the test turns the
-//! world. A wait takes no time: it turns the world and then finds ready exactly the links whose
-//! ends hold a datagram, as the host's poll would have. Nothing here reads the host's clock, binds
+//! world. A wait takes no time: it turns the world when the seed's schedule says, and then finds
+//! ready exactly the links whose ends hold a datagram, as the host's poll would have. The seed
+//! decides that schedule, which stand-in turns first, and on a network the test has disorder the
+//! order and the loss of datagrams; a test runs a fixed list of seeds (`each_seed`). Nothing here reads the host's clock, binds
 //! a socket or starts a thread, so a test is a function of its script and its seed, and a failure
 //! is the same failure on every run.
 //!
@@ -24,6 +26,7 @@
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -80,6 +83,51 @@ const QUIET_WAITS: u32 = 100_000;
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
+/// A seed's stream for the schedule of the world's turns.
+const SCHEDULE_STREAM: u64 = 0x5343_4845_4455_4c45;
+
+/// A seed's stream for the order and the loss of datagrams on a network that disorders.
+const DISORDER_STREAM: u64 = 0x4449_534f_5244_4552;
+
+/// The most waits in a row the schedule lets pass before one turns the world.
+const MOST_DEFERRED_WAITS: u64 = 2;
+
+/// The most datagrams queued at an end that one arriving on a network that disorders goes ahead of.
+const MOST_OVERTAKEN: u64 = 2;
+
+/// One datagram in this many is lost on a network that disorders.
+const LOSS_IN: u64 = 16;
+
+/// The seeds a test of the world runs under ([`each_seed`]): each decides the entropy, when the
+/// world turns, which stand-in turns first, and on a network that disorders the order and the loss
+/// of the datagrams.
+pub(super) const SEEDS: [u64; 8] = [
+    0x5eed_0001,
+    0x5eed_0002,
+    0x5eed_0003,
+    0x5eed_0004,
+    0x0bad_5eed,
+    0xdead_beef,
+    0x1234_5678_9abc_def0,
+    u64::MAX,
+];
+
+/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
+/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
+/// failure needs to be had again.
+pub(super) fn each_seed(test: impl Fn(u64)) {
+    for seed in SEEDS {
+        if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
+            let said = failure
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| failure.downcast_ref::<&str>().copied())
+                .unwrap_or("a panic that said nothing");
+            panic!("under seed {seed:#x}: {said}");
+        }
+    }
+}
+
 /// The engine a simulated test opens.
 pub(super) type SimEngine = CoopEngine<SimLinks, SetClock>;
 
@@ -102,18 +150,22 @@ impl ClockSource for SetClock {
     }
 }
 
+/// The next word of the splitmix64 stream `state` holds, the state moved on.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut word = *state;
+    word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    word ^ (word >> 31)
+}
+
 /// Entropy drawn from a seed (splitmix64): the cookies and nonces of a run are the seed's.
 struct SeededEntropy(u64);
 
 impl EntropySource for SeededEntropy {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
         for chunk in buf.chunks_mut(8) {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut word = self.0;
-            word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            word ^= word >> 31;
-            let bytes = word.to_le_bytes();
+            let bytes = splitmix(&mut self.0).to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
         Ok(())
@@ -143,6 +195,9 @@ struct NetState {
     sent: BTreeMap<SocketAddr, usize>,
     next_id: usize,
     next_port: u16,
+    /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
+    /// in the order it was sent.
+    disorder: Option<u64>,
 }
 
 impl NetState {
@@ -234,11 +289,27 @@ impl Net {
     fn deliver(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         let mut state = self.state();
         *state.sent.entry(from).or_default() += 1;
+        let (lost, ahead) = match state.disorder.as_mut() {
+            Some(draws) => (
+                splitmix(draws) % LOSS_IN == 0,
+                splitmix(draws) % (MOST_OVERTAKEN + 1),
+            ),
+            None => (false, 0),
+        };
+        if lost {
+            return;
+        }
         if let Some(queue) = state.queues.get_mut(&to) {
-            queue.push_back(Datagram {
-                from,
-                bytes: bytes.to_vec(),
-            });
+            let at = queue
+                .len()
+                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
+            queue.insert(
+                at,
+                Datagram {
+                    from,
+                    bytes: bytes.to_vec(),
+                },
+            );
         }
     }
 
@@ -487,8 +558,9 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
     }
 }
 
-/// The waits of the session's links: a wait turns the world and finds ready the links whose ends
-/// hold a datagram, at once and whatever its bound.
+/// The waits of the session's links: a wait turns the world when the seed's schedule says, at
+/// least one wait in [`MOST_DEFERRED_WAITS`] + 1, and finds ready the links whose ends hold a
+/// datagram, at once and whatever its bound.
 #[derive(Clone)]
 pub(super) struct SimWaits {
     net: Net,
@@ -502,7 +574,7 @@ impl LinkWaits for SimWaits {
 
     fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         WORLD.with(|world| world.asked(timeout_ms));
-        let moved = turn_world();
+        let moved = WORLD.with(World::turns_now) && turn_world();
         let ready = {
             let state = self.net.state();
             on.sort_by_key(|wait| !state.finds_ready(wait));
@@ -707,6 +779,10 @@ struct World {
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
     waits: RefCell<Vec<u32>>,
     quiet: Cell<u32>,
+    /// The draws of the schedule the seed gives the world's turns.
+    draws: Cell<u64>,
+    /// The waits left to pass before one turns the world.
+    turn_in: Cell<u64>,
 }
 
 impl World {
@@ -732,6 +808,30 @@ impl World {
     fn moved(&self) {
         self.quiet.set(0);
     }
+
+    /// A draw of the schedule below `below`, which is at least one.
+    fn draw(&self, below: u64) -> u64 {
+        let mut draws = self.draws.get();
+        let drawn = splitmix(&mut draws) % below.max(1);
+        self.draws.set(draws);
+        drawn
+    }
+
+    /// Whether a wait made now turns the world: one does once the waits the schedule let pass
+    /// since the last have passed, and the schedule then draws how many pass before the next. A
+    /// thread no simulation runs on has nothing to turn.
+    fn turns_now(&self) -> bool {
+        if !self.live.get() {
+            return true;
+        }
+        let left = self.turn_in.get();
+        if left > 0 {
+            self.turn_in.set(left - 1);
+            return false;
+        }
+        self.turn_in.set(self.draw(MOST_DEFERRED_WAITS + 1));
+        true
+    }
 }
 
 std::thread_local! {
@@ -740,7 +840,7 @@ std::thread_local! {
 
 /// Turn every stand-in of this thread's world: whether any of them moved.
 fn turn_world() -> bool {
-    let stand_ins: Vec<Rc<StandInInner>> = WORLD.with(|world| {
+    let mut stand_ins: Vec<Rc<StandInInner>> = WORLD.with(|world| {
         world
             .stand_ins
             .borrow()
@@ -748,6 +848,9 @@ fn turn_world() -> bool {
             .filter_map(Weak::upgrade)
             .collect()
     });
+    // The schedule draws which stand-in turns first.
+    let first = WORLD.with(|world| world.draw(stand_ins.len() as u64));
+    stand_ins.rotate_left(usize::try_from(first).unwrap_or(0));
     let mut moved = false;
     for stand_in in &stand_ins {
         moved |= stand_in.turn();
@@ -771,6 +874,8 @@ impl Sim {
             world.stand_ins.borrow_mut().clear();
             world.waits.borrow_mut().clear();
             world.quiet.set(0);
+            world.draws.set(seed ^ SCHEDULE_STREAM);
+            world.turn_in.set(0);
         });
         Self {
             net: Net::default(),
@@ -900,6 +1005,14 @@ impl Sim {
         WORLD.with(World::moved);
     }
 
+    /// From now on the network disorders as the seed draws: a datagram may be lost, and one may
+    /// arrive ahead of up to [`MOST_OVERTAKEN`] queued at its end before it, as UDP may deliver
+    /// them. Asked once the test's sessions are open, so that what the test holds is held over such
+    /// a network.
+    pub(super) fn disorder(&self) {
+        self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
+    }
+
     /// Move the clock on by `ms`.
     pub(super) fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
@@ -954,7 +1067,9 @@ impl Sim {
             }
             SessionDrive::step_once(engine, most_ms)
                 .expect("a session without its read task steps");
-            self.turn();
+            if WORLD.with(World::turns_now) {
+                self.turn();
+            }
             self.advance_ms(advance_ms);
         }
         assert!(
@@ -1250,42 +1365,45 @@ fn counting_subscriber<L: CoopLinks + 'static>(
 /// close ends the session's link and lets the stand-in's end go, so a stand-in made after it binds
 /// its address. The CONTROL is the count before any step: what a command sends leaves when the
 /// world turns and is handed out by a step. Turned red by a command the world's stand-in carries
-/// out otherwise than the host's, and by a close that keeps the stand-in's end.
+/// out otherwise than the host's, and by a close that keeps the stand-in's end. Run under each
+/// seed of [`SEEDS`].
 #[test]
 fn a_stand_in_carries_out_the_commands_of_the_host_stand_in() {
-    let sim = Sim::new(0x5eed_c0de);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
-    let received = counting_subscriber(&engine);
-    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = counting_subscriber(&engine);
+        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
 
-    router.send(Command::PushBatch("demo/batch", 3));
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        0,
-        "CONTROL: nothing is handed out before a step"
-    );
-    sim.steps_until(&engine, 0, "the batch", || {
-        received.load(Ordering::SeqCst) == 3
-    });
+        router.send(Command::PushBatch("demo/batch", 3));
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            0,
+            "CONTROL: nothing is handed out before a step"
+        );
+        sim.steps_until(&engine, 0, "the batch", || {
+            received.load(Ordering::SeqCst) == 3
+        });
 
-    router.send(Command::DeclarePushKeepAlivePush(
-        5,
-        "demo/aliased",
-        b"one",
-        b"two",
-    ));
-    sim.steps_until(&engine, 0, "both pushes that name the declared id", || {
-        received.load(Ordering::SeqCst) == 5
-    });
+        router.send(Command::DeclarePushKeepAlivePush(
+            5,
+            "demo/aliased",
+            b"one",
+            b"two",
+        ));
+        sim.steps_until(&engine, 0, "both pushes that name the declared id", || {
+            received.load(Ordering::SeqCst) == 5
+        });
 
-    router.send(Command::Close);
-    sim.steps_until(&engine, 0, "the session to lose its link", || {
-        engine.peer_identities().is_empty()
+        router.send(Command::Close);
+        sim.steps_until(&engine, 0, "the session to lose its link", || {
+            engine.peer_identities().is_empty()
+        });
+        let _after = sim.stand_in(CatchAll::None);
     });
-    let _after = sim.stand_in(CatchAll::None);
 }
 
 /// The world's stand-in asks a query, and the session's queryable answers it: the reply, then the
@@ -1318,4 +1436,60 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
         router.seen(|s| s.answers.len() >= 2)
     });
     assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+}
+
+/// What a seed's schedule decides over 32 waits and 32 datagrams sent to one end of a network
+/// that disorders: which waits turned the world, and the datagrams that arrived, in their order.
+fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
+    let sim = Sim::new(seed);
+    let turns = (0..32).map(|_| WORLD.with(World::turns_now)).collect();
+    sim.disorder();
+    let peer = SocketAddr::new(SESSION_HOST, FIRST_EPHEMERAL_PORT);
+    let OpenedLink { pump: end, .. } = sim
+        .net
+        .bind::<OneTask>(Claim::At(STAND_IN_AT), Some(peer), false)
+        .expect("the address is free");
+    for index in 0..32u8 {
+        sim.net.deliver(peer, STAND_IN_AT, &[index]);
+    }
+    let mut arrived = Vec::new();
+    while end.recv_with(&mut |datagram: &[u8]| arrived.push(datagram[0])) {}
+    (turns, arrived)
+}
+
+/// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,
+/// and on a network that disorders the order of the datagrams queued at one end and the ones lost.
+/// Over the fixed seeds the schedule is no constant: some wait passes without a turn, some datagram
+/// overtakes one sent before it, and some is lost, while no wait in more than
+/// [`MOST_DEFERRED_WAITS`] + 1 passes without one. Turned red by a schedule drawn from anything but
+/// the seed, and by a network that disorders nothing.
+#[test]
+fn the_seed_decides_the_schedule_and_the_same_seed_the_same_one() {
+    let mut deferred = false;
+    let mut overtaken = false;
+    let mut lost = false;
+    for seed in SEEDS {
+        let (turns, arrived) = schedule_of(seed);
+        assert_eq!(
+            (turns.clone(), arrived.clone()),
+            schedule_of(seed),
+            "seed {seed:#x} gave two schedules"
+        );
+        let most = usize::try_from(MOST_DEFERRED_WAITS).unwrap_or(usize::MAX);
+        assert!(
+            turns
+                .split(|&turned| turned)
+                .all(|passed| passed.len() <= most),
+            "seed {seed:#x} let more than {most} waits in a row pass without a turn: {turns:?}"
+        );
+        deferred |= turns.contains(&false);
+        overtaken |= arrived.windows(2).any(|pair| pair[0] > pair[1]);
+        lost |= arrived.len() < 32;
+    }
+    assert!(deferred, "no seed let a wait pass without a turn");
+    assert!(
+        overtaken,
+        "no seed had a datagram overtake one sent before it"
+    );
+    assert!(lost, "no seed lost a datagram");
 }
