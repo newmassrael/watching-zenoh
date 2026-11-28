@@ -140,7 +140,7 @@ says so: no step is on a received message's path.
 | TE3 | `refactor(session-core)`: one reader of address text, `wz_session_core::address_text`, moved from `wz_runtime_coop::locator_text` with its differential tests; the runtime's locators and the scout's multicast locator read through it (`lang-rt.md` L2, the scout's half) | scout -1,700 to -2,100 (`core::net`'s 2,035 and `parse_multicast_locator`'s 987 down to about 170, against the moved readers the client does not link, some 1,000); the full case's `core::net` parser stays until TE4 | `address_text::tests::the_readers_of_either_family_read_what_core_reads` and the moved `the_ipv4_reader_reads_what_core_reads`, `the_ipv6_reader_reads_what_core_reads`, `the_octet_reader_takes_four_octets_and_refuses_a_fifth`; `scouting_host::tests::the_multicast_locator_grammar_is_exact` with a scope, a config part and a leading zero; the dial tests unchanged |
 | TE4 | `refactor(runtime-posix)`: a group's `#iface=` read by the same reader (`read_ipv4_addr`, `read_ipv6_addr`, `read_ip_addr`) | multicast-transport -2,000 to -2,400 (`core::net`'s parser, 2,356 in the full case, once no caller is left), less where another caller keeps it | `address_text`'s bare readers against `core::net` (the same test); the group plan's tests unchanged |
 | TE5 | `refactor(capi-coop)`: one row a face; `face_plane::Untold` holds two stamps (section 6) | connectivity -1,000 to -2,000 code (`note_went`'s clone, `take_first`'s, the moves of `Option<(u64, FaceLinkRow)>`, one `Untold` for two); RAM one row (some 360 bytes) a face place and a member a member row; client 0 (no step of it is built without `connectivity`) | `told::face_told_tests::a_departure_is_told_by_the_row_the_face_came_up_with`, `an_arrival_and_a_departure_untold_together_are_told_by_one_row`, `a_loss_no_watcher_hears_lets_the_row_go`, `a_departed_place_is_spent_once_its_departure_is_told`; `group::told_tests::a_member_that_came_and_went_untold_is_told_by_its_row`; `face_plane`'s place tests over stamps |
-| TE6 | a group's texts held by the group (section 6) | connectivity -800 to -1,500 code; RAM some 170 bytes a member row | the design's premise does not hold as written (section 6); redesigned, not landed |
+| TE6 | `refactor(session-core)`: a group's endpoint held by the group and counted by each member's row (`GroupEndpoint`, section 6) | connectivity -800 to -1,500 code (`of_group_member`'s two text copies and a row clone's copy of the endpoint become a count); RAM every row's `GroupRowText` (some `GROUP_ROW_LEN` + 16 bytes) down to 16 | `face::tests::a_members_row_counts_the_endpoint_its_group_holds` (red where a member's row copies the group's endpoint, or the locator reads past a `?` or a `#`) |
 | TE4b | `refactor(session-core)`: each rule of the address grammar out of line (`ipv4_address`, `ipv6_groups`, `ipv6_address`) | multicast-transport: the readers TE4 put at three `#iface=` sites become calls of the bodies the client already links; client 0 to -300 (one copy of `ipv4_address` and of `ipv6_groups` where each was inlined twice, against a call of `ipv6_address`, some +15, where it was inlined once) | the readers' differential tests (TE3's) unchanged |
 | TE4c | `refactor(session-core)`: a group endpoint's group, `join=` and `bind=` read by `address_text` (`group_locator`) | multicast-transport -2,000 to -2,400 (`core::net`'s parser keeps no caller in the step); scout, connectivity and client 0 | `group_locator::tests::the_group_and_its_joins_are_read_as_core_reads_them` (red where the group reader takes a leading-zero octet or an empty scope, or refuses a scope or a zero-led port) |
 | TE8 | `refactor(session-core)` + `refactor(capi-pico)`: `text_out::SliceText` (`FixedText`'s contract over lent bytes, one body for every length) and `ConnText::written` through it, both passes, the second into an allocation of the length the first counted | connectivity -400 to -1,000 (the door's `dyn TextOut` vtables of `FixedText<64>` and `String` and `String`'s growth, against `SliceText`'s `write_str` and the `TextOut` methods the row's ends reach, called statically); client 0 | `text_out::tests::a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not`, `a_text_over_lent_bytes_writes_as_a_fixed_sink_does`; `connectivity::told_tests::an_end_at_or_past_the_bound_is_held_whole` and the long pipe end of `a_links_ends_are_written_where_they_are_handed_out` |
@@ -153,11 +153,15 @@ engine's rows); TE7 independent; TE4b and TE4c repay what the main session measu
 
 ## 6. Designed, not landed
 
-**TE5, one row a face** is landed (section 7).
+**TE5, one row a face** was landed and is reverted (section 7.2): the round it landed in grew the
+connectivity step's sessions area by more than the step's whole growth, and TE5 is the one step of
+that round whose code lies wholly in that area. Its design (a place's untold changes as stamps, the
+face keeping the one row it came up with until its departure is told) stays sound and saves a row
+of RAM a face; it is for a lane that measures each step's inlining in the engine as it lands it.
 
-**TE6, a group's texts held by the group.** `RowEnds::Member` holds the group's locator and the
-row holds the endpoint the group was joined by, copied into every member's row. The design named
-the group by its index and had the readers ask the engine for its texts
+**TE6, a group's texts held by the group**, landed (section 7). `RowEnds::Member` held the
+group's locator and the row held the endpoint the group was joined by, copied into every member's
+row. The first design named the group by its index and had the readers ask the engine for its texts
 (`SessionEngine::group_texts(index)`). That premise does not hold for one of the readers: the
 port's watcher of snapshots made of rows (`wz_capi_port::face_rows::snapshots_of_rows`, the
 `Gathering`) is a sink of the face plane, told `(kind, &NumberedRow)` with no lock held and with
@@ -168,14 +172,21 @@ The sound shape is a pointer, not an index: the group's texts (its locator and i
 group is joined, and a member's row holds a counted handle to them (`FaceLinkRow::group`, which
 replaces `group_endpoint` and `RowEnds::Member::src`); `write_src`, `write_dst` and
 `LinkSnapshot::of_row` read through it, a row of a snapshot engine holds its own, and copying a
-row is a count. It changes `FaceLinkRow`'s public shape and its readers in four crates
-(session-core, capi-coop, capi-port, capi-pico), and the counted handle needs an atomic count on
-every target the row is built for (`target_has_atomic = "ptr"`, or the portable one the runtime
-already carries), so it is its own lane's step, not one of this lane's. A smaller step that is
-sound now: a member's row holds the group's endpoint once and writes its `src` from it (the
-locator is the endpoint without its metadata and config, as `LinkSnapshot::of_row` already reads
-it), which takes one text copy out of `of_group_member`; not taken here, as it keeps the row's
-size (`RowEnds` is as large as its `Written` arm).
+row is a count. The group's two texts are one: the locator is the endpoint without its
+metadata and config, as `LinkSnapshot::of_row` and the cooperative engine's `GroupLabel` read it,
+so the handle counts the endpoint alone (`GroupEndpoint`, an `Arc<str>`) and `locator()` is the
+one reader of the locator. The port's watcher reads through `LinkSnapshot::of_row` and the pico
+door through the row, so capi-port's code is unchanged.
+
+The count needs pointer-width atomics, and every target that builds a row has them: the row's
+module (`wz_session_core::face`, and `face_plane` with it) is built only under
+`#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]` and already counts its watchers with
+`Arc`. So the counted handle is a plain `Arc` on x86_64, aarch64, the Cortex-M3 and later
+(`thumbv7m`, `thumbv7em`, `thumbv8m`) and `riscv32imac`; a target without pointer-width
+atomics (`thumbv6m-none-eabi`, which the no-allocator gate builds, or `riscv32imc`) builds no row
+and no connectivity plane. A fallback for those targets (a row that holds the endpoint's text by
+value) would be an arm that no build compiles, so none is written; if the module is ever built
+there, its gate is what has to move, and the fallback with it.
 
 **TE9, the open's group text through the open's reading.** `GroupText::of` writes the group's
 text by `PicoEndpoint::read` and `write_text("")` through `text_len` and `text`, so
@@ -202,6 +213,9 @@ alone. Not landed: the bound of the buffer is the open's lane's (`open-next`) to
 | TE4b | `refactor(session-core): Read each rule of address text in one body` | `ipv4_address`, `ipv6_groups`, `ipv6_address` `#[inline(never)]`, as `Text::number` is | the differential tests unchanged |
 | TE4c | `refactor(session-core): Read a group endpoint's addresses by one reader` | `parse_group_locator` reads the group by `read_socket_addr`, a `join=` by `read_ip_addr`, a `bind=` by `read_socket_addr`; `core::str::FromStr` is no longer imported there | `the_group_and_its_joins_are_read_as_core_reads_them` |
 | TE8 | `refactor(session-core): Write text into lent bytes through one sink`, `refactor(capi-pico): Write a link end past the bound at its length` | `SliceText` (bytes lent and a count; `finish` answers `Ok` only with nothing refused; out-of-line `write_str` that writes nothing past a refusal); `ConnText::written` takes `impl Fn(&mut SliceText<'_>)`, writes into `[u8; MAX_LOCATOR_LEN]` and, past it, into `vec![0; needed]` boxed, handed over as the allocation; the door links no `dyn TextOut` for its ends | `a_text_over_lent_bytes_holds_what_fits_and_counts_what_does_not`, `a_text_over_lent_bytes_writes_as_a_fixed_sink_does`, `an_end_at_or_past_the_bound_is_held_whole` |
+| (revert) | `refactor(capi-coop): Revert one row a face, which grew connectivity` | `git revert` of TE5 (section 7.2): the face keeps its row in its facts and its departure's, `face_plane::Untold<T>` holds the row a departure went as | the tests TE5 changed, back as they were before it |
+| TE3b | `refactor(session-core): Inline a dialler's port reader into its caller` | `read_port` and `Text::port` `#[inline]`: the dialler's crate compiles the port's rule where it reads a host's port, as it did while the reader was its own (section 7.2) | the readers' differential tests unchanged; nothing else is read differently |
+| TE6 | `refactor(session-core): Count a group's endpoint in its members' rows` | `GroupEndpoint` (an `Arc<str>` of the endpoint the group was joined by; `locator()` the endpoint up to `#` or `?`); `FaceLinkRow::group` counts it, in place of `group_endpoint: Option<GroupRowText>`; `RowEnds::Member` holds the member's address alone, its `src` written from the locator; `of_group_member(member, group, is_shm)` takes the group's handle; `LinkSnapshot::of_row` reads the locator by `locator()`; the cooperative engine's `GroupLabel` holds the one endpoint where it held two `String`s; a snapshot engine's row (`of_snapshot`) holds its own | `a_members_row_counts_the_endpoint_its_group_holds` (two members' rows and a copy of one point at the group's one text, its count is four and then one once they go, and the locator stops at a `?` and a `#`; red where a row copies the endpoint); `a_group_members_row_is_the_row_of_its_snapshot_held_in_place` with the group read off the row equal to the snapshot's; `walking_a_groups_members_a_row_at_a_time_allocates_nothing` (capi-coop) still at no allocation with the count; `a_members_link_starts_at_the_text_the_open_wrote` (capi-pico) over the counted group |
 
 ### 7.1 What the main session measured of TE1 to TE4 and TE7, and what repays it
 
@@ -223,6 +237,27 @@ alone. Not landed: the bound of the buffer is the open's lane's (`open-next`) to
   `ipv4_address` and of `ipv6_groups`), less a call of `ipv6_address` where it had one caller.
 
 
+### 7.2 What the main session measured of round two, and what repays it
+
+`size_ledger_gate.py --per-feature` at `1959a4de58` against main `7dad16d25`: the API twin
+656,164 (-1,911); `multicast-transport`'s +3,458 gone (TE4b, TE4c); the client 182,688 (+18, as in
+round one); the excess of `connectivity` 26,130, up from round one's 23,902, its sessions area
++20,410 against +16,635. Read in the code, not measured:
+
+- `connectivity`: TE5 is the one step of the round whose code lies wholly in the sessions area (the
+  cooperative engine's face places, `face_plane`), and that area rose by more than the step's whole
+  excess (+3,775 against +2,228); TE8's bodies are the door's and `text_out`'s (doors, language),
+  which fell. No one body of TE5 explains the bytes by reading: it has two clone sites of a row
+  fewer than before it and one row a face less. The bytes are where the engine's large bodies
+  inline what changed shape, which reading alone cannot place. TE5 is reverted, as the rule asks of
+  a step that does not shrink, rather than repaired by guessing at the inlining.
+- The client's +18: the base client reads one port and no address (its dial resolves the host: the
+  base build's `Text::number` has one call site, in `read_dial_host`), so the bytes are the port's.
+  TE3 made `read_port` a public function of another crate over `Text::port`, which the dialler's
+  crate could no longer inline before the link, where its own private reader was; TE3b marks both
+  `#[inline]`, so the dialler's crate compiles them as it did. TE4b's out-of-line rules are not on
+  the client's path.
+
 ## 8. Not stepped, and why
 
 - The scouting machine (SCE): one machine for both engines, generated; its host's bodies are
@@ -234,8 +269,8 @@ alone. Not landed: the bound of the buffer is the open's lane's (`open-next`) to
   second half (`FixedText<N>` writing through one body over its bytes, length and count) is left
   to that note, which can now write `FixedText<N>`'s `write_str` as `SliceText`'s over its array
   (TE8).
-- What is left of the excess: connectivity 23,902 over zenoh-pico as measured after TE1 to TE7
-  (from 25,912), less TE5 and TE8 by section 5's estimates (some 21,500 to 22,500), most of it the
-  cooperative engine's hand-out and rows, the group's texts in every member's row (TE6, section
-  6) and the open's group text (TE9, section 6); scouting 15,259 as measured, most of it the
-  window, the machine and the doors.
+- What is left of the excess: connectivity 26,130 over zenoh-pico as measured at `1959a4de58`,
+  less TE5's revert (back to round one's 23,902 less what TE8 took), less TE6 by section 5's
+  estimate (-800 to -1,500), most of what stays the cooperative engine's hand-out and rows and the
+  open's group text (TE9, section 6); scouting 15,259 as measured, most of it the window, the
+  machine and the doors.
