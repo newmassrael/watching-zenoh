@@ -263,7 +263,9 @@ fn refusal_code(refusal: InboundRefusal) -> ZResult {
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned transport.
-unsafe fn transport_of<'a>(this_: *const zext_loaned_transport_t) -> Option<&'a AppTransport> {
+pub(crate) unsafe fn transport_of<'a>(
+    this_: *const zext_loaned_transport_t,
+) -> Option<&'a AppTransport> {
     if this_.is_null() || (*this_).handle.is_null() {
         return None;
     }

@@ -29,6 +29,13 @@
 //! fills: a wait for that room spends its whole bound of the clock and finds none, and what a test
 //! runs beside a sender held waiting runs inside that sender's wait (`Sim::beside_withheld_room`).
 //!
+//! The world rests by facts, not by passes that moved nothing: a session rests when it holds no
+//! input its next step takes at once, its links owe their stacks no write, and nothing waits for
+//! it at its host; a stand-in when nothing waits for it at its address and its session holds no
+//! input, no parked remainder and no request from outside its loop. A rest is reached by a step,
+//! or a turn, made while those facts held that leaves them holding (`Sim::rest`,
+//! `Sim::turns_to_rest`).
+//!
 //! The network is also a platform's datagram sockets (`SimUdpSocket`) and its TCP stack
 //! (`SimTcpDial`: connections made at once to what listens, two byte queues each), which the
 //! engine's own IP links are made over (`Sim::open_ip`) as the host's links are made over the
@@ -93,17 +100,10 @@ const FIRST_EPHEMERAL_PORT: u16 = 49_152;
 /// brings the outcome about, which no outcome a test waits for comes near.
 const STEPS: usize = 4_096;
 
-/// The passes of its local set the stand-in makes in one turn at most. A turn ends once
-/// [`QUIET_PASSES`] passes in a row moved nothing; one that never does is a defect of the script.
+/// The passes of its local set the stand-in makes in one turn at most. A turn ends once a pass
+/// made while the stand-in rested leaves it resting ([`StandInInner::rests`]); one that never
+/// does is a defect of the script.
 const TURN_PASSES: usize = 1_024;
-
-/// The passes in a row that move nothing, after which the stand-in has done what it can with
-/// what it holds.
-const QUIET_PASSES: usize = 8;
-
-/// The steps that bring a session to rest: past the first, which moves the links once, every one
-/// of them finds the links settled.
-const QUIET_STEPS: usize = 4;
 
 /// The waits in a row on a world that moved nothing, after which the session is waiting for
 /// something the script never sends: a test that would otherwise spin for ever fails.
@@ -228,14 +228,15 @@ enum Space {
 }
 
 /// One end of a connected stream: its address and its peer's, the other end's handle, the bytes
-/// written to it and not yet read, and whether the stream has ended, after which a read past
-/// those bytes reads the end.
+/// written to it and not yet read, whether the stream has ended, after which a read past those
+/// bytes reads the end, and whether a read has found that end.
 struct StreamEnd {
     local: SocketAddr,
     peer: SocketAddr,
     other: usize,
     inbox: VecDeque<u8>,
     ended: bool,
+    end_read: bool,
 }
 
 impl StreamEnd {
@@ -246,7 +247,14 @@ impl StreamEnd {
             other,
             inbox: VecDeque::new(),
             ended: false,
+            end_read: false,
         }
+    }
+
+    /// Whether something waits here for the end's reader: bytes, or the end of the stream no read
+    /// has found yet.
+    fn unread(&self) -> bool {
+        !self.inbox.is_empty() || (self.ended && !self.end_read)
     }
 
     /// Whether a read finds something: bytes, or the end of the stream, as a host's poll finds a
@@ -321,6 +329,20 @@ impl NetState {
     fn has_room(&self, on: WaitOn) -> bool {
         !matches!(on, WaitOn::Socket(id)
             if self.streams.get(&id).is_some_and(|end| self.withheld.contains(&end.peer)))
+    }
+
+    /// Whether something waits for what is bound at `at`: a datagram at its end, bytes or an end
+    /// not yet read at a stream end there, or a connection its listener there has not taken.
+    fn waiting_at(&self, at: SocketAddr) -> bool {
+        self.queues.get(&at).is_some_and(|queue| !queue.is_empty())
+            || self
+                .streams
+                .values()
+                .any(|end| end.local == at && end.unread())
+            || self
+                .listeners
+                .values()
+                .any(|listening| listening.at == at && !listening.backlog.is_empty())
     }
 
     /// The datagram address `claim` names, registered with a handle of its own; `None` when it
@@ -452,6 +474,7 @@ impl NetState {
     fn read(&mut self, id: usize, buf: &mut [u8]) -> Option<usize> {
         let end = self.streams.get_mut(&id)?;
         if end.inbox.is_empty() {
+            end.end_read |= end.ended;
             return end.ended.then_some(0);
         }
         let len = end.inbox.len().min(buf.len());
@@ -614,8 +637,8 @@ impl Net {
         self.state().addressed.get(&at).copied().unwrap_or(0)
     }
 
-    /// The datagrams waiting at the ends bound on `host`, and its stream ends with bytes not
-    /// yet read.
+    /// What waits on `host` for its readers: the datagrams at the ends bound there, its stream
+    /// ends with bytes or an end not yet read, and the connections its listeners have not taken.
     fn waiting_on(&self, host: IpAddr) -> usize {
         let state = self.state();
         let datagrams: usize = state
@@ -627,9 +650,15 @@ impl Net {
         let streams = state
             .streams
             .values()
-            .filter(|end| end.local.ip() == host && !end.inbox.is_empty())
+            .filter(|end| end.local.ip() == host && end.unread())
             .count();
-        datagrams + streams
+        let connections: usize = state
+            .listeners
+            .values()
+            .filter(|listening| listening.at.ip() == host)
+            .map(|listening| listening.backlog.len())
+            .sum();
+        datagrams + streams + connections
     }
 }
 
@@ -691,7 +720,12 @@ impl SimEnd {
     /// datagram link lets it go.
     fn next_admitted(&self) -> Option<Vec<u8>> {
         loop {
-            let datagram = self.net.state().queues.get_mut(&self.local)?.pop_front()?;
+            let datagram = {
+                let mut state = self.net.state();
+                let datagram = state.queues.get_mut(&self.local)?.pop_front()?;
+                state.moves += 1;
+                datagram
+            };
             if self
                 .binding
                 .admit(datagram.from, &datagram.bytes)
@@ -1378,6 +1412,9 @@ struct World {
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
+    /// The host each engine the simulation opened is on, by where the engine lies
+    /// ([`engine_key`]): where what waits for it is read.
+    hosts: RefCell<BTreeMap<usize, IpAddr>>,
     /// The number the next engine handed to the world is held by.
     next_engine: Cell<usize>,
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
@@ -1453,10 +1490,44 @@ std::thread_local! {
     static WORLD: World = World::default();
 }
 
-/// An engine handed to the world (`Sim::beside`): the number its hold goes by, and its step.
+/// An engine handed to the world (`Sim::beside`): the number its hold goes by, its step, and
+/// whether it rests ([`engine_rests`]).
 struct Handed {
     id: usize,
     step: Rc<dyn Fn()>,
+    rests: Rc<dyn Fn() -> bool>,
+}
+
+/// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
+fn opened_on<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>, host: IpAddr) {
+    uncounted(|| {
+        WORLD.with(|world| {
+            world.hosts.borrow_mut().insert(engine_key(engine), host);
+        });
+    });
+}
+
+/// The key the world knows an engine by: where it lies, which its holds share.
+fn engine_key<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>) -> usize {
+    core::ptr::from_ref(engine).cast::<()>() as usize
+}
+
+/// The host `engine` was opened on by this thread's simulation.
+fn host_of<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>) -> IpAddr {
+    WORLD
+        .with(|world| world.hosts.borrow().get(&engine_key(engine)).copied())
+        .expect("an engine the world reads was opened by its simulation")
+}
+
+/// Whether `engine`, on `host` of `net`, rests: it holds no input its next step takes at once
+/// (`CoopEngine::holds_input`), its links owe their stacks no write (`CoopEngine::owes_write`),
+/// and nothing waits for it at its host (`Net::waiting_on`).
+fn engine_rests<L: CoopLinks + 'static>(
+    engine: &CoopEngine<L, SetClock>,
+    net: &Net,
+    host: IpAddr,
+) -> bool {
+    !engine.holds_input() && !engine.owes_write() && net.waiting_on(host) == 0
 }
 
 /// A wait a session asked of its links, as the world records it (`Sim::take_asked_waits`).
@@ -1513,6 +1584,47 @@ fn turn_world() -> bool {
     moved
 }
 
+/// What of this thread's world does not rest: the engines handed to it, and its stand-ins
+/// ([`StandInInner::rests`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Restless {
+    engines: usize,
+    stand_ins: usize,
+}
+
+/// What of this thread's world does not rest ([`Restless`]); its work is the world's.
+fn restless() -> Restless {
+    uncounted(|| {
+        let (engines, stand_ins) = WORLD.with(|world| {
+            let engines: Vec<Rc<dyn Fn() -> bool>> = world
+                .engines
+                .borrow()
+                .iter()
+                .map(|handed| Rc::clone(&handed.rests))
+                .collect();
+            let stand_ins: Vec<Rc<StandInInner>> = world
+                .stand_ins
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            (engines, stand_ins)
+        });
+        Restless {
+            engines: engines.iter().filter(|rests| !rests()).count(),
+            stand_ins: stand_ins
+                .iter()
+                .filter(|stand_in| !stand_in.rests())
+                .count(),
+        }
+    })
+}
+
+/// Whether this thread's world rests: every engine handed to it and every stand-in.
+fn world_rests() -> bool {
+    restless() == Restless::default()
+}
+
 /// One simulation: its network, its clock and its seed. Made at the start of a test, on the
 /// test's thread, which its world is.
 pub(super) struct Sim {
@@ -1533,6 +1645,7 @@ impl Sim {
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
             world.turning.set(false);
+            world.hosts.borrow_mut().clear();
             world.engines.take()
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
@@ -1554,8 +1667,10 @@ impl Sim {
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
-        CoopEngine::open(self.links(), self.clock(), self.entropy(), config)
-            .expect("the session opens")
+        let engine = CoopEngine::open(self.links(), self.clock(), self.entropy(), config)
+            .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
     }
 
     /// [`Self::open`] over links whose dials meet what `dials` plans, on the simulation's clock:
@@ -1565,8 +1680,10 @@ impl Sim {
         config: CoopConfig,
         dials: &Dials,
     ) -> EngineHold<DialEngine> {
-        CoopEngine::open(self.dial_links(dials), self.clock(), self.entropy(), config)
-            .expect("the session opens")
+        let engine = CoopEngine::open(self.dial_links(dials), self.clock(), self.entropy(), config)
+            .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
     }
 
     /// The session `config` opens over the engine's own IP links on the world's sockets, bound on
@@ -1606,6 +1723,7 @@ impl Sim {
             policy,
             key_ids,
         )
+        .inspect(|engine| opened_on(engine, host))
     }
 
     /// The links of a session on the simulated network.
@@ -1662,6 +1780,7 @@ impl Sim {
             crate::OpenKeyIds::none(),
             storage,
         )
+        .inspect(|engine| opened_on(engine, SESSION_HOST))
     }
 
     /// The entropy the seed gives a session of the simulation, as [`Self::open`] draws it.
@@ -1693,10 +1812,12 @@ impl Sim {
                 );
             }
         });
+        let (read, net, host) = (engine.clone(), self.net.clone(), host_of(engine));
+        let rests: Rc<dyn Fn() -> bool> = Rc::new(move || engine_rests(&read, &net, host));
         WORLD.with(|world| {
             let id = world.next_engine.get();
             world.next_engine.set(id.wrapping_add(1));
-            world.engines.borrow_mut().push(Handed { id, step });
+            world.engines.borrow_mut().push(Handed { id, step, rests });
             Beside { id }
         })
     }
@@ -1740,6 +1861,7 @@ impl Sim {
             .net
             .bind::<OneTask>(Claim::At(at), None, false)
             .expect("the stand-in's address is free");
+        let link = pump.clone();
         let session = StandInSession::start(
             sink,
             pump,
@@ -1750,7 +1872,11 @@ impl Sim {
         );
         // The stand-in's record outlives its session, which a close ends.
         let seen = session.seen.clone();
-        self.hold_stand_in(StandInLink::Running(session), seen)
+        self.hold_stand_in(
+            at,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
+        )
     }
 
     /// A router stand-in that is the node `zid`, listening on TCP at `at`, as a router listens on a
@@ -1771,19 +1897,21 @@ impl Sim {
             clock: self.clock(),
         };
         self.hold_stand_in(
+            at,
             StandInLink::Listening(listening),
             Arc::new(Mutex::new(Seen::default())),
         )
     }
 
-    /// A stand-in whose session is where `link` says, recording in `seen`, held by the world,
-    /// which turns it until it is let go of.
-    fn hold_stand_in(&self, link: StandInLink, seen: Arc<Mutex<Seen>>) -> StandIn {
+    /// A stand-in accepting at `at` whose session is where `link` says, recording in `seen`,
+    /// held by the world, which turns it until it is let go of.
+    fn hold_stand_in(&self, at: SocketAddr, link: StandInLink, seen: Arc<Mutex<Seen>>) -> StandIn {
         let inner = Rc::new(StandInInner {
             link: RefCell::new(link),
             seen,
             frozen: Cell::new(false),
             net: self.net.clone(),
+            at,
         });
         WORLD.with(|world| {
             let mut stand_ins = world.stand_ins.borrow_mut();
@@ -1847,18 +1975,22 @@ impl Sim {
         self.turns(step_ms, what, done);
     }
 
-    /// Turn the world until a turn moves nothing, the clock standing still: what a test of handed
-    /// sessions asserts an absence after, which was then never coming.
+    /// Turn the world until a turn made while the world rested ([`world_rests`]) leaves it
+    /// resting, the clock standing still: the turn made at rest steps each handed session through
+    /// what falls due at this reading of the clock without input. What a test of handed sessions
+    /// asserts an absence after, which was then never coming.
     pub(super) fn turns_to_rest(&self) {
         for _ in 0..STEPS {
-            if !turn_world() {
-                WORLD.with(World::moved);
+            let at_rest = world_rests();
+            self.turn();
+            if at_rest && world_rests() {
                 return;
             }
         }
         panic!(
-            "the world did not rest within {STEPS} turns (seed {:#x})",
-            self.seed
+            "the world did not rest within {STEPS} turns (seed {:#x}): {:?}",
+            self.seed,
+            restless()
         );
     }
 
@@ -1890,7 +2022,7 @@ impl Sim {
         self.net.addressed_to(at)
     }
 
-    /// The datagrams waiting at the session's ends, read by none of its steps yet.
+    /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
     pub(super) fn waiting_for_the_session(&self) -> usize {
         self.net.waiting_on(SESSION_HOST)
     }
@@ -1933,19 +2065,36 @@ impl Sim {
         self.steps(engine, step_ms, u64::from(step_ms), what, done);
     }
 
-    /// Step `engine` and turn the world until the session rests: its links settled, nothing
-    /// waiting at its ends, and a turn of the world brings it nothing more, the clock standing
-    /// still. What a test counts after it is the test's own doing, and what it finds absent then
-    /// was never coming.
+    /// Whether the world rests with `engine`, a session the test steps: the session holds no
+    /// input, owes no write and has nothing waiting for it at its host ([`engine_rests`]), and
+    /// the world rests ([`world_rests`]).
+    pub(super) fn rests<L: CoopLinks + 'static>(&self, engine: &CoopEngine<L, SetClock>) -> bool {
+        engine_rests(engine, &self.net, host_of(engine)) && world_rests()
+    }
+
+    /// Step `engine` bounded at nothing and turn the world after each step until a step made
+    /// while the world rested with the session ([`Self::rests`]) leaves it resting, the clock
+    /// standing still: the step made at rest does what falls due at this reading of the clock
+    /// without input. What a test counts after it is the test's own doing, and what it finds
+    /// absent then was never coming.
     pub(super) fn rest<L: CoopLinks + 'static>(&self, engine: &CoopEngine<L, SetClock>) {
-        for _ in 0..QUIET_STEPS {
+        for _ in 0..STEPS {
+            let at_rest = self.rests(engine);
             SessionDrive::step_once(engine, 0).expect("a session without its read task steps");
             self.turn();
+            if at_rest && self.rests(engine) {
+                return;
+            }
         }
-        self.steps_until(engine, 0, "the session to rest", || {
-            self.turn();
-            self.waiting_for_the_session() == 0
-        });
+        panic!(
+            "the session did not rest within {STEPS} steps (seed {:#x}): input held {}, a write \
+             owed {}, {} waiting at its host, {:?}",
+            self.seed,
+            engine.holds_input(),
+            engine.owes_write(),
+            self.net.waiting_on(host_of(engine)),
+            restless()
+        );
     }
 
     /// Step `engine` bounded at nothing and turn the world until its session has ended, the clock
@@ -2102,10 +2251,10 @@ impl StandIn {
     /// it reads its end; what reached it stays to be read.
     pub(super) fn send(&self, command: Command) {
         let mut link = self.inner.link.borrow_mut();
-        let StandInLink::Running(session) = &*link else {
+        let StandInLink::Running(running) = &*link else {
             panic!("a stand-in takes a command while its session runs, not before it or after it");
         };
-        if !session.apply(command) {
+        if !running.session.apply(command) {
             *link = StandInLink::Closed;
         }
     }
@@ -2167,9 +2316,13 @@ impl StandInListening {
         self,
         opened: OpenedLink<StandInPump, OneTask>,
         seen: Arc<Mutex<Seen>>,
-    ) -> StandInSession<SetClock> {
+    ) -> RunningStandIn {
         let OpenedLink { sink, pump } = opened;
-        StandInSession::start(sink, pump, self.node, seen, self.entropy, self.clock)
+        let link = pump.clone();
+        RunningStandIn::over(
+            StandInSession::start(sink, pump, self.node, seen, self.entropy, self.clock),
+            link,
+        )
     }
 }
 
@@ -2177,48 +2330,91 @@ impl StandInListening {
 /// by a close.
 enum StandInLink {
     Listening(StandInListening),
-    Running(StandInSession<SetClock>),
+    Running(RunningStandIn),
     Closed,
 }
 
-/// What a stand-in holds: its session, and what reached it, which outlives the session.
+/// A stand-in's session as it runs, and whether the link it reads holds input it took from the
+/// network: a datagram it keeps, or a batch behind the one it read. The handle that answers it
+/// goes with the session, so a close lets the link go.
+struct RunningStandIn {
+    session: StandInSession<SetClock>,
+    link_holds_input: Box<dyn Fn() -> bool>,
+}
+
+impl RunningStandIn {
+    /// `session`, which reads `link`.
+    fn over<P: SessionDatagramLink + 'static>(session: StandInSession<SetClock>, link: P) -> Self {
+        Self {
+            session,
+            link_holds_input: Box::new(move || link.holds_input()),
+        }
+    }
+
+    /// Whether the session has ended: its task, the one its local set runs, is over.
+    fn ended(&self) -> bool {
+        self.session.local.live_local_task_count() == 0
+    }
+
+    /// Whether the session's next pass has nothing to take but what the network brings: its link
+    /// holds no input, it parked no remainder of its last unit, and nothing was asked of it from
+    /// outside its loop.
+    fn idle(&self) -> bool {
+        !(self.link_holds_input)()
+            && !self.session.actions.holds_pending_batch()
+            && !self.session.actions.out_of_band_owed()
+    }
+}
+
+/// What a stand-in holds: its session, what reached it, which outlives the session, and where it
+/// accepts.
 struct StandInInner {
     link: RefCell<StandInLink>,
     seen: Arc<Mutex<Seen>>,
     frozen: Cell<bool>,
     net: Net,
+    at: SocketAddr,
 }
 
 impl StandInInner {
+    /// Whether the stand-in rests: frozen, ended, or with nothing to do: nothing waits for it at
+    /// its address (`NetState::waiting_at`), and a running session is idle
+    /// ([`RunningStandIn::idle`]).
+    fn rests(&self) -> bool {
+        if self.frozen.get() {
+            return true;
+        }
+        match &*self.link.borrow() {
+            StandInLink::Running(running) if running.ended() => true,
+            StandInLink::Running(running) => {
+                running.idle() && !self.net.state().waiting_at(self.at)
+            }
+            StandInLink::Listening(_) => !self.net.state().waiting_at(self.at),
+            StandInLink::Closed => true,
+        }
+    }
+
     /// Take the stream a listening stand-in's port holds, if one waits, and pass the stand-in's
-    /// local set until it moves nothing more: whether it moved.
+    /// local set until a pass made while it rested leaves it resting ([`Self::rests`]): whether
+    /// it moved.
     fn turn(&self) -> bool {
         if self.frozen.get() {
             return false;
         }
+        let before = self.fingerprint();
         let accepted = self.accept();
         let link = self.link.borrow();
-        let StandInLink::Running(session) = &*link else {
+        let StandInLink::Running(running) = &*link else {
             return accepted;
         };
-        let mut last = self.fingerprint();
-        let mut moved = accepted;
-        let mut quiet = 0;
         for _ in 0..TURN_PASSES {
-            session.run_until_idle();
-            let now = self.fingerprint();
-            if now == last {
-                quiet += 1;
-                if quiet == QUIET_PASSES {
-                    return moved;
-                }
-            } else {
-                quiet = 0;
-                moved = true;
-                last = now;
+            let at_rest = self.rests();
+            running.session.run_until_idle();
+            if at_rest && self.rests() {
+                return accepted || self.fingerprint() != before;
             }
         }
-        panic!("the stand-in did not settle within {TURN_PASSES} passes");
+        panic!("the stand-in did not rest within {TURN_PASSES} passes");
     }
 
     /// Start a listening stand-in's session over the stream its port holds, if one waits:
@@ -2243,7 +2439,7 @@ impl StandInInner {
         true
     }
 
-    /// What a pass of the stand-in can move: the network, which only the stand-in moves while it
+    /// What a turn of the stand-in can move: the network, which only the stand-in moves while it
     /// turns (what it reads and what it sends, over a datagram end or a stream), and what reached
     /// its tables.
     fn fingerprint(&self) -> (u64, usize, usize) {
@@ -2819,8 +3015,8 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
 /// An engine handed to the world is stepped by its turns while the hold lasts: the subscriber it
 /// declares reaches the stand-in and the stand-in's push reaches the subscriber by turns alone,
 /// with no step of the test's. Once the hold is let go of the turns step it no more: a second push
-/// waits at its end through as many turns until the test steps it. Turned red by a turn that
-/// leaves the engines handed to it, or one that steps an engine handed back.
+/// waits at its end through a turn after it arrived, until the test steps it. Turned red by a turn
+/// that leaves the engines handed to it, or one that steps an engine handed back.
 #[test]
 fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
     each_seed(|seed| {
@@ -2836,9 +3032,10 @@ fn an_engine_handed_to_the_world_is_stepped_by_its_turns_while_held() {
         sim.turns_until("the push", || received.load(Ordering::SeqCst) == 1);
         drop(held);
         router.push("demo/turned", b"w");
-        for _ in 0..QUIET_STEPS {
-            sim.turn();
-        }
+        sim.turns_until("the second push to wait at the session's end", || {
+            sim.waiting_for_the_session() > 0
+        });
+        sim.turn();
         assert_eq!(
             received.load(Ordering::SeqCst),
             1,
@@ -3120,4 +3317,104 @@ fn the_seed_decides_the_schedule_and_the_same_seed_the_same_one() {
         "no seed had a datagram overtake one sent before it"
     );
     assert!(lost, "no seed lost a datagram");
+}
+
+/// What waits on a host for its readers is counted until they read it: a connection its listener
+/// has not taken, and once a stream ends, its end at each side, which waits until a read there
+/// finds it. The CONTROL is the host before the dial: nothing waits. Turned red by an end not yet
+/// read, or a connection not yet taken, counted as nothing waiting, which would let the world
+/// rest before a session learns its stream ended or a listener takes what came to it.
+#[test]
+fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
+    let sim = Sim::new(0x5eed_4e57);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let listener = tcp.listen(at).expect("the port is free");
+    assert_eq!(
+        sim.net.waiting_on(SESSION_HOST),
+        0,
+        "CONTROL: nothing waits"
+    );
+    let dialled = tcp.dial(at).expect("something listens there");
+    assert_eq!(
+        sim.net.waiting_on(SESSION_HOST),
+        1,
+        "the connection waits to be taken"
+    );
+    assert!(sim.net.state().waiting_at(at), "at the listener's address");
+    let accepted = listener
+        .accept()
+        .expect("a listener of the world takes what waits")
+        .expect("the dial waits at the listener");
+    assert_eq!(sim.net.waiting_on(SESSION_HOST), 0, "taken, nothing waits");
+    dialled.shutdown();
+    assert_eq!(
+        sim.net.waiting_on(SESSION_HOST),
+        2,
+        "the end waits at each side"
+    );
+    let mut buf = [0u8; 4];
+    assert_eq!(accepted.try_read(&mut buf), Ok(Some(0)), "the end, read");
+    assert!(!sim.net.state().waiting_at(at), "read, it waits no more");
+    assert_eq!(sim.net.waiting_on(SESSION_HOST), 1);
+    assert_eq!(dialled.try_read(&mut buf), Ok(Some(0)));
+    assert_eq!(sim.net.waiting_on(SESSION_HOST), 0);
+}
+
+/// The world rests with a session only by facts: a push waiting at the session's end is no rest,
+/// nor is a session whose link owes its stream the rest of a put the stream took no byte of; the
+/// rest comes once the session read the push, and once the stream had room again and the session
+/// wrote the put out, which the stand-in then hears. The CONTROL is the session at rest after its
+/// open. Turned red by a rest that counts an unread datagram, or a write still owed, as rest.
+#[cfg(feature = "tx-stream-owed")]
+#[test]
+fn neither_input_waiting_nor_a_write_owed_is_rest() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(CoopConfig {
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let received = counting_subscriber(&engine);
+        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        sim.rest(&engine);
+        assert!(sim.rests(&engine), "CONTROL: the session at rest");
+
+        router.push("demo/rest", b"v");
+        sim.turn();
+        assert!(
+            sim.waiting_for_the_session() > 0 && !sim.rests(&engine),
+            "a push at the session's end is no rest"
+        );
+        sim.rest(&engine);
+        assert_eq!(received.load(Ordering::SeqCst), 1, "the rest read the push");
+
+        sim.withhold_room(STAND_IN_AT);
+        // Express, so the put goes to the link at once rather than waiting in a batch.
+        engine
+            .publish_on_wire_all(
+                "demo/owed",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("a put the link takes to owe");
+        SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+        assert!(engine.owes_write(), "the stream took no byte of the put");
+        assert!(!sim.rests(&engine), "a write owed is no rest");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert!(!engine.owes_write(), "the rest wrote the put out");
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/owed")),
+            "and the stand-in heard it"
+        );
+    });
 }

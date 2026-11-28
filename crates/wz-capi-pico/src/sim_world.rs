@@ -13,18 +13,23 @@
 //! its own runs them, and nothing of the subject is replaced.
 //!
 //! Every session opens without its read task and is stepped by the world's turns: a turn passes
-//! over the sessions, stepping each once with nothing waited for, until a pass carries nothing or
-//! until what the test waits for holds. A dial's open is the one call that waits on a peer, so a
-//! send made while an open is under way turns the world before it returns, as the read task of
-//! the peer would answer meanwhile; any other send only delivers. Guards are counts of passes,
-//! never time.
+//! over the sessions, stepping each once with nothing waited for, until what the test waits for
+//! holds. A dial's open is the one call that waits on a peer, so a send made while an open is
+//! under way turns the world until it rests before the send returns, as the read task of the peer
+//! would answer meanwhile; any other send only delivers. The world rests when that is a fact of
+//! it ([`World::rests`]): no transport but an opening session's owes its sessions or the program
+//! anything (no byte unread, no accepted stream untaken, no byte held for the program), and no
+//! session stepped holds input its next step takes at once. A step may move a session on without
+//! moving a byte (a listener takes the stream it accepted at the end of one step and reads it in
+//! the next), so whether a pass carried anything says nothing of rest. Guards are counts of
+//! passes, never time.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use crate::app_transport::{
-    zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    transport_of, zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
     zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
@@ -32,6 +37,7 @@ use crate::app_transport::{
     ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
+use crate::session::{engine_held, session_handle};
 use crate::session_step::zext_session_step;
 use crate::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
@@ -66,13 +72,11 @@ struct State {
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
     stepped: Vec<usize>,
-    /// Opens under way, each waiting on an answer that only a turn brings.
-    opening: usize,
+    /// The transports of the sessions whose open is under way, each waiting on an answer that only
+    /// a turn brings: what they hold is the open's to read once the send it made returns.
+    opening: Vec<usize>,
     /// Whether a turn runs: a send made inside one delivers and turns nothing.
     turning: bool,
-    /// Every stream made, delivery and close the world carried: a pass that adds none moved
-    /// nothing.
-    moves: u64,
     /// Streams accepted, which names each one's remote end.
     accepted: u8,
     /// The code of the first step a turn was refused.
@@ -156,10 +160,9 @@ impl World {
     /// A session opened from a config whose `key` names the world's locator, over a transport of
     /// its own, without its read task, and stepped by the turns from here on.
     fn open(self: &Arc<Self>, key: u8) -> Node {
-        let transport = self.transport();
+        let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
-        let dials = key == Z_CONFIG_CONNECT_KEY;
         // SAFETY: every pointer is to a live value of this frame or the world's transport, and
         // the open consumes the config.
         let opened = unsafe {
@@ -179,26 +182,28 @@ impl World {
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
             options.auto_start_read_task = false;
-            if dials {
-                self.state().opening += 1;
-            }
+            self.state().opening.push(index);
             let opened = z_open(&mut *node.0, z_config_move(&mut config), &options);
-            if dials {
-                self.state().opening -= 1;
-            }
+            self.state().opening.retain(|&at| at != index);
             opened
         };
-        assert_eq!(opened, Z_OK, "a session of the world opens");
+        assert_eq!(
+            opened,
+            Z_OK,
+            "a session of the world opens ({})",
+            self.reading()
+        );
         self.state().stepped.push(node.key());
         node
     }
 
-    /// A transport whose program is the world, and the program's reference to it.
-    fn transport(self: &Arc<Self>) -> *mut zext_owned_transport_t {
+    /// A transport whose program is the world: its index, and the program's reference to it.
+    fn transport(self: &Arc<Self>) -> (usize, *mut zext_owned_transport_t) {
         let mut state = self.state();
+        let index = state.transports.len();
         let side = Box::new(Side {
             world: Arc::clone(self),
-            transport: state.transports.len(),
+            transport: index,
         });
         let calls = zext_transport_t {
             context: Box::into_raw(side).cast(),
@@ -214,7 +219,7 @@ impl World {
         // SAFETY: a place of the world's own, and the calls, which the transport copies.
         assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
         state.transports.push(owned as usize);
-        owned
+        (index, owned)
     }
 
     /// The loan of transport `index`, or null once the world has let go of it (every call on a
@@ -260,7 +265,6 @@ impl World {
                 link,
             },
         ]);
-        state.moves += 1;
         ZEXT_LINK_OK
     }
 
@@ -287,11 +291,10 @@ impl World {
             return None;
         }
         let turns = {
-            let mut state = self.state();
-            state.moves += 1;
-            state.opening > 0 && !state.turning
+            let state = self.state();
+            !state.opening.is_empty() && !state.turning
         };
-        if turns && !self.turning(|| (0..TURNS).any(|_| !self.pass())) {
+        if turns && !self.turning(|| self.settles()) {
             self.state().restless = true;
         }
         Some(ZEXT_LINK_OK)
@@ -306,7 +309,6 @@ impl World {
             }
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
-            state.moves += 1;
             peer
         };
         if let Some(peer) = peer {
@@ -340,13 +342,9 @@ impl World {
         ran
     }
 
-    /// One pass: each session of the world stepped once, waiting for nothing. Whether the world
-    /// moved in it.
-    fn pass(&self) -> bool {
-        let (moves, stepped) = {
-            let state = self.state();
-            (state.moves, state.stepped.clone())
-        };
+    /// One pass: each session of the world stepped once, waiting for nothing.
+    fn pass(&self) {
+        let stepped = self.state().stepped.clone();
         for session in stepped {
             // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
             let step = unsafe {
@@ -359,7 +357,44 @@ impl World {
                 }
             }
         }
-        self.state().moves != moves
+    }
+
+    /// Whether transport `index` owes nothing to the sessions over it or to the program
+    /// (`AppLinkTable::rests`); one the world let go of owes nothing.
+    fn transport_rests(&self, index: usize) -> bool {
+        // SAFETY: a loan of the world's transport, or null once the world let go of it.
+        unsafe { transport_of(self.loan(index)) }
+            .is_none_or(|transport| transport.with(|table| table.rests()))
+    }
+
+    /// Whether the world rests: no transport but those of the opens under way owes anything, and
+    /// no session the turns step holds input its next step takes at once. What an opening
+    /// session's transport holds is its open's to read, which no turn reaches.
+    fn rests(&self) -> bool {
+        let (count, opening, stepped) = {
+            let state = self.state();
+            (
+                state.transports.len(),
+                state.opening.clone(),
+                state.stepped.clone(),
+            )
+        };
+        (0..count)
+            .filter(|index| !opening.contains(index))
+            .all(|index| self.transport_rests(index))
+            && stepped.into_iter().all(|session| !holds_input(session))
+    }
+
+    /// Pass over the sessions until the world rests ([`Self::rests`]), at most [`TURNS`] passes:
+    /// whether it came to rest.
+    fn settles(&self) -> bool {
+        for _ in 0..TURNS {
+            if self.rests() {
+                return true;
+            }
+            self.pass();
+        }
+        self.rests()
     }
 
     /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. Asserts
@@ -374,6 +409,33 @@ impl World {
             }
             done()
         })
+    }
+
+    /// What the world holds, for the message of a failure: an open refused with no stream made
+    /// is a dial the world did not take, one with its stream made a handshake the turns did not
+    /// carry through, and what still owes says where it stopped.
+    fn reading(&self) -> String {
+        let (streams, count, stepped, refused, restless) = {
+            let state = self.state();
+            (
+                state.streams.len(),
+                state.transports.len(),
+                state.stepped.clone(),
+                state.refused,
+                state.restless,
+            )
+        };
+        let owing = (0..count)
+            .filter(|&index| !self.transport_rests(index))
+            .count();
+        let holding = stepped
+            .into_iter()
+            .filter(|&session| holds_input(session))
+            .count();
+        format!(
+            "{streams} streams, {owing} of {count} transports owing, {holding} sessions holding \
+             input, a step refused {refused:?}, an open's turn restless {restless}"
+        )
     }
 
     /// Turn the world until `what` holds; past [`TURNS`] passes the run stalled. A step of the
@@ -419,6 +481,14 @@ impl World {
             }
         }
     }
+}
+
+/// Whether the session whose handle lies at `session` holds input its next step takes at once
+/// (`CoopEngine::holds_input`).
+fn holds_input(session: usize) -> bool {
+    // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
+    let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };
+    handle.is_some_and(|handle| engine_held(handle).holds_input())
 }
 
 /// The side a transport's call is made for.
@@ -510,4 +580,36 @@ unsafe extern "C" fn dropped(context: *mut c_void) {
     // SAFETY: the context the world made with `Box::into_raw`, let go of once, by the
     // transport's last reference.
     drop(unsafe { Box::from_raw(context.cast::<Side>()) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream the listener's transport accepted is no rest while its session has not taken it,
+    /// nor once taken while bytes on it are unread; taken with nothing to read, the world rests.
+    /// CONTROL: the listener alone rests. Turned red by a rest that leaves out a stream accepted
+    /// and not taken or bytes unread (`AppLinkTable::rests`), or a rest read off whether a pass
+    /// carried anything, which the accept that carries nothing ends.
+    #[test]
+    fn a_stream_accepted_and_not_read_is_no_rest() {
+        let world = World::new();
+        let listening = world.listening();
+        assert!(world.rests(), "CONTROL: the listener alone rests");
+        // A dial from an end of no session's: the world pairs it with the stream the listener's
+        // transport accepts, and nothing steps the dialling end.
+        let dialling = End {
+            transport: usize::MAX,
+            link: 1,
+        };
+        assert_eq!(world.dial(dialling), ZEXT_LINK_OK);
+        assert!(!world.rests(), "a stream accepted and not taken");
+        assert!(
+            world.turn_until(|| world.rests()),
+            "taken, with nothing to read, the world rests"
+        );
+        assert_eq!(world.carry(dialling, b"\x00\x01"), Some(ZEXT_LINK_OK));
+        assert!(!world.rests(), "a stream taken with bytes unread");
+        world.end([listening]);
+    }
 }

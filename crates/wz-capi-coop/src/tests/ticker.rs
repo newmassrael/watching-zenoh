@@ -16,16 +16,12 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{SessionDrive, SessionEngine, Tick, Tickers, WireKey};
 use wz_session_core::publish_options::PublishOptions;
 
-use super::sim::{Sim, SimEngine};
+use super::sim::Sim;
 use super::CatchAll;
 use crate::EngineHold;
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
 const SEED: u64 = 0x5eed_71c4;
-
-/// The steps that bring a session just opened to rest: past the first, which moves the links
-/// once, every one of them finds the links settled.
-const QUIET_STEPS: usize = 4;
 
 /// The most steps a test makes on a clock it moves a millisecond a step: a bound against a job
 /// that never comes due, which no run a test waits for comes near.
@@ -38,18 +34,6 @@ fn counting(runs: &Arc<AtomicUsize>) -> Tick {
         runs.fetch_add(1, Ordering::SeqCst);
         true
     })
-}
-
-/// Step `engine` and turn the world until the links are settled and nothing waits at the
-/// session's end, the clock standing still: what a test counts after it is the test's own doing.
-fn rest(sim: &Sim, engine: &SimEngine) {
-    for _ in 0..QUIET_STEPS {
-        SessionDrive::step_once(engine, 0).expect("a session without its read task steps");
-        sim.turn();
-    }
-    sim.steps_until(engine, 0, "the session to rest", || {
-        sim.waiting_for_the_session() == 0
-    });
 }
 
 /// A job does not run before its time and does not run unless the session is stepped: a read a
@@ -98,7 +82,7 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
-    rest(&sim, &engine);
+    sim.rest(&engine);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
     SessionDrive::read(&*engine, false).expect("the session is open");

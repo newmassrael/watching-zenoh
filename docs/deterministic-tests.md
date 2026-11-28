@@ -234,7 +234,8 @@ a parameter of the open, and its waits are the stack's (`SessionLinks::waits`, `
 - **Entropy**: drawn from the test's seed (splitmix64), a second stream for the stand-in.
 - **Peer**: the router stand-in (`StandIn`) is a plain acceptor session on a local set of the
   test's own thread. It runs when the session waits, or when the test turns the world
-  (`Sim::turn`); a turn passes its local set until eight passes in a row move nothing.
+  (`Sim::turn`); a turn passes its local set until a pass made while the stand-in rested leaves
+  it resting (`StandInInner::rests`, below).
 - **Guards**: counts, never time. A wait for an outcome makes 4,096 steps at most, a turn 1,024
   passes, and 100,000 waits in a row on a world that never moved fail the test: a script that
   never brings its outcome about fails rather than hangs.
@@ -370,8 +371,8 @@ world for as long as the test holds it (`HandedSession`): each turn steps it, as
 a host's session, and it is closed when let go of; `Sim::open_handed` opens one on a host and
 hands it over. A test whose sessions are all handed over steps none of them: it calls them (puts,
 gets, declarations, dials, which wait for nothing) and waits by the turns (`Sim::turns_until`,
-`Sim::turns_with_time` with the clock moved each turn, `Sim::turns_to_rest` until a turn moves
-nothing, before an absence is asserted). The order the seed draws for each turn is the order the
+`Sim::turns_with_time` with the clock moved each turn, `Sim::turns_to_rest` until a turn made at
+rest leaves the world at rest, before an absence is asserted). The order the seed draws for each turn is the order the
 sessions are stepped in, which is the interleaving two read tasks reached by their schedule.
 `tests::sim::a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of` holds it.
 `tests::listen`'s tests of what the listener takes, keeps and lets go and `tests::one_face` run
@@ -413,8 +414,45 @@ over its transport and without its read task (`auto_start_read_task` false), and
 turns step it with `zext_session_step` waiting for nothing; a pass that carried no byte, dial or
 close moved nothing. A dial's open is the one call that waits on a peer, so a send made while an
 open is under way turns the world to rest before it returns, as the peer's read task would answer
-meanwhile; every other send only delivers, and the test turns the world itself
-(`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
+meanwhile; every other send only delivers. The world rests when rest is a fact of it, not a count
+of passes that carried nothing (`World::rests`): no transport but an opening session's owes
+anything, which its table answers (`AppLinkTable::rests`: no byte handed in and unread, no
+stream a listener accepted and its session has not taken, no byte held for the program), and no
+session the turns step holds input its next read takes with no wait (`CoopEngine::holds_input`,
+the fact that makes the engine's own wait none). A step can move a session on without moving a
+byte, as a listener takes the stream it accepted at the end of one step and reads it in the next
+(`read_faces`, `accept_links` after the walk): a rest read off one pass that carried nothing
+ended the turn inside a dial's InitSyn on the accept, the InitSyn was never read, and the open was
+refused at its deadline (`-102`, all four history tests). `sim_world::tests` holds the
+predicate (a stream accepted and not taken, then taken with bytes unread, is no rest) and the
+table's own test holds each fact; an open that fails names the streams, the transports still
+owing, the sessions holding input and the steps refused.
+
+Built: the engine's world rests by facts too (`tests::sim`). A session rests when it holds no
+input its next step takes at once (`CoopEngine::holds_input`), its links owe their stacks no
+write (`CoopEngine::owes_write`: the faces' facts in the direct form, the face table's
+`LinkSupervisor::owes_write` in the round's), and nothing waits for it at the host the simulation
+opened it on (`Net::waiting_on`: datagrams, stream bytes, a stream's end no read has found yet,
+connections its listeners have not taken). A stand-in rests when nothing waits at its address
+(`NetState::waiting_at`), its link holds no input, its session parked no remainder of its last
+unit (`SessionLinkActions::holds_pending_batch`, a reader beside `take_pending_batch`) and owes
+nothing asked of it from outside its loop (`out_of_band_owed`); a frozen stand-in, or one whose
+session ended, rests. A ready task of the stand-in is no fact: its session loop wakes itself at
+every pass (`yield_now`), so `any_local_ready` is always true there, and the facts its pass reads
+stand for it. Rest is reached by a step (`Sim::rest`), a turn (`Sim::turns_to_rest`) or a
+stand-in's pass made while the facts held that leaves them holding: the one made at rest does
+what falls due at the clock's reading without input, which no fact names. The counts are gone
+(the stand-in's eight quiet passes, `Sim::rest`'s four steps, `turns_to_rest`'s one quiet turn,
+`step.rs`'s and `ticker.rs`'s four steps); every test that rested moved to `Sim::rest` or
+`Sim::turns_to_rest`, and the handed-back engine's test waits for the push at its end and turns
+once more. Held by `an_unread_end_and_an_untaken_connection_wait_for_their_readers` (a connection
+not taken, or an end not read, counted as nothing waiting turns it red) and
+`neither_input_waiting_nor_a_write_owed_is_rest` (with `tx-stream-owed`: a push at the session's
+end, and an express put its withheld stream took no byte of, are no rest until read and written
+out), with each reader's own test in `wz-runtime-coop`
+(`the_faces_owe_a_write_while_a_faces_link_owes_one`, and the parked rest in
+`a_held_link_leaves_the_rest_of_a_datagram_parked`). Outside an open the test turns the
+world itself (`World::turns_until`, `World::turn_until` where a callback of the ABI waits and must not
 panic). Guards are passes (1,024 a turn), never time, and a step of the world refused, or an
 open's turn that never came to rest, fails the next wait. The links over the transport are the
 engine's own (`wz_runtime_coop::app_link`), so nothing of the subject is replaced; its clock is
@@ -618,7 +656,7 @@ size and instruction lanes read the same as on its base.
 | Module | What the original held | Original (host) | Now (simulated world) | The line whose change turns it red |
 |---|---|---|---|---|
 | `tests::ticker` | A job does not run before its time, nor without a step | 80 ms sleep with no step, then a step; its run no sooner than 60 ms of the wall clock | a read at 59 ms runs nothing; the clock at 119 ms with no step runs nothing (CONTROL); the next read runs it once | a job run by anything but a step, or before `due_ms <= now_ms` |
-| `tests::ticker` | A read with no job due takes the lock twice; a due run adds two | takes counted right after the open | counted once the session rests (no datagram waits, links settled) | a step that takes the jobs' lock with nothing due |
+| `tests::ticker` | A read with no job due takes the lock twice; a due run adds two | takes counted right after the open | counted once the session rests (`Sim::rest`: no input held, no write owed, nothing waiting at its host) | a step that takes the jobs' lock with nothing due |
 | `tests::ticker` | Runs are a period apart, counted from the last run's end | wall-clock gaps of at least 25 ms | gaps of the session's clock, read by a counter the test moves with it, of at least 25 ms, the first at 25 ms or later | a job run again inside its period (a run to catch up) |
 | `tests::ticker` | A job that answers `false` ends; a stopped job runs no more | wall-clock loops | the clock moved 1 ms a step; CONTROL: a job beside the stopped one runs in the same steps | a job rearmed after `false` or after its stop |
 | `tests::ticker` | A job may publish on its session | stand-in thread hears the tick | the stand-in hears it at its turn | a job run under the session's lock (its publish waits on it) |
@@ -632,7 +670,7 @@ size and instruction lanes read the same as on its base.
 | `tests::dial_in_flight` | The lost link is dialled again at once from the first endpoint, as the face's life, and a read asks the dial under way | same | same, the dials counted | a read that drives a life of its own, or begins the dial under way again |
 | `tests::dial_in_flight` | An attached dial never answered is given up once the open's time is over, and dialled once; CONTROL: the dial role's link stands | 300 ms open time on the wall clock, a 5 s loop | the open's 300 ms on the session's clock, moved 10 ms a step: still dialling at 290 ms, given up after | a read that keeps no time for a dial it did not begin (`DirectSlot::wake_for_record_dial`) |
 | `tests::queryable` | The stand-in's query is answered by the session's queryable outside the session's lock, the Final after the replies | host stand-in thread, reads for up to 5 s | the world's stand-in sends `Command::Query`; steps until the answers come, under each seed of `SEEDS` | a callback run under the session's lock (its own read inside it waits on it), a Final before a reply |
-| `tests::queryable` | A kept query holds its Final until it is let go; a query past the Finals held is refused with no callback and no Final | 400 ms of wall-clock reads, then the absence asserted | the session at rest (`Sim::rest`: links settled, nothing waiting at its ends, a turn brings nothing), then the absence asserted | a Final sent while its query is kept, a refused query answered |
+| `tests::queryable` | A kept query holds its Final until it is let go; a query past the Finals held is refused with no callback and no Final | 400 ms of wall-clock reads, then the absence asserted | the session at rest (`Sim::rest`: a step made at rest leaves no input held, no write owed, nothing waiting for the session or a stand-in), then the absence asserted | a Final sent while its query is kept, a refused query answered |
 | `tests::congestion` | The session's counters and its message reading are its links' | host stand-in thread over loopback | the world's stand-in, under each seed of `SEEDS` | puts not counted on the link, a reading the port leaves at `None` |
 | `tests::congestion` | A droppable publish behind the one face's held send place is dropped at once and told, under pico's profile; CONTROL: sent with the place free | a second thread publishes while the test holds the place, its answer awaited 2 s | the publish made inside the test's own hold of the place (`holding_the_dial_send_place`), under each seed; the hold bars a wait on a face (`NoFaceWait`), so a wait there fails at once; run where the bar is kept, a debug build on `std`'s locks; CONTROL: inside the hold a wait on another face is refused where a face's lend waits | a droppable leg that waits for the place as a blocking one does: the wait's panic, not a hang |
 | `tests::congestion` | Behind a blocking publish that holds its full link waiting, a droppable one asks for room within its own `wait_before_drop` under zenoh's profile and is dropped with success, closing nothing; the blocking one waits out `wait_before_close` and the session closes | a peer over TCP that stops reading; blocking publishes of 64 KiB from a thread until one stops moving for 300 ms; times on the wall clock (droppable under 1 s, blocking at least 2 s) | the publisher dials a stand-in listening on TCP (`Sim::tcp_stand_in`) and the stream to it is withheld of room (`Sim::withhold_room`); blocking publishes until one waits (the stream owes the first, the next asks for room), the droppable made inside that wait (`Sim::beside_withheld_room`); built with `tx-stream-owed`, whose stream link answers a question of room by its stream; times on the session's clock, which a withheld wait spends whole (droppable at least its 1 ms and under 1 s, blocking at least 2 s); the close stepped to (`Sim::steps_until_closed`) | a droppable publish that waits for the session, or one that asks no room; a blocking one that does not wait its bound |

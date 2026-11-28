@@ -373,20 +373,6 @@ impl Router {
         Self::start_announcing(port, zid, WhatAmI::Router, catch_all)
     }
 
-    /// A stand-in that announces itself a peer, on a free port: a session holding the shared
-    /// key ids names its keys to a peer by them, and to a router by its declarations. Compiled where
-    /// its readers, the shared key ids' tests (`tests::shared_key_ids`), are.
-    #[cfg(all(
-        feature = "queryable",
-        feature = "shared-key-ids",
-        feature = "listen",
-        feature = "query",
-        feature = "threads"
-    ))]
-    fn start_peer() -> Self {
-        Self::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Peer, CatchAll::None)
-    }
-
     /// A stand-in that announces itself as `whatami`: a peer is told what a router is not (the
     /// key form of the shared key ids, whose rule sends a router the declared form).
     fn start_announcing(port: u16, zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> Self {

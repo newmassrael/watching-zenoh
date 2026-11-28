@@ -3571,10 +3571,13 @@ mod wake_budget_tests {
         )
         .expect("the heap has room");
         link.holding.set(true);
+        assert!(!actions.holds_pending_batch(), "CONTROL: nothing parked");
         actions.park_pending_batch(&[0xFF]);
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(actions.holds_pending_batch(), "a parked rest is held input");
         let kept = actions.take_pending_batch();
         assert!(kept.is_some(), "held: the rest stays parked");
+        assert!(!actions.holds_pending_batch(), "taken, nothing is parked");
         actions.park_pending_batch(&[0xFF]);
         link.holding.set(false);
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
