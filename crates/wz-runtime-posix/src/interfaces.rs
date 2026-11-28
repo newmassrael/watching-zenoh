@@ -137,8 +137,8 @@ impl Entry<'_> {
 /// multicast, once each and in their order. See
 /// [`InterfaceTable::unicast_addresses_of_multicast_interfaces`] for the rule.
 #[cfg(unix)]
-fn unicast_addresses_of_multicast_interfaces_in(
-    entries: impl Iterator<Item = Entry<'_>>,
+fn unicast_addresses_of_multicast_interfaces_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
 ) -> Vec<IpAddr> {
     let mut addresses = Vec::new();
     for entry in entries.filter(|entry| entry.carries_multicast()) {
@@ -154,8 +154,8 @@ fn unicast_addresses_of_multicast_interfaces_in(
 /// The unicast addresses of the interface of `entries` whose name is `name`, or why there are
 /// none to give. See [`InterfaceTable::unicast_addresses_of_interface`] for the rule.
 #[cfg(unix)]
-fn unicast_addresses_of_interface_in(
-    entries: impl Iterator<Item = Entry<'_>>,
+fn unicast_addresses_of_interface_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
     name: &[u8],
 ) -> Result<Vec<IpAddr>, IfaceResolveError> {
     let mut found = false;
@@ -188,7 +188,10 @@ fn unicast_addresses_of_interface_in(
 /// an index is read only of an entry that holds the address. See
 /// [`InterfaceTable::indices_of_address`] for the rule.
 #[cfg(unix)]
-fn indices_of_address_in(entries: impl Iterator<Item = Entry<'_>>, address: IpAddr) -> Vec<u32> {
+fn indices_of_address_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
+    address: IpAddr,
+) -> Vec<u32> {
     if address.is_unspecified() {
         return Vec::new();
     }
