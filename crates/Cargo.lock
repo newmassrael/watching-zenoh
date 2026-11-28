@@ -2339,6 +2339,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-forge-runtime",
  "sce-portable-bytes",
  "thiserror",
 ]
