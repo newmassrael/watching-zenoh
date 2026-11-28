@@ -237,11 +237,113 @@ its expectation is reverted. None changes a body of the receive, the delivery or
 | D-ENTRY | `745a356f9c` | `SlotMap::vacant` and `Vacant`; `Declaring::admit` and `EntityPlace::put`; `SessionTables::admit_subscriber` and `SubscriberPlace::put`; `Declaring::declare` and `declare_subscriber` adapters over them; the engine admits, then takes the wire key and the sink out of its frame and puts (`refused_row` gone) | `slot_map::tests::a_slot_taken_and_dropped_unwritten_is_free_again`, `session_tables::tests::a_subscriber_admitted_and_dropped_unput_declares_nothing`; every declaration test of `session_tables/tests.rs` and `wz-capi-coop` unchanged | -200 to -450 |
 | D-OWN | `4b8c2e37ae` | `WireKey` names the own declaration as a `KeyexprRef` (`with_own`, `own_declared`); the engine reads it at its row (`keyexpr_at`), and the queryable's and liveliness entities' declarations, whose own id is `0`, no longer walk the declarations for it | `wz-capi-port` `a_key_names_its_entitys_own_declaration_apart_from_the_wire`; `wz-capi-pico` `a_prefix_declaration_names_the_rest_of_the_key_as_suffix` (the row named); `held_keys` unchanged | -20 to -60 |
 
-Next, not started: D-HOLD (C3). The door's `EntityKey` holds the own declaration
-(`taken: Option<KeyHold>`) through the declaration and gives it back after the row took its own;
-the step hands that hold to the row (a `KeyForm` that names a declaration already held, which
-`Declaring::entity_key` neither checks for room nor `EntityPlace::put` holds again) and the door
-gives back nothing on success, its hold still given back on a refusal. Read first: `EntityKey`'s
-drop in `wz-capi-pico/src/keyexpr.rs`, `KeyHold` in `wz-capi-port`, and every door that
-declares through `EntityKey` (subscriber, queryable, liveliness subscriber, token, publisher,
-querier).
+D-HOLD (C3): stopped, section 5.6.
+
+### 5.6 D-HOLD, stopped: its premise does not hold on bytes
+
+The step handed the door's hold of the own declaration (`EntityKey::taken`) to the row, so the
+declaration is counted once. Read in the code, it does not take the bytes 5.4 expected:
+
+- The pair it removes is one compare-exchange at the row in `EntityPlace::put` (`hold_keyexpr`)
+  and one call of `EntityKey`'s drop on the door's success path. That drop is one out-of-line
+  body every door shares, and it stays for every refusal; `put` gains the test of which
+  declaration came held, since the row names one or two (`EntityKey::holds`) and the held one may
+  be either. Expected 0 to -50 bytes, not -100 to -250.
+- The hold crosses the port. Only the cooperative engine reads the own declaration
+  (`WireKey::own_declared`); the engines of `wz-capi-core` (`engine_port.rs`,
+  `drive/router_node/engine.rs`) and the advanced subscriber host's test engine do not, so a door
+  that forgets its hold on their success leaves the declaration held for good. Every engine would
+  have to answer whether its record took the hold: a contract of the port for a pair of atomics.
+
+The structure that would pay is another: the entity's declaration declares its own key itself,
+in its one hold of the session's lock, and the door holds nothing (the wire key names the own
+key's prefix by its length, not a declaration already made). That removes the door's
+`acquire_keyexpr`, its `EntityKey` hold and drop and the engine's look for the own row, but it
+moves zenoh-pico's order (the `DeclKexpr` before the `DeclSubscriber`) and the undoing of a new
+own declaration under a refused entity into each engine of the port. It is T-OWN in section 6.3,
+and waits on the reading of 6.2 for its bytes.
+
+## 6. Generic copies and inline copies (owner, 2026-11-28: plan by structure)
+
+### 6.1 Generic copies, read on the explain document
+
+Read on the explain document of `pico-client-coop-nostd` dated 2026-11-28 (schema 5, pin
+`6a881c21dad1`), sessions 62,759 against 27,508. Its `generics` field groups a function's bodies
+under its name with every generic argument taken off (`generic_key` of
+`scripts/lib/size_ledger_gate.py`), so a function linked for two types is one row of two bodies.
+
+- **Per link and per clock: none.** The case links one engine,
+  `CoopEngine<IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, NoGroups, OneTask, WaitedByOwner,
+  ClosedSet>, PosixClock>`; each of its generic bodies, `assemble::<PosixEntropy>` among them, is
+  one body. A case linking two link stacks or two clocks would hold copies; a zenoh-pico preset
+  fixes both, so none of its cases does.
+- **Per kind: none in this case.** The kind-generic bodies of the tables (`Declaring::admit`,
+  `EntityPlace::put`, `undeclare_retracted`) are no family of more than one body: each is one
+  copy or inlined into its one caller. `pico-api-coop-nostd`, which declares more kinds, is read
+  in 6.2.
+- **The families of more than one body in the area:**
+
+| family | bodies | bytes | largest | what differs between the bodies |
+|--------|-------:|------:|--------:|----------------------------------|
+| `SlotMap::add_free_slot` | 4 | 112 | 28 | the row's stride and its `None`; the work is one body already (`add_free_lent_slot`) |
+| `OneThreadLock::lock` | 2 | 70 | 35 | where the flag lies beside each locked type |
+| `BoundedString`'s key writer (`push_str`, `as_str`, `clear`) | 2 each | 52 | 37 | the capacity `N` |
+| `slot_map::write_none` | 4 | 28 | 8 | the row type's `None` (a niche of that type) |
+| drop glue | 3 | 18 | 8 | the dropped type |
+| **all** | | **280** | | at most **164** beyond each family's largest |
+
+Each family differs only where its type does, and each already keeps its work in one body over a
+stride or a pointer. One body per family would be paid back at its callers (an argument or a
+field offset at each call site of an inlined caller), so the 164 bytes are a ceiling, not an
+expectation: about -30 to -100 bytes in all, the sign unsure per family. No step is taken on them
+before 6.2 counts their call sites.
+
+The other areas of the case, for the record of the same question (not this lane's bytes):
+transport holds 1,119 bytes beyond each family's largest, the SCE runtime's `Engine` once per
+machine (`run_turn`, `new_in_place`, `process_event`, `initialize`), which is SCE's code, read
+only from wz; codec 540, `pull::lend_body` once per record kind, whose view's default and read are
+the kind's own; driver 386 and language, `kept::Shared::last_placed` once per kept type with that
+type's drop inlined in it, and `bounded::drop_row` once per row type. None is a part independent
+of its type held in several copies.
+
+**Verdict.** The area's +34 KB is not monomorphization: outlining the generic-independent part
+has at most 164 bytes to take here. What the area holds more than once is **inline copies**:
+19,936 of its bytes are lines inlined from other functions, in 185 bodies. By source file:
+`session_tables.rs` 6,788 bytes over 42 bodies, `slot_map.rs` 5,975 over 54, `key_arena.rs`
+3,075 over 27, `wireexpr_resolve.rs` 1,059 over 14, `runtime_cell.rs` 434 over 31,
+`engine/registry.rs` 403 over 16, `region.rs` 350 over 22, `one_thread_lock.rs` 339 over 13.
+Those are the families the structure is read for.
+
+### 6.2 The reading the next steps wait on
+
+The explain document names a body's bytes by source file, not by the inlined function, so it
+cannot say which function is copied into which bodies. The main session runs, on the tree it
+verifies:
+
+1. `python3 scripts/lib/size_ledger_gate.py --explain pico-client-coop-nostd pico-api-coop-nostd`
+   (builds both cases and writes `size-ledger/explain-<case>.json` under the target directory);
+2. for each case's `libwz_capi_pico.so` that run built:
+   `objdump -d -l --inlines --no-show-raw-insn -C <lib> > <dir>/<case>.inlines.txt`
+
+and hands over both listings and both explain documents. From each listing the lane reads, per
+inlined function (the innermost inlined frame `--inlines` names at each instruction), the
+bodies of the sessions area it lies in and its bytes in each: a family is a function inlined into
+three bodies or more whose bytes beyond its largest copy are 150 or more. A family whose copies
+do not depend on their caller's constants is one body (`#[inline(never)]` on the function, or on
+the part of it that does not depend on its caller), expected its bytes beyond the largest copy
+less about 5 bytes a call. The receive's and the put's bodies are read and not changed: no step
+adds a call to them.
+
+### 6.3 Candidates read in the code, each waiting on 6.2
+
+| id | family | where its copies lie | expected (estimate) |
+|----|--------|----------------------|--------------------:|
+| I-HOLD | a declaration's hold and its release: `hold_keyexpr`'s look and compare-exchange, twice in each `EntityPlace::put`; `release_keyexpr` in each undeclaration and in the engine's `let_go_of_keyexpr` | the row's two holds made by one body over the pair `EntityKey::holds` answers, and the release by one | -60 to -150 |
+| I-KEY | the key arena's maker (`KeyMaker::shared`, `KeySpace::key`, `SessionKeys::key`) inlined in `declare_keyexpr_where`, `Declaring::entity_key` and the door's key: the key row of section 2 reads `SessionKeys::key` 614 and `KeySpace::key` 437 against zenoh-pico's 1,858 for the whole row | one body that keeps a key's text, every declaration calling it | -150 to -400 |
+| I-SLOT | the slot map's typed readers (`get`, `get_mut`, `entry`, `next_in`, `live_handle_at`) around the bodies already out of line (`find_row`, `next_row`, `Core`): 5,975 bytes over 54 bodies | the reader's part that does not depend on the row type (the handle's check and the place's address) over `RawSlots` | to be read |
+| T-OWN | 5.6: an entity's own key declared inside its declaration | the door's `EntityKey::up_to`, its drop, `acquire_keyexpr`'s call and the engine's look for the own row | -150 to -350 |
+
+The receive and the delivery (+857, hot) are read in the same listing, for the copies of the
+fan's start (`PinnedFanOut::new` and `hand_row_by_row` in each of `hand_lent_push`,
+`hand_copied_records` and `hand_plain_puts`), but no step is proposed on them before the reading
+separates the copies from the receive's own instructions.
