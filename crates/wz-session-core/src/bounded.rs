@@ -2526,13 +2526,14 @@ impl<'a> TableLender<'a> {
     }
 
     /// The span of `rows` rows of `stride` bytes, at most `ceiling`, as the arena lends it
-    /// (`Arena::lend_rows`). Once a table is refused, this one among them, a span of no rows
+    /// (`Arena::take_rows`). Once a table is refused, this one among them, a span of no rows
     /// where the arena has got to, which takes nothing and starts on [`ARENA_ALIGN`] as every span
     /// does: the table made over it holds no value, as a full one, so its maker needs no path of
     /// its own for a refusal.
     ///
-    /// The rows are `stride` bytes each, counted here: every table of a session's open is lent
-    /// through this one body, out of line, and each would carry the count and the refusal's
+    /// The rows are `stride` bytes each, counted here: every table of rows is lent through this
+    /// one body, out of line, the arena's own lends ([`Arena::lend`], `Arena::vacant`) among
+    /// them, so the arena's bump is written once and each table carries no count and no refusal's
     /// bookkeeping of its own.
     #[inline(never)]
     pub(crate) fn lend_stride(
@@ -2741,18 +2742,10 @@ impl Arena {
         &mut self,
         rows: usize,
     ) -> Result<BoundedVec<T, N, Lent>, LendRefused> {
-        const {
-            assert!(
-                core::mem::align_of::<T>() <= ARENA_ALIGN,
-                "a row of a lent table asks for more alignment than an arena's spans start on"
-            )
-        };
-        let (at, room) =
-            self.lend_rows(rows, N, Self::stride_bytes(rows, core::mem::size_of::<T>()))?;
-        // SAFETY: `lend_rows` handed out a span of `room` rows of `T` lent to nothing before,
-        // inside the arena, starting on `ARENA_ALIGN`, which is at least `T`'s alignment
-        // (asserted above).
-        Ok(unsafe { BoundedVec::lent_over(at.cast::<T>(), room) })
+        // A set of one table: lent through the lender's one body, and refused as it refuses it.
+        let mut lend = TableLender::new(self);
+        let table = lend.table::<T, N>(rows);
+        lend.finish().map(|()| table)
     }
 
     /// Where the next span starts: a span of no bytes, aligned to [`ARENA_ALIGN`] as every span
@@ -2763,28 +2756,13 @@ impl Arena {
         unsafe { NonNull::new_unchecked(self.base.as_ptr().add(self.lent)) }
     }
 
-    /// The untyped half of [`Self::lend`], compiled once for every row type: the span of `rows`
-    /// rows taking `bytes` (`None` past the address space), at most `ceiling`, and the rows
-    /// counted in 32 bits. Refused, taking nothing, past the ceiling, past what is left or past a
-    /// 32-bit count. A table of several columns lends each through this, in one body of its own
-    /// for every row type (`slot_map`).
-    #[inline(never)]
-    pub(crate) fn lend_rows(
-        &mut self,
-        rows: usize,
-        ceiling: usize,
-        bytes: Option<usize>,
-    ) -> Result<(NonNull<u8>, u32), LendRefused> {
-        match self.take_rows(rows, ceiling, bytes) {
-            Some(span) => Ok(span),
-            None => Err(self.refusal(rows, ceiling, bytes)),
-        }
-    }
-
-    /// The span [`Self::lend_rows`] lends, or `None` where it refuses one: the lend alone, a bump
-    /// of the arena's mark after one test of the rows, written into each body that lends rows. An
-    /// arena its plan reserved refuses none of the lends that plan counted, so the reason of a
-    /// refusal is made apart, by [`Self::refusal`], and only when there is one.
+    /// The span of `rows` rows taking `bytes` (`None` past the address space), at most
+    /// `ceiling`, the rows counted in 32 bits, or `None` where it is refused: past the ceiling,
+    /// past what is left or past a 32-bit count, taking nothing. The lend alone, a bump of the
+    /// arena's mark after one test of the rows, written into the one body every table of rows is
+    /// lent through (`TableLender::lend_stride`). An arena its plan reserved refuses none of the
+    /// lends that plan counted, so the reason of a refusal is made apart, by [`Self::refusal`],
+    /// and only when there is one.
     #[inline(always)]
     fn take_rows(
         &mut self,
@@ -2968,19 +2946,18 @@ impl Arena {
         size: usize,
         count: usize,
     ) -> Result<LentByteCells<F>, LendRefused> {
-        let Some(cells) = self.cell_spans(size, count) else {
-            return Err(self.cells_refusal(size, count));
-        };
-        // SAFETY: `cell_spans` lent both spans to this table alone, its flags zero and its bytes
-        // zero.
-        Ok(unsafe { cells.table() })
+        // A set of one table: lent through the lender's one body, and refused as it refuses it.
+        let mut lend = TableLender::new(self);
+        let cells = lend.byte_cells_of::<F>(size, count);
+        lend.finish().map(|()| cells)
     }
 
-    /// The untyped half of [`Self::lend_byte_cells_of`], compiled once for every form of flag: the
+    /// The untyped half of [`Self::lend_byte_cells_of`], written once, into the one body every
+    /// table of buffers of every form of flag is lent through (`TableLender::cell_spans`): the
     /// next span holds `count` flags, each written zero, the byte of a free flag of every form,
     /// and the one after it `count` buffers of `size` bytes, written zero. `None`, taking
     /// nothing, past what is left, whose reason is made apart ([`Self::cells_refusal`]).
-    #[inline(never)]
+    #[inline(always)]
     fn cell_spans(&mut self, size: usize, count: usize) -> Option<CellSpans> {
         // `lent` never passes `bytes`.
         let left = self.bytes.wrapping_sub(self.lent);
@@ -4247,10 +4224,10 @@ mod tests {
     }
 
     /// A table counted past 32 bits is refused as over the 32-bit ceiling by the arena and by a
-    /// lender alike, after its ceiling and its bytes were judged, and takes nothing: the two
-    /// bodies that lend rows judge by one rule and make one refusal. Turned red by a lend that takes
-    /// a count past 32 bits, or by a refusal judged in another order than the lend's (rows of no
-    /// bytes past 32 bits are within their ceiling and within what is left).
+    /// lender alike, after its ceiling and its bytes were judged, and takes nothing: the arena's
+    /// lend is a lender's, so both judge by one rule and make one refusal. Turned red by a lend
+    /// that takes a count past 32 bits, or by a refusal judged in another order than the lend's
+    /// (rows of no bytes past 32 bits are within their ceiling and within what is left).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_arena_and_a_lender_refuse_a_count_past_32_bits_alike() {
