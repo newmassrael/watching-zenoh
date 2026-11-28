@@ -357,8 +357,8 @@ impl<const TASKS: usize, const BYTES: usize> Default for TaskTable<TASKS, BYTES>
 /// Held by a count: the executor, every waker and every join handle of its cells. Its cells lie
 /// where `new` wrote them until the store goes, so a reference to one is good for as long as a
 /// count is held. A table that takes memory after it is made holds stores of bare cells besides
-/// (`Taking`), which a spawn gives the bytes a task needs (`fit_cell`); only such a store gives
-/// those bytes back when it goes.
+/// (`TakesMemory`), which a spawn gives the bytes a task needs (`fit_cell`); only such a store
+/// gives those bytes back when it goes.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(crate) struct TaskStore {
     /// The cells, at the front of the block: written by `new`, dropped by the store's drop.
@@ -617,8 +617,9 @@ fn give_back_fitted(cells: &[TaskCell]) {
 }
 
 /// The cells of a table that takes memory after it is made, beside the cells it reserved: what
-/// only such a table does, behind `TakesMemory`, which only `ExecutorState::try_growing` and
-/// `ExecutorState::try_opening` make, so a runtime whose table is reserved links none of it.
+/// only such a table does, behind `TakesMemory`. Only `ExecutorState::try_growing` makes one
+/// (`Growing`) and only `ExecutorState::opening_in` the other (`Adding`), so a runtime whose
+/// table is reserved links neither, and one whose table grows links none of what an open does.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 trait TakesMemory: Send + Sync {
     /// The cell at `index` among these cells, read inside the section `cs` the caller holds.
@@ -628,11 +629,13 @@ trait TakesMemory: Send + Sync {
     fn count(&self) -> usize;
 
     /// Take a free cell among these for a task of `need` bytes at `align`, given the bytes it
-    /// needs, or say why none was: none free (`Ok`), or bytes no allocation can have.
+    /// needs, or say why none was: none free (`Ok`), bytes no allocation can have, or a heap
+    /// with no room for them.
     fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal>;
 
-    /// The open is over: a cell with no bytes is given none from now on.
-    fn seal(&self);
+    /// The open is over: a cell with no bytes is given none from now on. Nothing for a table that
+    /// has no open.
+    fn seal(&self) {}
 }
 
 /// How a spawn went among the cells of a `TakesMemory`.
@@ -644,31 +647,65 @@ enum Taken {
     Full { any: bool, room: bool },
 }
 
-/// Stores of bare cells, which a spawn gives the bytes its task needs: the one an opening table
-/// adds for what its open spawns, or the chunks a grown table adds when every cell is taken.
+/// Give `cell`, which a spawn took (`Spawning`), the bytes a task of `need` bytes at `align`
+/// needs (`fit_cell`): the cell taken, or, refused, the cell given back and the cause.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-struct Taking {
+fn fitted(cell: &'static TaskCell, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
+    match fit_cell(cell, need, align) {
+        Ok(buf) => Ok(Taken::Cell(cell, buf)),
+        Err(why) => {
+            ExecutorState::release(cell);
+            Err(why)
+        }
+    }
+}
+
+/// The chunks of bare cells a grown table adds when every cell is taken: the first of
+/// `FIRST_CHUNK` cells, each after as large as the table before it, none ever moved, so the cell
+/// a waker points at stands. Any free cell takes a task: it keeps its bytes when they are enough
+/// and is given new ones when they are not (`fit_cell`), so a grown table refuses a task only for
+/// a heap with no room for it.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+struct Growing {
     chunks: Mutex<RefCell<Vec<Shared<TaskStore>>>>,
-    /// A chunk is added when every cell is taken, and a free cell too small for a task is given
-    /// new bytes: what a grown table does.
-    grows: bool,
-    /// The open is over (`ExecutorState::seal`).
-    sealed: AtomicBool,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl Taking {
-    fn over(chunks: Vec<Shared<TaskStore>>, grows: bool) -> Self {
-        Self {
-            chunks: Mutex::new(RefCell::new(chunks)),
-            grows,
-            sealed: AtomicBool::new(false),
+impl Growing {
+    /// Add a chunk of as many bare cells as the table holds, `held`, `FIRST_CHUNK` at least, and
+    /// take its first cell for a spawn on local set `set`. Refused as `HeapRefused` when the
+    /// heap has no room for the chunk or for its row in the table of chunks, and as `NoTaskCell`
+    /// for a chunk whose cells would lie past the address space: a grown table's cell fits any
+    /// task, so the want of a cell is the cause.
+    fn add_chunk(&self, held: usize, set: u32) -> Result<&'static TaskCell, SpawnRefusal> {
+        let chunk =
+            TaskStore::try_new::<false>(held.max(FIRST_CHUNK), None, Some(give_back_fitted))
+                .ok_or(SpawnRefusal::HeapRefused)?;
+        let first = chunk.cells().first().ok_or(SpawnRefusal::NoTaskCell)?;
+        // The row is reserved, the first cell taken and the chunk placed in one section, so no
+        // other context takes the room or the cell between them; a chunk that finds no room is
+        // handed back and let go of after the section.
+        let unplaced = crate::cs::with(|cs| {
+            let mut chunks = self.chunks.borrow(cs).borrow_mut();
+            if chunks.try_reserve(1).is_err() {
+                return Some(chunk);
+            }
+            first.meta_in(cs, |meta| {
+                meta.state = State::Spawning;
+                meta.set = set;
+            });
+            chunks.push(chunk);
+            None
+        });
+        match unplaced {
+            Some(_) => Err(SpawnRefusal::HeapRefused),
+            None => Ok(first),
         }
     }
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl TakesMemory for Taking {
+impl TakesMemory for Growing {
     fn cell_at(&self, index: usize, cs: CriticalSection<'_>) -> Option<&'static TaskCell> {
         let mut left = index;
         for chunk in self.chunks.borrow(cs).borrow().iter() {
@@ -693,84 +730,96 @@ impl TakesMemory for Taking {
     }
 
     fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
-        // A grown table gives any free cell the bytes a task needs; one whose open lasts gives
-        // them to a free cell that has none yet; either takes a free cell whose bytes the task fits.
-        let refits = self.grows;
-        let fills = !self.sealed.load(Ordering::Acquire);
-        let mut any = false;
-        let mut room = false;
         // The search is one section: it takes the first free cell it finds, which no other context
+        // may take between its look and its claim, and counts the cells it passes, which are all of
+        // them when none is free: the size of the chunk added then.
+        let mut held: usize = 0;
+        let found = crate::cs::with(|cs| {
+            for chunk in self.chunks.borrow(cs).borrow().iter() {
+                let cells = chunk.cells();
+                for cell in cells {
+                    if ExecutorState::take_free(cell, set, cs).is_some() {
+                        return Some(cell);
+                    }
+                }
+                held = held.saturating_add(cells.len());
+            }
+            None
+        });
+        let cell = match found {
+            Some(cell) => cell,
+            None => self.add_chunk(held, set)?,
+        };
+        fitted(cell, need, align)
+    }
+}
+
+/// The bare cells an opening table holds beside the cells it reserved, as many as its open may
+/// add: while the open lasts a free cell with no bytes takes a task and is given the bytes it
+/// needs, kept for the next task they fit; a cell takes a task its bytes fit at any time. The table
+/// adds no cell past these.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+struct Adding {
+    /// The cells: none for an open that adds none.
+    chunk: Option<Shared<TaskStore>>,
+    /// The open is over (`ExecutorState::seal`).
+    sealed: AtomicBool,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Adding {
+    /// The cells, none for an open that adds none.
+    fn cells(&self) -> &'static [TaskCell] {
+        match &self.chunk {
+            Some(chunk) => chunk.cells(),
+            None => &[],
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl TakesMemory for Adding {
+    fn cell_at(&self, index: usize, _cs: CriticalSection<'_>) -> Option<&'static TaskCell> {
+        self.cells().get(index)
+    }
+
+    fn count(&self) -> usize {
+        self.cells().len()
+    }
+
+    fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
+        let cells = self.cells();
+        let fills = !self.sealed.load(Ordering::Acquire);
+        let mut room = false;
+        // The search is one section: it takes the first free cell it may, which no other context
         // may take between its look and its claim.
         let found = crate::cs::with(|cs| {
-            self.chunks
-                .borrow(cs)
-                .borrow()
-                .iter()
-                .flat_map(|chunk| chunk.cells().iter())
-                .find_map(|cell| {
-                    any = true;
-                    cell.meta_in(cs, |meta| {
-                        let fits = meta.cap >= need && meta.buf_align >= align;
-                        room |= fits;
-                        let empty = meta.buf.is_null();
-                        if meta.state == State::Free && (refits || fits || (fills && empty)) {
-                            meta.state = State::Spawning;
-                            meta.set = set;
-                            cell.ended.store(false, Ordering::Relaxed);
-                            Some((cell, meta.buf))
-                        } else {
-                            None
-                        }
-                    })
-                })
-        });
-        let (cell, buf) = match found {
-            Some(taken) => taken,
-            None if self.grows => {
-                // A heap with no room for the chunk, or for its row in the table of chunks, refuses
-                // the task as one with no room for its cell's bytes, counted.
-                let Some(chunk) = TaskStore::try_new::<false>(
-                    self.count().max(FIRST_CHUNK),
-                    None,
-                    Some(give_back_fitted),
-                ) else {
-                    return Err(SpawnRefusal::HeapRefused);
-                };
-                let Some(first) = chunk.cells().first() else {
-                    return Ok(Taken::Full { any, room });
-                };
-                // Taken before the chunk is the table's, so no other spawn finds it free.
-                first.with_meta(|meta| {
-                    meta.state = State::Spawning;
-                    meta.set = set;
-                });
-                // The row is reserved and the chunk placed in one section, so no other context
-                // takes the room between them; a chunk that finds none is handed back and let go.
-                let unplaced = crate::cs::with(|cs| {
-                    let mut chunks = self.chunks.borrow(cs).borrow_mut();
-                    if chunks.try_reserve(1).is_err() {
-                        return Some(chunk);
+            cells.iter().find_map(|cell| {
+                cell.meta_in(cs, |meta| {
+                    let fits = meta.cap >= need && meta.buf_align >= align;
+                    room |= fits;
+                    if meta.state == State::Free && (fits || (fills && meta.buf.is_null())) {
+                        meta.state = State::Spawning;
+                        meta.set = set;
+                        cell.ended.store(false, Ordering::Relaxed);
+                        Some((cell, meta.buf))
+                    } else {
+                        None
                     }
-                    chunks.push(chunk);
-                    None
-                });
-                if unplaced.is_some() {
-                    return Err(SpawnRefusal::HeapRefused);
-                }
-                (first, ptr::null_mut())
-            }
-            None => return Ok(Taken::Full { any, room }),
+                })
+            })
+        });
+        let Some((cell, buf)) = found else {
+            return Ok(Taken::Full {
+                any: !cells.is_empty(),
+                room,
+            });
         };
-        if !refits && !buf.is_null() {
+        // A cell taken with bytes is one they fit; one with none is given them.
+        if !buf.is_null() {
             return Ok(Taken::Cell(cell, buf));
         }
-        match fit_cell(cell, need, align) {
-            Ok(buf) => Ok(Taken::Cell(cell, buf)),
-            Err(why) => {
-                ExecutorState::release(cell);
-                Err(why)
-            }
-        }
+        fitted(cell, need, align)
     }
 
     fn seal(&self) {
@@ -1031,9 +1080,9 @@ unsafe fn drop_erased<T>(ptr: *mut u8) {
     unsafe { ptr::drop_in_place(ptr.cast::<T>()) }
 }
 
-/// Give a bare `cell` (a cell of a `Taking`), which the caller has taken (`Spawning`), bytes for
-/// a task of `need` bytes at `align`: the ones it has when they are enough, which is what lets a
-/// grown table spawn again without allocating, or new ones in their place. Refused, the cell's
+/// Give a bare `cell` (a cell of a `TakesMemory`), which the caller has taken (`Spawning`), bytes
+/// for a task of `need` bytes at `align`: the ones it has when they are enough, which is what lets
+/// a grown table spawn again without allocating, or new ones in their place. Refused, the cell's
 /// bytes as they were, as `TooLarge` for a size and alignment no allocation can have, and as
 /// `HeapRefused` when the heap has none to give.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1148,7 +1197,10 @@ impl ExecutorState {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn try_growing() -> Option<Self> {
         let store = TaskStore::try_new::<false>(0, None, None)?;
-        let taking = crate::kept::try_box(Taking::over(Vec::new(), true)).ok()?;
+        let taking = crate::kept::try_box(Growing {
+            chunks: Mutex::new(RefCell::new(Vec::new())),
+        })
+        .ok()?;
         let mut state = Self::over(Cells::Store(store), None, &MANY_CELLS);
         state.taking = Some(taking);
         Some(state)
@@ -1176,22 +1228,24 @@ impl ExecutorState {
     }
 
     /// [`Self::try_opening`] over the cells `store` reserved, or `None`, with `store` let go of and
-    /// nothing of the heap kept, when the heap refuses the added cells or their table.
+    /// nothing of the heap kept, when the heap refuses the added cells or the state that holds
+    /// them.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn opening_in(store: Shared<TaskStore>, added: usize) -> Option<Self> {
         let cell_bytes = store.cell_bytes;
-        let mut chunks = Vec::new();
-        if added > 0 {
-            chunks.try_reserve_exact(1).ok()?;
-            let chunk = TaskStore::try_new::<false>(added, None, Some(give_back_fitted))?;
-            // Within the room reserved just above: the table of chunks is never grown here.
-            if let Some(row) = chunks.spare_capacity_mut().first_mut() {
-                row.write(chunk);
-                // SAFETY: the first row, past none, was written just above, within the capacity.
-                unsafe { chunks.set_len(1) };
-            }
-        }
-        let taking = crate::kept::try_box(Taking::over(chunks, false)).ok()?;
+        let chunk = match added {
+            0 => None,
+            _ => Some(TaskStore::try_new::<false>(
+                added,
+                None,
+                Some(give_back_fitted),
+            )?),
+        };
+        let taking = crate::kept::try_box(Adding {
+            chunk,
+            sealed: AtomicBool::new(false),
+        })
+        .ok()?;
         let mut state = Self::over(Cells::Store(store), cell_bytes, &MANY_CELLS);
         state.taking = Some(taking);
         Some(state)
@@ -2374,6 +2428,81 @@ mod tests {
         assert_eq!(state.capacity(), 2);
         ExecutorState::release(first);
         ExecutorState::release(second);
+    }
+
+    /// An opening table sealed before its bare cell was given bytes gives it none: a task no
+    /// reserved cell fits is refused as too large, and one they fit waits for a reserved cell.
+    /// Turned red by a sealed table that still gives an empty cell bytes (the first claim taken),
+    /// or by a refusal that names the want of a cell for a task no cell fits.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_sealed_opening_table_gives_an_empty_cell_no_bytes() {
+        let state = ExecutorState::opening(1, 64, 1);
+        state.seal();
+        assert_eq!(
+            state.claim_bytes(0, 200, 8).map(|_| ()),
+            Err(SpawnRefusal::TooLarge)
+        );
+        let (reserved, _) = state.claim_bytes(0, 32, 8).expect("the reserved cell");
+        assert_eq!(
+            state.claim_bytes(0, 32, 8).map(|_| ()),
+            Err(SpawnRefusal::NoTaskCell)
+        );
+        assert_eq!(
+            state.refusals(),
+            Refusals {
+                no_task_cell: 1,
+                too_large: 1,
+                heap_refused: 0,
+            }
+        );
+        assert_eq!(state.capacity(), 2);
+        ExecutorState::release(reserved);
+    }
+
+    /// A grown table adds a chunk of `FIRST_CHUNK` cells for its first task, takes the first free
+    /// cell for any task after, giving it more bytes when it has too few, and adds a chunk as large
+    /// as the table once every cell is taken. Turned red by a search that passes over a free cell
+    /// too small for the task, or a chunk sized other than the table it doubles.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_growing_table_refits_a_free_cell_and_doubles_when_full() {
+        let state = ExecutorState::try_growing().expect("the heap has room");
+        let (first, _) = state
+            .claim_bytes(0, 8, 8)
+            .expect("a cell of the first chunk");
+        assert_eq!(state.capacity(), FIRST_CHUNK);
+        ExecutorState::release(first);
+        let (again, buf) = state
+            .claim_bytes(0, 512, 8)
+            .expect("the same cell, given more bytes");
+        assert!(ptr::eq(first, again));
+        assert!(again.with_meta(|meta| meta.cap >= 512 && meta.buf == buf));
+        let mut taken = Vec::from([again]);
+        for _ in 1..FIRST_CHUNK {
+            let (cell, _) = state
+                .claim_bytes(0, 8, 8)
+                .expect("a free cell of the chunk");
+            taken.push(cell);
+        }
+        assert_eq!(
+            state.capacity(),
+            FIRST_CHUNK,
+            "no chunk added while one is free"
+        );
+        let (cell, _) = state
+            .claim_bytes(0, 8, 8)
+            .expect("a cell of a second chunk");
+        taken.push(cell);
+        assert_eq!(
+            state.capacity(),
+            2 * FIRST_CHUNK,
+            "the chunk is as large as the table"
+        );
+        assert_eq!(state.refusals(), Refusals::default());
+        for cell in taken {
+            ExecutorState::release(cell);
+        }
     }
 
     /// A place claimed and let go of unstarted gives its cell back; one started is the task's,
