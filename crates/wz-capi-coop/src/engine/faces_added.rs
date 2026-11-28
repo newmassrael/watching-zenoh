@@ -85,11 +85,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face's tomb counted among them. Such a place is given up first: a face
-    /// that comes outweighs a departure owed to a listener's replay (`told`).
+    /// that comes outweighs a departure owed to a listener's replay (`told`). A place kept for a
+    /// departure untold is not: the face is refused, and counted apart when those places alone
+    /// fill the table. Each call that answers `true` is one refusal.
     fn faces_full(&mut self) -> bool {
         #[cfg(feature = "connectivity")]
         if self.transport.links.held() > self.config.max_faces {
             self.give_up_a_departure();
+        }
+        // A refusal the departures untold make is counted apart: no place is kept for them
+        // beside `max_faces`, so a slow watcher of the faces turns faces away, and this says so.
+        #[cfg(feature = "connectivity")]
+        if self.full_for_untold() {
+            self.session.note_refused_for_untold();
         }
         self.transport.links.held() > self.config.max_faces
     }

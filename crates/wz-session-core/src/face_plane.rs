@@ -140,6 +140,9 @@ struct Order {
     /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
     /// ([`FacePlane::hand_out`]).
     telling: bool,
+    /// How many faces that came were refused while the places that would have taken them held
+    /// departures untold ([`FacePlane::refused_for_untold`]).
+    refused_held: u64,
 }
 
 impl Order {
@@ -187,6 +190,7 @@ impl<K: LockFamily> FacePlane<K> {
                     next: 0,
                     owed: false,
                     telling: false,
+                    refused_held: 0,
                 })
             });
         }
@@ -255,6 +259,21 @@ impl<K: LockFamily> FacePlane<K> {
     /// with no lock taken: what a pass that hands out nothing asks, and the only thing it asks.
     pub fn owed(&self) -> bool {
         self.order.is_pending()
+    }
+
+    /// A face that came was refused for want of a place, and without the places held for
+    /// departures untold there was one: counted apart from a refusal of a table its standing
+    /// faces fill, so what a slow watcher costs reads here. A place whose departure is untold is
+    /// given to no face, and no place is kept in reserve for one beside the bound.
+    pub fn refused_for_untold(&self) {
+        self.order
+            .with(|order| order.refused_held = order.refused_held.saturating_add(1));
+    }
+
+    /// How many faces were refused for the places departures untold held
+    /// ([`Self::refused_for_untold`]).
+    pub fn refusals_held(&self) -> u64 {
+        self.order.with(|order| order.refused_held)
     }
 
     /// The owner of the places found none holding a change, under the lock it holds them by,
@@ -345,6 +364,10 @@ pub trait FaceReports {
 
     /// Hold untold in `place` that its face went, as `of`.
     fn went<T>(&self, place: &mut Untold<T>, of: T);
+
+    /// Count a face refused for the places departures untold held
+    /// ([`FacePlane::refused_for_untold`]).
+    fn refused_for_untold(&self);
 }
 
 impl FaceReports for () {
@@ -360,6 +383,9 @@ impl FaceReports for () {
 
     #[inline]
     fn went<T>(&self, _place: &mut Untold<T>, _of: T) {}
+
+    #[inline]
+    fn refused_for_untold(&self) {}
 }
 
 impl<K: LockFamily> FaceReports for FacePlane<K> {
@@ -375,6 +401,10 @@ impl<K: LockFamily> FaceReports for FacePlane<K> {
 
     fn went<T>(&self, place: &mut Untold<T>, of: T) {
         FacePlane::went(self, place, of);
+    }
+
+    fn refused_for_untold(&self) {
+        FacePlane::refused_for_untold(self);
     }
 }
 
@@ -392,6 +422,10 @@ impl<T: FaceReports> FaceReports for Arc<T> {
     fn went<U>(&self, place: &mut Untold<U>, of: U) {
         T::went(self, place, of);
     }
+
+    fn refused_for_untold(&self) {
+        T::refused_for_untold(self);
+    }
 }
 
 /// The owner of a plane placed in a session's arena, which the session's state holds.
@@ -408,6 +442,10 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
 
     fn went<U>(&self, place: &mut Untold<U>, of: U) {
         T::went(self, place, of);
+    }
+
+    fn refused_for_untold(&self) {
+        T::refused_for_untold(self);
     }
 }
 
@@ -610,6 +648,18 @@ mod tests {
         );
         assert!(!plane.owed(), "nothing is left owed");
         assert!(!plane.hand_out(take_from(&plane, &places)));
+    }
+
+    /// A face refused for the places departures untold held is counted by the plane, from none.
+    /// Turned red by a plane that counts no such refusal, or one made with a count.
+    #[test]
+    fn a_face_refused_for_untold_departures_is_counted() {
+        let plane = plane::<StdLocks>();
+        assert_eq!(plane.refusals_held(), 0, "a plane is made with none");
+        plane.refused_for_untold();
+        plane.refused_for_untold();
+        assert_eq!(plane.refusals_held(), 2);
+        assert!(!plane.owed(), "a refusal is no change of a face");
     }
 
     /// Watchers are numbered from 1, each stopped by its own id once; the plane is watched while

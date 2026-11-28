@@ -141,6 +141,14 @@ impl FaceTold {
     }
 }
 
+/// Whether a table of `held` places, `untold` of them held beside the dial role's for departures
+/// untold, that is full for `max_faces`, would have had room without those: what makes a refusal
+/// one of the departures untold rather than of the faces that stand.
+#[cfg(feature = "listen")]
+fn full_for_untold(held: usize, untold: usize, max_faces: usize) -> bool {
+    held > max_faces && held.saturating_sub(untold) <= max_faces
+}
+
 /// Whether the place of `face`, departed, is owed to no one: no replaying listener is owed its
 /// tomb, and its watchers were told it went.
 fn place_is_spent<C: ClockSource + 'static, L: CoopLinks + 'static>(face: &Face<C, L>) -> bool {
@@ -456,6 +464,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session.registry.free_kept(at);
     }
 
+    /// Whether the table is full for `max_faces` only by the places taken faces keep for their
+    /// departures untold: a face refused now is counted apart (`FacePlane::refused_for_untold`).
+    /// The dial role's place is its own and counts in neither.
+    #[cfg(feature = "listen")]
+    pub(super) fn full_for_untold(&self) -> bool {
+        let untold = self
+            .transport
+            .links
+            .faces()
+            .filter(|face| face.id != DIAL_FACE && face.untold.owes_departure())
+            .count();
+        full_for_untold(self.transport.links.held(), untold, self.config.max_faces)
+    }
+
     /// Give up the first departed place whose departure its watchers were told, whose replaying
     /// listeners are then not told its row left: what a face that comes to a full table takes
     /// (`faces_full`). A place whose departure is untold is not given up: the state its watchers
@@ -567,6 +589,28 @@ mod tests {
             face.owes(ToldPlane::Transports, 0, &key),
             "listener 0 is still owed the first row's departure"
         );
+    }
+
+    /// A full table is full for its departures untold exactly when, without the places they hold,
+    /// it had room. Turned red by a rule that counts every refusal of a table holding one, or
+    /// none of a table whose standing faces alone leave room.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_table_is_full_for_its_untold_departures_only_when_they_fill_it() {
+        assert!(
+            !full_for_untold(3, 1, 3),
+            "a table with room refuses nothing"
+        );
+        assert!(
+            full_for_untold(4, 1, 3),
+            "one untold departure takes the last place"
+        );
+        assert!(full_for_untold(4, 4, 3), "every place held for one");
+        assert!(
+            !full_for_untold(5, 1, 3),
+            "the faces that stand fill it without the departure"
+        );
+        assert!(!full_for_untold(4, 0, 3), "no departure untold");
     }
 
     /// A departed place is spent once its tomb is owed to no one, and a listener forgotten is

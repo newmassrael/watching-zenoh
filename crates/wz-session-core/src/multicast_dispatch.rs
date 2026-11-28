@@ -946,6 +946,10 @@ pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = Fixed
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
+    /// How many of [`Self::join_refusals`] the rows the host keeps for untold departures made
+    /// (`RowsHeld`): the members that stand alone were below the cap. A slow watcher of the
+    /// faces holds those rows, so this says what it costs, which the total does not.
+    join_refusals_held: u32,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
@@ -1002,6 +1006,18 @@ impl RowsHeld {
     }
 }
 
+/// A new member's admission to a group's table ([`MulticastDispatcher::admission`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// The members that stand and the rows held are below the cap.
+    Admits,
+    /// The members that stand are below the cap, and the rows held for untold departures fill
+    /// it.
+    Held,
+    /// The members that stand fill the cap.
+    Full,
+}
+
 /// The predicate a host installs on a [`MulticastDispatcher`] to admit or drop each inbound
 /// message of the group: `true` keeps the message. `Send + Sync` because the dispatcher moves into
 /// the drive task and the host keeps the state the predicate reads (its policy) on another thread.
@@ -1049,6 +1065,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
                 config: _,
                 running: _,
                 join_refusals: _,
+                join_refusals_held: _,
                 incompatible_joins: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
@@ -1087,6 +1104,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
+            addr_of_mut!((*at).join_refusals_held).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
@@ -1268,13 +1286,30 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     }
 
     /// Whether the table admits one more member: the members that stand, and the rows the host
-    /// keeps for members that went, are fewer than [`Self::member_cap`].
-    fn admits_another(&self) -> bool {
+    /// keeps for members that went, are fewer than [`Self::member_cap`]; and when not, whether
+    /// the members that stand alone fill it.
+    fn admission(&self) -> Admission {
         #[cfg(feature = "alloc")]
         let held = self.rows_held.as_ref().map_or(0, RowsHeld::get);
         #[cfg(not(feature = "alloc"))]
         let held = 0;
-        self.active_peers().saturating_add(held) < self.member_cap()
+        let standing = self.active_peers();
+        let cap = self.member_cap();
+        if standing.saturating_add(held) < cap {
+            Admission::Admits
+        } else if standing < cap {
+            Admission::Held
+        } else {
+            Admission::Full
+        }
+    }
+
+    /// Count a JOIN turned away as `admission` judged it, apart when the rows held made it.
+    fn count_refusal(&mut self, admission: Admission) {
+        self.join_refusals = self.join_refusals.saturating_add(1);
+        if admission == Admission::Held {
+            self.join_refusals_held = self.join_refusals_held.saturating_add(1);
+        }
     }
 
     /// Drop from one owned inbound outcome the messages the installed gate refuses, in place and
@@ -1880,14 +1915,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
             peer.whatami = baseline.whatami;
             return JoinOutcome::Refreshed;
         }
-        let row = if self.admits_another() {
+        let admission = self.admission();
+        let row = if admission == Admission::Admits {
             self.free_row()
         } else {
             None
         };
         // A free row is one of the table's, so its slot is there.
         let Some((idx, peer)) = row.and_then(|idx| Some((idx, self.peers.get_mut(idx)?))) else {
-            self.join_refusals = self.join_refusals.saturating_add(1);
+            self.count_refusal(admission);
             return JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         };
         peer.admit(src, zid, baseline, qos_next_sns, now_ms);
@@ -1905,6 +1941,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// nor is a JOIN refused for what it advertises.
     pub const fn join_refusals(&self) -> u32 {
         self.join_refusals
+    }
+
+    /// How many of [`Self::join_refusals`] the rows the host keeps for members whose departure
+    /// it has not told made (`Self::set_rows_held`): with the members that stand alone the table
+    /// had room.
+    pub const fn join_refusals_held(&self) -> u32 {
+        self.join_refusals_held
     }
 
     /// How many members the table may hold at once. A config that states no cap
@@ -1951,10 +1994,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// first, so its rule leaves the cap to that call alone. A session that is not running, or a
     /// Join from a member, is not turned away here.
     pub fn turn_away_at_capacity(&mut self, src: SocketAddr) -> bool {
-        if !self.running || self.find_by_src(src).is_some() || self.admits_another() {
+        if !self.running || self.find_by_src(src).is_some() {
             return false;
         }
-        self.join_refusals = self.join_refusals.saturating_add(1);
+        let admission = self.admission();
+        if admission == Admission::Admits {
+            return false;
+        }
+        self.count_refusal(admission);
         true
     }
 
@@ -3877,8 +3924,22 @@ mod tests {
             d.ingest_join(ZID_A, SRC_A, sn0(), 1),
             JoinOutcome::Refreshed
         );
+        assert_eq!(
+            (d.join_refusals(), d.join_refusals_held()),
+            (2, 2),
+            "both turned away by the row held"
+        );
         held.set(0);
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 2), JoinOutcome::Admitted);
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 3),
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull)
+        );
+        assert_eq!(
+            (d.join_refusals(), d.join_refusals_held()),
+            (3, 2),
+            "a table its standing members fill is no refusal of a row held"
+        );
     }
 
     /// A cap of none is a cap upstream takes: no member is admitted, and each Join is counted.
