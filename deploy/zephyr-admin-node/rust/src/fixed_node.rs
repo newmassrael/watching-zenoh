@@ -124,6 +124,22 @@ const SLOT_BYTES: usize = Slots::slot_bytes();
 #[used]
 pub static WZ_SESSION_SLOT_BYTES: [u8; SLOT_BYTES] = [0; SLOT_BYTES];
 
+/// The measured RAM of one record of the monitor's decisions at the rows this build keeps
+/// (`CONFIG_WZ_DECISION_ROWS`, decision D24 of `docs/session-lifecycle-intent.md`), as the SIZE of
+/// a symbol, read and held beside the slot by the same script and off by default for the same
+/// reason.
+#[cfg(feature = "slot-bytes-probe")]
+#[no_mangle]
+#[used]
+pub static WZ_DECISION_RING_BYTES: [u8; DECISION_RING_BYTES] = [0; DECISION_RING_BYTES];
+
+/// One record of the monitor's decisions, as the compiler lays it out for the target.
+#[cfg(feature = "slot-bytes-probe")]
+const DECISION_RING_BYTES: usize = {
+    use wz::session_lwip::decision_log::{DecisionLog, DECISION_ROWS};
+    core::mem::size_of::<DecisionLog<DECISION_ROWS>>()
+};
+
 // The tables above are held under the numbers the deploy file states for the machine
 // (`session_pool`): the sessions fit the generated table, the runtime's tables fit the
 // task and timer ceilings, and ONE typed session slot, as the compiler lays it out for

@@ -575,7 +575,7 @@ mod tests {
 
         let node = wz_session_core::credential_identity::zid_from_key_text(ZID);
         let mut rows = Vec::new();
-        CONTROL.decisions().each(|row| {
+        CONTROL.decisions().each(|_, row| {
             rows.push((row.subject, row.verb, row.peer, row.channel, row.decision));
         });
         std::assert_eq!(

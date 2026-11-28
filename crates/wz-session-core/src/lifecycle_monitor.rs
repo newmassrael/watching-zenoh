@@ -20,6 +20,8 @@
 //! (`HeapGrants`). Neither profile writes a predicate of its own.
 
 use crate::lifecycle_node::{Commander, Verb, Zid};
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The channel a request came over: the context of a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,55 +485,47 @@ impl Decided {
     }
 }
 
-/// A zid as a key spells it: the lowercase hex of the number its bytes are, least significant
-/// first.
-struct ZidText<'a>(&'a Zid);
-
-impl core::fmt::Display for ZidText<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:x}", u128::from_le_bytes(*self.0))
-    }
-}
-
+/// A commander in the words of the decision record (decision D24): `pipe`, `nobody`,
+/// `link:<zid>` or `sealed:<zid>`.
 impl core::fmt::Display for Commander<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Pipe => f.write_str("pipe"),
-            Self::Verified(zid) => write!(f, "verified:{}", ZidText(zid)),
-            Self::Sealed(zid) => write!(f, "sealed:{}", ZidText(zid)),
-            Self::Unproven => f.write_str("unproven"),
-        }
+        let subject = Subject::from(*self);
+        crate::lifecycle_wire::display_with(f, |out| {
+            crate::lifecycle_wire::write_subject(out, &subject);
+        })
     }
 }
 
-/// The record of a heap node: each decision is a line of the process's log, a refusal as a
-/// warning and a permit as a debug note, with the whole request, the key included.
+/// The count of the decisions every [`LogRecord`] of the process wrote: the log is the process's
+/// one stream, so its sequence numbers are the process's too.
+#[cfg(target_has_atomic = "32")]
+static LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// The record of a heap node: each decision is a line of the process's log in the words of the
+/// decision record (decision D24, `lifecycle_wire::DecisionLine`), the key the request arrived
+/// on included, a refusal as a warning and a permit as a debug note. `made` numbers the lines of
+/// the process, so a reader that filters the log still counts the decisions it did not see.
+///
+/// Built where the target adds atomically: the heap profile's hosts. A target with no atomic
+/// read-modify-write is a fixed node, which keeps its decisions in a ring of its own.
+#[cfg(target_has_atomic = "32")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LogRecord;
 
+#[cfg(target_has_atomic = "32")]
 impl DecisionRecord for LogRecord {
     fn record(&self, request: &Request<'_>, decision: Decision) {
-        let Request {
-            subject,
-            verb,
-            object,
-            channel,
-        } = request;
+        // The sequence number wraps as a counter of a stream does; a reader takes differences.
+        let made = LOGGED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let decided = Decided::of(request, decision);
+        let line = crate::lifecycle_wire::DecisionLine {
+            made,
+            decided: &decided,
+            key: request.object.key,
+        };
         match decision {
-            Decision::Permit(grounds) => crate::diag_debug!(
-                "lifecycle monitor: permit {verb:?} by {subject} over {channel:?} on peer {} \
-                 generation {:?} key {:?}: {grounds:?}",
-                object.peer,
-                object.generation,
-                object.key
-            ),
-            Decision::Deny(refusal) => crate::diag_warn!(
-                "lifecycle monitor: deny {verb:?} by {subject} over {channel:?} on peer {} \
-                 generation {:?} key {:?}: {refusal:?}",
-                object.peer,
-                object.generation,
-                object.key
-            ),
+            Decision::Permit(_) => crate::diag_debug!("lifecycle monitor: {line}"),
+            Decision::Deny(_) => crate::diag_warn!("lifecycle monitor: {line}"),
         }
     }
 }
