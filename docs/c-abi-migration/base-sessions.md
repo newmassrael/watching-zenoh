@@ -420,9 +420,10 @@ the family's name in the commit that makes it.
 
 **What it reads.** Each case of `deploy/inline_copies.json` (each a case of the size ledger),
 from the build that keeps its debug sections (the cost gate's case target, as in 6.2), as the size
-ledger's own reader of `.debug_info` read it (`dwarf_reading`), which now names each frame's
-function by its linkage name through DW_AT_abstract_origin and DW_AT_specification and gives each
-frame its own entry. The ledger parses a case's debug sections once, for its areas, and writes the
+ledger's own reader of `.debug_info` read it (`dwarf_reading`), which names each frame's
+function (its linkage name through DW_AT_abstract_origin and DW_AT_specification where an entry
+states one, else its DW_AT_name), gives each frame its own entry and places its function in the
+source (`placed_frames`): the file it is written in and the first line of it the copy holds. The ledger parses a case's debug sections once, for its areas, and writes the
 wz frames it read as the case's frames record (`frames-<case>.json.gz` beside its explain reports,
 with the sha256 of the library it read); the gate reads that record and parses no debug section,
 so Layer C1cs, whose shard reads 1,114 s of its 1,200 s, pays one parse per case, not two. A
@@ -434,15 +435,25 @@ a copy is the ranges DWARF states for it rather than runs of instructions groupe
 tool's text format is parsed.
 
 - A **copy** is one inlined call (one DW_TAG_inlined_subroutine entry, however many ranges).
-- Its **family** is the function's linkage name demangled, every generic argument list taken off
-  (`generic_key`) and an inherent impl's brackets dropped: `wz_session_core::slot_map::SlotMap::get`
-  is every instantiation of `SlotMap::get`; a trait impl keeps `<T as Trait>::f`.
+- Its **family** is the function's name without rustc's generic arguments in the module its code
+  is written in: `wz_session_core::slot_map::get` is every instantiation of `SlotMap::get`. The
+  case builds have line tables only (`wz_package.SHIP_DEBUG`), which state no linkage name, no
+  namespace and no declared file of a Rust function, only its DW_AT_name (`get<Keyexpr, ...>`);
+  the file is read from the line table, the one the rows of the copy's own bytes name, else the
+  one its own inlined calls are written in. The functions of one name in one file are therefore
+  one family: `key_arena::as_str` is `KeyRef::as_str` with the `KeyBacking` form that inlines
+  it (as 6.2 counted them), and `slot_map::get` holds the other `get`s of `slot_map.rs` with
+  `SlotMap::get`. A function named by its linkage name (a build with more debug information,
+  the prebuilt `core`) is that name demangled with every generic argument list taken off.
 - Its **bytes** are its ranges less a closure its caller handed it: a closure is the code of the
   function it is written in (6.2's rule), so its bytes are taken off every frame between it and its
-  writer in the byte's inline chain, and a closure is no family. A family counts each byte once
-  however its copies nest.
-- A function declared in the language runtime is no family: its inlined code is its caller's, as
-  in the ledger's areas.
+  writer in the byte's inline chain, and a closure is no family. A DW_AT_name does not name the
+  writer, so it is read from the text: the frame of the closure's file whose first line is the last
+  at or before the closure's (a function the closure is handed to begins after it, or before its
+  writer). A family counts each byte once however its copies nest.
+- A function written in the language runtime is no family: its inlined code is its caller's, as
+  in the ledger's areas. Its file is read the same way, so `core`'s generic functions
+  instantiated in the wz build are no family either.
 
 **The rule.** A family with at least 4 copies and 600 bytes (`threshold`) has a row in its case,
 `{"copies", "bytes"}`, moving down only. A family over the threshold with no row fails with
@@ -450,9 +461,9 @@ tool's text format is parsed.
 the reason its row moves up only in a commit that says why the hot path needs the copies; a reading
 under its row prints the tighter row, and a row whose family fell under the threshold prints that
 it can go. `hot` names the families the receive, the delivery or the put keeps in line, each with
-its reason: the "kept" rows of 6.2 (`KeyRef::as_str` in both forms, `SlotMap::get`, `next_in`,
-`next_from`, `session_tables::text`, `write_filter_row_open`, `DirectSlot::drop_pump` and
-`let_go`). A hot name no copy of a case is read under is printed with the case. A row not hot is
+its reason: the "kept" rows of 6.2, as families (`key_arena::as_str`, `slot_map::get`,
+`slot_map::next_in`, `slot_map::next_from`, `session_tables::text`,
+`session_tables::write_filter_row_open`, `engine::direct::drop_pump` and `engine::direct::let_go`). A hot name no copy of a case is read under is printed with the case. A row not hot is
 carried under `debt-pico-host-size-ceiling`. Every family 6.4 took out of line reads at or over
 the threshold in the API twin in 6.2 (the smallest, I-LOC's `split_once_byte`, 7 copies and 1,100
 bytes), so a step of 6.4 undone is refused there even where the client case holds too few copies.
@@ -471,3 +482,29 @@ gate's `--measure ID` reads.
 The rows are set from a measurement, never by hand: until the gate's `--measure` is run on the
 merged build and its rows committed, the C1cs leg fails each case with the rows it reads. That run is also where the hot names are read against the build's names, and a hot
 name printed as read under no family is corrected in the same commit.
+
+**The first run on a merged build read no family of 6.2** (`8c6d3c1f1f`, every case): the
+frames reached the gate (pico-client-coop-nostd: 1,957 functions, 15,538 copies), but every frame
+of wz code named its function by a bare DW_AT_name (`load`, `get<u8>`, `{closure#0}<..>`)
+with no file. The case builds have line tables only, the one build the shipped file is stripped
+from, and LLVM writes such a unit's subprograms with a name and `DW_AT_inline` alone: no linkage
+name, no namespace, no DW_AT_decl_file (read with `readelf --debug-dump=info` on the case's
+library). So no family carried a path, the hot names matched none, the families of one bare name
+(`get`, 478 copies) merged across every crate, `core`'s generics instantiated in the build were
+read as wz families (their file unknown), and the closure rule never found a writer. H-PLACE reads
+what such a build does state: the line table names the file of each copy's own bytes, and
+DW_AT_call_file the file of the calls in it. Read ad hoc with the new reader on the client case's library
+(the build the vb-14 target held, sha256 `96cf3078..`, 20,564 frames as in the record): 2,133
+families, 6,275 copies, 31 calls with no file; over the threshold `slot_map::get` 40 copies
+2,580 B, `key_arena::as_str` 68 / 1,173, `engine::direct::drop_pump` 6 / 614 and 21 more;
+every hot name is read under a family (`next_in` 5 / 599, `live_on_link` 11 / 559 with the
+closures its callers hand it taken off). The gate's rows still come from `--measure` on the
+merged build.
+
+| step | commit | what it did | tests that hold it | size, receive Ir |
+|------|--------|-------------|--------------------|------------------|
+| H-PLACE | `01bbed3bf6` | the ledger reads each inlined call's DW_AT_call_line and places each frame's function (`placed_frames`: the declared file, else the file of its own rows by bytes, else of its inlined calls; its least line there); the frames record carries the call line, the file and the line (schema 2); the gate names a function known only by its DW_AT_name by that name in its file's module (`source_module` over the ledger's `RustSources`), finds a closure's writer by its text (`writer_at`) and leaves out a function written in the runtime by that file; the hot names are the families' | the ledger's `--selftest`: placement by declaration, by own rows, by inlined calls and none, the least line of the file including call lines; the record of schema 2 reads back, one of schema 1 or with a 7-column row or a non-number line is refused; the gate's `--selftest`: the frame reader reads call lines; a placed family drops rustc's generic arguments; a closure's writer is the nearest preceding frame of its file whether the function it is handed to begins after it or before its writer; a slice of pico-client-coop-nostd's frames (four bodies) reads `slot_map::get` as one family of two instantiations (2 copies, 167 B), `key_arena::as_str` as one of the trait's form and the inherent one (2, 31 B, counted once), `live_on_link` 24 B with the closure `release_keyexpr` hands it taken off, and no runtime function; `source_module` on the checkout | 0 and 0: no library code changes |
+
+Open: the families of one name in one file are one, since the build states nothing more. A build
+with `debug = "limited"` would state linkage names and declared files, at the cost of changing the
+one build every size figure and the shipped file come from, which is not this lane's to decide.
