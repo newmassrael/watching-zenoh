@@ -1057,7 +1057,7 @@ const fn named_in(
     }
     let mut rest = lists;
     while let [list, later @ ..] = rest {
-        if named_in(zid, *list, &[]) {
+        if named_in(zid, list, &[]) {
             return true;
         }
         rest = later;
