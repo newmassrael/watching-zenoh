@@ -2,9 +2,10 @@
 
 Status: the reading and four steps built (CT1 to CT4); B3c declined and B3d built (section 6); the
 request to the SCE session written (section 7); R-1, the write buffer's split by owner, built
-(section 8). Nothing here was built, run or measured by this lane: every byte figure of a step is
-an **estimate** read off the case's own inline frames (section 2), to be read on the size ledger's
-explain document of the case after the steps land.
+(section 8); the sessions bodies the main session assigned read, S1 built and the rest declined on
+their premises (section 9). Nothing here was built, run or measured by this lane: every byte figure
+of a step is an **estimate** read off the case's own inline frames (section 2), to be read on the
+size ledger's explain document of the case after the steps land.
 
 The case is `pico-client-coop-nostd` at int-1128m `cd4e64b41a` (explain document of 2026-11-28,
 pin `6a881c21dad1`): total 182,670 against zenoh-pico's 170,500 (1.071). Its transport area is
@@ -351,3 +352,80 @@ about 950, codec up by about 150, which the main session's reading of the rows t
   `try_encoded_len` 4). B3d then takes `try_encoded_len` and the count out of that case. Language
   stays a WIN where it is one; the API case's language ratchet (1.2217) has room: its reading of
   2026-11-28 is 50,995 against the row's 72,672, and `tx_buf` is 2,235 there.
+
+## 9. Sessions: the bodies assigned to this lane
+
+The main session assigned the lane two owners of the sessions area, `wz_capi_coop::engine`
+(13,155) and `wz_capi_coop::engine::direct` (5,512), in this order: the open's cold `Result` and
+`Option` plumbing in `assemble`, `lend_session`'s writes and `byte_cells_of`, and
+`live_on_link`'s copies; `decide_put` stays inline on the put path. The branch merged main
+`7dad16d25f` and open-next `678711c280` (N5a writes the lend in place, N5b writes the engine's
+state where its lock keeps it) before any of it was touched.
+
+No frames record of the merged tip exists: the reading is the frames record of `cd4e64b41a` (the
+size ledger's `frames-pico-client-coop-nostd.json.gz`) and the shipped library it was read from
+(`libwz_capi_pico.so`, whose symbols and ranges match the record), read again against the code
+after N5a and N5b.
+
+### 9.1 The open's refusals: what the plumbing was
+
+Of `assemble`'s 3,681 bytes, about 950 were frames of `Result` and `Option` methods. The
+disassembly says what they are: copies of an `OpenError`, which is 104 bytes, because three of its
+variants hold an `EndpointRefusal` and an `EndpointRefusal` keeps the endpoint's text
+(`LocatorText`, `MAX_LOCATOR_LEN` 64). Each step that reserves memory called a cold maker
+(`lend_refused`, `lend_exhausted`, `heap_refused`) that wrote an `OpenError` into a slot of the
+open's frame, and the `?` after it copied the 104 bytes into the place the open returns, about 85
+to 95 bytes of code a site; LLVM did not elide the copy (the maker's slot is shared by the sites).
+The map of `lend_session`'s `Result` (205) and its branch (65) are gone with N5a; the copies at the
+entropy's cell, the rooms' place, the waits' room and the runtime's span were left.
+
+### 9.2 Steps landed
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `58c6b46d91` | S1, the open's reservations refused as the arena refuses | `impl From<ArenaRefused> for OpenError`; `lend_exhausted` and `heap_refused` answer `ArenaRefused` and are made in line; `lend_refused` is gone (`map_err(ArenaRefused::Lend)`, as `lend_session` already wrote it); every reserving step of `assemble`, `from_config` and `open_links` (`wz_on_use`) answers the arena's refusal, and its `?` makes the open's refusal of its arena in the place the open returns | wz-capi-coop `tests::the_opens_refusals_of_memory_are_the_values_its_steps_answered` (red if `lend_exhausted` or `heap_refused` builds another refusal or size, or if `From` answers an arena's refusal as another of the open's or changes it: a lend's, the heap's and `TooLarge`); the refusals of the open by `tests::arena` (`Some(OpenError::Arena(ArenaRefused::NoMemory { .. }))`, `Limit`), `open_source`'s `TooLarge` and `tests/engine_rows.rs`'s heap refusal, unchanged |
+
+**Expected of S1, not measured.** On the client case, the four sites lose the copy of 104 bytes
+(about 85 to 95 bytes of code each) and gain the arena's refusal written in place, three to six
+stores (15 to 35 bytes); the three cold makers' bodies (20, 27 and 39 bytes, at 16-byte
+alignment) go. Together -250 to -400 in `wz_capi_coop::engine` (sessions); more on the API twin,
+whose build reserves the connectivity plane's place and the admission's rows with the same
+refusals. Receive Ir 0 and the open's Ir 0: only a refused open takes a changed path.
+
+### 9.3 Declined on their premises
+
+- **`lend_session`'s writes (391).** 228 of them are the region's description written by
+  `place_seqs` (`bounded.rs`), unrolled by LLVM over the description's constant lines: per line a
+  `lea` and the sequence's base, then its length and room as one merged 64-bit store
+  (`movabs`, `mov`). A loop would carry the same facts as data (a `SeqPlace` a line) beside its
+  body; the length's zero is already merged into the room's store. The rest are the key arena's
+  handle (`join_keys`, 35, and `over`, 48) and the lodgings' heads (69), each written once. No
+  form takes them out at a smaller size; they go only with N6's offsets (open-next 3).
+- **`byte_cells_of` (284).** Its lend is out of line since open-next's N1 bytes (`5af56285f1`:
+  `TableLender::cell_spans` is `#[inline(never)]` and `Arena::cell_spans` is written into it);
+  what is left at each table of buffers is the call and `CellSpans::table`. The figure is of the
+  base before it.
+- **`live_on_link` (11 copies, 230).** Each copy is the hold's call (`hold_dial`), its `None`
+  test and its drop's call, 5 to 50 bytes, the least a hold that runs `f` in the operation's own
+  body can be; out of line, `f` would be called through a pointer, a stack contract rule in every
+  image and an indirect call on each operation. The other families of the two owners with more
+  than one copy are smaller still (`within` 88 bytes beyond the first copy, `let_go` 75,
+  `drop_pump` 65, `tables_mut` 53, `dispatch` 38), each on the read or the put path.
+- **`KeyFacts::of` (two copies, 341 and 268).** One is in `declare_subscriber_on_wire`, the
+  other in the receive's `event` (`hand_lent_push`, `pinned::new`, `from_origin`): out of
+  line, every Push would pay a call. Not taken.
+
+### 9.4 What is left: the size of the open's refusal
+
+The frames hold about 2,650 bytes of plumbing typed by `OpenError` or `TransportRefusal` on the
+client case at `cd4e64b41a`: `assemble` about 1,020 (270 taken by N5a, the copies of 9.1 by S1),
+`z_open` 172, `open_links` 358, `write_into` and `write_text` 189, `begin_initiator` 306,
+`place_link_session` 79, the zid's makers 112. What remains of it is mostly the same copy: a
+104-byte refusal moved at each `?`, kept that large by the endpoint's text. The C ABIs answer a
+refusal with a code and never read the text (`EndpointRefusal`'s own comment); the text is read
+by `Display`, the Rust API and tests. A refusal that names its endpoint by the place of its text
+(the role and the row of the config's endpoints) and leaves the text where the config keeps it
+would make each of those copies one of about 16 bytes: an estimated -800 to -1,200 on the client
+case, in sessions and transport. It changes `wz-runtime-coop`'s `EndpointRefusal`, read by
+`wz-capi-core`, `wz-session-mcu` and the tokio runtime, and what a refusal tells a program that
+prints it: a ruling for the main session, not a step of this lane.
