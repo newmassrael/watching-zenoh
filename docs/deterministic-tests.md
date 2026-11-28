@@ -356,8 +356,8 @@ an impl block in another file than its type, or a product item; an integration t
    `tests::arena`, `tests::get`, `tests::faces`, `tests::held_keys`, ...). The stand-in's
    commands (`Command`) move to the simulated stand-in as each module needs them.
 
-   Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables` and `tests::redial_wait`
-   (section 8),
+   Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait` and
+   `tests::dial_in_flight` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
    what the step tests use. The next modules each need the world to grow first, in
    `tests::sim`:
@@ -418,6 +418,9 @@ size and instruction lanes read the same as on its base.
 | `tests::runtime_tables` | The tables and the runtime's cells a config reserves | sized for `PosixClock` | sized for the simulated world's clock type; every count as before | a table that leaves out a face, a port, a group or the clock's word |
 | `tests::redial_wait` | A dial refused after longer than the redial wait is followed by the whole wait, counted from the dial's end | host links whose refusal moves a set clock 2 s; wall-clock loops of 5 s | the dial plan `DialPlan::HeldThenRefused(2_000)` on the session's clock, reads counted (`Sim::reads_until`), under each seed of `SEEDS` | a wait counted from before the dial: a second dial within the ten reads |
 | `tests::redial_wait` | Once the clock has run the wait past the dial's end, the reads dial again | same | the clock moved the redial wait, then reads until the second dial | a lost link that is never dialled again |
+| `tests::dial_in_flight` | A dial under way holds no read, no question about the peers and no close | host links whose begun dial is never answered and whose waiting dial sleeps 3 s; each call timed against 1 s of the wall clock, in a build with the read task and one without | the dial plan `DialPlan::Unanswered`, whose waiting dial fails the test where it is made; the program's reads, under each seed of `SEEDS` | a read that redials the waiting way (`SessionLinks::open_initiator`) |
+| `tests::dial_in_flight` | The lost link is dialled again at once from the first endpoint, as the face's life, and a read asks the dial under way | same | same, the dials counted | a read that drives a life of its own, or begins the dial under way again |
+| `tests::dial_in_flight` | An attached dial never answered is given up once the open's time is over, and dialled once; CONTROL: the dial role's link stands | 300 ms open time on the wall clock, a 5 s loop | the open's 300 ms on the session's clock, moved 10 ms a step: still dialling at 290 ms, given up after | a read that keeps no time for a dial it did not begin (`DirectSlot::wake_for_record_dial`) |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
