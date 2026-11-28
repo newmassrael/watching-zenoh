@@ -533,6 +533,113 @@ fn a_reserved_runtime_takes_no_memory_for_a_sleep() {
     assert_eq!(runtime.timer_refusals(), 0);
 }
 
+/// The task an image hosts alone: it sleeps a millisecond `rounds` times, one sleep at a time,
+/// and answers how many it slept. An `async fn`, as an image writes its task, so the count of its
+/// cell below is the one an image takes of its own.
+async fn sleeps_in_turn(time: CoopTime<Hand>, rounds: u32) -> u32 {
+    let mut slept: u32 = 0;
+    for _ in 0..rounds {
+        time.sleep(1).await;
+        slept = slept.saturating_add(1);
+    }
+    slept
+}
+
+/// A runtime made for one task (`CoopRuntime::try_reserved_for_one`), its cell of the bytes
+/// `cell_bytes_of` counts for the task's `async fn` and one timer entry, hosts that task through
+/// the runtime contract's spawn: each sleep takes the entry the one before it gave back and is
+/// woken by its deadline, none is refused an entry, and nothing allocates after the making. A
+/// second task while the first holds the cell is refused for want of a cell, and the same task in
+/// a cell one byte short as too large, each counted. The form the MCU demo image makes its runtime
+/// in. Turned red by a count of an `async fn`'s cell that is not what a spawn checks it against,
+/// a woken sleep that keeps its entry (the next one refused it), or a table of one cell that takes
+/// a second task.
+#[test]
+fn a_runtime_made_for_one_task_hosts_it_and_its_sleeps_in_one_timer_row() {
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    const BYTES: usize = crate::executor::cell_bytes_of(sleeps_in_turn);
+    let rows = RuntimeRows {
+        tasks: 1,
+        task_bytes: BYTES,
+        timers: 1,
+    };
+    let runtime = CoopRuntime::try_reserved_for_one(Hand(&NOW), rows).expect("the heap has room");
+    let (answer, made) = allocations(|| {
+        let mut handle = runtime.spawn(sleeps_in_turn(CoopTime::new(&runtime), 3));
+        let mut second = runtime.spawn(async { 0u32 });
+        assert!(
+            matches!(
+                poll_once(&mut second),
+                Poll::Ready(Err(RuntimeError::Shutdown))
+            ),
+            "the one cell is taken"
+        );
+        for round in 1..=3u64 {
+            runtime.run_until_idle();
+            assert_eq!(
+                runtime.timers().pending_count(),
+                1,
+                "the sleep took the entry"
+            );
+            NOW.store(round * 1_000, Ordering::SeqCst);
+        }
+        runtime.run_until_idle();
+        poll_once(&mut handle)
+    });
+    assert!(
+        matches!(answer, Poll::Ready(Ok(3))),
+        "every sleep ended by its deadline"
+    );
+    assert_eq!(made, 0, "a spawn, its sleeps and its passes take no memory");
+    assert_eq!(
+        runtime.timer_refusals(),
+        0,
+        "each sleep found the entry the last gave back"
+    );
+    assert_eq!(
+        runtime.timers().capacity(),
+        1,
+        "the timer table is not grown"
+    );
+    assert_eq!(runtime.timers().pending_count(), 0);
+    assert_eq!(
+        runtime.task_refusals(),
+        Refusals {
+            no_task_cell: 1,
+            ..Refusals::default()
+        },
+        "the second task, counted"
+    );
+    assert_eq!(
+        runtime.live_task_count(),
+        0,
+        "its result read and its handle gone, the cell is free"
+    );
+
+    let short = CoopRuntime::try_reserved_for_one(
+        Hand(&NOW),
+        RuntimeRows {
+            task_bytes: BYTES - 1,
+            ..rows
+        },
+    )
+    .expect("the heap has room");
+    let mut refused = short.spawn(sleeps_in_turn(CoopTime::new(&short), 1));
+    assert!(matches!(
+        poll_once(&mut refused),
+        Poll::Ready(Err(RuntimeError::Shutdown))
+    ));
+    assert_eq!(
+        short.task_refusals(),
+        Refusals {
+            too_large: 1,
+            ..Refusals::default()
+        },
+        "a cell one byte short of the count"
+    );
+    assert_eq!(short.live_task_count(), 0, "a refusal takes no cell");
+}
+
 #[test]
 fn a_timeout_holds_its_future_in_place_and_takes_no_memory() {
     static NOW: AtomicU64 = AtomicU64::new(0);

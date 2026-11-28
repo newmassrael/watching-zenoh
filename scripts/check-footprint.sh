@@ -140,6 +140,15 @@ declare -A BASELINE_TEXT=(
     # the local gcc 13.2.1 absolute remains 8 / 4 / 36 / 16 B below it.
     # On M3/M4/M33 the now-unused atomic fallback support removes 2156 B
     # of bss. The +/-256 B ROM tolerance is unchanged.
+    # 2026-11-28 -- the image makes its runtime in the form an MCU image ships: its task table and
+    # timer table reserved at the making for its one task and its one sleep
+    # (`CoopRuntime::try_reserved_for_one`, one cell of the echo task's `cell_bytes_of` and one
+    # timer entry), where it made the tables that grow (`CoopRuntime::try_new`). The three targets
+    # that take the async path measure that form from here, which links no growth of either table
+    # and no walk of many cells; thumbv6m takes the sync path and does not move. The figures below
+    # were read of the growing form (11-23; thumbv7m read 26520 at cd4e64b41a, after the task-table
+    # executor); the reserved form is expected 1.2 to 1.9 KB under that reading
+    # (docs/c-abi-migration/mcu-executor-diet.md, step 3), and its own reading is what holds them.
     ["thumbv6m-none-eabi"]=20064
     ["thumbv7m-none-eabi"]=24876
     ["thumbv7em-none-eabihf"]=24924
