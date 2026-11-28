@@ -516,7 +516,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let mut untaken = 0;
         for put in puts {
             let Some(repeats) = self.plain_put_key(&*subs, &mut keys, put) else {
-                untaken += 1;
+                untaken = untaken.saturating_add(1);
                 continue;
             };
             let sample = keys.sample(put, reliability, repeats);
@@ -533,7 +533,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     turn = FanOut::later();
                 },
             );
-            untaken += usize::from(reached == 0);
+            untaken = untaken.saturating_add(usize::from(reached == 0));
         }
         // The frame is done with this table: a sink that gathered its samples hands over.
         subs.end_plain_frame(cx);

@@ -1969,7 +1969,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 if let Some(messages) = crate::driver_loop::owned_records(messages) {
                     let reliability = Reliability::from_reliable_bool(*reliable);
                     for message in messages {
-                        untaken += self.dispatch(subs, cx, message, reliability);
+                        untaken =
+                            untaken.saturating_add(self.dispatch(subs, cx, message, reliability));
                     }
                 }
                 untaken
