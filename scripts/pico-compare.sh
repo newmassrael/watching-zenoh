@@ -669,17 +669,119 @@ bench_ends() {
 # both runs, so it cancels on average and not run by run. callgrind also runs a third time with no message in the same window (the idle run), and
 # "net" is the larger run past that one over its messages: the cost of a message at [rate] with nothing of the
 # window's own in it, beside the difference of the two counts, which reads the cost between the two rates.
-# `perf record` samples, and is read as shares of the larger run alone. callgrind's publisher waits
-# PICO_CMP_SUBPROF_WAIT_S (8) for the subscriber to listen, where the other tools wait 2; every subscriber listens
-# PICO_CMP_SUBPROF_SLACK_S (10) past the last put, to drain what it is behind. The libraries keep no frame pointers
-# (the `ship` profile, cmake Release), so `perf record` unwinds by their unwind tables (PICO_CMP_SUBPROF_CALLGRAPH,
-# default dwarf; fp for a build that keeps them).
+# `perf record` samples, and is read as shares of the larger run alone. The other tools' publisher waits 2 s for
+# the subscriber to listen; callgrind's run starts on readiness instead (subprofile_window_trial): the subscriber
+# and the publisher each say they are ready, and only then is the window's instant taken and handed to both, so a
+# slow start under valgrind delays the run and cannot leave the publisher late for its instant. Every subscriber
+# listens PICO_CMP_SUBPROF_SLACK_S (10) past the last put, to drain what it is behind. The libraries keep no frame
+# pointers (the `ship` profile, cmake Release), so `perf record` unwinds by their unwind tables
+# (PICO_CMP_SUBPROF_CALLGRAPH, default dwarf; fp for a build that keeps them).
 
 SUBPROF_EVENTS=instructions,cycles,context-switches,cpu-migrations,cache-misses,branch-misses
 
 # monotonic_ns: CLOCK_MONOTONIC now, in nanoseconds: the clock of the instants the benches take with -a.
 monotonic_ns() {
     python3 -I -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))'
+}
+
+# THE START ON READINESS (scripts/host-bench/bench_window.h). A start instant fixed before the processes of a run
+# are started is a guess of how long they take to get ready, which a slow host outruns (a process under valgrind on
+# busy CPUs). A bench run with -a - instead gets ready, says so ("<program>: ready to start ..."), and reads its
+# start instant from its standard input; a receiver that counts a window then keeps its session until a second
+# line there. The helpers below start such a process (bench_launch_ready), hand it its instant and its end through
+# its gate (bench_gate), and stop what an attempt leaves running (bench_stop): subprofile_window_trial and
+# opprofile_trial are each a run of them, and neither fixes an instant before every process it starts is ready.
+
+# bench_gate <fifo>: a FIFO at <fifo> for the standard input of a process that reads its start instant there, held
+# open for reading and writing on a descriptor of this shell whose number is left in BENCH_GATE_FD (empty when the
+# FIFO could not be made). Held both ways, the open waits for no reader and a line written waits for none, and a
+# line written after its reader ended stays in the pipe instead of a SIGPIPE ending the script. The processes this
+# shell starts inherit the descriptor, so a reader never sees its input end while the gate is held: an end is a
+# line.
+BENCH_GATE_FD=""
+bench_gate() {
+    BENCH_GATE_FD=""
+    rm -f "$1"
+    mkfifo "$1" 2>/dev/null || return 1
+    exec {BENCH_GATE_FD}<>"$1"
+}
+
+# bench_gate_close <fd> [fifo]: closes a descriptor bench_gate opened and removes its FIFO; an empty fd is skipped.
+bench_gate_close() {
+    local fd="$1"
+    [ -z "${2:-}" ] || rm -f "$2"
+    [ -n "$fd" ] || return 0
+    exec {fd}>&-
+}
+
+# bench_ready <pid> <file> <seconds>: waits for the process <pid> to say on <file> that it is ready (the line of
+# bench_window.h, "<program>: ready to start"), looking a tenth of a second apart: 0 once it said so, 1 when it
+# ended first, 2 when it did not say so in <seconds>. The looks are the script's and no count includes them; the
+# bound only ends an attempt that would otherwise wait for ever, and starts nothing.
+bench_ready() {
+    local pid="$1" file="$2" looks=$(($3 * 10))
+    for _ in $(seq 1 "$looks"); do
+        grep -q '^[a-z_]*: ready to start' "$file" 2>/dev/null && return 0
+        if ! peer_alive "$pid"; then
+            grep -q '^[a-z_]*: ready to start' "$file" 2>/dev/null && return 0
+            return 1
+        fi
+        sleep 0.1
+    done
+    return 2
+}
+
+# bench_launch_ready <what> <file> <seconds>: the command in CMD (compose) started in the background, its standard
+# input a gate at <file>.gate (bench_gate) and its output in <file>, and awaited until it says it is ready
+# (bench_ready); its pid in BENCH_PID and its gate's descriptor in BENCH_GATE_FD, each empty when there is none.
+# 0 once it is ready; 1 otherwise, with why in BENCH_WHY, <what> naming the process.
+BENCH_PID=""
+BENCH_WHY=""
+bench_launch_ready() {
+    local what="$1" file="$2" seconds="$3"
+    BENCH_PID=""
+    BENCH_WHY=""
+    if ! bench_gate "$file.gate"; then
+        BENCH_WHY="no FIFO could be made at $file.gate"
+        return 1
+    fi
+    "${CMD[@]}" <"$file.gate" >"$file" 2>&1 &
+    BENCH_PID=$!
+    bench_ready "$BENCH_PID" "$file" "$seconds"
+    case "$?" in
+        0) return 0 ;;
+        1) BENCH_WHY="$what ended before it was ready" ;;
+        *) BENCH_WHY="$what was not ready in $seconds s" ;;
+    esac
+    return 1
+}
+
+# bench_stop <pid...>: each process named that still runs stopped by SIGTERM (a bench then says where it stood) and
+# waited for; an empty pid is skipped.
+bench_stop() {
+    local pid
+    for pid in "$@"; do
+        [ -n "$pid" ] || continue
+        peer_alive "$pid" && kill -TERM "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    done
+}
+
+# bench_settled <pid> <looks>: waits, up to <looks> looks a tenth of a second apart, for a process that is to end
+# on its own; returns whether it did.
+bench_settled() {
+    local pid="$1" looks="$2"
+    [ -n "$pid" ] || return 0
+    for _ in $(seq 1 "$looks"); do
+        peer_alive "$pid" || return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+# bench_said <file>: the last line a program of a run wrote itself, not valgrind's (whose lines begin "==").
+bench_said() {
+    grep -v '^==' "$1" 2>/dev/null | tail -n 1
 }
 
 # callgrind_window <stem>: the part file callgrind wrote when the window of the process of <stem> closed
@@ -720,46 +822,98 @@ print(total)
 PY
 }
 
-# subprofile_trial <tool> <variant> <count> <seconds> <size> <listen> <lead> <slack> <guard> <stem>: one run of the
-# subscriber of <variant> under <tool> (strace, perfstat, perfrecord or callgrind) for <listen> seconds, and of the
-# publisher, started <lead> seconds after it and putting <count> messages over <seconds>; under callgrind the
-# subscriber counts the window of bench_window.h around them, <guard> ms before the first put to <slack> s and
-# <guard> ms past the end of <seconds>. Leaves <stem>.sub, <stem>.pub and the tool's files.
+# subprofile_pace <count> <seconds>: the rate paced_pub is given to put <count> messages over <seconds>.
+subprofile_pace() {
+    awk -v c="$1" -v s="$2" 'BEGIN { printf "%.6f", c / s }'
+}
+
+# subprofile_trial <tool> <variant> <count> <seconds> <size> <listen> <lead> <slack> <stem>: one run of the
+# subscriber of <variant> under <tool> (strace, perfstat or perfrecord) for <listen> seconds, and of the publisher,
+# started <lead> seconds after it and putting <count> messages over <seconds>; these tools count the whole process,
+# so no instant is shared. Leaves <stem>.sub, <stem>.pub and the tool's files.
 subprofile_trial() {
-    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" listen="$6" lead="$7" slack="$8" guard="$9"
-    local stem="${10}"
-    local port pace start tool_words=() window=() hold=()
-    pace="$(awk -v c="$count" -v s="$seconds" 'BEGIN { printf "%.6f", c / s }')"
+    local tool="$1" variant="$2" count="$3" seconds="$4" size="$5" listen="$6" lead="$7" slack="$8" stem="$9"
+    local tool_words=()
     case "$tool" in
         strace) tool_words=(strace -f -c -o "$stem.strace") ;;
         perfstat) tool_words=(perf stat -x "," -o "$stem.perfstat" -e "$SUBPROF_EVENTS" --) ;;
-        perfrecord)
-            tool_words=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$stem.perf.data" --)
-            ;;
-        *)
-            tool_words=(valgrind --tool=callgrind "--callgrind-out-file=$stem.callgrind"
-                "--zero-before=bench_window_open*" "--dump-before=bench_window_close*")
-            ;;
+        *) tool_words=(perf record -g --call-graph "${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf}" -o "$stem.perf.data" --) ;;
     esac
-    if [ "$tool" = callgrind ]; then
-        # The first put three seconds after the publisher starts: its open, its second for the subscriber's
-        # declaration and its own declaration come in the first two, before the window opens; it stays connected
-        # a guard past the window's end.
-        start=$(($(monotonic_ns) + (lead + 3) * 1000000000))
-        window=(-a "$start" -t $((seconds + slack)) -g "$guard")
-        hold=(-a "$start" -g $((slack * 1000 + 2 * guard)))
-    fi
-    port="$(bench_port)"
-    bench_ends "$port"
+    bench_ends "$(bench_port)"
     compose "$variant" "$sub_cpus" timeout $((listen + lead + 120)) "${tool_words[@]}" "$out/bin/count_sub_$variant" \
-        -m peer "${LISTEN_END[@]}" -d "$listen" "${window[@]}"
+        -m peer "${LISTEN_END[@]}" -d "$listen"
     "${CMD[@]}" >"$stem.sub" 2>&1 &
     local sub=$!
     sleep "$lead"
     compose "$variant" "$pub_cpus" timeout $((seconds + slack + 60)) "$out/bin/paced_pub_$variant" -m peer \
-        "${SEND_END[@]}" -s "$size" -r "$pace" -t "$seconds" "${hold[@]}"
+        "${SEND_END[@]}" -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds"
     "${CMD[@]}" >"$stem.pub" 2>&1
     wait "$sub" 2>/dev/null
+}
+
+# subprofile_window_trial <variant> <count> <seconds> <size> <slack> <guard> <stem>: callgrind's run of the subscriber
+# of <variant>, counting the window of bench_window.h, and of the publisher putting <count> messages over <seconds>,
+# started on readiness (bench_launch_ready), not by an instant fixed before either ran:
+#   * count_sub, under callgrind, listens on a port of bench_port and says it is ready once its subscriber is
+#     declared; then paced_pub says it is ready once its session is open and its publisher declared;
+#   * then the start instant, the first put, is taken <guard> ms plus PICO_CMP_SUBPROF_START_MS (2000) from that
+#     and written to both, so the window, which opens <guard> ms before it, opens after both were ready and the
+#     publisher's session was open more than the guard before it (window_lead_ok), and the subscriber's
+#     declaration has that time to reach the publisher;
+#   * the window closes <slack> s and <guard> ms past the end of <seconds>; the publisher stays connected twice the
+#     guard past that, and the subscriber keeps its session until a second line on its input, written once the
+#     publisher has ended.
+# A process that ends, or does not say it is ready in PICO_CMP_SUBPROF_READY_S (60) seconds, ends the attempt with
+# what each said, a line of the report, and the run starts again on another port, up to PICO_CMP_SUBPROF_TRIES (3)
+# times; after the last it adds why to <stem>.pub and returns 3. Leaves <stem>.sub, <stem>.pub,
+# <stem>.callgrind.<part> (the window) and <stem>.callgrind (what followed it).
+subprofile_window_trial() {
+    local variant="$1" count="$2" seconds="$3" size="$4" slack="$5" guard="$6" stem="$7"
+    local ready="${PICO_CMP_SUBPROF_READY_S:-60}" start_ms="${PICO_CMP_SUBPROF_START_MS:-2000}"
+    local tries="${PICO_CMP_SUBPROF_TRIES:-3}" try sub pub sub_gate pub_gate start life why
+    # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
+    life=$((2 * ready + seconds + slack + (start_ms + 3 * guard) / 1000 + 120))
+    for try in $(seq 1 "$tries"); do
+        bench_ends "$(bench_port)"
+        rm -f "$stem".callgrind* "$stem.sub" "$stem.pub"
+        why=""
+        pub=""
+        pub_gate=""
+        compose "$variant" "$sub_cpus" timeout "$life" valgrind --tool=callgrind \
+            "--callgrind-out-file=$stem.callgrind" "--zero-before=bench_window_open*" \
+            "--dump-before=bench_window_close*" "$out/bin/count_sub_$variant" -m peer \
+            "${LISTEN_END[@]}" -a - -t $((seconds + slack)) -g "$guard"
+        bench_launch_ready "the subscriber on ${LISTEN_END[1]}" "$stem.sub" "$ready" || why="$BENCH_WHY"
+        sub="$BENCH_PID"
+        sub_gate="$BENCH_GATE_FD"
+        if [ -z "$why" ]; then
+            compose "$variant" "$pub_cpus" timeout "$life" "$out/bin/paced_pub_$variant" -m peer "${SEND_END[@]}" \
+                -s "$size" -r "$(subprofile_pace "$count" "$seconds")" -t "$seconds" -a - \
+                -g $((slack * 1000 + 2 * guard))
+            bench_launch_ready paced_pub "$stem.pub" "$ready" || why="$BENCH_WHY"
+            pub="$BENCH_PID"
+            pub_gate="$BENCH_GATE_FD"
+        fi
+        if [ -z "$why" ]; then
+            start=$(($(monotonic_ns) + (guard + start_ms) * 1000000))
+            printf '%s\n' "$start" >&"$sub_gate"
+            printf '%s\n' "$start" >&"$pub_gate"
+            wait "$pub" 2>/dev/null
+            # The publisher has ended, past the window; the subscriber's second line lets it leave.
+            printf 'end\n' >&"$sub_gate"
+            wait "$sub" 2>/dev/null
+            bench_gate_close "$sub_gate" "$stem.sub.gate"
+            bench_gate_close "$pub_gate" "$stem.pub.gate"
+            return 0
+        fi
+        bench_stop "$pub" "$sub"
+        bench_gate_close "$sub_gate" "$stem.sub.gate"
+        bench_gate_close "$pub_gate" "$stem.pub.gate"
+        echo "  callgrind sub=$variant n=$count: $why (try $try of $tries); paced_pub said: $(bench_said "$stem.pub"); count_sub said: $(bench_said "$stem.sub")" \
+            | tee -a "${stem%/*}/report.txt"
+    done
+    echo "pico-compare: paced_pub not run, $why in $tries tries (see ${stem##*/}.sub and the report)" >>"$stem.pub"
+    return 3
 }
 
 # subprofile_number <file> <word>: the number a program printed after `<word>=` on its last line that has one.
@@ -978,18 +1132,17 @@ PY
 
 subprofile() {
     local size="${1:-8}" count="${2:-12000}" rate="${3:-10000}" base="${PICO_CMP_SUBPROF_BASE:-2000}"
-    local cg_rate="${PICO_CMP_SUBPROF_CALLGRIND_RATE:-1000}" wait_s="${PICO_CMP_SUBPROF_WAIT_S:-8}"
+    local cg_rate="${PICO_CMP_SUBPROF_CALLGRIND_RATE:-1000}"
     local slack="${PICO_CMP_SUBPROF_SLACK_S:-10}" guard="${PICO_CMP_SUBPROF_GUARD_MS:-1000}"
-    local run tool variant n lead trial_rate seconds listen status=0 counts=()
-    for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$wait_s" "$slack" "$guard"; do
+    local run tool variant n lead=2 trial_rate seconds listen status=0 counts=()
+    for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$slack" "$guard" "${PICO_CMP_SUBPROF_READY_S:-60}" \
+        "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
     [ "$rate" -gt 0 ] && [ "$cg_rate" -gt 0 ] && [ "$count" -gt "$base" ] \
         || { echo "pico-compare: NOT-MEASURED, a rate is 0 or [count] $count is not above PICO_CMP_SUBPROF_BASE $base"; exit 2; }
-    # Under callgrind the publisher is connected and declared about two seconds before its first put
-    # (subprofile_trial): a guard that long would open the window before it is.
-    [ "$guard" -lt 2000 ] \
-        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_SUBPROF_GUARD_MS $guard is not under the publisher's 2000 ms lead"; exit 2; }
+    [ "${PICO_CMP_SUBPROF_TRIES:-3}" -ge 1 ] \
+        || { echo "pico-compare: NOT-MEASURED, PICO_CMP_SUBPROF_TRIES is 0, and a run needs one try"; exit 2; }
     bench_transport_ok || exit 2
     run="$out/subprofile-runs/host-$(date -u +%Y%m%dT%H%M%S)"
     mkdir -p "$run"
@@ -1003,7 +1156,8 @@ subprofile() {
         echo "perf=$(perf --version 2>/dev/null)"
         echo "valgrind=$(valgrind --version 2>/dev/null)"
         echo "strace=$(strace -V 2>/dev/null | head -1)"
-        echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate wait_s=$wait_s slack_s=$slack guard_ms=$guard"
+        echo "size=$size base=$base count=$count rate=$rate callgrind_rate=$cg_rate slack_s=$slack guard_ms=$guard"
+        echo "ready_s=${PICO_CMP_SUBPROF_READY_S:-60} start_ms=${PICO_CMP_SUBPROF_START_MS:-2000} start=on readiness under callgrind (-a -)"
         echo "transport=$bench_transport"
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
@@ -1016,23 +1170,23 @@ subprofile() {
             status=2
             continue
         fi
-        lead=2
         trial_rate="$rate"
-        if [ "$tool" = callgrind ]; then
-            lead="$wait_s"
-            trial_rate="$cg_rate"
-        fi
+        [ "$tool" = callgrind ] && trial_rate="$cg_rate"
         counts=("$base" "$count")
         [ "$tool" = perfrecord ] && counts=("$count")
         [ "$tool" = callgrind ] && counts=(0 "$base" "$count")
         # One span of puts for every count of a tool (paced_pub takes whole seconds), and one listening time,
-        # long enough for it.
+        # long enough for it, for the tools that count the whole process.
         seconds=$(((count + trial_rate - 1) / trial_rate))
         listen=$((lead + 2 + seconds + slack))
         for variant in P W; do
             for n in "${counts[@]}"; do
-                subprofile_trial "$tool" "$variant" "$n" "$seconds" "$size" "$listen" "$lead" "$slack" "$guard" \
-                    "$run/$tool-$variant-$n"
+                if [ "$tool" = callgrind ]; then
+                    subprofile_window_trial "$variant" "$n" "$seconds" "$size" "$slack" "$guard" "$run/$tool-$variant-$n"
+                else
+                    subprofile_trial "$tool" "$variant" "$n" "$seconds" "$size" "$listen" "$lead" "$slack" \
+                        "$run/$tool-$variant-$n"
+                fi
             done
             subprofile_arm "$tool" "$variant" "$base" "$count" "$guard" "$run" >"$run/arm.txt" || status=2
             tee -a "$run/report.txt" <"$run/arm.txt"
@@ -1116,14 +1270,14 @@ opprofile_counts() {
 
 # opprofile_trial <op> <variant> <count> <size> <seconds> <lead> <settle> <guard> <stem>: one run of op_probe doing
 # <op> <count> times under callgrind, and of its peer: the queryable of the same library, under callgrind too and
-# counting the window around the span, for get; count_sub, not counted, for the others. The run starts by EVENTS,
-# not by a time set in advance that a slow host can outrun:
+# counting the window around the span, for get; count_sub, not counted, for the others. The run starts on readiness
+# (bench_launch_ready), not by a time set in advance that a slow host can outrun:
 #   * for get, the queryable listens on a port of bench_port and says it is ready once its queryable is declared;
 #     then the relay listens on a port the system gives it (opprofile_relay), and op_probe, connected to the relay,
 #     says it is ready once its session knows the queryable's declaration (op_probe.c);
 #   * for the others, count_sub is given <lead> seconds to listen (it says nothing when it does), and op_probe says
 #     it is ready once its session is open and a put's publisher declared;
-#   * then the start instant is taken and written to each counted process's standard input (opprofile_gate): for
+#   * then the start instant is taken and written to each counted process's standard input (bench_gate): for
 #     get, <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then, so that the queryable's window, which opens
 #     <guard> ms before the instant, opens after every process was ready; for the others <settle> seconds from
 #     then, the time a put's subscriber has for its declaration to reach the publisher.
@@ -1137,7 +1291,7 @@ opprofile_counts() {
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" lead="$6" settle="$7" guard="$8" stem="$9"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said rc peer_gate probe_gate
+    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate
     local send_end=()
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + lead + settle + seconds + (start_ms + 3 * guard) / 1000 + 120))
@@ -1152,24 +1306,13 @@ opprofile_trial() {
         probe_gate=""
         OPPROF_RELAY_PID=""
         if [ "$op" = get ]; then
-            if opprofile_gate "$stem.peer.gate"; then
-                peer_gate="$OPPROF_GATE_FD"
-                compose "$variant" "$sub_cpus" timeout "$life" valgrind --tool=callgrind \
-                    "--callgrind-out-file=$stem.peer.callgrind" "--zero-before=bench_window_open*" \
-                    "--dump-before=bench_window_close*" "$out/bin/op_probe_$variant" -o queryable -m peer \
-                    "${LISTEN_END[@]}" -s "$size" -a - -t "$seconds" -g "$guard"
-                "${CMD[@]}" <"$stem.peer.gate" >"$stem.peer" 2>&1 &
-                peer=$!
-                opprofile_ready "$peer" "$stem.peer" "$ready"
-                rc=$?
-                case "$rc" in
-                    0) ;;
-                    1) why="the queryable on ${LISTEN_END[1]} ended before it was ready" ;;
-                    *) why="the queryable on ${LISTEN_END[1]} was not ready in $ready s" ;;
-                esac
-            else
-                why="no FIFO could be made at $stem.peer.gate"
-            fi
+            compose "$variant" "$sub_cpus" timeout "$life" valgrind --tool=callgrind \
+                "--callgrind-out-file=$stem.peer.callgrind" "--zero-before=bench_window_open*" \
+                "--dump-before=bench_window_close*" "$out/bin/op_probe_$variant" -o queryable -m peer \
+                "${LISTEN_END[@]}" -s "$size" -a - -t "$seconds" -g "$guard"
+            bench_launch_ready "the queryable on ${LISTEN_END[1]}" "$stem.peer" "$ready" || why="$BENCH_WHY"
+            peer="$BENCH_PID"
+            peer_gate="$BENCH_GATE_FD"
             if [ -z "$why" ]; then
                 if opprofile_relay "$port" "$life" "$stem"; then
                     send_end=(-e "tcp/127.0.0.1:$OPPROF_RELAY_PORT")
@@ -1187,23 +1330,12 @@ opprofile_trial() {
             send_end=("${SEND_END[@]}")
         fi
         if [ -z "$why" ]; then
-            if opprofile_gate "$stem.op.gate"; then
-                probe_gate="$OPPROF_GATE_FD"
-                compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind \
-                    "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
-                    "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
-                "${CMD[@]}" <"$stem.op.gate" >"$stem.op" 2>&1 &
-                probe=$!
-                opprofile_ready "$probe" "$stem.op" $((ready + 30))
-                rc=$?
-                case "$rc" in
-                    0) ;;
-                    1) why="op_probe ended before it was ready" ;;
-                    *) why="op_probe was not ready in $((ready + 30)) s" ;;
-                esac
-            else
-                why="no FIFO could be made at $stem.op.gate"
-            fi
+            compose "$variant" "$pub_cpus" timeout "$life" valgrind --tool=callgrind \
+                "--callgrind-out-file=$stem.callgrind" "$out/bin/op_probe_$variant" -o "$op" -m peer \
+                "${send_end[@]}" -n "$count" -t "$seconds" -a - -r "$ready" -g $((2 * guard)) -s "$size"
+            bench_launch_ready op_probe "$stem.op" $((ready + 30)) || why="$BENCH_WHY"
+            probe="$BENCH_PID"
+            probe_gate="$BENCH_GATE_FD"
         fi
         if [ -z "$why" ]; then
             if [ "$op" = get ]; then
@@ -1217,89 +1349,26 @@ opprofile_trial() {
             if [ "$op" = get ]; then
                 # The querier has ended: the relay ends with its link, on the side that closes first after the
                 # querier's Close (ended=querier-closed or queryable-closed).
-                opprofile_settled "$OPPROF_RELAY_PID" 50
+                bench_settled "$OPPROF_RELAY_PID" 50
                 # The queryable's window has closed; its second line lets it leave.
                 printf 'end\n' >&"$peer_gate"
                 wait "$peer" 2>/dev/null
             fi
             # count_sub is not counted, so it need not listen out its time; a relay still up is stopped.
-            opprofile_trial_end "$OPPROF_RELAY_PID" "$peer" "$peer_gate" "$probe_gate" "$stem"
+            bench_stop "$OPPROF_RELAY_PID" "$peer"
+            bench_gate_close "$peer_gate" "$stem.peer.gate"
+            bench_gate_close "$probe_gate" "$stem.op.gate"
             return 0
         fi
-        opprofile_trial_end "$probe" "$OPPROF_RELAY_PID" "$peer" "$peer_gate" "$probe_gate" "$stem"
-        said="op_probe said: $(opprofile_said "$stem.op"); its peer said: $(opprofile_said "$stem.peer")"
-        [ -z "$OPPROF_RELAY_PID" ] || said="$said; the relay said: $(opprofile_said "$stem.relay")"
+        bench_stop "$probe" "$OPPROF_RELAY_PID" "$peer"
+        bench_gate_close "$peer_gate" "$stem.peer.gate"
+        bench_gate_close "$probe_gate" "$stem.op.gate"
+        said="op_probe said: $(bench_said "$stem.op"); its peer said: $(bench_said "$stem.peer")"
+        [ -z "$OPPROF_RELAY_PID" ] || said="$said; the relay said: $(bench_said "$stem.relay")"
         echo "  op=$op arm=$variant n=$count: $why (try $try of $tries); $said" | tee -a "${stem%/*}/report.txt"
     done
     echo "pico-compare: op_probe not run, $why in $tries tries (see ${stem##*/}.peer and the report)" >>"$stem.op"
     return 3
-}
-
-# opprofile_trial_end <pid...> <peer gate> <probe gate> <stem>: the end of an attempt of opprofile_trial: each
-# process named that still runs is stopped by SIGTERM (op_probe and the relay then say where they stood) and waited
-# for, the two gates closed and their FIFOs removed. An empty pid or gate is skipped.
-opprofile_trial_end() {
-    local args=("$@") n="$#" pid
-    for pid in "${args[@]:0:n-3}"; do
-        [ -n "$pid" ] || continue
-        peer_alive "$pid" && kill -TERM "$pid" 2>/dev/null
-        wait "$pid" 2>/dev/null
-    done
-    opprofile_gate_close "${args[n - 3]}"
-    opprofile_gate_close "${args[n - 2]}"
-    rm -f "${args[n - 1]}.peer.gate" "${args[n - 1]}.op.gate"
-}
-
-# opprofile_settled <pid> <looks>: waits, up to <looks> looks a tenth of a second apart, for a process that is to end
-# on its own; returns whether it did.
-opprofile_settled() {
-    local pid="$1" looks="$2"
-    [ -n "$pid" ] || return 0
-    for _ in $(seq 1 "$looks"); do
-        peer_alive "$pid" || return 0
-        sleep 0.1
-    done
-    return 1
-}
-
-# opprofile_gate <fifo>: a FIFO at <fifo> for the standard input of a process that reads its start instant there
-# (op_probe -a -), held open for reading and writing on a descriptor of this shell whose number is left in
-# OPPROF_GATE_FD. Held both ways, the open waits for no reader and a line written waits for none, and a line
-# written after its reader ended stays in the pipe instead of a SIGPIPE ending the script.
-OPPROF_GATE_FD=""
-opprofile_gate() {
-    rm -f "$1"
-    mkfifo "$1" 2>/dev/null || return 1
-    exec {OPPROF_GATE_FD}<>"$1"
-}
-
-# opprofile_gate_close <fd>: closes a descriptor opprofile_gate opened; an empty one is skipped.
-opprofile_gate_close() {
-    local fd="$1"
-    [ -n "$fd" ] || return 0
-    exec {fd}>&-
-}
-
-# opprofile_ready <pid> <file> <seconds>: waits for the process <pid> to say on <file> that it is ready (op_probe's
-# "op_probe: ready" line), looking a tenth of a second apart: 0 once it said so, 1 when it ended first, 2 when it
-# did not say so in <seconds>. The looks are the script's and no count includes them; the bound only ends an
-# attempt that would otherwise wait for ever, and starts nothing.
-opprofile_ready() {
-    local pid="$1" file="$2" looks=$(($3 * 10))
-    for _ in $(seq 1 "$looks"); do
-        grep -q '^op_probe: ready' "$file" 2>/dev/null && return 0
-        if ! peer_alive "$pid"; then
-            grep -q '^op_probe: ready' "$file" 2>/dev/null && return 0
-            return 1
-        fi
-        sleep 0.1
-    done
-    return 2
-}
-
-# opprofile_said <file>: the last line a program of a run wrote itself, not valgrind's (whose lines begin "==").
-opprofile_said() {
-    grep -v '^==' "$1" 2>/dev/null | tail -n 1
 }
 
 # opprofile_relay <queryable port> <life seconds> <stem>: get_relay between the querier and the queryable on
@@ -1478,11 +1547,11 @@ opprofile_arm() {
     local done_lo done_hi late_lo late_hi status=0
     done_lo="$(subprofile_number "$lo.op" "done")"
     done_hi="$(subprofile_number "$hi.op" "done")"
-    echo "  op=$op arm=$variant: n=$base: $(opprofile_said "$lo.op"); n=$count: $(opprofile_said "$hi.op")"
+    echo "  op=$op arm=$variant: n=$base: $(bench_said "$lo.op"); n=$count: $(bench_said "$hi.op")"
     if [ -z "$done_lo" ] || [ -z "$done_hi" ] || [ "$done_hi" -le "$done_lo" ]; then
         echo "  op=$op arm=$variant: NOT-MEASURED, the larger run did not do more operations than the smaller one"
-        echo "    op_probe said: $(opprofile_said "$hi.op")"
-        echo "    its peer said: $(opprofile_said "$hi.peer")"
+        echo "    op_probe said: $(bench_said "$hi.op")"
+        echo "    its peer said: $(bench_said "$hi.peer")"
         return 2
     fi
     late_lo="$(subprofile_number "$lo.op" late)"
@@ -2277,51 +2346,51 @@ selftest() {
     selftest_check "callgrind_calls sums the calls of one name, given once and then by its number" \
         "$(callgrind_calls "$dir/calls.callgrind" _z_executor_spin)" 7
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
-    selftest_check "opprofile_said reads a program's own last line past valgrind's" \
-        "$(opprofile_said "$dir/said")" "op_probe op=get done=3"
-    sh -c 'echo "op_probe: ready, the session open 1 ms"; exec sleep 30' >"$dir/ready" &
+    selftest_check "bench_said reads a program's own last line past valgrind's" \
+        "$(bench_said "$dir/said")" "op_probe op=get done=3"
+    sh -c 'echo "op_probe: ready to start 1 ms after the start of the program"; exec sleep 30' >"$dir/ready" &
     p=$!
-    opprofile_ready "$p" "$dir/ready" 10
+    bench_ready "$p" "$dir/ready" 10
     held=$?
     kill "$p" 2>/dev/null
     wait "$p" 2>/dev/null
-    selftest_check "opprofile_ready: a process that says it is ready is ready" "$held" 0
+    selftest_check "bench_ready: a process that says it is ready is ready" "$held" 0
     sh -c 'echo "op_probe: unable to open the session (-3)"' >"$dir/gone" &
     p=$!
-    opprofile_ready "$p" "$dir/gone" 10
+    bench_ready "$p" "$dir/gone" 10
     held=$?
     wait "$p" 2>/dev/null
-    selftest_check "opprofile_ready: a process that ends unready is gone" "$held" 1
+    selftest_check "bench_ready: a process that ends unready is gone" "$held" 1
     sleep 30 >"$dir/slow" &
     p=$!
-    opprofile_ready "$p" "$dir/slow" 1
+    bench_ready "$p" "$dir/slow" 1
     held=$?
     kill "$p" 2>/dev/null
     wait "$p" 2>/dev/null
-    selftest_check "opprofile_ready: a process unready past its bound is not ready" "$held" 2
+    selftest_check "bench_ready: a process unready past its bound is not ready" "$held" 2
     held=no
-    if opprofile_gate "$dir/gate"; then
-        p="$OPPROF_GATE_FD"
+    if bench_gate "$dir/gate"; then
+        p="$BENCH_GATE_FD"
         sh -c 'read -r start; read -r end; echo "$start $end"' <"$dir/gate" >"$dir/gated" &
         printf '%s\n' 42 >&"$p"
         printf 'end\n' >&"$p"
         wait "$!" 2>/dev/null
         held="$(cat "$dir/gated")"
-        opprofile_gate_close "$p"
+        bench_gate_close "$p"
     fi
-    selftest_check "opprofile_gate hands a reader its start line and its end line" "$held" "42 end"
+    selftest_check "bench_gate hands a reader its start line and its end line" "$held" "42 end"
     held=no
-    if opprofile_gate "$dir/gate"; then
-        p="$OPPROF_GATE_FD"
+    if bench_gate "$dir/gate"; then
+        p="$BENCH_GATE_FD"
         sh -c 'exit 0' <"$dir/gate" &
         wait "$!" 2>/dev/null
         printf '%s\n' 42 >&"$p" && held=yes
-        opprofile_gate_close "$p"
+        bench_gate_close "$p"
     fi
-    selftest_check "opprofile_gate takes a line after its reader ended" "$held" yes
+    selftest_check "bench_gate takes a line after its reader ended" "$held" yes
     held=no
-    if opprofile_gate "$dir/gate"; then
-        p="$OPPROF_GATE_FD"
+    if bench_gate "$dir/gate"; then
+        p="$BENCH_GATE_FD"
         sh -c 'cat >/dev/null' <"$dir/gate" &
         q=$!
         printf '%s\n' 42 end >&"$p"
@@ -2329,9 +2398,27 @@ selftest() {
         peer_alive "$q" && held=yes
         kill "$q" 2>/dev/null
         wait "$q" 2>/dev/null
-        opprofile_gate_close "$p"
+        bench_gate_close "$p"
     fi
-    selftest_check "opprofile_gate gives its reader no end of input while held, so an end is a line" "$held" yes
+    selftest_check "bench_gate gives its reader no end of input while held, so an end is a line" "$held" yes
+    CMD=(sh -c 'echo "probe: ready to start 0 ms after the start of the program"; read -r a; read -r b; echo "a=$a b=$b"')
+    held=no
+    if bench_launch_ready probe "$dir/launched" 10; then
+        p="$BENCH_GATE_FD"
+        q="$BENCH_PID"
+        printf '%s\n' 42 end >&"$p"
+        wait "$q" 2>/dev/null
+        held="$(bench_said "$dir/launched")"
+        bench_gate_close "$p" "$dir/launched.gate"
+        [ ! -e "$dir/launched.gate" ] || held="$held, its FIFO left"
+    fi
+    selftest_check "bench_launch_ready starts CMD on its gate, ready, then its instant and end" "$held" "a=42 b=end"
+    CMD=(sh -c 'echo "probe: ready 802 ms after the start instant"')
+    bench_launch_ready probe "$dir/late" 10
+    held="$? $BENCH_WHY"
+    wait "$BENCH_PID" 2>/dev/null
+    bench_gate_close "$BENCH_GATE_FD" "$dir/late.gate"
+    selftest_check "bench_launch_ready: a start missed is not a ready line" "$held" "1 probe ended before it was ready"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"

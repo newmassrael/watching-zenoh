@@ -38,17 +38,14 @@
 // and the program waits until START, so that a receiver given the same instant counts the same window;
 // one that is not ready by then says so and exits 1. With -a - the instant is not known at the start:
 // the program gets ready (its session open, a put's publisher declared, a get's queryable known, a
-// queryable declared), prints "op_probe: ready ..." and reads the instant from its standard input, one
-// line of digits, so that the one who starts it gives the instant once every process is ready, and no
+// queryable declared), says so and reads the instant from its standard input (bench_window.h, the start
+// on readiness), so that the one who starts it gives the instant once every process is ready, and no
 // time set in advance can run out under a slow host. -g MS keeps the session open MS past the end of
 // SECONDS, so that it outlasts the receiver's window. The queryable with -a counts a window: it calls
 // bench_window_open() at START less -g MS and bench_window_close() at START + SECONDS plus -g MS, and
 // in_window= says how many queries it answered between the two. With -a - it then keeps its session until
 // a second line on its standard input (or the input's end), which the one who started it writes once the
-// querier has ended: it outlasts the querier by that event, not by a time. The end is a line and not the
-// input's close, because the one who starts it holds the FIFO open for writing (a line written after its
-// reader ended must not raise SIGPIPE), and so do the processes that inherit that descriptor. The last
-// line is
+// querier has ended (bench_window.h says why a line). The last line is
 //
 //   op_probe op=<OP> done=<operations that returned 0> failed=<that did not> late=<n> replies=<n>
 //            [first_error=<the code of the first that failed>] [peers_at_end=<the peers the session
@@ -315,29 +312,6 @@ static int usage(void) {
 
 static uint64_t ms_since(uint64_t then_ns) { return (bench_now_ns() - then_ns) / 1000000ULL; }
 
-// The start instant of -a -, one line of digits on standard input; 0, with the reason printed, when the
-// input ended before one came or the line is not one.
-static uint64_t read_start(void) {
-    char line[64];
-    if (fgets(line, sizeof line, stdin) == NULL) {
-        printf("op_probe: standard input ended before a start instant came\n");
-        return 0;
-    }
-    line[strcspn(line, "\r\n")] = '\0';
-    const uint64_t start_ns = bench_parse_instant(line);
-    if (start_ns == 0) printf("op_probe: \"%s\" on standard input is not a start instant\n", line);
-    return start_ns;
-}
-
-// The queryable's end under -a -: the next line on standard input, whatever it says, or the input's end.
-// It shares stdio's buffer with read_start, so a line that came with the instant is not lost.
-static void await_end_line(void) {
-    int c;
-    do {
-        c = getchar();
-    } while (c != '\n' && c != EOF);
-}
-
 // The queryable's declaration known to the session, as a querier on KEY tells it (see the header): 0 once
 // it matches, -1, with the reason printed, when the querier was refused or no queryable matched in
 // bound_s seconds. The current status is read after the listener is declared, because a queryable that
@@ -399,11 +373,10 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
     }
     const uint64_t listen_end = bench_now_ns() + (uint64_t)listen_s * 1000000000ULL;
     if (start_on_input) {
-        printf("op_probe: ready, the queryable declared %llu ms after the start of the program\n",
+        printf("op_probe: the queryable declared %llu ms after the start of the program\n",
                (unsigned long long)ms_since(begin_ns));
-        fflush(stdout);
         phase = PHASE_AWAITING_START;
-        start_ns = read_start();
+        start_ns = bench_await_start("op_probe", begin_ns);
         if (start_ns == 0) return 1;
     }
     phase = PHASE_SERVING;
@@ -430,7 +403,7 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
         const unsigned long in_window = atomic_load_explicit(&answered, memory_order_relaxed) - before;
         if (start_on_input) {
             phase = PHASE_AWAITING_END_LINE;
-            await_end_line();
+            bench_await_end_line();
         } else if (listen_end > close_ns) {
             bench_sleep_until_ns(listen_end);
         }
@@ -490,7 +463,7 @@ int main(int argc, char **argv) {
                 listen_s = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             case 'a':
-                if (strcmp(optarg, "-") == 0) {
+                if (bench_start_is_input(optarg)) {
                     start_on_input = 1;
                 } else {
                     start_ns = bench_parse_instant(optarg);
@@ -573,15 +546,12 @@ int main(int argc, char **argv) {
         z_drop(z_move(querier));
     }
     if (start_on_input) {
-        if (opens) {
-            printf("op_probe: ready %llu ms after the start of the program\n", (unsigned long long)ms_since(begin_ns));
-        } else {
-            printf("op_probe: ready, the session open %llu ms and ready %llu ms after the start of the program\n",
-                   (unsigned long long)((opened_ns - begin_ns) / 1000000ULL), (unsigned long long)ms_since(begin_ns));
+        if (!opens) {
+            printf("op_probe: the session open %llu ms after the start of the program\n",
+                   (unsigned long long)((opened_ns - begin_ns) / 1000000ULL));
         }
-        fflush(stdout);
         phase = PHASE_AWAITING_START;
-        start_ns = read_start();
+        start_ns = bench_await_start("op_probe", begin_ns);
         if (start_ns == 0) return 1;
     }
 

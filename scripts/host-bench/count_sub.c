@@ -9,7 +9,7 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   count_sub -m peer -l tcp/127.0.0.1:PORT -d SECONDS [-k KEY] [-a START -t SECONDS -g MS]
+//   count_sub -m peer -l tcp/127.0.0.1:PORT -d SECONDS [-k KEY] [-a START|- -t SECONDS -g MS]
 //
 // It listens for -d SECONDS and prints one line: `count_sub received=<n>`.
 //
@@ -17,6 +17,9 @@
 // scripts/pico-compare.sh subprofile (scripts/host-bench/bench_window.h): it calls bench_window_open() at
 // START less -g MS and bench_window_close() at START + -t SECONDS plus -g MS, listens until the later of
 // that and the end of -d SECONDS, and the line adds ` in_window=<n>`, what it received between the two.
+// With -a - it says it is ready once its subscriber is declared and reads START from its standard input,
+// and after the window keeps its session until a second line there instead of -d SECONDS (bench_window.h,
+// the start on readiness).
 //
 // Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a deployment of one task ships) no
 // task reads for the program, so the subscriber spins its session for the SECONDS itself, with no sleep
@@ -45,9 +48,11 @@ static void on_sample(z_loaned_sample_t *sample, void *context) {
 static void drop_context(void *context) { (void)context; }
 
 int main(int argc, char **argv) {
+    const uint64_t begin_ns = bench_now_ns();
     const char *keyexpr = "thr";
     unsigned seconds = 8;
     uint64_t start_ns = 0;
+    int start_on_input = 0;
     unsigned window_s = 0;
     unsigned guard_ms = 0;
 
@@ -69,9 +74,13 @@ int main(int argc, char **argv) {
                 seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             case 'a':
+                if (bench_start_is_input(optarg)) {
+                    start_on_input = 1;
+                    break;
+                }
                 start_ns = bench_parse_instant(optarg);
                 if (start_ns == 0) {
-                    fprintf(stderr, "count_sub: -a takes an instant on CLOCK_MONOTONIC in nanoseconds\n");
+                    fprintf(stderr, "count_sub: -a takes an instant on CLOCK_MONOTONIC in nanoseconds, or -\n");
                     return 2;
                 }
                 break;
@@ -82,7 +91,7 @@ int main(int argc, char **argv) {
                 guard_ms = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: count_sub -m peer -l ENDPOINT -d SECONDS [-k KEY] [-a START -t SECONDS -g MS]\n");
+                fprintf(stderr, "usage: count_sub -m peer -l ENDPOINT -d SECONDS [-k KEY] [-a START|- -t SECONDS -g MS]\n");
                 return 2;
         }
     }
@@ -104,6 +113,10 @@ int main(int argc, char **argv) {
         printf("count_sub: unable to declare the subscriber\n");
         return 1;
     }
+    if (start_on_input) {
+        start_ns = bench_await_start("count_sub", begin_ns);
+        if (start_ns == 0) return 1;
+    }
 
     uint64_t end = bench_now_ns() + (uint64_t)seconds * 1000000000ULL;
     uint64_t open_ns = 0, close_ns = 0;
@@ -112,7 +125,7 @@ int main(int argc, char **argv) {
         open_ns = start_ns - guard_ns;
         close_ns = start_ns + (uint64_t)window_s * 1000000000ULL + guard_ns;
         if (bench_now_ns() >= open_ns) {
-            printf("count_sub: the subscriber was declared after its window opened\n");
+            printf("count_sub: the subscriber was ready after its window was to open\n");
             return 1;
         }
         if (close_ns > end) end = close_ns;
@@ -127,12 +140,19 @@ int main(int argc, char **argv) {
         bench_window_close();
         in_window = atomic_load_explicit(&received, memory_order_relaxed) - before;
     }
-    bench_sleep_until_ns(end);
+    if (start_on_input) {
+        bench_await_end_line();
+    } else {
+        bench_sleep_until_ns(end);
+    }
 #else
     // The window's edges are read between two spins: the spin in progress at an edge is the only one
     // that may fall on either side of it.
+    // Under -a - the input is asked for its end line only once the window has closed, so the window holds
+    // no call of it.
     int window = start_ns != 0 ? 0 : 2;
-    for (uint64_t now = bench_now_ns(); now < end; now = bench_now_ns()) {
+    for (uint64_t now = bench_now_ns();; now = bench_now_ns()) {
+        if (start_on_input ? window == 2 && bench_end_line_due() : now >= end) break;
         if (window == 0 && now >= open_ns) {
             before = atomic_load_explicit(&received, memory_order_relaxed);
             bench_window_open();
@@ -144,6 +164,7 @@ int main(int argc, char **argv) {
         }
         (void)zp_spin_once(z_loan(s));
     }
+    if (start_on_input) bench_await_end_line();
 #endif
     printf("count_sub received=%lu", atomic_load_explicit(&received, memory_order_relaxed));
     if (start_ns != 0) printf(" in_window=%lu", in_window);

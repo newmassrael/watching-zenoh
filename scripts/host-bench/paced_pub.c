@@ -9,7 +9,7 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-a START]
+//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-a START|-]
 //
 // -e connects to the subscriber's endpoint; -l listens on one instead, which is how both sides of a multicast
 // group are given it (udp/224.0.0.224:PORT#iface=lo: scripts/pico-compare.sh, PICO_CMP_TRANSPORT=multicast).
@@ -32,8 +32,9 @@
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds; scripts/host-bench/bench_window.h) the
 // first slot is at START rather than as soon as the publisher is ready, so that a subscriber given the
 // same instant counts a window around the run; open_lead_ms= says how long before START the session was
-// open, and a publisher not ready by START says so and exits 1. -g then keeps the session open past the
-// subscriber's window. A RATE of 0 puts nothing for SECONDS: the idle run.
+// open, and a publisher not ready by START says so and exits 1. With -a - it says it is ready once its
+// publisher is declared and reads START from its standard input (bench_window.h, the start on readiness).
+// -g then keeps the session open past the subscriber's window. A RATE of 0 puts nothing for SECONDS: the idle run.
 //
 // Two switches exist to tell where a loss at the end of a run comes from, and are off in a measurement:
 // -g MS waits that long after the last put before anything is closed, and -n leaves the publisher to the
@@ -66,6 +67,7 @@ static void free_with_context(void *ptr, void *context) {
 }
 
 int main(int argc, char **argv) {
+    const uint64_t begin_ns = bench_now_ns();
     const char *keyexpr = "thr";
     size_t len = 8;
     double rate = 1000.0;
@@ -77,6 +79,7 @@ int main(int argc, char **argv) {
     int keep_publisher = 0;
     int best_effort = 0;
     uint64_t start_ns = 0;
+    int start_on_input = 0;
 
     z_owned_config_t config;
     z_config_default(&config);
@@ -87,9 +90,13 @@ int main(int argc, char **argv) {
                 best_effort = 1;
                 break;
             case 'a':
+                if (bench_start_is_input(optarg)) {
+                    start_on_input = 1;
+                    break;
+                }
                 start_ns = bench_parse_instant(optarg);
                 if (start_ns == 0) {
-                    fprintf(stderr, "paced_pub: -a takes an instant on CLOCK_MONOTONIC in nanoseconds\n");
+                    fprintf(stderr, "paced_pub: -a takes an instant on CLOCK_MONOTONIC in nanoseconds, or -\n");
                     return 2;
                 }
                 break;
@@ -130,7 +137,7 @@ int main(int argc, char **argv) {
                 seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-a START]\n");
+                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-a START|-]\n");
                 return 2;
         }
     }
@@ -171,6 +178,10 @@ int main(int argc, char **argv) {
     memset(value, 1, len);
     z_owned_bytes_t payload;
     z_bytes_from_buf(&payload, value, len, free_with_context, NULL);
+    if (start_on_input) {
+        start_ns = bench_await_start("paced_pub", begin_ns);
+        if (start_ns == 0) return 1;
+    }
 
     (void)batching;
     const uint64_t slot_ns = 1000000ULL;

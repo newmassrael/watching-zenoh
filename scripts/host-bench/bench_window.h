@@ -19,7 +19,7 @@
 // connected and has the same length in every run:
 //
 //   * the script picks one instant, START, on CLOCK_MONOTONIC (one clock for every process of the host),
-//     and gives it to both processes (-a, in nanoseconds);
+//     and gives it to both processes (-a, in nanoseconds, or on standard input with -a -, below);
 //   * the sender begins its paced span at START and keeps its session open until after the window ends;
 //   * the receiver calls bench_window_open() at START less its guard and bench_window_close() at
 //     START + SECONDS plus its guard. Run under callgrind with --zero-before='bench_window_open*' and
@@ -28,13 +28,33 @@
 //     the window goes to the file of its end, which the reading does not use.
 //
 // Outside callgrind the two functions are two stores, and a run without -a has no window.
+//
+// THE START ON READINESS (-a -). An instant fixed before the processes run is a guess of how long they
+// take to get ready, which a slow host (a process under valgrind on busy CPUs) outruns. With -a - a
+// program gets ready first (its session open and whatever its run needs before the instant declared),
+// says so in one line,
+//
+//   <program>: ready to start <ms> ms after the start of the program
+//
+// and reads the instant from its standard input, one line of digits; the script that starts the processes
+// of a run (scripts/pico-compare.sh bench_launch_ready) writes it once every one of them said so. A
+// receiver that counts a window then keeps its session until a second line on its standard input, or the
+// input's end, which the script writes once the sender has ended: it outlasts the sender by that event
+// and not by a time. The end is a line and not the input's close because the script holds the FIFO open
+// for writing (a line written after its reader ended must not raise SIGPIPE), and the processes it starts
+// inherit that descriptor. Standard input is read a byte at a time with read(2), so that no stdio buffer
+// holds the end line where poll(2) would not see it.
 #ifndef WZ_HOST_BENCH_WINDOW_H
 #define WZ_HOST_BENCH_WINDOW_H
 
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static inline uint64_t bench_now_ns(void) {
     struct timespec ts;
@@ -57,6 +77,64 @@ static inline uint64_t bench_parse_instant(const char *text) {
     const unsigned long long value = strtoull(text, &end, 10);
     if (errno != 0 || end == text || *end != '\0') return 0;
     return (uint64_t)value;
+}
+
+// Whether -a was given "-": the instant comes on standard input once the program is ready.
+static inline int bench_start_is_input(const char *text) { return strcmp(text, "-") == 0; }
+
+// One byte of standard input: 1, or 0 at its end or on an error other than an interrupted read.
+static inline int bench_read_byte(char *byte) {
+    for (;;) {
+        const ssize_t got = read(STDIN_FILENO, byte, 1);
+        if (got == 1) return 1;
+        if (got < 0 && errno == EINTR) continue;
+        return 0;
+    }
+}
+
+// One line of standard input, its newline and any carriage return left out and the rest cut to room - 1
+// bytes: 0, or -1 when the input ended before any byte of it came.
+static inline int bench_read_line(char *line, size_t room) {
+    size_t n = 0;
+    int got = 0;
+    char byte;
+    while (bench_read_byte(&byte)) {
+        got = 1;
+        if (byte == '\n') break;
+        if (byte != '\r' && n + 1 < room) line[n++] = byte;
+    }
+    line[n] = '\0';
+    return got ? 0 : -1;
+}
+
+// Says the program is ready (the line above) and reads its start instant: the instant, or 0, with the
+// reason printed, when the input ended before one came or the line is not one.
+static inline uint64_t bench_await_start(const char *program, uint64_t begin_ns) {
+    printf("%s: ready to start %llu ms after the start of the program\n", program,
+           (unsigned long long)((bench_now_ns() - begin_ns) / 1000000ULL));
+    fflush(stdout);
+    char line[64];
+    if (bench_read_line(line, sizeof line) < 0) {
+        printf("%s: standard input ended before a start instant came\n", program);
+        return 0;
+    }
+    const uint64_t start_ns = bench_parse_instant(line);
+    if (start_ns == 0) printf("%s: \"%s\" on standard input is not a start instant\n", program, line);
+    return start_ns;
+}
+
+// The receiver's end under -a -: the next line on standard input, whatever it says, or the input's end.
+static inline void bench_await_end_line(void) {
+    char byte;
+    while (bench_read_byte(&byte) && byte != '\n') {
+    }
+}
+
+// Whether standard input has a byte or has ended, without waiting: a loop that spins its session asks it
+// between spins, and only once its window has closed.
+static inline int bench_end_line_due(void) {
+    struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    return poll(&input, 1, 0) > 0;
 }
 
 // Distinct bodies, so that no identical-code folding gives the two one address and callgrind one name.
