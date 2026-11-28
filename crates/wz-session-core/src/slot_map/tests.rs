@@ -1337,3 +1337,41 @@ fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
         Some(c.place())
     );
 }
+
+/// A walk of a lent table steps through the one body every lent table shares, by the rows'
+/// stride: the live walk finds each live row once in slot order and passes a removed and a retired
+/// one, the retired walk finds the retired row alone, and either walk ends with its cursor past the
+/// last slot. Turned red by `next_lent_row` reading the rows at a stride other than the table's,
+/// handing a slot of another state, or not moving the cursor past the slot it hands.
+#[test]
+fn a_lent_tables_walk_steps_by_its_rows_stride() {
+    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(4).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 4).unwrap();
+    let a = map.insert([1; 4]).unwrap();
+    let b = map.insert([2; 4]).unwrap();
+    let c = map.insert([3; 4]).unwrap();
+    let d = map.insert([4; 4]).unwrap();
+    assert!(map.remove(b).is_some());
+    let pin = map.pin(c).unwrap();
+    assert_eq!(map.remove(c), Some(Removal::AfterCalls));
+
+    let mut cursor = 0;
+    let mut live = std::vec::Vec::new();
+    while let Some((handle, row)) = map.next_from(&mut cursor) {
+        live.push((handle, *row));
+    }
+    assert_eq!(live, std::vec![(a, [1; 4]), (d, [4; 4])]);
+    assert_eq!(cursor, 4, "the walk ends past the last slot");
+
+    let mut cursor = 0;
+    assert_eq!(map.next_retired_from(&mut cursor), Some((c, &[3; 4])));
+    assert_eq!(cursor, 3);
+    assert_eq!(map.next_retired_from(&mut cursor), None);
+    assert_eq!(map.unpin(pin), Some([3; 4]));
+    assert_eq!(
+        map.next_retired_from(&mut 0),
+        None,
+        "given back, it is gone"
+    );
+}

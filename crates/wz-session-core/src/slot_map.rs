@@ -615,6 +615,44 @@ fn next_row(
     cursor: &mut usize,
     state: State,
 ) -> Option<(usize, u16, NonNull<u8>)> {
+    next_in_slots(meta, rows, stride, cursor, state)
+}
+
+/// [`next_row`] of a table whose two columns are lent tables, read here where they lie, as
+/// [`find_lent_row`] reads them: the handle of the next slot at or after `cursor` whose state is
+/// `state`, the cursor moved past it, and the place of its row.
+///
+/// # Safety
+/// As [`find_lent_row`]'s.
+#[inline(never)]
+unsafe fn next_lent_row(
+    meta: &LentSeq<Meta>,
+    rows: NonNull<LentSeq<u8>>,
+    stride: usize,
+    cursor: &mut usize,
+    state: State,
+) -> Option<(RawHandle, NonNull<u8>)> {
+    // SAFETY: the caller's contract.
+    let rows = RowsAt::flat(unsafe { first_erased(rows) });
+    while let Some((at, generation, row)) =
+        next_in_slots(meta.as_slice(), rows, stride, cursor, state)
+    {
+        if let Some(handle) = RawHandle::at(at, generation) {
+            return Some((handle, row));
+        }
+    }
+    None
+}
+
+/// The work of [`next_row`] and [`next_lent_row`], in each of them.
+#[inline(always)]
+fn next_in_slots(
+    meta: &[Meta],
+    rows: RowsAt,
+    stride: usize,
+    cursor: &mut usize,
+    state: State,
+) -> Option<(usize, u16, NonNull<u8>)> {
     while let Some(slot) = meta.get(*cursor) {
         let at = *cursor;
         *cursor = at.saturating_add(1);
@@ -1597,7 +1635,23 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// The next row at or after `cursor` whose slot is in `state`, the cursor moved past it.
+    /// Where both columns are lent tables the one body of every such table steps the walk
+    /// ([`next_lent_row`]); elsewhere the columns are read here for [`next_row`].
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &T)> {
+        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
+            // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
+            // stride is `STRIDE`, and `meta` is its metadata column.
+            while let Some((handle, row)) =
+                unsafe { next_lent_row(meta, rows, Self::STRIDE, cursor, state) }
+            {
+                // SAFETY: the place of a row of this table's column, read while the table is
+                // borrowed.
+                if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
+                    return Some((handle.tag(), row));
+                }
+            }
+            return None;
+        }
         while let Some((at, generation, row)) =
             next_row(&self.meta, self.rows.rows_at(), Self::STRIDE, cursor, state)
         {
