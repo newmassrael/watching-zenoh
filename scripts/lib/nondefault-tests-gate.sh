@@ -1067,9 +1067,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # without these rows no host build compiles `crate::round`, the gate it holds each link
     # behind, or the round's tests (`tests::round::`). The features are those the round's tests
     # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers. The first row runs the round's tests before a push; the
-    # second the whole suite in that form, scope `lane`: its seconds are not measured on a build
-    # host yet.
+    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
+    # build without it has no read task and no round): each row compiles every test the round's
+    # form with `threads` builds. The first row runs the round's tests before a push; the second
+    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
