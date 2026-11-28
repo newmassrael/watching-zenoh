@@ -3309,6 +3309,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .is_some_and(|held| held.0.transport.holds_input())
     }
 
+    /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last
+    /// told the face's facts (`SiteFacts::owes_write`), read with nothing of the session held.
+    /// With [`Self::holds_input`], what a simulated world reads to tell whether the session rests.
+    pub fn owes_write(&self) -> bool {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            self.direct
+                .walked()
+                .any(|face| face.site.facts().owes_write())
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            self.direct.dial().site.facts().owes_write()
+        }
+    }
+
     /// A look at the link's life under the session's lock, the read's `wait` handed back first
     /// when this look is the one to hand it back: what the link brings is
     /// told to the life and its effects carried out, with the session's bookkeeping, when the

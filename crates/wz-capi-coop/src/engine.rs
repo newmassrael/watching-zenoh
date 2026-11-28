@@ -13665,6 +13665,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .is_some_and(|held| held.0.transport.holds_input())
     }
 
+    /// Whether a link of the session owes its stack the rest of a frame it was handed, which a
+    /// step writes as far as the stack takes it. With [`Self::holds_input`], what a simulated world
+    /// reads to tell whether the session rests.
+    #[cfg(wz_round)]
+    pub fn owes_write(&self) -> bool {
+        self.live()
+            .is_some_and(|held| held.0.transport.links.owes_write())
+    }
+
     /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
     /// config's ([`CoopConfig::idle_wait_ms`]), as in a build whose read steps its faces itself.
     #[cfg(wz_round)]
