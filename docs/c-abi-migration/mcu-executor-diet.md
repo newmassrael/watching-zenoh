@@ -186,13 +186,34 @@ at the making, and the socket's queue at its bind. The form with no heap at all 
 another build of the facade, without `alloc`, and another row of the no-allocator gate; it is not
 this lane's.
 
-## 5. Verification for the main session
+## 5. Record and verification
 
-Landed on branch `mcu-executor-diet-1128` over 7bb87b5bf5: the plan (f58c5ab47c), step 1
-(ace275d1c3), step 2 (2c56a07467). None of them was built or measured in the lane.
+Steps 1 and 2 were merged into int-1128m at 9cca4710d6. The main session's reading of them against
+7bb87b5bf5: `qemu-demo` on thumbv7m 27,136 -> 26,520 B, `multicast-e2e` 75,768 -> 75,412 B, the
+pico cases unchanged.
+
+| commit | what |
+|---|---|
+| f58c5ab47c | the plan of steps 1 and 2 |
+| ace275d1c3 | step 1: one look at the timer entries, wherever they lie |
+| 2c56a07467 | step 2: the growing table and the open's added cells, each its own `TakesMemory` |
+| b310f1f257 | the record of steps 1 and 2 |
+| 37086cd12b | the plan of step 3 and the answer of section 4 |
+| 75be8abd02 | step 3: the image's runtime reserved for its one task; the test; the `qemu-demo` row's note |
+
+Step 3 was not built, run or measured in the lane. What it changes: `deploy/mcu-qemu-demo/src/main.rs`
+(the making and the constant `RUNTIME_ROWS`, the async path only), one test in
+`crates/wz-runtime-coop/src/table_tests.rs`, and the note of the `qemu-demo` text rows in
+`scripts/check-footprint.sh` (a comment; the figures are not moved). Its test holds the form the
+image makes: a cell of exactly the `cell_bytes_of` of an `async fn` takes the task and one a byte
+short refuses it as too large, the one timer entry serves sleep after sleep with no refusal, a
+second spawn is refused for want of a cell, and nothing allocates after the making.
 
 Per step, the image's ROM against the same base, with the Layer Q size lane
-(`scripts/run-ci.sh --layer Q`, its `Q.1.mps2-an385` build and `Q.3` footprint of
-`thumbv7m-none-eabi`). A step that does not shrink the image is reverted. The tests of both
-steps are the crate's heap profile:
-`cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc`.
+(`scripts/run-ci.sh --layer Q`, its `Q.1` builds and `Q.3` footprint of thumbv7m, thumbv7em-hf and
+thumbv8m.main; `Q.2` runs the image, so its PASS is the image's own test). A step that does not
+shrink the image is reverted. Expected of step 3: -1,200 to -1,900 B on each of the three, thumbv6m
+unchanged, the pico cases and receive Ir unchanged. A reading outside the band of a row moves that
+row's figure, with the reading, under the note step 3 wrote. The crate's tests are its heap profile:
+`cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc`, and the new
+test alone with the filter `a_runtime_made_for_one_task_hosts_it_and_its_sleeps_in_one_timer_row`.
