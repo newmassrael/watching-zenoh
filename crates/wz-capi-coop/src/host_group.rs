@@ -29,7 +29,7 @@ use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
-    bind_joined, bind_sender, HostGroupTransport, Loopback, MulticastError, RxBind, SocketConfig,
+    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
@@ -123,26 +123,15 @@ fn join<S: MulticastSocket>(
         loopback: groups.loopback,
         link_requires_iface: groups.link_requires_iface,
     };
-    let address = group.group().ip();
-    let read = bind_joined::<S>(address, port, &config, RxBind::Wildcard)?;
-    let port = match port {
-        0 => read.socket.local().port(),
-        named => named,
-    };
-    let write = bind_sender::<S>(address, port, &config, true)?;
+    let link = bind_link::<S>(group.group().ip(), port, &config)?;
     // `#dscp=` marks what this member sends, on the send half, which is the half upstream marks.
     // A build without the key refuses it when the locator is read, so it has none to mark.
     #[cfg(feature = "multicast-locator-keys")]
     if let Some(dscp) = group.dscp() {
-        mark_traffic_class(&write.socket, dscp).map_err(MulticastError::Socket)?;
+        mark_traffic_class(&link.write, dscp).map_err(MulticastError::Socket)?;
     }
-    let mut to = read.peer;
-    to.set_port(port);
     Ok(HostGroupTransport::with_rx(
-        read.socket,
-        write.socket,
-        to,
-        rx,
+        link.read, link.write, link.group, rx,
     ))
 }
 

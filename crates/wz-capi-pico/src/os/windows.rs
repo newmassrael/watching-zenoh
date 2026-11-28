@@ -19,6 +19,7 @@ use core::ffi::{c_char, c_ulong, c_void};
 use core::sync::atomic::{AtomicI64, Ordering};
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Security::Cryptography::ProcessPrng;
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::Sleep;
@@ -265,19 +266,19 @@ pub unsafe fn wall_render_local(time: &WallTime, buf: *mut c_char, buflen: usize
 // Randomness
 // ---------------------------------------------------------------------------
 
-/// Fill `len` bytes of `buf` with the operating system's random source, which is
-/// what pico's `RtlGenRandom` is: the `getrandom` crate already in this crate's graph
-/// draws from it on Windows.
+/// Fill `len` bytes of `buf` with the process's random number generator, `ProcessPrng`
+/// (`bcryptprimitives.dll`), which pico's `RtlGenRandom` draws from itself: the same
+/// bytes, called with no layer between, and no `bcrypt.dll` loaded for them, as the
+/// session's own entropy (`wz_runtime_posix::windows::WindowsEntropy`) draws them.
 ///
 /// A failure is retried, as the Unix backend retries `EINTR`, because the export has
 /// no error channel and a half-filled buffer would hand a caller predictable bytes
-/// where it asked for random ones; the failure does not happen on a working host.
+/// where it asked for random ones; the call is documented never to fail.
 ///
 /// # Safety
 /// `buf` must point at `len` writable bytes.
 pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
-    let bytes = core::slice::from_raw_parts_mut(buf.cast::<u8>(), len);
-    while getrandom::getrandom(bytes).is_err() {
+    while ProcessPrng(buf.cast::<u8>(), len) == 0 {
         // The rest of this thread's time slice, as a yield.
         Sleep(0);
     }

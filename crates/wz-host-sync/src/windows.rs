@@ -5,7 +5,7 @@
 //! the parker sleep on, the clocks, the threads, and the sleep.
 
 use core::ffi::c_void;
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, AtomicU64};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsA, GetEnvironmentStrings};
@@ -71,16 +71,21 @@ pub(crate) fn wall_clock() -> Option<(u64, u32)> {
     Some((since / 10_000_000, ((since % 10_000_000) * 100) as u32))
 }
 
-/// The performance counter in nanoseconds.
+/// The performance counter's scale (`counter::kept_scale`), none until the first reading.
+static COUNTER_SCALE: AtomicU64 = AtomicU64::new(0);
+
+/// The performance counter in nanoseconds: one call a reading, its frequency asked for once.
 pub(crate) fn monotonic_ns() -> u64 {
     let mut ticks = 0_i64;
-    let mut per_second = 0_i64;
-    // SAFETY: live locals the calls write.
-    unsafe {
-        QueryPerformanceCounter(&mut ticks);
-        QueryPerformanceFrequency(&mut per_second);
-    }
-    crate::counter::ticks_to_ns(ticks, per_second)
+    // SAFETY: a live local the call writes.
+    unsafe { QueryPerformanceCounter(&mut ticks) };
+    crate::counter::kept_scale(&COUNTER_SCALE, || {
+        let mut per_second = 0_i64;
+        // SAFETY: a live local the call writes.
+        unsafe { QueryPerformanceFrequency(&mut per_second) };
+        per_second
+    })
+    .ns(ticks)
 }
 
 /// A thread of the system, by its handle.

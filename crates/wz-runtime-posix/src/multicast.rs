@@ -11,7 +11,8 @@
 //! `socket2` for the AP engine), written here over the host's own sockets ([`MulticastSocket`]), so
 //! that a host library without `std` opens a group as the one with it does. [`bind_joined`] makes
 //! the socket that receives a group, [`bind_sender`] the one that only sends; each is bound,
-//! non-blocking, and handed over with the group address its datagrams are written to.
+//! non-blocking, and handed over with the group address its datagrams are written to. A link's two
+//! are [`bind_link`]'s, made from one plan.
 //!
 //! [`HostGroupTransport`] is the two as the transport of a session's group face, which the shared
 //! group drive loop runs on: a datagram is taken when one is queued and never waited for, since
@@ -407,6 +408,14 @@ impl Plan {
         }
     }
 
+    /// The plan of a multicast LINK: the `multicast-link-requires-iface` rule read on the plan the
+    /// keys made, then the interface upstream's link joins and sends on where the keys chose none.
+    /// One reading of the host's interfaces a plan, which both of a link's sockets are made from.
+    fn for_link(self, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
+        self.require_chosen_interface(cfg)?;
+        Ok(self.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces()))
+    }
+
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
     /// leaves the plan unpinned, as no key does, which is why this reads the plan and not the key.
     fn interface_is_chosen(&self) -> bool {
@@ -672,13 +681,66 @@ pub fn bind_joined<S: MulticastSocket>(
     let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
     let hops = hop_limit(cfg)?;
     let plan = match rx_bind {
-        RxBind::Wildcard => {
-            plan.require_chosen_interface(cfg)?;
-            plan.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces())
-        }
+        RxBind::Wildcard => plan.for_link(cfg)?,
         RxBind::Group => plan,
     };
     joined_on(&plan, port, rx_bind, cfg.loopback, hops).map_err(MulticastError::Socket)
+}
+
+/// What a multicast LINK's two sockets are made by, resolved once before either exists: the plan
+/// of its keys with the link's interface, the hop limit, and the address its sender binds. Every
+/// refusal a key can give is found here, so a refused link leaves no membership behind.
+struct LinkPlan {
+    plan: Plan,
+    hops: Option<u8>,
+    local: SocketAddr,
+}
+
+impl LinkPlan {
+    fn resolve(group: IpAddr, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
+        let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
+        let hops = hop_limit(cfg)?;
+        let plan = plan.for_link(cfg)?;
+        let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
+        Ok(Self { plan, hops, local })
+    }
+}
+
+/// A multicast LINK's two sockets, as upstream's link holds them: the joined one every member's
+/// datagrams are read on, the one this member sends from, and the group and port it writes to.
+pub struct LinkSockets<S> {
+    /// The socket joined to the group on its port, bound on the family's wildcard.
+    pub read: S,
+    /// The socket this member sends from, on a port of its own.
+    pub write: S,
+    /// The group and the port its datagrams are written to: the joined socket's port when the
+    /// link named port 0.
+    pub group: SocketAddr,
+}
+
+/// Make a multicast LINK's two sockets from one plan: the joined socket as [`bind_joined`] makes
+/// a link's ([`RxBind::Wildcard`]), then the sender as [`bind_sender`] makes a link's, aimed at
+/// the joined socket's port when `port` is 0. The keys, the link's interface and the sender's
+/// address are resolved once, before either socket exists, so both sockets stand on the same
+/// interface whatever the host's table says between the two.
+pub fn bind_link<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    cfg: &SocketConfig<'_>,
+) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
+    let link = LinkPlan::resolve(group, cfg)?;
+    let read = joined_on::<S>(&link.plan, port, RxBind::Wildcard, cfg.loopback, link.hops)
+        .map_err(MulticastError::Socket)?;
+    let port = match port {
+        0 => read.socket.local().port(),
+        named => named,
+    };
+    let write = sent_from::<S>(&link.plan, link.local, true, cfg.loopback, link.hops, port)?;
+    Ok(LinkSockets {
+        read: read.socket,
+        write: write.socket,
+        group: write.peer,
+    })
 }
 
 /// The joined socket of `plan` on `port`: bound as `rx_bind` says, non-blocking, its egress
@@ -763,13 +825,22 @@ pub fn bind_sender<S: MulticastSocket>(
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
     let plan = Plan::resolve(group, cfg, JoinsRead::No)?;
     let hops = hop_limit(cfg)?;
-    let plan = if link {
-        plan.require_chosen_interface(cfg)?;
-        plan.with_link_default_iface(interfaces::unicast_addresses_of_multicast_interfaces())
-    } else {
-        plan
-    };
+    let plan = if link { plan.for_link(cfg)? } else { plan };
     let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
+    sent_from(&plan, local, link, cfg.loopback, hops, port)
+}
+
+/// The send socket of `plan` bound to `local`: non-blocking, leaving by the interface of `local`
+/// for a `link` and by the plan's own egress otherwise, the loopback policy and the hop limit
+/// applied, aimed at the group on `port`.
+fn sent_from<S: MulticastSocket>(
+    plan: &Plan,
+    local: SocketAddr,
+    link: bool,
+    loopback: Loopback,
+    hops: Option<u8>,
+    port: u16,
+) -> Result<Bound<S>, MulticastError<S::Error>> {
     let socket = S::bind(local).map_err(MulticastError::Socket)?;
     socket.make_nonblocking().map_err(MulticastError::Socket)?;
     if link {
@@ -777,7 +848,7 @@ pub fn bind_sender<S: MulticastSocket>(
     } else {
         plan.pin_egress(&socket).map_err(MulticastError::Socket)?;
     }
-    Plan::loop_back(&socket, cfg.loopback).map_err(MulticastError::Socket)?;
+    Plan::loop_back(&socket, loopback).map_err(MulticastError::Socket)?;
     if let Some(hops) = hops {
         socket
             .set_multicast_hops(hops)
@@ -846,6 +917,21 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     armed_ms: Option<c_int>,
 }
 
+/// How much longer than the time left a joined socket's armed receive timeout may be and still be
+/// kept: a millisecond, the finest tick a host runs a socket's receive timeout on (Linux counts
+/// `SO_RCVTIMEO` in jiffies of 1 ms at the finest, Windows ends it at an interrupt of its timer, 1 ms
+/// at the finest a program asks for). A wait so armed ends at most a tick past the read's deadline,
+/// as the rounding of the time left up to whole milliseconds already lets it.
+const RECEIVE_TIMEOUT_SLACK_MS: c_int = 1;
+
+/// Whether a receive that is to wait `ms` milliseconds arms the socket's timeout again over
+/// `armed`, the one last set: where none was, where the armed one would end the wait with time
+/// left (a wake and a turn of the read for nothing), and where it would end it later than the time
+/// left by more than `RECEIVE_TIMEOUT_SLACK_MS`.
+fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
+    armed.is_none_or(|armed| ms > armed || armed - ms > RECEIVE_TIMEOUT_SLACK_MS)
+}
+
 impl<S: MulticastSocket> HostGroupTransport<S> {
     /// The transport of the group `group` (its address and port), read on `read` and written
     /// from `write`, each made by [`bind_joined`] and [`bind_sender`], receiving into `rx` when
@@ -904,8 +990,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
     /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
     /// The clock is read only after a datagram of the group's own. The socket's timeout is set in
-    /// whole milliseconds, again only when what is left of the time needs another, so a stream of
-    /// datagrams sets it once. A half whose socket's receive does not wait waits for nothing.
+    /// whole milliseconds, again only when what is left of the time is longer than the armed one or
+    /// shorter by more than a tick of the host's timer (`arms_again`), so a stream of datagrams
+    /// sets it once every two milliseconds of a read's wait and not at each millisecond that
+    /// passes. A half whose socket's receive does not wait waits for nothing.
     pub fn await_member(
         &mut self,
         timeout_us: u64,
@@ -928,7 +1016,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             if ms == 0 {
                 return false;
             }
-            if self.armed_ms != Some(ms) {
+            if arms_again(self.armed_ms, ms) {
                 if !socket.set_receive_timeout(ms) {
                     return false;
                 }
@@ -1146,6 +1234,11 @@ wz_runtime_coop::with_heap_link_seams! {
             self.read.as_ref()?.input_wait()
         }
 
+        // The buffer is the half's once it is taken out, and goes back with it.
+        fn give_back_rx(&mut self) -> Option<ByteBuf> {
+            self.rx.give_back()
+        }
+
         fn failed(&self) -> bool {
             self.failed
         }
@@ -1260,6 +1353,75 @@ mod tests {
             "the member's datagram, past the two its own sender sent"
         );
         assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
+    }
+
+    /// The rule of a receive's timeout: armed where none was, again for a wait longer than the armed
+    /// one, kept for one shorter by a millisecond, which the host's timer cannot tell apart, and
+    /// armed again for one shorter by more. Turned red by an arm at every change of the whole
+    /// milliseconds left (`arms_again` as an inequality of the two), or by a longer wait that keeps
+    /// the shorter armed time, which would end it with time left.
+    #[test]
+    fn a_receive_timeout_is_armed_again_only_where_the_time_left_needs_it() {
+        assert!(arms_again(None, 50), "none was armed");
+        assert!(!arms_again(Some(50), 50), "the same wait");
+        assert!(!arms_again(Some(50), 49), "a millisecond less");
+        assert!(arms_again(Some(50), 48), "two less");
+        assert!(arms_again(Some(50), 51), "longer");
+        assert!(
+            arms_again(Some(1), c_int::MAX),
+            "as long as a wait can be armed"
+        );
+        assert!(!arms_again(Some(c_int::MAX), c_int::MAX - 1));
+    }
+
+    /// A receive half that waits sets its socket's timeout at its first wait, keeps it for a wait
+    /// a millisecond shorter, and sets it again for one shorter by more and for a longer one: what
+    /// the half last armed is what it asked the socket for. Turned red by `await_member` arming at
+    /// every change of the whole milliseconds left (`self.armed_ms != Some(ms)` in place of
+    /// `arms_again`), or by one that keeps the armed time for a longer wait.
+    #[test]
+    fn a_receive_half_arms_its_timeout_again_only_where_the_time_left_needs_it() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+        let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+        let to = read.local();
+        let mut group = HostGroupTransport::new(read, write, to, None);
+        let mut half = group.receive.take().expect("the receive half");
+        half.waits = half
+            .read
+            .as_ref()
+            .is_some_and(|read| read.make_receive_wait());
+        assert!(half.waits, "the joined socket's receive waits");
+        let armed_after = |half: &mut HostGroupReceive<PosixUdpSocket>, left_us: u64| {
+            member.send_to(to, b"member").expect("sent");
+            assert!(
+                half.await_member(left_us, 0, &mut || 0),
+                "the member's datagram, queued before the wait"
+            );
+            assert!(half.receive(&mut |_, _| {}), "lent by the next receive");
+            half.armed_ms
+        };
+        assert_eq!(
+            armed_after(&mut half, 50_000),
+            Some(50),
+            "the first wait sets it"
+        );
+        assert_eq!(
+            armed_after(&mut half, 49_000),
+            Some(50),
+            "a millisecond less keeps it"
+        );
+        assert_eq!(
+            armed_after(&mut half, 48_000),
+            Some(48),
+            "two less set it again"
+        );
+        assert_eq!(
+            armed_after(&mut half, 60_000),
+            Some(60),
+            "a longer wait sets it again"
+        );
     }
 
     /// A socket option of `socket`, read back into a value of the type it is kept as.
@@ -1624,8 +1786,118 @@ mod tests {
         ));
     }
 
+    /// A link's plan is resolved once for both of its sockets: the keys' interface, the hop limit
+    /// and the address the sender binds, filled from that interface. Turned red by a link plan that
+    /// reads the sender's address otherwise than from the plan both sockets are made by.
+    #[test]
+    fn a_links_plan_holds_its_interface_hops_and_sender_address() {
+        let cfg = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(3),
+            ..SocketConfig::default()
+        };
+        let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
+        assert_eq!(link.plan, v4_plan(Some(Ipv4Addr::LOCALHOST)));
+        assert_eq!(link.hops, Some(3));
+        assert_eq!(link.local, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    }
+
+    /// Every refusal of a link's keys comes before either of its sockets exists, the sender's
+    /// `#bind=` among them, which a link made as two calls read only once its group was joined.
+    /// Turned red by a link that makes its joined socket before it reads the sender's keys.
+    #[test]
+    fn a_links_refusals_come_before_either_socket() {
+        let requires = SocketConfig {
+            link_requires_iface: true,
+            ..SocketConfig::default()
+        };
+        let joins = [IpAddr::V6(Ipv6Addr::LOCALHOST)];
+        let other_join = SocketConfig {
+            iface: Some("127.0.0.1"),
+            extra_joins: &joins,
+            ..SocketConfig::default()
+        };
+        let other_bind = SocketConfig {
+            iface: Some("127.0.0.1"),
+            bind: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..SocketConfig::default()
+        };
+        let too_far = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(256),
+            ..SocketConfig::default()
+        };
+        for (cfg, refused) in [
+            (requires, PlanError::NoInterfaceChosen),
+            (other_join, PlanError::Join),
+            (other_bind, PlanError::Bind),
+            (too_far, PlanError::Ttl(256)),
+        ] {
+            assert_eq!(
+                LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).err(),
+                Some(refused)
+            );
+            assert!(
+                matches!(
+                    bind_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg),
+                    Err(MulticastError::Plan(e)) if e == refused
+                ),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// A link's sender is made from the link's plan: bound to the address the plan filled, leaving
+    /// by it, the loopback policy and the hop limit applied, aimed at the group on the port it is
+    /// handed. Turned red by a sender that reads keys of its own.
+    #[test]
+    fn a_links_sender_is_made_from_the_links_plan() {
+        let cfg = SocketConfig {
+            iface: Some("127.0.0.1"),
+            ttl: Some(3),
+            loopback: Loopback::Off,
+            ..SocketConfig::default()
+        };
+        let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
+        let sender = sent_from::<PosixUdpSocket>(
+            &link.plan,
+            link.local,
+            true,
+            cfg.loopback,
+            link.hops,
+            7446,
+        )
+        .expect("a link's sender on the loopback");
+        assert_eq!(sender.peer, SocketAddr::from((GROUP, 7446)));
+        assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(sender.socket.local().port(), 0);
+        let egress = option(
+            &sender.socket,
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_IF,
+            libc::in_addr { s_addr: 0 },
+        );
+        assert_eq!(
+            Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
+            Ipv4Addr::LOCALHOST
+        );
+        assert_eq!(
+            option(&sender.socket, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, -1),
+            3
+        );
+        assert_eq!(
+            option(
+                &sender.socket,
+                libc::IPPROTO_IP,
+                libc::IP_MULTICAST_LOOP,
+                -1
+            ),
+            0
+        );
+    }
+
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
-    /// refusal is the socket's.
+    /// refusal is the socket's, whether the joined socket is made alone or as a link's.
     #[test]
     fn a_link_to_an_address_that_is_no_group_is_refused_by_the_kernel() {
         let cfg = SocketConfig {
@@ -1639,6 +1911,12 @@ mod tests {
                 &cfg,
                 RxBind::Wildcard
             ),
+            Err(MulticastError::Socket(PosixNetError::Membership(
+                libc::EINVAL
+            )))
+        ));
+        assert!(matches!(
+            bind_link::<PosixUdpSocket>(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 0, &cfg),
             Err(MulticastError::Socket(PosixNetError::Membership(
                 libc::EINVAL
             )))
@@ -1714,6 +1992,29 @@ mod tests {
                 waits.wait_room(outside, 1_000),
                 "a wait on the handle after the leave answers, and the send that follows fails"
             );
+        }
+
+        /// A buffer the session lent goes back with the receive half taken out of the group, and the
+        /// transport left behind holds none. Turned red by a half that keeps the lent buffer when
+        /// the group is left, or a transport that answers it once the half took it.
+        #[test]
+        fn a_lent_buffer_goes_back_with_the_receive_half() {
+            use wz_session_core::byte_cells::{ByteCells, ByteSource};
+
+            static HALF_CELLS: ByteCells<64, 1> = ByteCells::new();
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+            let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+            let to = read.local();
+            let buf = HALF_CELLS.claim().expect("the cell");
+            let mut group = HostGroupTransport::new(read, write, to, Some(buf));
+            let mut half = group.split_receive().expect("the receive half");
+            assert!(group.give_back_rx().is_none(), "the transport holds none");
+            half.close();
+            let back = half.give_back_rx().expect("the lent buffer");
+            assert!(half.give_back_rx().is_none(), "given back once");
+            drop(back);
+            assert_eq!(HALF_CELLS.in_use(), 0);
         }
 
         /// The receive half taken out of a group reads what the group read: a member's datagram, past

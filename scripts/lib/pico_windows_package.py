@@ -68,10 +68,12 @@ names, both when it names none, and prints each DLL's sizes, read from its own s
 `size` reads a library on Linux. That gate reads ELF libraries on Linux; a Windows DLL is measured only on Windows, so these
 cases are printed here and gate nothing.
 
-`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, under zenoh-pico built as
-the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
+`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, against zenoh-pico built
+as the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
-by (`pico_host_ceiling.py`). Three steps, so that a host with no Python can build the reference:
+by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
+of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
+10). Three steps, so that a host with no Python can build the reference:
 `--size-plan` derives, from a package zip, zenoh-pico's switches for the package's features (the
 derivation the size gate and the host performance matrix use) and the rest of the same build
 (`REFERENCE_CMAKE`, the width's CMake platform), and refuses a package of another form than the one a
@@ -96,7 +98,9 @@ alone. On the Windows host that made the reading in `READING-DIR`, it builds, as
 is built (without `std`, the `capi-nostd` profile and configuration, the same link), the library
 of the release profile without its doors (`LIKE_PROFILE`) and each door over that library alone,
 and grades each against the reading's zenoh-pico by its row (`FEATURE_CASES`), printing each
-door's bytes over the library without it. It refuses a reading whose zenoh-pico is not the same
+door's bytes over the library without it: the library without its doors is held to WIN, and each
+door to a size budget of its own the owner approves, the bytes it adds over that library, by a
+ratchet at its reading until it is within the budget and then by a lock at it (`CASE_TARGETS`). It refuses a reading whose zenoh-pico is not the same
 build of a library it builds (a door that turns a switch of zenoh-pico's on), and the release's
 features that are not `LIKE_PROFILE`'s and exactly `RELEASE_DOORS` are a finding.
 
@@ -231,7 +235,7 @@ SIZE_CASES = (
     ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp",
      ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
 )
-# The DLL a release ships, of each width, held under zenoh-pico by its row of
+# The DLL a release ships, of each width, held against zenoh-pico by its row of
 # `deploy/pico_host_ceiling.json`: the case -> its width.
 CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 # The release DLL's zenoh-pico features alone: the release profile without wz's own doors, so the
@@ -254,6 +258,17 @@ RELEASE_DOORS = (
 FEATURE_CASES = {
     **{f"pico-api-windows-{arch}": (arch, None) for arch in ARCHES},
     **{f"pico-api-windows-{arch}-with-{door}": (arch, door) for arch in ARCHES for door in RELEASE_DOORS},
+}
+# What each case of this lane is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28):
+# the like-for-like library is zenoh-pico's preset bundle and is held to WIN; the release DLL whole
+# does work zenoh-pico does not, so it has no win target and its row only refuses growth; each door
+# over the like-for-like library is held to a size budget of its own, the bytes it may add over that
+# library, which the owner approves: a ratchet at its reading until it reaches the budget, then
+# locked at the budget. The budget is its row's (`budget`).
+CASE_TARGETS = {
+    **{case: ceiling.TARGET_RATCHET for case in CEILING_CASES},
+    **{case: ceiling.TARGET_WIN if door is None else ceiling.TARGET_BUDGET
+       for case, (_, door) in FEATURE_CASES.items()},
 }
 # The machine a DLL of each width states in its COFF header, and the platform CMake's Visual Studio
 # generator builds that width for (`-A`).
@@ -292,14 +307,17 @@ SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
-# runtime's heap by the API set the system exports it through, `getrandom`'s two through the import
-# libraries the library's build writes, wz-capi-pico-lib/build.rs). Visual Studio's C runtime
+# runtime's heap by the API set the system exports it through, `advapi32` by the import library
+# the library's build writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
+# process's generator's (`ProcessPrng` in `bcryptprimitives.dll`, which `RtlGenRandom` draws from
+# too), so `bcrypt.dll`, which a call of `getrandom`'s `BCryptGenRandom` would load into the
+# process, is a finding. Visual Studio's C runtime
 # (`VCRUNTIME140.dll`, `MSVCP140.dll`, their debug forms) is not one: the library defines what the
 # compiler's code calls of it (`wz-msvc-runtime`), so it builds without Visual Studio and loads on a
 # machine without its redistributable.
 SYSTEM_IMPORTS = frozenset({
     "kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-    "advapi32.dll", "bcrypt.dll", "ws2_32.dll", "iphlpapi.dll",
+    "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
 # the heap, the stack probe, the floating-point marker, the entry, the frame handler and x86's
@@ -1599,11 +1617,14 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     finding. `remeasure` names the command that prints the row again."""
     row = ceiling.ceiling_rows(ceiling.load_ceiling()).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
-    say(f"{where}: the row this reading sets: "
-        f"{ceiling.format_row(case, ceiling.ceiling_row(point, debt if isinstance(debt, str) else None))}")
+    budget = row.get("budget") if isinstance(row, dict) else None
+    target = CASE_TARGETS[case]
+    sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
+                               budget if type(budget) is int else None)
+    say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
-    shape = ceiling.row_findings(case, row)
+    shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
     return ceiling.grade_ceiling(case, row, point, remeasure)
@@ -1723,8 +1744,11 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: {door} adds {wz_text - like_text:+d} bytes of text to {LIKE_PROFILE}, and "
                 f"nothing to zenoh-pico, which has no switch of it")
         if not found:
-            graded, more = ceiling_grade(case, ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date),
-                                         said, f"`pico_windows_package.py --size-features` on a reading of {arch}")
+            # A door's budget is the bytes it adds over the library without it, built in this run.
+            door_bytes = None if door is None or like_text is None else wz_text - like_text
+            point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date, door_bytes)
+            graded, more = ceiling_grade(case, point, said,
+                                         f"`pico_windows_package.py --size-features` on a reading of {arch}")
             found += graded
             notes += more
         for note in notes:
@@ -2467,7 +2491,7 @@ def selftest() -> int:
         return bytes(image.ljust(stored_at, b"\0") + body)
 
     system = ["KERNEL32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-              "bcrypt.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
+              "bcryptprimitives.dll", "ADVAPI32.dll", "WS2_32.dll", "IPHLPAPI.DLL"]
     clean = pe_with_tables(system, ["z_open", "z_close"])
     expect("a DLL's imports are read from its import directory, and its exports from its export one",
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
@@ -2476,6 +2500,9 @@ def selftest() -> int:
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
+    bcrypt = library_findings(pe_with_tables(system + ["bcrypt.dll"], ["z_open"]))
+    expect("a DLL that imports bcrypt.dll, a module the process's generator does not need, is a finding",
+           len(bcrypt) == 1 and bcrypt[0].startswith("imports bcrypt.dll"))
     vcruntime = library_findings(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
     expect("a DLL that imports Visual Studio's C runtime is a finding that names it",
            len(vcruntime) == 1 and vcruntime[0].startswith("imports VCRUNTIME140.dll"))
@@ -2623,12 +2650,91 @@ def selftest() -> int:
            found == [] and len(said) == 1 and "Z_FEATURE_QUERY" in said[0])
     committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
     expect("the committed ceiling table has a well-formed row for the release DLL of each width",
-           all(case in committed_rows and ceiling.row_findings(case, committed_rows[case]) == []
+           all(case in committed_rows
+               and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in CEILING_CASES))
     expect("the committed ceiling table has a well-formed row for the like-for-like library and for "
            "each door over it, of each width",
-           all(case in committed_rows and ceiling.row_findings(case, committed_rows[case]) == []
+           all(case in committed_rows
+               and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in FEATURE_CASES))
+    expect("every case of this lane has its target, the release DLL and each door no win target and "
+           "the like-for-like library the win target",
+           set(CASE_TARGETS) == set(CEILING_CASES) | set(FEATURE_CASES)
+           and all(CASE_TARGETS[case] == ceiling.TARGET_RATCHET for case in CEILING_CASES)
+           and CASE_TARGETS["pico-api-windows-x64"] == CASE_TARGETS["pico-api-windows-x86"]
+           == ceiling.TARGET_WIN
+           and all(CASE_TARGETS[case] == ceiling.TARGET_BUDGET
+                   for case, (_, door) in FEATURE_CASES.items() if door is not None)
+           and sum(target == ceiling.TARGET_BUDGET for target in CASE_TARGETS.values())
+           == len(ARCHES) * len(RELEASE_DOORS))
+    # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
+    # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
+    # x86; the other doors have none approved yet. A budget moves only by the owner's ruling.
+    approved = {
+        "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
+        "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
+        "shared-key-ids": (11_000, 10_000), "time-base": (5_000, 5_000),
+        "remote-declaration-watch": (7_000, 7_000), "e2e-supervision": (8_000, 8_000),
+    }
+    expect("each door's committed row states the budget the owner approved for its width, or none",
+           set(approved) <= set(RELEASE_DOORS)
+           and all(committed_rows[case].get("budget")
+                   == (approved[door][list(ARCHES).index(width)] if door in approved else None)
+                   for case, (width, door) in FEATURE_CASES.items() if door is not None))
+    # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
+    # passes and prints its distance to the budget, grown past the tolerance it fails, and within
+    # its budget it is to be locked at it.
+    door_case = "pico-api-windows-x86-with-time-base"
+    door_row = committed_rows[door_case]
+    door_then = door_row["reading"]
+
+    def door_reading(wz_text: int, door_bytes: int | None) -> dict:
+        return ceiling.ceiling_reading(wz_text, door_then["pico_text"], door_then["pico_pin"],
+                                       door_then["toolchain"], "2026-11-28", door_bytes)
+
+    door_found, door_said = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 21_504))
+    door_grown, _ = ceiling.grade_ceiling(door_case, door_row,
+                                          door_reading(door_then["wz_text"] * 103 // 100, 21_504))
+    door_in, _ = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 4_900))
+    expect("a door's row is a budget row with no debt and no lock while it is over its budget",
+           door_row.get("target") == ceiling.TARGET_BUDGET and door_row.get("budget") == 5_000
+           and "debt" not in door_row and "verdict" not in door_row)
+    expect("a door under its ratchet but over its budget passes and prints the distance",
+           door_found == [] and len(door_said) == 1 and "16504 over its budget of 5000" in door_said[0])
+    expect("a door grown past its ratchet fails",
+           len(door_grown) == 1 and "budget of its own" in door_grown[0])
+    expect("a door within its budget is to be locked at it",
+           len(door_in) == 1 and '"verdict": "budget"' in door_in[0] and '"budget": 5000' in door_in[0])
+    # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
+    # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
+    # and one that reads WIN passes with no lock asked of it.
+    release_case = ceiling_case("x64")
+    release_row = committed_rows[release_case]
+    then = release_row["reading"]
+
+    def release_reading(wz_text: int) -> dict:
+        return ceiling.ceiling_reading(wz_text, then["pico_text"], then["pico_pin"], then["toolchain"],
+                                       "2026-11-28")
+
+    expect("the release DLL's row states no debt and is held to no WIN",
+           release_row.get("target") == ceiling.TARGET_RATCHET
+           and "debt" not in release_row and "verdict" not in release_row)
+    expect("a release DLL over zenoh-pico at its ratchet passes with no note",
+           then["wz_text"] > then["pico_text"]
+           and ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"])) == ([], []))
+    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100))
+    expect("a release DLL that grew past its ratchet fails, saying the row refuses growth",
+           len(grown) == 1 and "refuses growth" in grown[0])
+    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1))
+    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet",
+           won == [] and len(tighter) == 1 and '"target": "ratchet"' in tighter[0]
+           and "verdict" not in tighter[0])
+    expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
+           ceiling.row_findings(release_case, {k: v for k, v in release_row.items() if k != "target"},
+                                CASE_TARGETS[release_case]) != []
+           and ceiling.row_findings("pico-api-windows-x64", committed_rows["pico-api-windows-x64"],
+                                    ceiling.TARGET_RATCHET) != [])
     expect("one like-for-like case of each width and one of each door and width, none a release case",
            len(FEATURE_CASES) == len(ARCHES) * (1 + len(RELEASE_DOORS))
            and FEATURE_CASES["pico-api-windows-x86"] == ("x86", None)

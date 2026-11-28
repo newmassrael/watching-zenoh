@@ -46,8 +46,7 @@ pub(super) struct Network {
     pub(super) joins: Mutex<Vec<u8>>,
     /// Each member that sent a JOIN beacon on the group, once per beacon.
     pub(super) beacons: Mutex<Vec<u8>>,
-    /// Each datagram a member sent on the group, with the member (read by the tests of a get).
-    #[cfg(feature = "query")]
+    /// Each datagram a member sent on the group, with the member, in the order they were sent.
     pub(super) datagrams: Mutex<Vec<(u8, Vec<u8>)>>,
 }
 
@@ -130,7 +129,6 @@ impl AppPort for MemberStack {
         {
             self.network.beacons.lock().unwrap().push(self.member);
         }
-        #[cfg(feature = "query")]
         self.network
             .datagrams
             .lock()

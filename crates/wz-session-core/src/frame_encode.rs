@@ -567,8 +567,8 @@ fn owned_frame(
 /// already written stay in the buffer, so the caller rolls back with
 /// [`TxBuf::truncate`] to the length it saw before the call.
 // The union of its callers: see [`frame_flags`].
-// Its readers: [`encode_frame_envelope`], a lent unicast frame, a group's frame in a lent slot or
-// its window, and the fixed-buffer tests.
+// Its readers: [`encode_frame_envelope`], a lent unicast frame, a group's frame in the buffer a
+// build with no allocator lends (`multicast_tx_emit_lent`), and the fixed-buffer tests.
 #[cfg(all(
     any(
         feature = "alloc",
@@ -663,21 +663,17 @@ where
 
 /// R311jq — the Push body encoder the session's sends share: the unicast dispatch
 /// (`SessionLinkActions`, `Fn` and not `FnOnce` because the batch-overflow retry encodes
-/// twice), the group's send and the lend-only count ([`push_capacity_hint`]), so each links
-/// one Push writer over the transmit sink. Gated by those callers: a build that frames a Push
-/// only through `encode_frame_with_push` writes it with the vector's own sink.
+/// twice) and the lend-only count ([`push_capacity_hint`]), so each links one Push writer over
+/// the transmit sink. Gated by those callers: a group writes an item's Push with the item's one
+/// writer (`multicast_tx::multicast_tx_item_body`), and a build that frames a Push only through
+/// `encode_frame_with_push` writes it with the vector's own sink.
 #[cfg(all(
     feature = "codec-push",
     feature = "alloc",
     any(
         test,
         feature = "tx-lend-only",
-        all(feature = "storage-profile", feature = "session-unicast"),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile"
-        )
+        all(feature = "storage-profile", feature = "session-unicast")
     )
 ))]
 pub(crate) fn push_body(
@@ -701,7 +697,7 @@ pub(crate) fn push_body(
 /// too small is a refused send.
 ///
 /// Its callers are the unicast send (`SessionLinkActions::dispatch_push` and `dispatch_push_at`), the
-/// multicast group send (`multicast_tx_push`, behind `session-multicast`) and a router's leaf
+/// group's bound of an item (`multicast_tx_bytes`, behind `session-multicast`) and a router's leaf
 /// encoding (`encoded_push::LeafPush::encode`), which sizes the vector it writes the Push it
 /// receives into.
 ///

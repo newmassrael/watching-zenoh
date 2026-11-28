@@ -781,6 +781,66 @@ impl<F: CellFlag> BufferSource<F> for Option<LinkTables<F>> {
     }
 }
 
+/// The tables a session lent and nothing else: a link claims its buffers there, and one opened
+/// before a lend or past the tables is refused [`LinkOpenError::Exhausted`], none allocated. Its
+/// links hold the tables' storage typed so ([`LinkRx`], [`LinkTxStore`]), with no arm of a
+/// link's own buffers. The source of a kind whose sessions lend their links every table at their
+/// open, before any link opens ([`OnLent`](crate::link_cells::OnLent)).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug)]
+pub struct LentBuffers<F: CellFlag = Cell<bool>>(Option<LinkTables<F>>);
+
+// Not derived: a derive would ask `F: Copy`, and an atomic flag is not; the source holds a handle
+// on the tables, which is.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> Clone for LentBuffers<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> Copy for LentBuffers<F> {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> Default for LentBuffers<F> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> LentBuffers<F> {
+    /// The source of `tables`, which a session lent.
+    pub const fn lent(tables: LinkTables<F>) -> Self {
+        Self(Some(tables))
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
+    type Rx = LinkRx<F>;
+    type Tx = LinkTxStore<F>;
+
+    #[inline(always)]
+    fn tables(&self) -> Option<&LinkTables<F>> {
+        self.0.as_ref()
+    }
+
+    #[inline(always)]
+    fn buffers(
+        &self,
+        _rx: usize,
+        _tx_slots: usize,
+        _tx_len: usize,
+    ) -> Result<(LinkRx<F>, LinkTxStore<F>), LinkOpenError> {
+        self.0
+            .as_ref()
+            .and_then(LinkTables::claim)
+            .ok_or(LinkOpenError::Exhausted)
+    }
+}
+
 /// Every link's buffers its own, allocated as it opens and given back with it: the source of a
 /// kind whose sessions take their links' memory as each link opens
 /// ([`OnHeap`](crate::link_cells::OnHeap)). Sized by the session that lends it
@@ -1085,20 +1145,10 @@ fn own_link_buffers(
     Ok((rx_bytes, tx))
 }
 
-/// `len` zero bytes on the heap, or `None` when the heap has no room for them: `vec![0; len]`
-/// with no path that ends the program.
+/// `len` zero bytes on the heap, or `None` when the heap has no room for them; the session
+/// core's one body, which a kept publish's place is taken by too.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub fn zeroed_bytes(len: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).ok()?;
-    // SAFETY: room for `len` bytes was reserved above, and each is written before the length
-    // covers it.
-    unsafe {
-        core::ptr::write_bytes(bytes.as_mut_ptr(), 0, len);
-        bytes.set_len(len);
-    }
-    Some(bytes)
-}
+pub use wz_session_core::byte_cells::zeroed_bytes;
 
 /// The most slots a link lends: what a session needs of it (`SESSION_TX_SLOTS`), and never fewer
 /// than eight.
@@ -1325,6 +1375,20 @@ pub fn copied_receive(link: &dyn SessionDatagramLink, drops: &RxDrops) -> Option
 #[inline(never)]
 pub fn copied_send(
     link: &dyn BoxedLinkDriver,
+    bytes: &[u8],
+    reliability: Reliability,
+    priority: Priority,
+) -> LinkSendOutcome {
+    send_copied(link, bytes, reliability, priority)
+}
+
+/// [`copied_send`] over a link of the type `D`: the send of a stack's links that are one closed
+/// type (`crate::ip_link::IpLink`), which reaches the slot entries as that type's own, so no table
+/// of one of its variants is built for the send. One body wherever it is called from: the table's
+/// send above, and the closed type's.
+#[inline]
+pub(crate) fn send_copied<D: BoxedLinkDriver + ?Sized>(
+    link: &D,
     bytes: &[u8],
     reliability: Reliability,
     priority: Priority,
@@ -1676,6 +1740,35 @@ mod tests {
             }),
             Err(crate::session_drive::LinkOpenError::Exhausted)
         ));
+    }
+
+    /// The source of the lent tables alone opens a link of the tables a session lent and of
+    /// nothing else: refused before a session lends any and past the tables once it has, never of
+    /// a link's own buffers, its links holding the tables' storage typed so. Turned red by a lent
+    /// source that falls back on a link's own buffers.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn the_lent_source_opens_a_link_of_the_tables_alone() {
+        let unlent = LentBuffers::<Cell<bool>>::default();
+        assert!(unlent.tables().is_none());
+        assert!(
+            matches!(
+                unlent.buffers(48, 0, 0),
+                Err(crate::session_drive::LinkOpenError::Exhausted)
+            ),
+            "lent no tables, a link is refused"
+        );
+        let lent = LentBuffers::lent(tables(1, 16, 1, 2, 8));
+        assert!(lent.tables().is_some());
+        let (_rx, _tx): (LinkRx, LinkTxStore) =
+            lent.buffers(48, 0, 0).expect("the tables' buffers");
+        assert!(
+            matches!(
+                lent.buffers(48, 0, 0),
+                Err(crate::session_drive::LinkOpenError::Exhausted)
+            ),
+            "none past the tables, and none allocated"
+        );
     }
 
     /// Links of the heap bounded by their session's count of outbound slots take one of the count

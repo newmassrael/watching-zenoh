@@ -922,7 +922,7 @@ impl DeclaredKeyexpr {
 
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
     /// for its loan.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         match &self.declaration {
             Some(d) => Covering::kept(d, self.literal.engine()).wire(self.literal().len(), shared),
@@ -3210,14 +3210,14 @@ mod tests {
         let declarations = shared.keyexpr_declarations();
         assert_eq!(declarations.len(), 1, "the copy holds the declaration");
         // SAFETY: `copy` is a live owned key, loaned for the call on the session it names.
-        let wire = unsafe {
+        let named = unsafe {
             wire_key_of(
                 z_keyexpr_loan(&copy),
                 crate::session::EngineHold::as_ref(&engine),
             )
-        };
-        assert_eq!(wire.mapping_id, declarations[0].0, "named by the row's id");
-        drop(wire);
+        }
+        .mapping_id;
+        assert_eq!(named, declarations[0].0, "named by the row's id");
         // SAFETY: `copy` holds the owned key cloned above, moved out once here.
         unsafe { z_keyexpr_drop(z_keyexpr_move(&mut copy)) };
         assert!(

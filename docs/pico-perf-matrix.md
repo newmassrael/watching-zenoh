@@ -173,6 +173,21 @@ unicast batch of 2048 bytes, so no message is fragmented):
   marker never came, or whose counts differ, is lost (`delivery`), since a put under congestion
   control block on a reliable stream is delivered or refused; on udp and multicast the difference is
   the figure `undelivered`.
+- **thr of a reference that loses on a stream.** Throughput is read as RFC 2544 reads it, the highest
+  offered rate delivered whole. A run that lost nothing is that rate: a library that holds a put back
+  while its link is full offers no more than it delivers. A run of the reference (arm P, or X) that
+  lost puts it answered success for on a reliable stream is not that rate, so the cell is read again
+  with `pub -r RATE`, which offers RATE puts a second in slots of one millisecond (a slot's puts one
+  batch window with batching on) and sleeps between them, so its CPU is the library's. The first rate
+  is just under what the lost run delivered a second (or offered, when its subscriber was handed
+  nothing), a rate that loses is halved until one stands, and the runs between are bisected to 5
+  percent (`nodrop.py`'s resolution), at most 8 runs; a rate stands when its run delivered every put
+  and offered the rate (no put failed, at most 102 percent of the loop, at least 98 percent of the
+  rate's puts), judged, as its figures are, only while the pinned CPUs were quiet. The cell's figures
+  are those of the highest rate that stood, and its record keeps the search (`no_drop`: the rate, what
+  the lost run offered and delivered, why it was lost, one line per run). Arm W losing such a put
+  stays a lost repetition, which fails its rows. A reference with no rate down to 1/64 of what it
+  delivered stays lost, with the search's lines.
 
 **Before the first counted put.** The client side (`ping`, `pub`) declares its publisher one second
 after its open, as upstream's `z_pub_thr` does, then waits for a peer, and on tcp, udp and the
@@ -369,11 +384,21 @@ the publisher wrote: the subscriber drops the peer when it cannot decode it, or 
 never comes, and the publisher's later puts go to no one. A batch of 2 KiB is far likelier to be cut than
 one small message, which is why batching on lost every repetition and off only some, and a group, whose
 datagrams are dropped whole, delivered. That is the reference's own transmit path, not the probe's; the
-end marker (section 1, thr) makes it a reading: a cell of arm P on tcp says how many of its puts answered
-success and never arrived, or that its marker never came, and stays a lost cell of the reference
-(`reference_lost` in the gate's table), not a cell it does not have and not a rate credited with puts that
-went nowhere. Arm W is held to the same rule: a put it answered success for and did not deliver on a
-stream is a repetition wz lost, which fails its rows.
+end marker (section 1, thr) makes it a reading: a run of arm P on tcp says how many of its puts answered
+success and never arrived, or that its marker never came, and is no rate: a rate credited with puts that
+went nowhere is not one. Arm W is held to the same rule: a put it answered success for and did not deliver
+on a stream is a repetition wz lost, which fails its rows.
+
+On Windows the send that would block writes nothing, so the batch goes whole and the stream stays
+aligned: the reference's subscriber counts to the end of the loop and the run loses a few percent of what
+was put. The runs of 2026-11-27 on the Windows host lost every repetition of arm P on tcp at 64 B with
+batching on, 194,800 to 1,476,251 of 11.3 to 12.9 million puts, while the subscriber was handed about
+1.1 million a second, as many as arm W delivered whole. What is lost is what the publisher put past what
+the subscriber reads: a publisher held to a rate the subscriber keeps up with loses nothing. So such a
+cell is read at the highest paced rate the reference delivers whole (section 1, thr of a reference that
+loses on a stream), which is RFC 2544's throughput and what arm W's own run already is; the lost run is
+kept beside it. Only a reference that delivers no paced rate whole down to the search's floor stays a
+lost cell (`reference_lost` in the gate's table).
 
 **Validity.** A cell counts only when the CPUs it was pinned to were used by nothing else while it
 ran: their busy time (`/proc/stat`) less the CPU of the two processes, over the CPU seconds the cell
@@ -514,9 +539,11 @@ reading is judged on Linux.
 Linux build as it was), the cells and their order, the alternation of the arms, the figures, the repetitions,
 warm-up, window, round trips and timeout, the validity rule and its second pass, the reading's shape
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
-the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own. The plan is of schema
-`wz-pico-perf-windows-plan/4` and the runner reads no other, so a plan and the runner it is handed are of one
-tree.
+the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
+reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
+resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/5` and the runner
+reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
+high-resolution waitable timer; a host without one refuses `-r`.
 
 **What differs, and why.**
 

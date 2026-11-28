@@ -4,13 +4,13 @@
 //! The host's interface table, read without `std`: the interfaces a node can join a group on, send
 //! a Scout from or name in a locator's `#iface=`.
 //!
-//! On a POSIX host the table is `getifaddrs`' list, read once per question into an
-//! [`InterfaceTable`] (one row per address an interface holds, with its name, index and flags), and
-//! each question is a function of that table, so that what it decides is told on tables made for
-//! it as well as on the host's. The table is read live each time: an interface that comes up after
-//! the process started is in the next answer, where upstream answers from a snapshot taken at its
-//! first lookup. The C library takes the list from its own heap and is given it back before the
-//! reading returns.
+//! On a POSIX host each question walks `getifaddrs`' list where the system holds it, read once
+//! per question, and is a function of the entries it walks, so that what it decides is told on an
+//! [`InterfaceTable`] made for it (one row per address an interface holds, with its name, index
+//! and flags) as well as on the host's list, and the host's answer copies no row of the list. The
+//! list is read live each time: an interface that comes up after the process started is in the
+//! next answer, where upstream answers from a snapshot taken at its first lookup. The C library
+//! takes the list from its own heap and is given it back before the reading returns.
 //!
 //! The rules are those of the tokio runtime's host crate (`wz-host-net`'s `link_interfaces`),
 //! which reads the same table for the same questions: an interface that can carry multicast is up,
@@ -80,6 +80,7 @@ impl InterfaceRow {
     fn entry(&self) -> Entry<'_> {
         Entry {
             name: self.name.as_bytes(),
+            index: Some(self.index),
             up: self.up,
             running: self.running,
             multicast: self.multicast,
@@ -94,6 +95,10 @@ impl InterfaceRow {
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     name: &'a [u8],
+    /// The interface's index where the row holds it; `None` for an entry of the host's list,
+    /// whose index is asked of the system only by a question that reads it
+    /// ([`Self::interface_index`]).
+    index: Option<u32>,
     up: bool,
     running: bool,
     multicast: bool,
@@ -102,19 +107,103 @@ struct Entry<'a> {
 
 #[cfg(unix)]
 impl Entry<'_> {
+    /// Whether the entry's interface can carry multicast: up, running and `IFF_MULTICAST`.
+    fn carries_multicast(&self) -> bool {
+        self.up && self.running && self.multicast
+    }
+
+    /// The entry's interface index, 0 when the system names none: the row's own, or asked of the
+    /// system by the entry's name.
+    fn interface_index(&self) -> u32 {
+        match self.index {
+            Some(index) => index,
+            None => index_of_name_bytes(self.name),
+        }
+    }
+
     /// The address a scouting window asks by from this entry: its IPv4 address, when the
-    /// interface can carry multicast (up, running and `IFF_MULTICAST`) and the address is not a
-    /// group it joined.
+    /// interface can carry multicast and the address is not a group it joined.
     fn scouting_ipv4(&self) -> Option<Ipv4Addr> {
         match self.address {
-            Some(IpAddr::V4(address))
-                if self.up && self.running && self.multicast && !address.is_multicast() =>
-            {
+            Some(IpAddr::V4(address)) if self.carries_multicast() && !address.is_multicast() => {
                 Some(address)
             }
             _ => None,
         }
     }
+}
+
+/// Every unicast address, of either family, of every interface of `entries` that can carry
+/// multicast, once each and in their order. See
+/// [`InterfaceTable::unicast_addresses_of_multicast_interfaces`] for the rule.
+#[cfg(unix)]
+fn unicast_addresses_of_multicast_interfaces_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
+) -> Vec<IpAddr> {
+    let mut addresses = Vec::new();
+    for entry in entries.filter(|entry| entry.carries_multicast()) {
+        if let Some(address) = entry.address {
+            if !address.is_multicast() && !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+    }
+    addresses
+}
+
+/// The unicast addresses of the interface of `entries` whose name is `name`, or why there are
+/// none to give. See [`InterfaceTable::unicast_addresses_of_interface`] for the rule.
+#[cfg(unix)]
+fn unicast_addresses_of_interface_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
+    name: &[u8],
+) -> Result<Vec<IpAddr>, IfaceResolveError> {
+    let mut found = false;
+    let mut up = false;
+    let mut running = false;
+    let mut addresses = Vec::new();
+    for entry in entries.filter(|entry| entry.name == name) {
+        found = true;
+        up |= entry.up;
+        running |= entry.running;
+        if let Some(address) = entry.address {
+            if !address.is_multicast() && !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+    }
+    if !found {
+        return Err(IfaceResolveError::NotFound);
+    }
+    if !up {
+        return Err(IfaceResolveError::NotUp);
+    }
+    if !running {
+        return Err(IfaceResolveError::NotRunning);
+    }
+    Ok(addresses)
+}
+
+/// The index of every interface of `entries` that holds `address`, once each and in their order;
+/// an index is read only of an entry that holds the address. See
+/// [`InterfaceTable::indices_of_address`] for the rule.
+#[cfg(unix)]
+fn indices_of_address_in<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
+    address: IpAddr,
+) -> Vec<u32> {
+    if address.is_unspecified() {
+        return Vec::new();
+    }
+    let address = address.to_canonical();
+    let mut indices = Vec::new();
+    for entry in entries.filter(|entry| entry.address == Some(address)) {
+        let index = entry.interface_index();
+        if index != 0 && !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+    indices
 }
 
 /// A walk of the first IPv4 address of every interface that can carry multicast, one for each
@@ -231,6 +320,7 @@ impl<'a> Iterator for HostEntries<'a> {
                 // SAFETY: a non-null `ifa_name` is the interface's NUL-terminated name, owned by
                 // the list the walk borrows.
                 name: unsafe { core::ffi::CStr::from_ptr(ifa.ifa_name) }.to_bytes(),
+                index: None,
                 up: flags & libc::IFF_UP != 0,
                 running: flags & libc::IFF_RUNNING != 0,
                 multicast: flags & libc::IFF_MULTICAST != 0,
@@ -279,11 +369,6 @@ impl InterfaceTable {
         Some(Self { rows })
     }
 
-    /// Whether `row` is of an interface that can carry multicast: up, running and multicast.
-    fn carries_multicast(row: &InterfaceRow) -> bool {
-        row.up && row.running && row.multicast
-    }
-
     /// The first IPv4 address of every interface that can carry multicast, one for each interface,
     /// in the table's order: the addresses a scouting window asks by. A second socket on the same
     /// interface would reach no node the first does not, and a loopback has no `IFF_MULTICAST` on
@@ -297,15 +382,7 @@ impl InterfaceTable {
     /// source address from, as upstream's link reads
     /// `get_unicast_addresses_of_multicast_interfaces`.
     pub fn unicast_addresses_of_multicast_interfaces(&self) -> Vec<IpAddr> {
-        let mut addresses = Vec::new();
-        for row in self.rows.iter().filter(|row| Self::carries_multicast(row)) {
-            if let Some(address) = row.address {
-                if !address.is_multicast() && !addresses.contains(&address) {
-                    addresses.push(address);
-                }
-            }
-        }
-        addresses
+        unicast_addresses_of_multicast_interfaces_in(self.rows.iter().map(InterfaceRow::entry))
     }
 
     /// The unicast addresses of the interface named `name`, once each and in the table's order, or
@@ -316,30 +393,10 @@ impl InterfaceTable {
         &self,
         name: &str,
     ) -> Result<Vec<IpAddr>, IfaceResolveError> {
-        let mut found = false;
-        let mut up = false;
-        let mut running = false;
-        let mut addresses = Vec::new();
-        for row in self.rows.iter().filter(|row| row.name == name) {
-            found = true;
-            up |= row.up;
-            running |= row.running;
-            if let Some(address) = row.address {
-                if !address.is_multicast() && !addresses.contains(&address) {
-                    addresses.push(address);
-                }
-            }
-        }
-        if !found {
-            return Err(IfaceResolveError::NotFound);
-        }
-        if !up {
-            return Err(IfaceResolveError::NotUp);
-        }
-        if !running {
-            return Err(IfaceResolveError::NotRunning);
-        }
-        Ok(addresses)
+        unicast_addresses_of_interface_in(
+            self.rows.iter().map(InterfaceRow::entry),
+            name.as_bytes(),
+        )
     }
 
     /// The index of every interface that holds `address`, once each and in the table's order. An
@@ -347,17 +404,7 @@ impl InterfaceTable {
     /// the caller says what several mean. An IPv4 address an IPv6 socket reports in its mapped form
     /// is the IPv4 address; the unspecified address is held by no interface.
     pub fn indices_of_address(&self, address: IpAddr) -> Vec<u32> {
-        if address.is_unspecified() {
-            return Vec::new();
-        }
-        let address = address.to_canonical();
-        let mut indices = Vec::new();
-        for row in &self.rows {
-            if row.address == Some(address) && row.index != 0 && !indices.contains(&row.index) {
-                indices.push(row.index);
-            }
-        }
-        indices
+        indices_of_address_in(self.rows.iter().map(InterfaceRow::entry), address)
     }
 }
 
@@ -433,20 +480,21 @@ fn index_of_name_bytes(name: &[u8]) -> u32 {
     unsafe { libc::if_nametoindex(text.as_ptr().cast()) }
 }
 
-/// Every unicast address of every interface that can carry multicast, read now; `None` when the
-/// table could not be read. See [`InterfaceTable::unicast_addresses_of_multicast_interfaces`].
+/// Every unicast address of every interface that can carry multicast, read from the host's list
+/// now where the system holds it; `None` when the list could not be read. See
+/// [`InterfaceTable::unicast_addresses_of_multicast_interfaces`].
 #[cfg(unix)]
 pub fn unicast_addresses_of_multicast_interfaces() -> Option<Vec<IpAddr>> {
-    Some(InterfaceTable::read()?.unicast_addresses_of_multicast_interfaces())
+    let list = HostList::read()?;
+    Some(unicast_addresses_of_multicast_interfaces_in(list.entries()))
 }
 
-/// The unicast addresses of the interface named `name`, read now. See
-/// [`InterfaceTable::unicast_addresses_of_interface`].
+/// The unicast addresses of the interface named `name`, read from the host's list now where the
+/// system holds it. See [`InterfaceTable::unicast_addresses_of_interface`].
 #[cfg(unix)]
 pub fn unicast_addresses_of_interface(name: &str) -> Result<Vec<IpAddr>, IfaceResolveError> {
-    InterfaceTable::read()
-        .ok_or(IfaceResolveError::Undetermined)?
-        .unicast_addresses_of_interface(name)
+    let list = HostList::read().ok_or(IfaceResolveError::Undetermined)?;
+    unicast_addresses_of_interface_in(list.entries(), name.as_bytes())
 }
 
 /// The system's index of the interface named `name`: what an IPv6 group is joined on and sent out
@@ -463,16 +511,16 @@ pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
     }
 }
 
-/// The index of every interface that holds `address`, read now. See
+/// The index of every interface that holds `address`, read from the host's list now where the
+/// system holds it, each asked of the system by its name. See
 /// [`InterfaceTable::indices_of_address`].
 #[cfg(unix)]
 pub fn interface_indices_of_address(address: IpAddr) -> Result<Vec<u32>, IfaceResolveError> {
     if address.is_unspecified() {
         return Ok(Vec::new());
     }
-    Ok(InterfaceTable::read()
-        .ok_or(IfaceResolveError::Undetermined)?
-        .indices_of_address(address))
+    let list = HostList::read().ok_or(IfaceResolveError::Undetermined)?;
+    Ok(indices_of_address_in(list.entries(), address))
 }
 
 /// Windows lists no interface by flags here: a scouting window asks on its group socket alone, as
@@ -808,6 +856,39 @@ mod tests {
                 walk_multicast_interface_addresses(|addresses| addresses.collect::<Vec<_>>()),
                 Some(table.multicast_interface_addresses()),
                 "the walk of the host's list answers what the table does"
+            );
+        }
+
+        /// Each question the host's list answers by its walk is the answer of the table read from
+        /// it: the multicast interfaces' unicast addresses, each named interface's addresses or why
+        /// not, and the indices of each address an entry holds, the walk asking an index of the
+        /// system only for an entry that holds the address. Turned red by a walk that reads an
+        /// entry otherwise than the table, or an index asked of another entry.
+        #[test]
+        fn the_hosts_list_answers_each_question_as_its_table_does() {
+            let table = InterfaceTable::read().expect("getifaddrs reads the host's table");
+            assert_eq!(
+                unicast_addresses_of_multicast_interfaces(),
+                Some(table.unicast_addresses_of_multicast_interfaces())
+            );
+            for row in &table.rows {
+                assert_eq!(
+                    unicast_addresses_of_interface(&row.name),
+                    table.unicast_addresses_of_interface(&row.name),
+                    "{}",
+                    row.name
+                );
+                if let Some(address) = row.address {
+                    assert_eq!(
+                        interface_indices_of_address(address),
+                        Ok(table.indices_of_address(address)),
+                        "{address}"
+                    );
+                }
+            }
+            assert_eq!(
+                unicast_addresses_of_interface("wz-no-such-interface"),
+                Err(IfaceResolveError::NotFound)
             );
         }
 

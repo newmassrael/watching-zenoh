@@ -9768,6 +9768,51 @@
       "carry_forward_bullets": [
         "Lanes continuing past k: driver-diet (the D12 client's driver area back under its ratchet, with the receive path's instructions held at the control's), group-link-writer merged onto k (T3d's one constructor, the shared cells, a tokio group's counters in one home) with statement_vectors regenerated, the group send off the session lock re-done over the switch. Debt to file: the MCU group loops take their transport by value; the heap link's second copy of a frame awaits an owned-send door. Owner rulings pending: landing the SCE codec field tables, conn-scout CN4's carrier."
       ]
+    },
+    "Round 4758": {
+      "decision_summary": "Rule D19 to D25, delegated by the owner on the questions D16 to D18\nleft open: replay slots per granted commander made with the policy,\necho alone across a restart, replies sealed by the node and bound to\nthe request, configure as a sealed verb over key and value digest,\ngrant to anyone only on images that prove no subject, one decision\nrecord vocabulary, one verifying in-band type on the fixed profile.",
+      "changes_bullets": [
+        "session-lifecycle-intent.md: section 5c, rulings D19 to D25.",
+        "command-seal.md: B.1.1 citation corrected; decisions section ruled."
+      ],
+      "verification_bullets": [
+        "RFC 8613 appendix B.1 and sections 5.4, 7.1, 8.2 read for D20, D21.",
+        "RFC 9175 section 2.3 read for D21.",
+        "upstream citation anchor gate OK; nda-scan OK.",
+        "validate-workspace rc 0, no new T1 orphan."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-16-access-control",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "Build D19 to D25 in the order section 5c states.",
+        "Eight round_fed gates red on origin/main b5a09705b1, not this item.",
+        "Kit row of the D18 matrix not run."
+      ]
+    },
+    "Round 4759": {
+      "decision_summary": "Hold every test and every Python selftest to the owner's rule that a flake is made impossible by the structure of the test, not lowered by retries, longer timeouts or sleeps: what reaches a clock, a process, a socket, a thread or unseeded randomness is a row with a reason, and a Python selftest must run the same twice.",
+      "changes_bullets": [
+        "scripts/lib/python_selftest_layer_gate.py: the Python selftest layer by ast reach through a script's own functions and the scripts/lib modules it imports; docs/deterministic-tests/python-system-layer.tsv ratchets the 64 scripts that reach a source today.",
+        "scripts/lib/python_selftest_determinism.py: every selftest run twice with the hash seed and the temporary directory changed; docs/deterministic-tests/python-nondeterministic.tsv starts with no row.",
+        "scripts/lib/deterministic_test_layer_gate.py covers every crate, placing a module by its target's module tree; system-layer.tsv gains 521 rows; one token read per text instead of a regex per call (35 s to 14 s).",
+        "Wiring: C0 legs for both Python gates, pre-push for the Python layer gate; docs/deterministic-tests.md sections 5, 9 and 10."
+      ],
+      "verification_bullets": [
+        "python_selftest_layer_gate --selftest and --check: ok, 225 scripts, 161 unit, 64 rows.",
+        "python_selftest_determinism --selftest and --check: ok, 221 selftests ran the same twice, none failing or stalled, about six minutes.",
+        "deterministic_test_layer_gate --selftest and --check: ok, 884 test modules of 40 crates, 317 unit, 567 rows; the wz-capi-coop rows read as before.",
+        "gate_provenance_lint, relicense_spdx, script_exercise_census, hook_script_reference_gate, tree_citation_gate, lanes_gate, unguarded_test_filter_lint, prose_named_identifier_gate: ok."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "269 Rust test modules and 63 Python selftests are pending a move behind a seam; each move deletes its row.",
+        "The zero-test refusal already exists (lane_decline_read.py, unguarded_test_filter_lint.py); nothing new was added for it.",
+        "SCE ADR 0156 D15 (seeded simulation host) and D16 (model paths as tests) are the general form; wz's simulated world in wz-capi-coop moves onto D15 when it lands."
+      ]
     }
   },
   "inventory_entries": {

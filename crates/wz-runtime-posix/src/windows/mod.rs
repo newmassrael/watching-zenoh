@@ -5,9 +5,10 @@
 //! Linux process, over the system's own calls instead of a C library's.
 //!
 //! 1. [`WindowsClock`] -- a [`ClockSource`] over the performance counter
-//!    (`QueryPerformanceCounter`), which never steps back.
-//! 2. [`WindowsEntropy`] -- the session core's `EntropySource`, over the system's preferred
-//!    generator (`BCryptGenRandom`).
+//!    (`QueryPerformanceCounter`), which never steps back, as the host's locks read it
+//!    (`wz_host_sync::monotonic_ns`).
+//! 2. [`WindowsEntropy`] -- the session core's `EntropySource`, over the process's generator
+//!    (`ProcessPrng`).
 //! 3. [`WindowsEpoch`] -- the session core's `EpochSource`, over the precise system time
 //!    (`GetSystemTimePreciseAsFileTime`).
 //! 4. [`net`] -- UDP over Winsock ([`net::WindowsUdpSocket`]), with the group membership a member
@@ -60,28 +61,24 @@ pub mod ws;
 ///
 /// Zero-sized and `Copy`: the clock is the system's. The counter never steps back and is not
 /// the wall clock (see [`WindowsEpoch`]), so a date set by an administrator moves no timer of a
-/// session. Its frequency is fixed at boot and read with each reading, which costs a read of
-/// memory the system shares with the process.
+/// session. A reading is the host's monotonic clock (`wz_host_sync::monotonic_ns`), the one body
+/// the process's locks and threads read the counter through: one call a reading, the counter's
+/// frequency asked for once a process, since it is fixed at boot, and at the 10 MHz of current
+/// Windows a tick scaled by one multiplication.
 #[derive(Clone, Copy, Default)]
 pub struct WindowsClock;
 
 impl ClockSource for WindowsClock {
     fn now_us(&self) -> u64 {
-        let mut ticks = 0_i64;
-        let mut frequency = 0_i64;
-        // SAFETY: two live locals the calls write. Neither call fails on a system that runs
-        // Windows XP or later; a counter left at zero reads as time stood still.
-        unsafe {
-            windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut ticks);
-            windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut frequency);
-        }
-        windows_arith::ticks_to_us(ticks, frequency)
+        wz_host_sync::monotonic_ns() / 1_000
     }
 }
 
 /// The session core's [`EntropySource`](wz_session_core::entropy::EntropySource) over the
-/// system's preferred random number generator. A refusal fails the fill: the cookie nonce and
-/// the signing key must never be made of whatever the buffer held.
+/// process's random number generator, `ProcessPrng` (`bcryptprimitives.dll`): the generator
+/// `BCryptGenRandom` and `RtlGenRandom` draw from themselves, called with no layer between, so
+/// the process loads no `bcrypt.dll` for it. A refusal fails the fill: the cookie nonce and the
+/// signing key must never be made of whatever the buffer held.
 #[derive(Clone, Copy, Default)]
 pub struct WindowsEntropy;
 
@@ -90,26 +87,13 @@ impl wz_session_core::entropy::EntropySource for WindowsEntropy {
         &mut self,
         buf: &mut [u8],
     ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
-        use windows_sys::Win32::Security::Cryptography::{
-            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        // SAFETY: `buf` is live and writable for the length passed, which is its own.
+        let filled = unsafe {
+            windows_sys::Win32::Security::Cryptography::ProcessPrng(buf.as_mut_ptr(), buf.len())
         };
-        // The call takes a 32-bit length, so a larger buffer is filled a piece at a time.
-        for piece in buf.chunks_mut(u32::MAX as usize) {
-            // SAFETY: `piece` is live and writable for its length, which fits the `u32` passed;
-            // a null algorithm handle with the system-preferred flag names the system's
-            // generator.
-            let status = unsafe {
-                BCryptGenRandom(
-                    core::ptr::null_mut(),
-                    piece.as_mut_ptr(),
-                    piece.len() as u32,
-                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-                )
-            };
-            // An `NTSTATUS` below zero is a failure.
-            if status < 0 {
-                return Err(wz_session_core::entropy::EntropyUnavailable);
-            }
+        // Documented to return `TRUE` always; a `FALSE` is still a fill that did not happen.
+        if filled == 0 {
+            return Err(wz_session_core::entropy::EntropyUnavailable);
         }
         Ok(())
     }

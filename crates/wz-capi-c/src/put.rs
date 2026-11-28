@@ -495,9 +495,10 @@ pub(crate) fn publish_promoted(
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_core::faces::FanoutError> {
-    let wire = mapping.map_or_else(wz_capi_core::faces::WireKey::literal, |id| {
-        wz_capi_core::faces::WireKey::aliased(id, None)
-    });
+    let wire = mapping.map_or_else(
+        wz_capi_core::faces::WireKey::literal,
+        wz_capi_core::faces::WireKey::aliased_whole,
+    );
     shared.publish_shm_handle_on_wire_all(keyexpr, &wire, handle, options)
 }
 

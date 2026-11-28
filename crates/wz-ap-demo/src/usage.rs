@@ -205,8 +205,9 @@ pub(crate) fn print_usage() {
     eprintln!("                             certificate chain and private key a tls/ dial");
     eprintln!("                             presents when the listener asks for one; its key");
     eprintln!("                             names the zid the dial proves (claim it with");
-    eprintln!("                             --zid). Needs --tls-ca. zenoh transport/link/tls/");
-    eprintln!("                             connect_certificate and connect_private_key");
+    eprintln!("                             --zid). Needs --tls-ca.");
+    eprintln!("                             zenoh transport/link/tls/connect_certificate and");
+    eprintln!("                             connect_private_key");
     eprintln!("    --tls-mtls               a tls/ listen of --peer or --router-hat asks every");
     eprintln!("                             client for a certificate that chains to --tls-ca,");
     eprintln!("                             and the key of the one it presents proves its zid.");

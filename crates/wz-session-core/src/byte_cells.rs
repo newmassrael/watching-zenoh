@@ -300,6 +300,22 @@ impl<F: CellFlag> LentByteCells<F> {
     }
 }
 
+/// `len` zero bytes on the heap, or `None` when the heap has no room for them: `vec![0; len]`
+/// with no path that ends the program. The one body a link's buffers, a group's and a kept
+/// publish's place are each taken by where they take their memory on use.
+#[cfg(feature = "alloc")]
+pub fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
+    let mut bytes = alloc::vec::Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    // SAFETY: room for `len` bytes was reserved above, and each is written before the length
+    // covers it.
+    unsafe {
+        core::ptr::write_bytes(bytes.as_mut_ptr(), 0, len);
+        bytes.set_len(len);
+    }
+    Some(bytes)
+}
+
 /// The count of a [`HeapByteCells`] table: its buffers lent and the holders of the count, in an
 /// allocation of its own.
 #[cfg(feature = "alloc")]
@@ -614,6 +630,18 @@ impl KeptBytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes asked for, each zero, and `None` where the heap has no room: red if the length
+    /// is short of the room reserved, a byte is left unwritten, or a refusal ends the program.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn zeroed_bytes_are_the_length_asked_each_zero_or_none_past_the_heap() {
+        let bytes = zeroed_bytes(17).expect("the heap has room for 17 bytes");
+        assert_eq!(bytes.len(), 17);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(zeroed_bytes(0).map(|bytes| bytes.len()), Some(0));
+        assert!(zeroed_bytes(usize::MAX).is_none());
+    }
 
     #[test]
     fn a_claim_is_lent_until_it_drops_and_the_table_refuses_past_its_cells() {

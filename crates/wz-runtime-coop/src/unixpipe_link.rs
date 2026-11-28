@@ -729,6 +729,10 @@ where
         self.links.resolve(name, found)
     }
 
+    fn resolves(&self) -> bool {
+        self.links.resolves()
+    }
+
     type Waits = S::Waits;
 
     fn waits(&self) -> S::Waits {

@@ -165,7 +165,17 @@ impl wz_session_core::round::RoundTally for Handed {
 /// with its tables counted where they take their memory on use, its owner leaked too: never
 /// dropped, so every handle of it stays good, and the caller may change the round through it
 /// before it shares any.
-#[cfg(test)]
+// Built where a test reads a round: the host's tests (`std`), the registry's of a lent arena
+// (`wz_lent`) and the declaration watches'; an image's tests of the round build none of them.
+#[cfg(all(
+    test,
+    any(
+        feature = "std",
+        wz_lent,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) fn leaked_placed(events: usize) -> &'static mut Placed<Round> {
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::caps;
@@ -191,7 +201,15 @@ pub(crate) fn leaked_placed(events: usize) -> &'static mut Placed<Round> {
 }
 
 /// A handle of a round holding `events` records at once, placed by [`leaked_placed`].
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "std",
+        wz_lent,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) fn leaked(events: usize) -> PlacedRef<Round> {
     // SAFETY: the owner is leaked, so never dropped, and nothing reaches it but this handle.
     unsafe { leaked_placed(events).share() }

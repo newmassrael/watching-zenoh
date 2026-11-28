@@ -89,6 +89,7 @@ engine-host = [
     "advanced-history",
     "dep:wz-capi-port",
     "wz-capi-port/key-anchors",
+    "wz-capi-port/owned-key-rests",
     "wz-session-core/query-get",
     "wz-session-core/query-selector-parameters",
     "wz-session-core/query-timeout",

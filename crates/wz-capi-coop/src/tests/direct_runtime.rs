@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The runtime of a session whose read steps every face itself (`direct`): no link runs as a
-//! task, whether the session dials, listens or reads on a thread beside the program's calls, so
-//! the runtime is made of no cell (`RuntimeForm::Taskless`), and the build links no walk that
-//! polls, settles or drops a task. A build that joins groups runs each group's session as a task
-//! and keeps its cells, so it has none of these tests.
+//! The runtime of a session whose read steps every face and every group itself (`direct`): no
+//! link and no group runs as a task, whether the session dials, listens, joins groups or reads on
+//! a thread beside the program's calls, so the runtime is made of no cell
+//! (`RuntimeForm::Taskless`), and the build links no walk that polls, settles or drops a task.
 
 use wz_runtime_coop::RuntimeForm;
 use wz_runtime_posix::PosixClock;
 
+#[cfg(feature = "group")]
+use super::arena::group_join;
 use super::client_config;
 #[cfg(not(wz_on_use))]
 use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
@@ -82,4 +83,23 @@ fn a_listening_session_whose_read_steps_its_faces_opens_a_runtime_of_no_cell() {
         RuntimeForm::Taskless
     );
     assert_no_cell(RuntimeTables::of(&listening));
+}
+
+/// A session that joins groups builds and steps each group's session in its row of the read slots'
+/// table, as it steps each face, so its runtime holds no cell either, whatever groups its config
+/// names. Turned red by a read form with `group` whose runtime is the table that adds a cell for
+/// each group while the open lasts (`RuntimeForm::Opening`), which links the walks of many cells
+/// and takes memory at the open for cells no task is ever placed in.
+#[cfg(feature = "group")]
+#[test]
+fn a_session_that_joins_groups_whose_read_steps_them_opens_a_runtime_of_no_cell() {
+    let joining = CoopConfig {
+        groups: vec![group_join(1_024), group_join(2_048)],
+        ..client_config()
+    };
+    assert_eq!(
+        RuntimeTables::form(joining.groups.len()),
+        RuntimeForm::Taskless
+    );
+    assert_no_cell(RuntimeTables::of(&joining));
 }

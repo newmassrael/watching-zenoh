@@ -199,7 +199,7 @@ formatting machinery of refusals written as text (`core::fmt`, 9,393).
 | each catalog message's key expression | `Catalog`'s `key_expr: String` | the door's `Held::keys: Vec<CString>` (`wz-capi-pico/src/message_catalog.rs`), a second copy made for C |
 | a refusal | the reader's typed cause | the same cause written to a `String` with `format!` and handed to the door (`write_refusal(refusal, &why.to_string())`) |
 | a replay publisher's ring and a subscriber's round | `wz-session-core` (`replay-cache`) | the door's `replay_publisher::Shared` and `replay_subscriber::State`, with `on_query` (5,787) and `on_reply_drop` (2,855) bodies of their own |
-| the host's entropy | `wz_runtime_posix::windows::WindowsEntropy` (`BCryptGenRandom`) | the `getrandom` crate, in the doors (`wz-capi-pico/src/os/windows.rs`, `scout.rs`) and in the SCE runtime, which is why the library's build script writes import libraries for `bcrypt` and `advapi32` |
+| the host's entropy | `wz_runtime_posix::windows::WindowsEntropy` (`ProcessPrng`) | none in the cooperative library: `random_fill` (`wz-capi-pico/src/os/windows.rs`) calls the same `ProcessPrng`; the `getrandom` crate stays in the graph (the SCE runtime's session id with `std`, `scout.rs` under the tokio engine) and is called by neither, so the import libraries the build script writes for `bcrypt` and `advapi32` serve the link alone and the DLL imports no `bcrypt.dll` (`win-perf.md` R3) |
 
 ### 4.3 The largest three
 
@@ -250,3 +250,158 @@ rows about 30 bytes beyond its body (2.4).
 - The perf matrix's arm W, receive Ir per message against the last reading (about 3,073): equal or
   lower.
 - Platform's Windows package job: `pico-api-windows-*` and `pico-release-windows-*` read lower.
+
+## 7. The eight doors with no design: readings, budgets and steps
+
+The owner's ruling of 2026-11-28: the single-door rows (`pico-api-windows-WIDTH-with-DOOR`) and the
+release rows are not cells to win against zenoh-pico, which has no counterpart of any of these doors;
+each door has a size budget of its own, at x64 and at x86, proposed here with its reasons, approved
+by the owner and then held by a gate row. The win target stays the zenoh-pico preset's bundle
+(`pico-api-windows-WIDTH`, `pico-api-coop-nostd`, the client and peer cases). This section reads
+the eight doors 4.2 and 4.3 did not (app-transport, config-document, config-policy, device-requires,
+e2e-supervision, remote-declaration-watch, shared-key-ids, time-base), proposes each budget and
+states the steps that bring each door within it.
+
+### 7.1 The readings
+
+Platform run 46074485298 (head `ab79e5a6a8`, 2026-11-28), the Windows package jobs'
+`--size-features` lines: what each door adds to `pico-api-windows-WIDTH` (x64 973,125, x86
+907,051 against zenoh-pico's 408,138 and 317,011), by section. x86 has no `.pdata`.
+
+| door | x64 adds | .text | .rdata | .pdata | x86 adds | .text | .rdata | row ratio x64 / x86 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| app-transport | 69,972 | 64,032 | 4,248 | 1,692 | 66,220 | 64,000 | 2,220 | 2.5557 / 3.0701 |
+| config-document (implies config-policy) | 55,320 | 45,248 | 9,676 | 396 | 48,652 | 43,088 | 5,564 | 2.5198 / 3.0147 |
+| device-requires | 44,000 | 41,936 | 1,452 | 612 | 30,305 | 29,328 | 977 | 2.4921 / 2.9569 |
+| shared-key-ids | 27,720 | 26,928 | 480 | 312 | 24,392 | 24,160 | 232 | 2.4522 / 2.9382 |
+| config-policy | 24,600 | 16,288 | 8,228 | 84 | 24,012 | 19,120 | 4,892 | 2.4446 / 2.9370 |
+| time-base | 21,740 | 21,104 | 384 | 252 | 21,504 | 21,184 | 320 | 2.4376 / 2.9291 |
+| remote-declaration-watch | 14,956 | 14,704 | 132 | 120 | 14,068 | 14,000 | 68 | 2.4209 / 2.9056 |
+| e2e-supervision | 13,624 | 11,776 | 1,584 | 264 | 12,840 | 11,520 | 1,320 | 2.4177 / 2.9018 |
+
+No hosted run uploads a single-door DLL, so the bodies are read in the release DLL of the same run
+(`pico-windows-package-WIDTH-single`, every door, its PDB): each body once by its address, placed by
+its path with the generic arguments left out (2.5's command). A body that only a door's module names
+is the door's; what the row adds beyond those bodies ("rest") is code of other layers the door
+widens or calls a second time, and the `.pdata` and `.xdata` of every body. In the release DLL a
+body may be shared with another door (noted where it is), so "named" is an upper bound for the
+door's own modules and "rest" a lower bound for what lies elsewhere.
+
+| door | named x64 | by layer (x64) | rest x64 | named x86 | rest x86 |
+|---|---:|---|---:|---:|---:|
+| app-transport | 42,496 | L4 `wz_capi_pico::app_transport` 2,087; L2 link table and the program's port (`wz_session_core::app_link_table`, `app_transport`) 22,419; L0 the links over it (`wz_runtime_coop::app_link`, `either_links`) 17,990 | 27,476 | 44,568 | 21,652 |
+| config-document | 32,438 | L4 `config_policy::{zext_config_document, DocumentRows, next_member, zext_runtime_limits_document}` 15,631; L3 `json5_lex` and `json5` and the document's composition 16,807, of which the tree parser (`json5::Parser`, `parse`, `decode`, 5,095) is read by the catalog doors and is probably not in this row | 22,882 beyond config-policy's | 24,650 | 24,002 beyond |
+| device-requires | 17,472 | L4 `device_requires` 2,558; L3 `wz_session_core::facilities` 14,914 (`device_requires_of` 10,959) | 26,528 | 11,418 | 18,887 |
+| shared-key-ids | 15,094 | L4 `key_ids` 1,275; L3 `shared_key_ids` 13,819, of which `read_member_in` and `next_member_in` (5,569, the document's member) are config-document's too | 12,626 | 12,208 | 12,184 |
+| config-policy | 8,494 | L4 `config_policy` (the policy and profile doors) 2,734; L3 `policy_document`, `policy_binding` 5,760 | 16,106 | 8,019 | 15,993 |
+| time-base | 7,358 | L4 `time_base` 4,726; `wz_node_time::time_base` and the port's 2,632 | 14,382 | 7,421 | 14,083 |
+| remote-declaration-watch | 5,932 | L4 `decl_watch` 4,685; L3 the engine's `decl_watch` 1,247 | 9,024 | 6,155 | 7,913 |
+| e2e-supervision | 8,193 | L4 `stream_supervision` 8,193, the supervisor (`wz_session_core::stream_supervisor`) inlined into it | 5,431 | 8,031 | 4,809 |
+
+Where the rest lies, read from the source of each door (what its feature switches on in the layers
+below the door) and to be confirmed body by body by M0 (7.4):
+
+- **app-transport.** `PicoLinks` becomes `EitherLinks<HostLinks, AppLinks>`
+  (`wz-capi-pico/src/session.rs`), so every engine body generic over the links carries a second arm
+  for each call into them; the engine is built once (P5), but each of its calls into its links is a
+  match of two stacks.
+- **device-requires.** The door reads the config as `z_open` does (`open_config`,
+  `resolve_open`, `group_endpoint`, `checked_endpoint`, the engine's endpoint grammar): bodies that
+  had one caller, inlined into `z_open`, get a second one. Its answer builds ordered sets of words
+  (`BTreeSet<&str>`: `alloc`'s ordered map in a row whose base has no other user of it) and writes
+  its JSON with `format!`; a non-IP endpoint is read by the any-locator grammar, whose refusal
+  writes the grammar's error by `Debug`. x86 reads 13.7 KB under x64, the largest gap of the eight.
+- **shared-key-ids.** The key-wire choice at each send (`key_wire`, `reply_key`, under 15 gates in
+  `session_actions.rs` and 32 in `wz-capi-coop/src/engine.rs`) and the receive's second space
+  (`MappingSpaces::with_shared`, `wireexpr_resolve.rs`), inlined at their sites.
+- **config-policy.** Its `.rdata` is 8,228 bytes on x64 and 4,892 on x86: the generated name tables
+  of the policies, their values and the profiles, kept as `&str` pairs whose size is pointer width.
+  The rest of its `.text` is the resolution under the open (`resolve_under`, each field's
+  `select_*`), inlined into `z_open`.
+- **time-base.** `SessionClockOf` becomes the enum `SessionClock { Host, Program(TimeBaseHold) }`
+  (`wz-capi-pico/src/time_base.rs`): every holder of the clock (the runtime, its time sources, the
+  scout's) clones and drops an `Arc` arm, and each read is a match. The program's read itself is
+  called from 13 sites (`TimeBaseHold::now_ns`, counted in the x64 disassembly), about 0.7 KB.
+- **remote-declaration-watch.** The dispatch's observers become `WatchObserver` in place of
+  `NoSink` (`wz-capi-coop/src/engine/registry.rs`), so the slot observer's dispatch bodies carry the
+  telling of each declaration (`drain_declare_replies` in two copies, 1,590 and 1,218); the
+  registry's 17 gates and the engine's 18.
+- **e2e-supervision.** The door's own task (`zext_stream_supervisor_start_task`, 2,521) and its
+  clock; the rest is small.
+
+### 7.2 The budgets proposed (for the owner's approval)
+
+What a door should cost is what its work costs written once, in the layer that owns it: its doors,
+its own state and rules, and one call at each seam it hooks, with no second copy of what another
+layer holds (P1), no widening of the engine's generic bodies by a type of its own (P5), and no text
+machinery (`core::fmt`, an ordered map) its work does not need. The unit costs are read from the
+same DLL: a door that checks its arguments and calls one body is 100 to 400 bytes
+(`zext_transport_new` 373, `zext_transport_event` 334, `zext_config_key_wire_form_for` 391,
+`zext_stream_supervisor_received` 706); a body is about 30 bytes more on Windows than its code (2.4).
+x86 is held a little under x64: its code is about as large and it has no `.pdata`.
+
+| door | its work | now x64 / x86 | budget x64 | budget x86 | why this much |
+|---|---|---:|---:|---:|---|
+| app-transport | 9 doors; a table of the program's links (handles, kind, the app-link machine, bytes handed in and not read, waiters); the link of a stream and of a datagram over it; one more link kind in the stack | 69,972 / 66,220 | 24,000 | 23,000 | doors about 3 KB; the table and the machine about 9 KB (the sans-I/O table is 13 KB of named bodies today, five `with` closures of 0.5 to 1.6 KB among them); the links about 6 KB (18 KB today, half of it waits of their own); the kind's arm in the stack about 1 KB; and a margin of a fifth |
+| config-policy | 2 doors (a policy and a profile by name); the names of the policies, their values and the profiles; the layered resolution with each value checked against the build's domain | 24,600 / 24,012 | 12,000 | 11,000 | resolution and checks about 6 KB (one table-driven select, not a body per field); the names about 4 KB as one packed table (they are 8.2 KB on x64 as pointer pairs); doors about 1 KB |
+| config-document | beyond config-policy: one JSON5 lexer that reads the `zext` member and skips the rest; the member readers (profile, policies, limits, owned address, transport); 2 doors | 55,320 / 48,652 | 22,000 | 20,000 | config-policy's 12 KB (11 KB on x86) and 10 KB (9 KB) beyond it: a streaming lexer is about 4 KB (`json5_lex` is 6 KB of named bodies today), the members about 5 KB, the doors about 1 KB |
+| device-requires | 1 door; the open's own reading of the config, called, not copied; a facility bit per endpoint kind; a JSON answer of under 200 bytes | 44,000 / 30,305 | 4,000 | 4,000 | the door 0.5 KB, the reading a call, the facilities a few dozen bit operations (1 KB), the writer of the answer 1 KB, the refusal reasons static text; margin |
+| shared-key-ids | 2 doors; the dictionary (ids and keys checked unique, sorted); lookup both ways; each link's form; the cheapest wire form at a send, a reply's mirror of its query, the receive's second space | 27,720 / 24,392 | 11,000 | 10,000 | dictionary and its checks about 3.5 KB, the lookups 0.5 KB, the forms 1 KB, the send's choice and the reply's mirror as one body each about 3 KB, the receive 1 KB, doors 1.5 KB |
+| time-base | 5 doors; a counted hold of the program's `(context, now_ns, drop)`; the session's clock read through it; the program's word waking the read; the open's sleep with app-transport | 21,740 / 21,504 | 5,000 | 5,000 | doors 1.5 KB, the hold 1 KB, the read one indirect call, the word's watch 1.5 KB; the open's sleep is app-transport's (its row has the time base off) |
+| remote-declaration-watch | 2 doors; a watch row with the program's closure and a count of what it lost; one hook where the dispatch takes a peer's declaration or retraction, naming the peer's zid; the telling of what each peer holds when a watch is declared | 14,956 / 14,068 | 7,000 | 7,000 | doors 1 KB (4.1 KB today, the engine's declare inlined into its one door, and the drop), the row 1 KB, the hook 2 KB, the replay 2 KB, margin |
+| e2e-supervision | 14 doors over the program's table of streams; the poll (each stream's deadline, the start delay, the two gates, the counts); the loss callback; an optional task | 13,624 / 12,840 | 8,000 | 8,000 | doors about 3.5 KB (14 of about 250 bytes), the supervisor 3 KB, the task 1 KB on the runtime's own threads |
+
+The eight budgets sum to 93 KB on x64 (config-document's includes config-policy's) against 272 KB
+today. A Linux row of the same doors (`pico-api-coop-nostd` with one door) is the same code: the
+same budgets hold it, less the 12 bytes of `.pdata` per body it has no counterpart of.
+
+### 7.3 Steps
+
+Each lands alone, behind M0 for the estimates marked "per M0".
+
+| step | door | change | bytes x64 (estimate) | speed | held by |
+|---|---|---|---|---|---|
+| **M0** | all eight | each door's row built as 2.5's like-for-like line plus `,abi/<door>`, with its PDB, and its bodies diffed against the base row's by the PDB reader of lane dll-explain (`size_ledger_gate.py --explain --dll`, `docs/c-abi-migration/dll-explain.md`), not a second reader: which bodies are new and which grew; recorded in 7.1 before the door's first step lands | none | none | the readings it records |
+| **DR1 (this lane, `6a542c3d97`, `a11c174543`)** | device-requires | facility sets as one bit set over the vocabulary (`Facilities`, a `u16` whose bits follow the words' sorted order), walked in that order; the answer's JSON and the serial and vsock reasons written by `push_str`, no `format!`, no ordered map; a grammar refusal's reason keeps its `Debug` text until DR2 takes that reading out of the door's reach; `DeviceRequires::all_of`, which no C door calls, keeps its ordered sets | -8 to -14 KB | none (run once per call) | `facilities` tests: the bits against the words, each case's sets, the JSON's text byte for byte |
+| **DR2 (this lane, `77dcaffe17`)** | device-requires | a link's kind read off the engine's own reading (`Locator::kind`, `wz-runtime-coop`, defined in every build whatever kinds it carries), so the door no longer reads an endpoint again by the grammar of every scheme (`read_any_endpoint`, whose refusal formats the grammar's error by `Debug`); a serial line answers `facilities::serial_reading`, the reason that grammar gives | -3 to -8 KB | none | `locator_kind_tests`, `a_serial_line_read_by_its_reader_is_the_same_reason`, the door's tests |
+| **DR3 (this lane, `e8dbef9a24`)** | device-requires | `open_request` (`wz-capi-pico/src/session.rs`) split into the open's reading, `read_open`, which acts on nothing (the mode, the stated id, the program's transport, the TLS material, the policies and limits, the key ids, the locator a build without a scout cannot open without, the role, the group rule, each stated unicast endpoint) and returns one value or the step that refused (`OpenRefused`, whose `code` `z_open` answers and whose step the door names), and the acts that follow it (the process pools reserved, the scout and the judgement of its answer, the session's place); the door calls the reading and answers from it, so the order is `z_open`'s by construction: the program's transport before the TLS material. The door now also refuses what it read apart and let through: a stated id pico's reader cannot take, key ids the build refuses, a locator the program's transport does not carry, the TLS material on the cooperative engine's Mbed TLS build (its gate was the tokio links' only); a `scout-mcu` build is answered as one that scouts. `z_open` refuses the role, a group without the multicast transport and a config with no locator in a build without a scout before any pool is reserved, any scout runs or the tokio engine's place is taken, and the key ids before the pools. In a build without the door the reading has one caller and is held inline (`cfg_attr(device-requires, inline(never))`, moved from `resolve_open`, which the reading now holds inline) | -1 to -4 KB in the device-requires row, per M0 (the door had called the same bodies; what goes is its own refusal chain); none in the zenoh-pico preset | none | `read_open_tests` (the first step that refuses, each step's code, the steps a build lacks); `against_the_open`: `a_stated_id_the_open_refuses_is_refused_with_its_code`, and `a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read` (door and `z_open`, with the same config over the system's transport refused for its TLS file as the control; built with `app-transport`, `config-document` and `tls-mbedtls`, or on the tokio engine) |
+| TB1 | time-base | the session's clock one value read by one out-of-line body: the host's clock is a time base whose read is the host's (a `(context, now)` pair), so no enum arm is cloned, dropped or matched in the engine's generic bodies | -6 to -12 KB, per M0 | one indirect call per clock read, in builds with the door only | the time base tests (`time_base.rs`), the open of a session on each clock |
+| TB2 | time-base | the program's word through one slot of the time base's room read by the read's wait, not an `Arc<dyn ClockMoves>` with a lock of its own | -1 to -3 KB | none | `clock_moves_tests` |
+| AT1 | app-transport | the program's links one kind of the host's stack (the per-kind dispatch where a stream and a datagram link differ gains one arm), not `EitherLinks` over two stacks around every engine body | -15 to -25 KB, per M0 | none on the host's links (no second arm at their sites) | the app transport doors' tests and the engine's tests over app links |
+| AT3 | app-transport | the links' waits (`wait_writable`, `wait_for_room`, `wait_readable`, `wait_parked`, 6 KB) through the runtime's link waits, as every other link kind's | -3 to -5 KB | none | the would-block and writable tests of `app_link` |
+| AT4 (dropped, below) | app-transport | the receive ring that grows (`RxRing::grow_for`) a row of the region sized by the link's batch | -0.5 to -1 KB; no allocation after open | none | the no-heap-after-open test with the door |
+| CP1 | config-policy | the names of the policies, values and profiles as one string and a table of `(offset, length)` | .rdata -3 to -5 KB on x64, -1 to -2 KB on x86 | none (run at a door and at open) | the name lookup tests of `policy_binding` |
+| CP2 | config-policy | each field's `select_*` as one select over a domain table, not a body per field inlined into the open | per M0 | none | `policy_document` resolution tests |
+| CD1 | config-document | one pass of the lexer over the document into the statements the resolver composes; `compose_document` and `compose` (3.3 and 2.1 KB) one body | -4 to -7 KB | none | `config_policy` document tests, `policy_document` tests |
+| SK1 | shared-key-ids | the send's key-wire choice and the reply's mirror each one out-of-line body the send paths call | -4 to -8 KB, per M0 | one call per send under a dictionary, in builds with the door only | `shared_key_ids` tests, the engine's tests of the shared form |
+| RW1 | remote-declaration-watch | per M0: the registry's and the dispatch's hooks (the rest, 9 KB) read body by body before a step is written | per M0 | none | the `decl_watch` tests of the engine and the doors |
+| ES1 (dropped, below) | e2e-supervision | the supervisor's task on the runtime's task (`zext_stream_supervisor_start_task` 2,521) | -1.5 to -2 KB | none | `stream_supervision` task tests |
+
+Two candidates read from the bodies' names were dropped on reading their source: the five
+`AppTransport::with` closures are each the one table method a call of the program makes, inlined
+into its one locked call (`wz-session-core/src/app_transport.rs`), and the size of
+`zext_decl_watch_declare` is the engine's `declare_decl_watch` inlined through the port into its
+one caller; neither is a fact held twice.
+
+Two steps of the table were dropped on reading their source, their premise false:
+
+- **ES1.** The supervisor's task is already a thread of the host's own pool
+  (`wz_host_sync::spawn_fn`, `wz-capi-pico/src/stream_supervision.rs`), and a supervisor belongs
+  to no session (`zext_stream_supervisor_new` takes the program's table and clock, no session), so
+  there is no runtime whose task it could run on. What `zext_stream_supervisor_start_task` holds is
+  that thread's start, its stop pair and the period's wait, the door's own work.
+- **AT4.** A link's receive ring takes its bound's storage with the link's row
+  (`rx_capacity`, `wz-session-core/src/app_link_table.rs`); only a link whose queue the session's
+  limit `app_link_queue_bytes` states unbounded starts empty and grows (`RxRing::grow_for`), which
+  is what that statement asks for. Bounding it by the link's batch would refuse bytes the statement
+  admitted; whether a build with no heap after the open should refuse the unbounded statement at the
+  open is a ruling of the limit's, not a step of this door.
+
+Expected ends, from the middle of each door's estimates (the steps "per M0" counted at their middle
+too, their overlap with the rest not removed): device-requires 44 to about 25 KB (DR1 to DR3; DR3's
+estimate read down once its source showed the door already called the open's bodies),
+time-base 22 to about 11 KB, app-transport 70 to about 45 KB, shared-key-ids 28 to about 22 KB,
+config-policy 25 to about 21 KB with CP1 alone; for remote-declaration-watch and, ES1 dropped,
+for e2e-supervision no step is estimated before M0. None reaches its budget by these steps
+alone; what is left past them is what M0 reads in the rest column, and each door's next steps are
+written from that reading.

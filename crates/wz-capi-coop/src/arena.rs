@@ -79,10 +79,10 @@
 //! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
 //!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
 //!   each a link's batch long, with their flags and a row beside each for the rest of the
-//!   publish (`wz_runtime_coop::handed`), lent with the links' tables. Where the tables take their
+//!   publish (`wz_session_core::handed`), lent with the links' tables. Where the tables take their
 //!   memory on use none of them is laid out: the rows are the table's own, counted to the same
 //!   and taken at its first publish, and each place a link's batch of its own, taken as it is
-//!   first needed (`wz_runtime_coop::handed::OwnPlaces`);
+//!   first needed (`wz_session_core::handed::OwnPlaces`);
 //! - the session's one table set, each declaration it announces and announces again over a new
 //!   link a row of it ([`EntityRows`]): the key expressions it declares
 //!   (`MAX_DECLARED_KEYEXPRS`), the write filters of its publishers (`MAX_PUBLISHERS`) and
@@ -145,7 +145,7 @@ use wz_runtime_coop::link_cells::CountKind;
 #[cfg(wz_on_use)]
 use wz_runtime_coop::link_storage::HeapBuffers;
 #[cfg(not(wz_on_use))]
-use wz_runtime_coop::link_storage::LinkTables;
+use wz_runtime_coop::link_storage::{LentBuffers, LinkTables};
 #[cfg(wz_on_use)]
 use wz_runtime_coop::reassembly_rx::HeapChains;
 #[cfg(not(wz_on_use))]
@@ -1458,7 +1458,7 @@ impl TransportRows {
     pub(crate) fn lent_from(&self, lend: &mut TableLender<'_>) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
-            links: Some(self.links_from(lend)),
+            links: LentBuffers::lent(self.links_from(lend)),
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
             #[cfg(feature = "udp-listen")]
@@ -3576,17 +3576,17 @@ pub(crate) const MAX_FACE_SETS: usize = 1 + caps::MAX_FACES + GROUP_FACES;
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
 
 /// The faces a droppable publish that found the session held was dropped on.
-pub(crate) type DroppedOn = wz_runtime_coop::handed::FaceSlots<FACE_SLOT_WORDS>;
+pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 
 /// The publishes a session keeps for the faces they were not dropped on, of the storage of the
 /// session's state (`crate::StatePolicy`): lent from its arena, or taken on use.
 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
 pub(crate) type HandedTable =
-    wz_runtime_coop::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy>;
+    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy>;
 
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
-pub(crate) type Handed = wz_runtime_coop::handed::HandedLeg<FACE_SLOT_WORDS>;
+pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
 /// The groups a session's plan counts at most: as many as its task cells hold in a build that
 /// joins groups, none in one that does not.
@@ -3830,7 +3830,17 @@ impl ArenaMemory for AllocatorMemory {
 /// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
 /// value lent from it: what a test of the round lends from where no session's arena is at hand, in
 /// every form, a session whose tables take their memory on use reserving none.
-#[cfg(all(test, wz_round))]
+// Built where `crate::round::leaked_placed` is, the one other reader being the round's host tests.
+#[cfg(all(
+    test,
+    wz_round,
+    any(
+        feature = "std",
+        wz_lent,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
     let layout =
         Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN).expect("a test's arena");

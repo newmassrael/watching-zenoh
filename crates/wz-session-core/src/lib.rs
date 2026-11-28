@@ -879,6 +879,14 @@ pub mod ext_name;
 /// passive analyzer, the driving oracle — reaches one copy of it.
 pub mod ext_admit;
 
+/// The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
+/// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
+/// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
+/// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
+/// builds this crate, compiles none of them.
+#[cfg(feature = "ext-body-rules")]
+mod ext_body_rules;
+
 /// The widths of a key expression's scope and a request's id, zenoh's `ExprId`
 /// and `RequestId`. Unconditional: every build that names either holds it at
 /// the width the wire carries.
@@ -1073,6 +1081,12 @@ pub mod encoding_hint;
 /// so a C ABI over the cooperative engine describes a publish without that engine.
 #[cfg(feature = "alloc")]
 pub mod publish_options;
+
+/// The droppable publishes a session that holds its faces under one lock keeps for the faces they
+/// were not dropped on, in rows of its region or taken on use. Gated on `alloc`, as the options
+/// it keeps are.
+#[cfg(feature = "alloc")]
+pub mod handed;
 
 /// What one query asks for, independent of the runtime that sends it (`QueryOptions`, the
 /// default timeout, the consolidation a requester transmits and applies). Moved down from
@@ -2236,10 +2250,13 @@ pub mod session_timeouts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod session_actions;
 
-/// What one transport transmits with, held apart from the session around it so that a transport
-/// that is not a unicast session holds the same state: the conduits, the frame numbers and what
-/// its emit counts.
-#[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+/// What one transport transmits with, held apart from the session around it so that a unicast
+/// session and a multicast group hold the same state: the conduits, the frame numbers and what
+/// its emit counts. What only a unicast session reads of it is gated on `session-unicast` there.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 pub mod transport_tx;
 
 // The sends a sender's owner defers while it holds a lock of its own, kept in order: a unicast
@@ -2684,6 +2701,12 @@ pub mod unicast_link {
 /// [`unicast_link`] machine. Gated as the machine is.
 #[cfg(feature = "session-unicast")]
 pub mod link_life;
+
+/// The sending side of a session's faces as a value with no I/O: what a droppable publish behind
+/// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
+/// link's life is, the transport's other value a driver carries out.
+#[cfg(feature = "session-unicast")]
+pub mod face_send;
 
 // The class of the machines a unicast client session runs, held against their generated tables.
 #[cfg(all(test, feature = "session-unicast"))]
