@@ -59,6 +59,12 @@ impl<T> Mutex<T> {
         MutexGuard(self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// `f` on the value with the lock held, as the in-place lock's `with_called` answers it: here
+    /// `std`'s take, whose fast path is `std`'s own.
+    pub fn with_called<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut self.lock())
+    }
+
     /// The lock, when no thread holds it: `None` without waiting when one does.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         match self.0.try_lock() {
