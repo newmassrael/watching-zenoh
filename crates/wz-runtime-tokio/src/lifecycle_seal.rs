@@ -165,7 +165,7 @@ mod tests {
         let command = Command {
             verb: Verb::Status,
             node,
-            object: Object {
+            object: Object::Peer {
                 peer: zid(PEER),
                 generation: None,
             },
