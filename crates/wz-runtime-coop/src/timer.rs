@@ -36,7 +36,7 @@
 //! the idle wait, in fixed places of their own and read them off the clock at each step) links
 //! no walk of a table at all.
 
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, RefCell, RefMut};
 use core::task::Waker;
 
 use crate::atomic::{AtomicPtr, Ordering};
@@ -274,23 +274,34 @@ impl TimerQueue {
     /// Run `f` over the table's entries, borrowed once inside the critical section `cs`. `f`
     /// runs no code but this module's: a waker it takes out is woken or dropped after. A table
     /// already borrowed is handed over as one of no entries, which places, holds and wakes nothing.
+    ///
+    /// `f` is laid out once, over whatever [`Self::entries`] finds: called in an arm for each place
+    /// the entries may lie in, and in one for a table already borrowed, it would be laid out in
+    /// each.
     fn with_slots<R>(&self, cs: CriticalSection<'_>, f: impl FnOnce(&mut [TimerSlot]) -> R) -> R {
+        let mut entries = self.entries(cs);
+        f(entries.as_deref_mut().unwrap_or(&mut []))
+    }
+
+    /// The table's entries, borrowed inside the critical section `cs`, wherever they lie; `None`
+    /// when they are borrowed already. Out of line: the one body that knows the places.
+    #[inline(never)]
+    fn entries<'a>(&'a self, cs: CriticalSection<'a>) -> Option<RefMut<'a, [TimerSlot]>> {
         match &self.slots {
             #[cfg(feature = "session-slot")]
-            Slots::Table(entries) => match entries.borrow(cs).try_borrow_mut() {
-                Ok(mut slots) => f(&mut slots),
-                Err(_) => f(&mut []),
-            },
+            Slots::Table(entries) => entries.borrow(cs).try_borrow_mut().ok(),
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-            Slots::Owned(owned) => match owned.borrow(cs).try_borrow_mut() {
-                Ok(mut slots) => f(&mut slots),
-                Err(_) => f(&mut []),
-            },
+            Slots::Owned(owned) => owned
+                .borrow(cs)
+                .try_borrow_mut()
+                .ok()
+                .map(|slots| RefMut::map(slots, DerefMut::deref_mut)),
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-            Slots::Lent(lent) => match lent.borrow(cs).try_borrow_mut() {
-                Ok(mut slots) => f(&mut slots),
-                Err(_) => f(&mut []),
-            },
+            Slots::Lent(lent) => lent
+                .borrow(cs)
+                .try_borrow_mut()
+                .ok()
+                .map(|slots| RefMut::map(slots, DerefMut::deref_mut)),
         }
     }
 
@@ -568,6 +579,39 @@ mod tests {
             })
         });
         assert_eq!(inner, 0);
+    }
+
+    /// A table over entries it does not own places deadlines in them, refuses one past them,
+    /// counted, wakes what is due, and asked for inside its own borrow is handed over as one of no
+    /// entries, as a table that owns its entries is. Turned red by an `entries` that does not
+    /// reach the lent entries (no deadline placed, a capacity of 0), or that borrows them with
+    /// `borrow_mut`, which panics inside the borrow.
+    #[test]
+    fn a_table_over_lent_entries_places_wakes_and_is_borrowed_once() {
+        let mut room = core::mem::MaybeUninit::<[TimerSlot; 2]>::uninit();
+        // SAFETY: the room is aligned for entries, holds two and is used by nothing else while the
+        // table stands; the table is dropped before the room.
+        let queue = unsafe { TimerQueue::placed(NonNull::from(&mut room).cast(), 2) };
+        assert_eq!(queue.capacity(), 2);
+        assert!(queue.register(20, noop_waker()));
+        assert!(queue.register(10, noop_waker()));
+        assert!(!queue.register(30, noop_waker()), "both entries are taken");
+        assert_eq!(queue.refusals(), 1);
+        assert_eq!(queue.next_deadline_us(), Some(10));
+        let inner = crate::cs::with(|cs| {
+            queue.with_slots(cs, |outer| {
+                assert_eq!(outer.len(), 2);
+                queue.with_slots(cs, |inner| inner.len())
+            })
+        });
+        assert_eq!(inner, 0);
+        queue.pop_expired(15);
+        assert_eq!(
+            (queue.pending_count(), queue.next_deadline_us()),
+            (1, Some(20)),
+            "the entry due is woken and freed, the other stays"
+        );
+        drop(queue);
     }
 
     /// Only a table that grows places a deadline no entry holds; a reserved one refuses it,
