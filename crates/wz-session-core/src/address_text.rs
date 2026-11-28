@@ -104,6 +104,11 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
 /// The IPv6 address at the front of `text` as `core::net` reads one, taken from it: up to eight
 /// groups, and when fewer, `::` and the rest, the groups `::` stands for being zeros. An
 /// embedded IPv4 address closes the groups after `::`, or all eight without it.
+///
+/// Each rule of the grammar is out of line, as [`Text::number`] is: a reader inlined at each of
+/// its callers, a socket address's, a bare address's or an `#iface=`'s, was a copy of the rule
+/// there, and a link's `#iface=` reader beside the dialler's carried the grammar twice.
+#[inline(never)]
 fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
     let mut head = [0u16; 8];
     let (head_size, head_ipv4) = ipv6_groups(text, &mut head);
@@ -131,7 +136,9 @@ fn ipv6_address(text: &mut Text<'_>) -> Option<[u16; 8]> {
 /// One run of an IPv6 address's groups at the front of `text`, as `core::net` reads one, taken
 /// from it: up to `groups.len()` groups of one to four hexadecimal digits, `:` between two, the
 /// last two of which may be written as an IPv4 address. Answers how many groups it read and
-/// whether an IPv4 address closed them; a separator that no group follows is not taken.
+/// whether an IPv4 address closed them; a separator that no group follows is not taken. Out of
+/// line: [`ipv6_address`] reads the groups before `::` and after it.
+#[inline(never)]
 fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
     let limit = groups.len();
     for index in 0..limit {
@@ -167,7 +174,9 @@ fn ipv6_groups(text: &mut Text<'_>, groups: &mut [u16]) -> (usize, bool) {
 /// of one to three decimal digits, `.` between two, none above 255 and none written with a
 /// leading zero. A fourth digit in an octet refuses the address, and so does a `.` after the
 /// fourth octet, which no address's text has in either family. [`read_socket_addr_v4`] reads one
-/// before its port and [`ipv6_groups`] one as an IPv6 address's last two groups.
+/// before its port and [`ipv6_groups`] one as an IPv6 address's last two groups, so it is out of
+/// line.
+#[inline(never)]
 fn ipv4_address(text: &mut Text<'_>) -> Option<[u8; 4]> {
     let mut octets = [0u8; 4];
     let mut read = 0usize;
