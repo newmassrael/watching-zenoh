@@ -525,6 +525,46 @@ on F4, F5 and T-DECL's engine body; F7 on D5 and D6; F8 on F7 and `feat-query.md
 whose seam it shares; F10 on all of them and on D7 with step 6d; F11 on phase P5. The lane stops
 after F3 until one of those lands.
 
+### 4.5 What stands, on `b5a09705b1`
+
+D4, D5 and D6 of `arch-l3-rows.md` have landed (its sections 6.4 and 6.5). D4 is F5's
+holding-once: the port's `EntityRow` names an entity by its row, the doors keep it and read the
+entity id off it; it departs from F5 in making the row a value of the port rather than an
+associated type of the trait (its section 6.4 says why), and F5 has no step left of its own. F4 and
+F6 are carried by the T-DECL lane (`docs/win-budget/size.md` sections 11 to 13, on its branch). F7
+and F9 wait on nothing now; F9 is section 4.6. F8 still waits on F7 and `feat-query.md` Q7, F10 on
+D7 and step 6d, F11 on phase P5.
+
+### 4.6 F9, landed
+
+The rest of a key past its declaration is a copy the key owns only in a build whose ABI makes one:
+`Suffix::Owned` and `WireKey::aliased` are behind the port's `owned-key-rests`, which the Rust
+API (`wz-zenoh`) and the advanced subscriber's host (`wz-ext-pubsub`'s `engine-host`) name, and
+which `key-anchors` implies, since a kept key kept something else copies its lent rest first. The
+pico ABI names a rest by its length in the key it hands beside it (`WireKey::aliased_tail`), so
+without `advanced` it builds neither: `Suffix` is a length or nothing, and a `WireKey` has no
+drop. The one form every engine names, a declaration that covers the whole key, is
+`WireKey::aliased_whole`, which the cooperative engine's plain filtered put and the zenoh-c ABI's
+shared-memory publish take in place of `aliased(id, None)`.
+
+What it does in each case: a build without the capability names a key by a declaration and a
+length (`names_in` reads the rest where the key it is handed with lies); a build with it names the
+rest it was given, moved in; `aliased_whole` names the declaration with no rest in either. The
+build that would make an owned rest without naming the capability does not compile, as the
+anchor's does without `key-anchors`.
+
+Held by `wz-capi-port`'s `tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` (a build
+without `owned-key-rests`; red if `WireKey` has a drop, or `aliased_whole` names a rest) and
+`tests::an_owned_rest_is_named_as_the_key_was_given_it` (with it: `cargo test -p wz-capi-port
+--features owned-key-rests -- tests::an_owned_rest_`, a row of `scripts/lib/nondefault-tests-gate.sh`;
+red if `aliased` copies the rest again or drops it); `group::tests` and
+`tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` name their rest by its length now.
+
+Expected, unmeasured: client and peer -100 to -250 (the drop of a `WireKey` in every declaring
+call, in the write filter's record and after each put that makes one, and `names_in`'s arm of an
+owned rest); the api case 0 to -100 where `advanced` is built (it names the capability through
+`engine-host`). Receive Ir 0; a put's 0 to -3 (the drop's test of the rest after the send).
+
 ## 5. A feature's cost after steps 4 and 5
 
 ### 5.1 The claim, and what the per-feature steps say of it
