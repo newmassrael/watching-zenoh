@@ -8,18 +8,25 @@ this lane: the stage figures of section 2 are the callgrind files two earlier
 by site: no run has read it; it designs the read and the structure. Both cells are rows of the closure
 table (`closure.md`, branch `closure-table-1128`) marked "no design"; this note is that design.
 
+**G0 read, 2026-11-28.** The main session ran `scripts/pico-compare.sh opprofile` on this lane's tip
+(`916c720d8f`, run `host-20261128T034036`) and both selftests: the querier's get is 13,428.9 against
+12,478.1, **1.08**. The rules were written on `b950b95bef`'s names and left 4,636.8 instructions per
+get (35 percent of the line) unclassified on main; the rules of step G0 (section 5) place every
+function of that run but one of 1.0, and correct two rows that gave request and read work to the
+reply. Sections 2.2 to 2.5 are the read with those rules.
+
 ## 1. The two cells
 
 | cell | reading | source | what this note adds |
 |---|---|---|---|
-| instructions per get, the querier | 19,146.1 against 11,909.7, **1.61** (net of the paced loop) | `win-budget/ir-send-query.md` 1, run of tree `cf6ca0963`, 2026-11-26 | the stage instrumentation (2.1), the stages (2.2), the read on two trees (2.3), the steps (2.5) |
+| instructions per get, the querier | 13,428.9 against 12,478.1, **1.08** (the op role's line; G0 on `916c720d8f`, 2026-11-28); the closure table's 1.61 is `cf6ca0963`'s | `win-budget/ir-send-query.md` 1; this note 2.3 | the stage instrumentation (2.1), the stages (2.2), the read on three trees (2.3), the steps (2.5) |
 | `router/heap/r1/1024/heap_peak_kib` | ceiling **3.52** (2026-11-22, stale) | `deploy/ap_superiority.json` | the read by allocation site (3.2), the structure (3.3), the steps (3.4) |
 
 **The querier's 1.61 is stale twice.** A later opprofile run, on tree `b950b95bef` (an ancestor of
 main, 2026-11-26 `host-20261126T062354`, the window harness), reads the querier's get at 11,233.6
 against 12,060.0 net, **0.93**, and the queryable peer at 0.94 net; no document records that run.
 Main has moved more than 1,700 commits past `b950b95bef` since (the get held as a row of the session's tables
-among them), so neither figure is main's: step G0 re-reads it.
+among them), so neither figure is main's: step G0 re-read it, at 1.08 (2.3).
 
 ## 2. The querier's get
 
@@ -60,96 +67,140 @@ opprofile run already holds them. **Rejected: inclusive costs of a stage's entry
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
-function; the second column names the largest on each arm (`b950b95bef`).
+function; the wz column names the largest on main (`916c720d8f`), the pico column the largest on
+zenoh-pico. A name of an earlier tree keeps its row, so a run of that tree reads with the same rows.
 
-| stage | what | wz | zenoh-pico |
+| stage | what | wz (main) | zenoh-pico |
 |---|---|---|---|
 | probe | the probe's loop, its wait for the final and its two callbacks; the same code on both arms, so it is the read's control | `op_get`, `on_reply_final` | the same |
-| entry | the door: arguments, key, parameters, closure, the get's place | `get_inner`, `KeyText::kept` and its drop, `Lender::lend`, `GetMoved` | `z_get_with_parameters_substr`, `_z_strstr` |
-| register | the pending get: its leg or list node, its request id, its deadline, its options | `issue_get`, `CoopEngine::hold_leg`, `QueryOptionsOf::query_parts` | `_z_query`, `_z_unsafe_register_pending_query` |
-| request | the Request encoded, framed and written to the socket | `RequestWriter::encode`, `TxLease::append`, `write_n_msg`, `tx_slot_send` | `_z_send_n_msg`, `_z_wbuf_write_bytes`, `_z_request_encode` |
-| wait | the read task's wait for the socket and its wake | `Core::idle_wait`, `poll_on`, `IdleWait::wait` | `_z_socket_wait_readable`, `select`, `_zp_unicast_read_task_fn` |
-| executor | the executor's pass over its tasks and the round of deliveries | `CoopEngine::step_after`, `ExecutorState::run_among`, `poll_erased`, `RoundGate` | `_z_executor_spin`, `_z_executor_get_next_fut` |
-| read | the batch read from the stream and walked to its records | `StreamDriver::recv_with`, `UnicastRx::dispatch_datagram`, `walk_records` | `_z_unicast_handle_frame`, `_z_unicast_process_messages` |
-| decode | the Response and the ResponseFinal decoded | `read_response`, `SceCursor::read_vle_inner`, the views' `decode_into` | `_z_zint64_decode`, `_z_network_message_decode`, `_z_response_decode` |
-| reply | the reply handed to its get, consolidated and given to the program's callback | `CoopEngine::deliver`'s closure, `ConsolidatingSink::on_reply`, `ReplyRegistry::deliver_lent`, `FaceDispatch::event`, `leg_callback::call`, the key walk | `_z_trigger_query_reply_partial_inner`, `_z_sample_move`, `_z_declared_keyexpr_move` |
-| final | the replies let go, the leg or node ended, the program told | `release_entity<GetPlace>`, `Lender::give_back` | `_z_trigger_query_reply_final`, `_z_default_deleter`, `_z_sample_clear` |
-| deadline | the earliest get deadline found again | `Dues::earliest`, `Dues::lower` | none (its lease and timeouts are a task's) |
+| entry | the door: arguments, key, parameters, closure, the get's place | `get_inner`, `KeyText::kept` and its drop, `Lender::lend_into`, `GetMoved` | `z_get_with_parameters_substr`, `_z_strstr` |
+| register | the pending get: its row or list node, its request id, its deadline, its options | `issue_get`, `SessionTables::begin_get`, `CoopEngine::hold_leg`, `next_up_face` | `_z_query`, `_z_unsafe_register_pending_query` |
+| request | the Request encoded, framed, handed to its link and written to the socket | `FrameCursor::append`, `RequestWriter::encode`, `dispatch_network_message_in`, `TxRoute::write_n_msg`, the face's send hold (`hold_faces`, `FacesMark`) | `_z_send_n_msg`, `_z_wbuf_write_bytes`, `_z_request_encode` |
+| wait | the read task: what it waits on, its wait for the socket and its wake | the read task's body (`run_body`), `CoopEngine::link_wait`, the clock, `poll_on` | `_z_socket_wait_readable`, `select`, `_zp_unicast_read_task_fn` |
+| executor | what the read runs and when: zenoh-pico's executor over its futures (read, lease, keep-alive); on wz a face's turn: its life looked at, its pump stepped, its timers' next due, the facts the step tells the face's place, the drain a frame put off | `CoopEngine::face_turn`, `step_pump`, `TransportTimers::next_due_ms`, `DirectSink::drain_pushes`, `DirectSlot::tell_facts` | `_z_executor_spin`, `_z_executor_get_next_fut` |
+| read | the batch read from the stream and walked to its records | `UnicastRx`, `StreamDriver::recv_with`, `walk_records`, `walk_records_in_place` | `_z_unicast_handle_frame`, `_z_unicast_process_messages` |
+| decode | the Response and the ResponseFinal decoded | `read_response`, `SceCursor::read_vle_inner`, `read_response_final`, the body and extension reads | `_z_zint64_decode`, `_z_network_message_decode`, `_z_response_decode` |
+| reply | the reply handed to its get, admitted under its gate and consolidation, given to the program's callback | `deliver`'s pass, `registry::admit_to`, `hand_lent_reply`, `leg_callback::call` and the key walk, `DirectSink::event` | `_z_trigger_query_reply_partial_inner`, `_z_sample_move`, `_z_declared_keyexpr_move` |
+| final | the replies let go, the leg or node ended, the get's row retired, the program told | `leg_callback::end_leg`, `SessionTables::retire_get` and `end_leg`, `Registry::forget_get`, `Lender::give_back` | `_z_trigger_query_reply_final`, `_z_default_deleter`, `_z_sample_clear` |
+| deadline | the earliest get deadline found again | none on main (2.5, G4); `Dues` on earlier trees | none (its lease and timeouts are a task's) |
 
-### 2.3 The read on two trees
+### 2.3 The read on three trees
 
 Instructions per get, the op role's line (not net of the paced loop: the loop's 155 to 165 is in
-`probe`), wz and zenoh-pico from the same run each. Re-read by this lane from the runs' files.
+`probe`), wz and zenoh-pico from the same run each, every tree read with the rules of step G0
+(section 5). Runs: `cf6ca0963` `host-20261125T224055`, `b950b95bef` `host-20261126T062354`, main
+`916c720d8f` `host-20261128T034036`; the last column is main's wz past pico.
 
-| stage | `cf6ca0963` wz | pico | wz/pico | `b950b95bef` wz | pico | wz/pico |
-|---|---:|---:|---:|---:|---:|---:|
-| probe | 871 | 865 | 1.01 | 881 | 875 | 1.01 |
-| entry | 2,398 | 296 | 8.11 | 786 | 296 | 2.66 |
-| register | 1,647 | 1,117 | 1.47 | 1,174 | 1,117 | 1.05 |
-| request | 2,310 | 2,271 | 1.02 | 1,814 | 2,271 | 0.80 |
-| wait | 1,007 | 922 | 1.09 | 628 | 1,031 | 0.61 |
-| executor | 2,626 | 253 | 10.37 | 1,015 | 285 | 3.56 |
-| read | 1,662 | 1,405 | 1.18 | 719 | 1,415 | 0.51 |
-| decode | 1,758 | 1,730 | 1.02 | 1,267 | 1,730 | 0.73 |
-| reply | 4,154 | 1,430 | 2.90 | 2,742 | 1,431 | 1.92 |
-| final | 355 | 1,771 | 0.20 | 255 | 1,771 | 0.14 |
-| deadline | 336 | 0 | - | 118 | 0 | - |
-| unclassified | 177 | 3 | | 0 | 4 | |
-| **line** | **19,301** | **12,065** | **1.60** | **11,399** | **12,225** | **0.93** |
+| stage | `cf6ca0963` wz | pico | wz/pico | `b950b95bef` wz | pico | wz/pico | main wz | pico | wz/pico | wz - pico |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| probe | 871 | 865 | 1.01 | 881 | 875 | 1.01 | 881 | 875 | 1.01 | 6 |
+| entry | 2,400 | 296 | 8.12 | 786 | 296 | 2.66 | 766 | 296 | 2.59 | 471 |
+| register | 1,647 | 1,117 | 1.47 | 1,174 | 1,117 | 1.05 | 1,264 | 1,117 | 1.13 | 147 |
+| request | 2,310 | 2,271 | 1.02 | 1,980 | 2,271 | 0.87 | 2,154 | 2,271 | 0.95 | -117 |
+| wait | 1,007 | 922 | 1.09 | 628 | 1,031 | 0.61 | 1,686 | 1,214 | 1.39 | 472 |
+| executor | 2,626 | 253 | 10.37 | 1,015 | 285 | 3.56 | 1,012 | 340 | 2.98 | 673 |
+| read | 1,758 | 1,405 | 1.25 | 815 | 1,415 | 0.58 | 1,208 | 1,430 | 0.85 | -221 |
+| decode | 1,758 | 1,730 | 1.02 | 1,267 | 1,730 | 0.73 | 1,249 | 1,730 | 0.72 | -481 |
+| reply | 4,058 | 1,430 | 2.84 | 2,480 | 1,431 | 1.73 | 2,626 | 1,430 | 1.84 | 1,196 |
+| final | 357 | 1,771 | 0.20 | 255 | 1,771 | 0.14 | 580 | 1,771 | 0.33 | -1,191 |
+| deadline | 336 | 0 | - | 118 | 0 | - | 0 | 0 | - | 0 |
+| unclassified | 173 | 3 | - | 0 | 4 | - | 1 | 3 | - | -2 |
+| **line** | 19,301 | 12,065 | 1.60 | 11,399 | 12,225 | 0.93 | 13,429 | 12,478 | 1.08 | 951 |
 
-The probe stage agrees within 1 percent on both trees: the attribution gives each arm's loop, wait and
-callbacks the same instructions, as it should. On `cf6ca0963` the entry stage was the canon check
+The probe stage agrees within 1 percent on every tree: the attribution gives each arm's loop, wait
+and callbacks the same instructions, as it should. On `cf6ca0963` the entry stage was the canon check
 and the outbound check of the get's key (`keyexpr::canon_key` 778, `outbound_keyexpr` 708), the
 reply stage offered each Response to every registry (`dispatch_iteration_event` 888,
-`dispatch_event_among` 370) and the executor was twice today's; those went between the two trees.
+`dispatch_event_among` 370) and the executor was twice `b950b95bef`'s; those went between the two
+trees.
 
-### 2.4 What wz still pays more for (`b950b95bef`)
+**What the rules of G0 moved on the earlier trees.** `SessionLinkActions::dispatch_network_message_in`
+is the Request handed to its link (called by `issue_get` on `b950b95bef`, by `ask_get_legs`'s send on
+main) and had a reply row: 166 per get on `b950b95bef` go from reply to request. The per-record
+closure of `walk_records_in_place` carries `FaceDispatch` in its name and fell to the reply's row: 96
+per get go from reply to read on both earlier trees. No line moved; `b950b95bef`'s reply excess is
++1,049, not +1,311.
+
+**From `b950b95bef` to main, wz grew 2,030 per get.** The largest move is the read task's: wait and
+executor together (what fat LTO folds into the read task's body moves between the two) were 1,643 and
+are 2,698, +1,055; read +393, final +325, request +174, reply +146, register +90. The executor's pass of
+`b950b95bef` went with section 8 of `c-abi-architecture.md`, and the face's turn that replaced it
+costs as much (1,015, 1,012). zenoh-pico's line moved 253 between the two runs (its wait +183), the
+host's pace, not its code.
+
+### 2.4 What wz still pays more for (main)
 
 | stage | wz past pico | its largest bodies on wz (instructions per get, with the shared bodies they called) |
 |---|---:|---|
-| reply | +1,311 | `deliver`'s closure 825, `ConsolidatingSink::on_reply` 397, `deliver_lent` 315, `FaceDispatch::event` 289, `leg_callback::call` 250, `dispatch_network_message_in` 166, the reply key against the get's key (`keyexpr_walk` 154, `keyexpr_chunk_intersects` 77, `relate` 26) |
-| executor | +730 | `step_after` 386, `run_among` 199, `poll_erased` 143, the round's gate 98, `run_tasks_at` 30, `classify` 29, `hand_out` 28 |
-| entry | +490 | `get_inner` 219, `KeyText::kept` 165 and its drop 90, `Lender::lend` 73, `GetMoved::take` 52 and `adopt` 51 |
-| deadline | +118 | `Dues::earliest` 85, `Dues::lower` 25, `next_deadline_ms` 8 |
-| register | +57 | `issue_get` 583, `hold_leg` 329, `query_parts` 84, `next_up_face` 65, the leg's open under the lock 59 |
+| reply | +1,196 | `deliver`'s pass over the ended gets 746 (its own 327, a copy of 359, `next_row` 39), `registry::admit_to` 517 (its own 339, `memset` 92 and `memcpy` 57 under it), `hand_lent_reply` 329, `leg_callback::call` 276 with the key walk 254 (`keyexpr_walk` 152, `keyexpr_chunk_intersects` 76, `relate` 26), `DirectSink::event` 149, `take_lent_answer` 78, `Deliveries::within` 64, `Registry::admit_reply` 53, `make_get_call` 50 |
+| executor | +673 | `face_turn` 461 (its own 384: the look at the link's life folded in), `step_pump` 172, `TransportTimers::next_due_ms` 124, `DirectSink::drain_pushes` 111 (its own 91, and a hold of the session), `DirectSlot::tell_facts` 103, `pay_site` 22, `LinkSupervisor::read_node` 20 |
+| wait | +472 | the read task's body 617 (its own 515), `link_wait` 395 (its own 375), the clock 178 (`now_us`, about 30 a reading), `poll_on` 157 and `poll` 118, `IdleWait::wait` 71, the quiet read's look at its waits 63, `wait_ready` 53 |
+| entry | +471 | `get_inner` 206, `KeyText::kept` 162 and its drop 85 (the façade's reply gate's key, G1), `Lender::lend_into` 76, `GetMoved::take` 52 and `adopt` 51, `outbound_keyexpr` 28 |
+| register | +147 | `issue_get` 659 (its own 639), `SessionTables::begin_get` 308 (its own 223, the row's slot taken 66, a comparison 19), `hold_leg` 174, `next_up_face` 55 |
 
-wz pays less in request (-457), wait (-403), read (-696), decode (-463) and final (-1,516): no
-allocation per get or per reply, no mutex pair per call, a frame read in place.
+wz pays less in request (-117), read (-221), decode (-481) and final (-1,191): no allocation per get
+or per reply, no mutex pair per call, a frame read in place.
+
+**The reply's key is judged twice.** The get's row in the session's tables keeps the get's gate
+(`SessionTables::begin_get` with `ReplyAcceptance::for_query`), and `SessionTables::admit_reply` admits
+a reply by it under the lock, comparing the two texts before any walk
+(`reply_acceptance::reply_key_admitted`). The façade keeps the same gate a second time
+(`get.rs` `ReplyGate`: the asked key as a `KeyText` and the `_anyke` flag) and `fire_reply` judges
+every admitted reply again by `received_reply_is_covered`, which walks with no text comparison first:
+the 254 of the key walk, and the `KeyText` kept and dropped per get (247), are that second judgement.
+The flag is the same on both: the façade appends `_anyke` to the parameters when the option asks for
+any key, and the row's gate reads it back from them (`QueryOptions::effective_accept_replies`). One
+fact in two layers (`c-abi-architecture.md` section 5); the row's is the one that stays.
 
 ### 2.5 Steps
 
 Each step names the stage it moves and is judged by that stage's row of `stages-get.tsv` and by the
-line (D5). The targets are zenoh-pico's stage figure on `b950b95bef` at most; where
+line (D5). The targets are zenoh-pico's stage figure on main's run at most; where
 `ir-send-query.md` 4.2 already sets a lower target, it holds.
 
-- **G0. Re-read on main.** `scripts/pico-compare.sh opprofile get` (the window harness; both arms),
-  which now writes the stages. A row of `unclassified` over 2 percent names the functions a row of
-  `op_stages.tsv` must place: the rows follow the code, in the same commit as the code that renames
-  them. The closure table's row takes this reading in place of 1.61.
-- **G1. Reply (Q-REPLY of `ir-send-query.md` 6).** The reply is found by the request id's slot
-  index and, under consolidation `latest`, held in the get's reply slots and handed to the callback
-  at the final, from where the read left it; with section 8 of `c-abi-architecture.md`, handed out
-  where it is read: no pass through the round's delivery closure and no offer to the face's dispatch
-  of every plane (`FaceDispatch::event`, `dispatch_network_message_in`). A reply whose key is the
-  get's own text is admitted without the intersection walk. Target: at most 1,431 (pico); the
-  document's 250 + 200 for the dispatch and the final.
-- **G2. Executor (section 8 of `c-abi-architecture.md`, steps 2 to 5; 8.14 the quiet read).** The
-  reply's batch is read and handed out by the face's read where the bytes lie; the executor's pass and
-  the round's gate go from the reply's path. No new design: this read names their cost on the get,
-  1,015 per get. Target: at most 285 (pico's executor spin).
-- **G3. Entry (step 5 of `c-abi-architecture.md`, the thin façade).** The get's key and parameters
-  are views lent for the call (no `KeyText::kept` copy and drop), the closure moved once into the
-  get's row, the get's place the row's handle (no `Lender::lend` beside the row). Target: at most 296.
-- **G4. Deadline (Q-DEADLINE).** The gets' deadlines in an index whose head is read in O(1); no walk
-  per wait. Target: the document's 15.
-- **G5. Register (Q-HOLD).** One hold of the session's lock for the whole registration, the request id
-  the leg's slot index and generation; `issue_get`'s own 583 and `hold_leg`'s 329 are the bodies the
-  read names. Target: at most 1,117; the document's 300.
+- **G0. Re-read on main.** Done (section 5): the read of 2.3, every function placed. The closure
+  table's row takes 1.08 in place of 1.61.
+- **G1. Reply (Q-REPLY of `ir-send-query.md` 6), +1,196.** (a) The façade's reply gate goes: the
+  get's row judges the reply's key once, under the lock, as it does now; `fire_reply` hands what the
+  row admitted (the key walk's 254 here, and the gate's `KeyText` 247 of entry). A test holds that a
+  get asked with `Z_REPLY_KEYEXPR_ANY`, one with `_anyke` written by hand, and a plain one reach the row
+  as `Any`, `Any` and `Matching`, and that a reply on a disjoint key reaches no callback. (b) A reply
+  held for consolidation `latest` is handed to the callback from the hold it lies in: the copy of 359
+  in `deliver`'s pass and the `memset` and `memcpy` under `admit_to` are the read's to name first
+  (the held reply or the retired row moved by value), then removed. (c) `hand_lent_reply`'s 329 and
+  `DirectSink::event`'s 149 are the lent reply read under the lock and the record's dispatch: one
+  dispatch of a Response to the leg its request id's slot names (`take_lent_answer`'s Final path is
+  the same look). Target: at most 1,430 (pico); the document's 250 + 200 for the dispatch and the
+  final.
+- **G2. Executor, the face's turn (section 8 of `c-abi-architecture.md`, 8.14 the quiet read),
+  +673.** The executor's pass went; what replaced it costs as much. The timers' next due is read again
+  only when what it was read under changed (`TransportTimers::next_due_ms` 124 per get re-gathers the
+  handshake, link and wake deadlines at every step); `drain_pushes` holds the session though a get's
+  frames carry no Push: why its flag stands is the step's first read; the facts a step tells the face's
+  place (`tell_facts` 103, `pay_site` 22) and the look at the life (`face_turn`'s own 384) once per
+  read, not once per step. Target: at most 340 (pico's executor spin).
+- **G3. Entry (step 5 of `c-abi-architecture.md`, the thin façade), +471.** The get's key and
+  parameters are views lent for the call (the `KeyText` goes with G1 (a)), the closure moved once into
+  the get's row (`GetMoved::take` and `adopt`), the get's place the row's handle (no
+  `Lender::lend_into` beside the row). Target: at most 296.
+- **G4. Deadline (Q-DEADLINE).** Closed by the tree: the session's tables keep the earliest deadline of
+  a standing get as gets begin and stop standing (`SessionTables::lower_get_due`, `raise_get_due`), and
+  `next_get_deadline` reads it with no walk; the deadline stage is 0 on main (118 on `b950b95bef`).
+- **G5. Register (Q-HOLD), +147.** The request id the row's slot index and generation:
+  `SessionTables::mint_request` walks every pending row for an id none holds; one hold of the
+  session's lock for the whole registration (`issue_get`'s own 639 and `hold_leg`'s 174 are the bodies
+  the read names). Target: at most 1,117; the document's 300.
+- **G6. Wait, the read task, +472** (new with G0). One reading of the clock per turn, handed to the
+  wait, the look at the life and the step (`now_us` 178, about six readings per get); what the wait
+  waits for gathered from the facts each face's read told (`SiteFacts`), as `link_wait`'s first branch
+  already answers held input, not under the session's lock at every wait (`link_wait`'s own 375).
+  Judged with G2 on the sum of wait and executor, which fat LTO moves between them. Target: at most
+  1,214 (pico's wait), the sum at most 1,554.
 
-Order: G0 first. G4 and G5 have no dependency; G1 needs section 8's step 5 for its last part; G2 is
-section 8 itself; G3 goes with the façade step. Expected after G1 to G5 at their pico targets, on
-`b950b95bef`'s other stages: about 8,690 against 12,225 (0.71, this table's arithmetic: the line
-less 1,311 + 730 + 490 + 118 + 57), before the document's lower targets.
+Order: G0 done. G1 (a) with G3 (they share the gate's key); G1 (b) and (c), G5, then G2 with G6 (one
+read task). Expected after G1, G2, G3, G5 and G6 at their pico targets, on main's other stages: about
+10,470 against 12,478 (0.84; this table's arithmetic: the line less 1,196 + 673 + 472 + 471 + 147),
+before the document's lower targets.
 
 ## 3. The router's heap peak
 
@@ -237,3 +288,12 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line |
 | `scripts/host-bench/heap_sites.py` | the router's heap peak by site (section 3.2) |
 | `scripts/run-ci.sh` | the Layer C0 legs of the two selftests |
+
+## 5. Steps landed
+
+| commit | step | what it did | what its tests hold |
+|---|---|---|---|
+| `d036304dea` | instrumentation (2.1) | `op_stages.py` and `op_stages.tsv`; `pico-compare.sh` `opprofile_stages` writes `stages-<op>.tsv` and the table into `report.txt`; a Layer C0 leg runs the selftest | the selftest: the callgrind reader (name compression, call costs apart from own costs, a summary its costs must add up to), the hand-up of `@caller` bodies by call arcs, the first-match rule, the per-operation difference of two runs, the exit 1 over the unclassified share, the committed table read whole |
+| `b8bbd4e918` | H0's reader (3.2) | `heap_sites.py`: massif's peak snapshot of each arm's router, every byte given to its first site under the allocator, summed by crate and module, the load phase past the idle | its selftest: the reader and the attribution over synthetic massif files |
+| `916c720d8f` | the design | this note: the stages, the read on two trees, steps G0 to G5 and H0 to H4 | none (a note) |
+| `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
