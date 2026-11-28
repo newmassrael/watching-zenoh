@@ -431,7 +431,12 @@ local-queryable = ["query", "queryable"]
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
 # engine does not already have.
-connectivity = ["engine-rows", "wz-runtime-coop/connectivity"]
+connectivity = [
+    "engine-rows",
+    "wz-runtime-coop/connectivity",
+    "wz-session-core/face-departures",
+    "wz-session-mcu/face-departures",
+]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the

@@ -1450,12 +1450,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSlot<L, C> 
     }
 
     /// What the face at `at`, holding no link and no dial, reads of the departure of the link it
-    /// lost, which the dial role's face waits for before it dials again.
+    /// lost, which the dial role's face waits for before it dials again where its departures are
+    /// held for watchers; without them only the time moved.
+    #[inline]
     fn departure_of(core: &Core<L, C>, at: usize) -> LinkInput {
-        core.transport
-            .links
-            .face(at)
-            .map_or(LinkInput::Tick, |face| face.read_departure())
+        #[cfg(feature = "connectivity")]
+        {
+            core.transport
+                .links
+                .face(at)
+                .map_or(LinkInput::Tick, |face| face.read_departure())
+        }
+        #[cfg(not(feature = "connectivity"))]
+        {
+            let _ = (core, at);
+            LinkInput::Tick
+        }
     }
 
     /// What the node the dial role's face reached makes of `input`, read off its link (`over` once
@@ -2250,6 +2260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for Direct
 
     /// The departure the loss held is told by the hand-out after the read, which the life's next
     /// look reads (`DirectSlot::next_input`).
+    #[cfg(feature = "connectivity")]
     fn departure(&mut self) -> LinkInput {
         self.core
             .transport

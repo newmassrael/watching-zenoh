@@ -949,6 +949,7 @@ pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = Fixed
     /// How many of [`Self::join_refusals`] the rows the host keeps for untold departures made
     /// (`RowsHeld`): the members that stand alone were below the cap. A slow watcher of the
     /// faces holds those rows, so this says what it costs, which the total does not.
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     join_refusals_held: u32,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
@@ -980,7 +981,7 @@ pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = Fixed
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
     /// The rows the host keeps for members that went, counted against the cap at a new member's
     /// admission; `None` for a host that keeps none. See [`Self::set_rows_held`].
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     rows_held: Option<RowsHeld>,
 }
 
@@ -989,11 +990,11 @@ pub struct MulticastDispatcher<const MAX_PEERS: usize, Grow: TableGrowth = Fixed
 /// it at a new member's admission, so a member that would need one of those rows is turned away
 /// as at a full table, and a row whose departure is untold is never given to another member.
 /// One clone is the host's and one the dispatcher's; `Send + Sync` as the dispatcher is.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "face-departures", feature = "alloc"))]
 #[derive(Clone, Default)]
 pub struct RowsHeld(alloc::sync::Arc<core::sync::atomic::AtomicUsize>);
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "face-departures", feature = "alloc"))]
 impl RowsHeld {
     /// The host keeps `rows` rows for members that went.
     pub fn set(&self, rows: usize) {
@@ -1013,6 +1014,7 @@ enum Admission {
     Admits,
     /// The members that stand are below the cap, and the rows held for untold departures fill
     /// it.
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     Held,
     /// The members that stand fill the cap.
     Full,
@@ -1065,7 +1067,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
                 config: _,
                 running: _,
                 join_refusals: _,
-                join_refusals_held: _,
+                #[cfg(all(feature = "face-departures", feature = "alloc"))]
+                    join_refusals_held: _,
                 incompatible_joins: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
@@ -1075,7 +1078,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
                     member_tags: _,
                 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
                     departed: _,
-                #[cfg(feature = "alloc")]
+                #[cfg(all(feature = "face-departures", feature = "alloc"))]
                     rows_held: _,
             } = dispatcher;
         };
@@ -1104,13 +1107,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
+            #[cfg(all(feature = "face-departures", feature = "alloc"))]
             addr_of_mut!((*at).join_refusals_held).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
-            #[cfg(feature = "alloc")]
+            #[cfg(all(feature = "face-departures", feature = "alloc"))]
             addr_of_mut!((*at).rows_held).write(None);
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             addr_of_mut!((*at).member_tags).write(
@@ -1280,7 +1284,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// new member's admission ([`Self::turn_away_at_capacity`], [`Self::ingest_join_qos`]):
     /// a host whose member table keeps a row until its departure is told admits no member that
     /// table has no row for. `None`, the default, counts the members that stand alone.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     pub fn set_rows_held(&mut self, held: Option<RowsHeld>) {
         self.rows_held = held;
     }
@@ -1289,27 +1293,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// keeps for members that went, are fewer than [`Self::member_cap`]; and when not, whether
     /// the members that stand alone fill it.
     fn admission(&self) -> Admission {
-        #[cfg(feature = "alloc")]
-        let held = self.rows_held.as_ref().map_or(0, RowsHeld::get);
-        #[cfg(not(feature = "alloc"))]
-        let held = 0;
         let standing = self.active_peers();
         let cap = self.member_cap();
-        if standing.saturating_add(held) < cap {
-            Admission::Admits
-        } else if standing < cap {
-            Admission::Held
-        } else {
-            Admission::Full
+        if standing >= cap {
+            return Admission::Full;
         }
+        #[cfg(all(feature = "face-departures", feature = "alloc"))]
+        if standing.saturating_add(self.rows_held.as_ref().map_or(0, RowsHeld::get)) >= cap {
+            return Admission::Held;
+        }
+        Admission::Admits
     }
 
     /// Count a JOIN turned away as `admission` judged it, apart when the rows held made it.
     fn count_refusal(&mut self, admission: Admission) {
         self.join_refusals = self.join_refusals.saturating_add(1);
+        #[cfg(all(feature = "face-departures", feature = "alloc"))]
         if admission == Admission::Held {
             self.join_refusals_held = self.join_refusals_held.saturating_add(1);
         }
+        #[cfg(not(all(feature = "face-departures", feature = "alloc")))]
+        let _ = admission;
     }
 
     /// Drop from one owned inbound outcome the messages the installed gate refuses, in place and
@@ -1946,6 +1950,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth> MulticastDispatcher<MAX_PEERS, G
     /// How many of [`Self::join_refusals`] the rows the host keeps for members whose departure
     /// it has not told made (`Self::set_rows_held`): with the members that stand alone the table
     /// had room.
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     pub const fn join_refusals_held(&self) -> u32 {
         self.join_refusals_held
     }
@@ -3899,7 +3904,7 @@ mod tests {
     /// turned away, in either order of judgement, while they fill it, and admitted once the host
     /// lets one go; a member that stands is refreshed whatever the host keeps. Turned red by an
     /// admission that counts the members that stand alone (`admits_another` without the rows).
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "face-departures", feature = "alloc"))]
     #[test]
     fn the_rows_a_host_keeps_for_departures_count_against_the_cap() {
         let mut d = running_with::<4>(MulticastConfig::new(5_000).with_max_sessions(Some(2)));

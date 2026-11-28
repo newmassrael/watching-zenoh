@@ -23,7 +23,7 @@
 //! | `Handshaking` | `Established` | `Up` |
 //! | `Handshaking` | `Ended`, or the deadline | end the handshake; dial the next endpoint; none left: back off or end |
 //! | `Up` | `Ended` | lose the link; once its departure is told, dial the first endpoint, or end |
-//! | `Departing` | `DepartureTold` | dial the first endpoint |
+//! | `Departing` | `DepartureTold` | dial the first endpoint (`face-departures`) |
 //! | `Backoff` | its end | dial the first endpoint |
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
@@ -36,7 +36,9 @@
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
-//! of the last ([`LinkIo::departure`]). An owner that holds no departure answers at once. The cooperative engine keeps one such link for each
+//! of the last (`LinkIo::departure`). An owner that holds no departure answers at once, and a
+//! build without `face-departures` holds none: its lost link is dialled again at once
+//! (`link.redial`) and `Departing` is never entered. The cooperative engine keeps one such link for each
 //! face it holds, and carries out its effects with the face's I/O through the one carrier
 //! [`carry`], over what the owner holds of the link ([`LinkIo`]).
 //!
@@ -53,7 +55,6 @@
 //! [`Effects`]: crate::link_life::Effects
 //! [`Effects::removes`]: crate::link_life::Effects::removes
 //! [`LinkRole::Taken`]: crate::link_life::LinkRole::Taken
-//! [`LinkIo::departure`]: crate::link_life::LinkIo::departure
 
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
@@ -186,7 +187,8 @@ pub enum LinkInput {
     /// No other face holds the node the dial role stands by for.
     NodeFree,
     /// The departure of the dial role's lost link is told, or its owner held none: the face's
-    /// place may hold the arrival of the next link.
+    /// place may hold the arrival of the next link. Moves nothing in a build that holds no
+    /// departure, whose lost link never waits for one.
     DepartureTold,
     /// The session closes.
     Close,
@@ -262,6 +264,7 @@ pub struct Effects {
     gone: bool,
     gave_up_dial: bool,
     /// The dial role's link was lost and waits for its departure to be told.
+    #[cfg(feature = "face-departures")]
     departs: bool,
     /// [`UnicastLink::wake_at`] at the input's time, read once the input moved the link.
     wake_us: Option<u64>,
@@ -328,6 +331,7 @@ impl Effects {
 
     /// The dial role's link was lost and is dialled again once its departure is told: ask the
     /// owner whether it is ([`LinkIo::departure`]), and report what it answers.
+    #[cfg(feature = "face-departures")]
     pub fn departs(self) -> bool {
         self.departs
     }
@@ -526,9 +530,13 @@ impl UnicastLink {
             UnicastLinkState::Backoff => Some(data.until_us),
             // A departure is told by a hand-out of another thread or after this step, neither of
             // which looks at the life, so the life asks after it.
+            #[cfg(feature = "face-departures")]
             UnicastLinkState::Departing => {
                 Some(now_us.saturating_add(data.times.dial_look_ms.saturating_mul(1000)))
             }
+            // Never entered: a lost link is dialled again at once (`Self::lost`).
+            #[cfg(not(feature = "face-departures"))]
+            UnicastLinkState::Departing => None,
             UnicastLinkState::Idle
             | UnicastLinkState::Up
             | UnicastLinkState::Held
@@ -575,6 +583,7 @@ impl UnicastLink {
     /// the departure of its lost link to be told (`Departing`), [`LinkInput::DepartureTold`]
     /// once `owes` (whether the face's place holds that departure untold) says it is told, and
     /// [`LinkInput::Tick`] otherwise; `owes` is asked of that life alone.
+    #[cfg(feature = "face-departures")]
     #[inline]
     pub fn read_departure(&self, owes: impl FnOnce() -> bool) -> LinkInput {
         if matches!(self.engine.get_current_state(), UnicastLinkState::Departing) && !owes() {
@@ -637,6 +646,7 @@ impl UnicastLink {
                     }
                     _ => None,
                 },
+                #[cfg(feature = "face-departures")]
                 UnicastLinkState::Departing => match input {
                     LinkInput::DepartureTold => {
                         self.dial_row(0);
@@ -644,6 +654,9 @@ impl UnicastLink {
                     }
                     _ => None,
                 },
+                // Never entered without held departures (`Self::lost`).
+                #[cfg(not(feature = "face-departures"))]
+                UnicastLinkState::Departing => None,
                 UnicastLinkState::Backoff | UnicastLinkState::Closed => None,
             }
         };
@@ -734,15 +747,23 @@ impl UnicastLink {
     }
 
     /// The event an established link that ended comes to: dialled again from the first endpoint
-    /// once its departure is told, or the session's end; for a taken face, the face gone.
+    /// once its departure is told, or at once in a build that holds no departure, or the
+    /// session's end; for a taken face, the face gone.
     fn lost(&mut self) -> UnicastLinkEvent {
         if self.data.role == LinkRole::Taken {
             return UnicastLinkEvent::LinkGone;
         }
-        if self.data.redials() && self.data.endpoints > 0 {
+        if !(self.data.redials() && self.data.endpoints > 0) {
+            return UnicastLinkEvent::LinkEnded;
+        }
+        #[cfg(feature = "face-departures")]
+        {
             UnicastLinkEvent::LinkLost
-        } else {
-            UnicastLinkEvent::LinkEnded
+        }
+        #[cfg(not(feature = "face-departures"))]
+        {
+            self.dial_row(0);
+            UnicastLinkEvent::LinkRedial
         }
     }
 
@@ -783,6 +804,7 @@ impl UnicastLink {
                     | UnicastLinkEvent::HandshakeGone
                     | UnicastLinkEvent::LinkGone
             ),
+            #[cfg(feature = "face-departures")]
             departs: event == UnicastLinkEvent::LinkLost,
         }
     }
@@ -835,8 +857,12 @@ pub trait LinkIo {
     /// Whether the departure of the dial role's lost link is told ([`Effects::departs`]):
     /// [`LinkInput::DepartureTold`] once the face's place holds it untold no more, or when it was
     /// held for no watcher, and [`LinkInput::Tick`] while it is held, after which a look at the
-    /// face reads it ([`UnicastLink::read_departure`]).
-    fn departure(&mut self) -> LinkInput;
+    /// face reads it ([`UnicastLink::read_departure`]). An owner that tells no watcher of its
+    /// faces holds no departure: told at once, the provided answer.
+    #[cfg(feature = "face-departures")]
+    fn departure(&mut self) -> LinkInput {
+        LinkInput::DepartureTold
+    }
 }
 
 /// Carry out `effects`, what the life answered an input reported at `now_us`, with the owner's
@@ -878,18 +904,21 @@ pub fn carry<I: LinkIo>(
             io.take_out();
             return Ok(None);
         }
-        let input = if effects.begin_handshake() {
-            io.begin_handshake()
-        } else if let Some(row) = effects.dial() {
-            io.dial(row)
-        } else if effects.departs() {
-            // A look at what the owner holds, no I/O: told at the time of the loss.
+        // A loss asks neither a dial nor a handshake: what the owner holds is looked at, no I/O,
+        // told at the time of the loss.
+        #[cfg(feature = "face-departures")]
+        if effects.departs() {
             let told = io.departure();
             let Some(life) = io.life() else {
                 return Ok(None);
             };
             effects = life.input(told, now_us);
             continue;
+        }
+        let input = if effects.begin_handshake() {
+            io.begin_handshake()
+        } else if let Some(row) = effects.dial() {
+            io.dial(row)
         } else {
             // A wait to dial again is the life's: its wake brings the owner's next look.
             return Ok(effects.wake_at());
@@ -1094,14 +1123,9 @@ mod tests {
         let lease_out = 50_000 * MS;
         let lost = link.input(LinkInput::Ended, lease_out);
         assert!(lost.lose());
-        assert!(lost.departs());
-        assert_eq!(lost.dial(), None, "not before its departure is told");
         assert!(!lost.ends_session());
         assert!(!lost.backs_off());
-        assert_eq!(
-            link.input(LinkInput::DepartureTold, lease_out).dial(),
-            Some(0)
-        );
+        assert_eq!(redial_of(link, lost, lease_out).dial(), Some(0));
         // A refused dial may block for seconds before it answers.
         let first = lease_out + 3000 * MS;
         assert_eq!(link.input(LinkInput::DialRefused, first).dial(), Some(1));
@@ -1149,8 +1173,7 @@ mod tests {
                 assert!(lost.ends_session());
                 continue;
             }
-            assert!(lost.departs());
-            assert_eq!(link.input(LinkInput::DepartureTold, 10).dial(), Some(0));
+            assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
             link.input(LinkInput::DialMade, 20);
             link.input(LinkInput::HandshakeBegun, 20);
             let over = link.input(LinkInput::Ended, 30);
@@ -1192,8 +1215,8 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 3);
         bring_up(link, 0);
-        link.input(LinkInput::Ended, 1);
-        link.input(LinkInput::DepartureTold, 1);
+        let lost = link.input(LinkInput::Ended, 1);
+        redial_of(link, lost, 1);
         link.input(LinkInput::DialMade, 2);
         assert!(link
             .input(LinkInput::HandshakeRefused(Refused::Task), 3)
@@ -1202,8 +1225,8 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 3);
         bring_up(link, 0);
-        link.input(LinkInput::Ended, 1);
-        link.input(LinkInput::DepartureTold, 1);
+        let lost = link.input(LinkInput::Ended, 1);
+        redial_of(link, lost, 1);
         link.input(LinkInput::DialMade, 2);
         let fatal = link.input(LinkInput::HandshakeRefused(Refused::Fatal), 3);
         assert!(fatal.ends_session());
@@ -1222,7 +1245,7 @@ mod tests {
         assert!(link.input(LinkInput::Established, 5).bring_up());
         let lost = link.input(LinkInput::Ended, 5);
         assert!(lost.lose());
-        assert!(lost.departs());
+        assert_eq!(redial_of(link, lost, 5).dial(), Some(0));
     }
 
     /// A look at a link in its handshake reads it established before its end, so a handshake
@@ -1319,8 +1342,8 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let waiting = made(&mut slot, TIMES, 1);
         bring_up(waiting, 0);
-        waiting.input(LinkInput::Ended, 1);
-        waiting.input(LinkInput::DepartureTold, 1);
+        let lost = waiting.input(LinkInput::Ended, 1);
+        redial_of(waiting, lost, 1);
         waiting.input(LinkInput::DialRefused, 2);
         assert!(matches!(waiting.phase(), LinkPhase::Backoff { .. }));
         assert!(waiting.input(LinkInput::Close, 3).is_empty());
@@ -1534,6 +1557,38 @@ mod tests {
         assert_eq!(taken.endpoint_row(), 0);
     }
 
+    /// What asks the dial again of a link lost at `now_us` with `lost`: where departures are held,
+    /// the departure told after the loss, which itself asked no dial; where none is, the loss.
+    fn redial_of(link: &mut UnicastLink, lost: Effects, now_us: u64) -> Effects {
+        #[cfg(feature = "face-departures")]
+        {
+            assert!(lost.departs());
+            assert_eq!(lost.dial(), None, "not before its departure is told");
+            link.input(LinkInput::DepartureTold, now_us)
+        }
+        #[cfg(not(feature = "face-departures"))]
+        {
+            let _ = (link, now_us);
+            lost
+        }
+    }
+
+    /// Without held departures a lost link is dialled again at the loss, never entering
+    /// `Departing`, and the carrier asks the owner nothing between the loss and the dial. Turned
+    /// red by a loss that waits in `Departing` in a build that holds no departure.
+    #[cfg(not(feature = "face-departures"))]
+    #[test]
+    fn a_lost_link_is_dialled_again_at_once_where_no_departure_is_held() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        bring_up(link, 0);
+        let lost = link.input(LinkInput::Ended, 10);
+        assert!(lost.lose());
+        assert_eq!(lost.dial(), Some(0));
+        assert_eq!(link.phase(), LinkPhase::Dialing { row: 0 });
+        assert_eq!(link.wake_at(10), Some(10), "the dial is owed at once");
+    }
+
     /// Tell `link` `input` at `now_us`: the wake its answer names, held to what `wake_at` reads
     /// at that time once the input moved the link.
     fn told(link: &mut UnicastLink, input: LinkInput, now_us: u64) -> Option<u64> {
@@ -1574,15 +1629,24 @@ mod tests {
             "the deadline the dial was given"
         );
         assert_eq!(told(link, LinkInput::Established, 20), None, "up");
+        #[cfg(feature = "face-departures")]
+        {
+            assert_eq!(
+                told(link, LinkInput::Ended, 30),
+                Some(30 + MS),
+                "the next look of its departure"
+            );
+            assert_eq!(
+                told(link, LinkInput::DepartureTold, 30),
+                Some(30),
+                "dialled again"
+            );
+        }
+        #[cfg(not(feature = "face-departures"))]
         assert_eq!(
             told(link, LinkInput::Ended, 30),
-            Some(30 + MS),
-            "the next look of its departure"
-        );
-        assert_eq!(
-            told(link, LinkInput::DepartureTold, 30),
             Some(30),
-            "dialled again"
+            "dialled again at the loss"
         );
         assert_eq!(
             told(link, LinkInput::DialRefused, 40),
@@ -1602,6 +1666,7 @@ mod tests {
         TakeOut,
         Begin,
         Dial(usize),
+        #[cfg(feature = "face-departures")]
         Departure,
         Now(u64),
     }
@@ -1621,6 +1686,7 @@ mod tests {
         pends: &'a [usize],
         clock_us: u64,
         gone: bool,
+        #[cfg(feature = "face-departures")]
         held: bool,
     }
 
@@ -1633,6 +1699,7 @@ mod tests {
                 pends: &[],
                 clock_us,
                 gone: false,
+                #[cfg(feature = "face-departures")]
                 held: false,
             }
         }
@@ -1694,6 +1761,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "face-departures")]
         fn departure(&mut self) -> LinkInput {
             self.asked.push(Asked::Departure);
             let held = self.held;
@@ -1799,8 +1867,10 @@ mod tests {
             if redial_ms.is_some() {
                 assert_eq!(lost, Ok(Some(87 + 1000 * MS)));
                 assert_eq!(io.asked[0], Asked::Lose(false));
-                assert_eq!(io.asked[1], Asked::Departure);
-                assert_eq!(io.asked[2], Asked::Dial(0));
+                #[cfg(feature = "face-departures")]
+                assert_eq!(io.asked[1..3], [Asked::Departure, Asked::Dial(0)]);
+                #[cfg(not(feature = "face-departures"))]
+                assert_eq!(io.asked[1], Asked::Dial(0));
             } else {
                 assert_eq!(lost, Err(SessionEnded));
                 assert_eq!(io.asked, [Asked::Lose(true)]);
@@ -1814,6 +1884,7 @@ mod tests {
     /// nothing. A look reads the departure told only of a departing life whose place owes it no
     /// more. Turned red by a loss that dials at once (`link.lost` to `Dialing`), or a look that
     /// reads a departure told while its place still holds it.
+    #[cfg(feature = "face-departures")]
     #[test]
     fn a_lost_link_dials_again_only_once_its_departure_is_told() {
         let mut slot = MaybeUninit::uninit();
@@ -1858,6 +1929,7 @@ mod tests {
     /// dial at once when the departure is told; while it is held the carrying stops with the
     /// life's next look, and a look that reads it told dials. Turned red by a departure asked
     /// before the loss, or a carrier that dials while the departure is held.
+    #[cfg(feature = "face-departures")]
     #[test]
     fn the_carrier_asks_after_a_lost_links_departure_and_waits_while_it_is_held() {
         let mut slot = MaybeUninit::uninit();

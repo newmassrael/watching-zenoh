@@ -64,6 +64,9 @@
     handshake.ended     - the same with no endpoint left, and the session dials none again.
     link.lost           - the established link ended, and the session dials again once its
                           departure is told.
+    link.redial         - the established link ended, and the session dials again at once: a
+                          build that holds no departure for watchers of its faces raises it in
+                          place of link.lost, so it never enters Departing.
     departure.told      - the lost link's departure is told, or was held for no watcher:
                           dial the first endpoint.
     link.ended          - the established link ended, and the session dials none again.
@@ -148,6 +151,9 @@
       <sce:action name="bring_up" effect="duty"/>
     </onentry>
     <transition event="link.lost" target="Departing">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="link.redial" target="Dialing">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.ended" target="Closed">

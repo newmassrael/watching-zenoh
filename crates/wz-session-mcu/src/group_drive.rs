@@ -1976,7 +1976,11 @@ struct GroupHolding {
     due: Option<GroupDue>,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_gate: Option<GroupInputGate>,
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "face-departures"
+    ))]
     rows_held: Option<wz_session_core::multicast_dispatch::RowsHeld>,
     #[cfg(feature = "transport-stats")]
     stats: Option<alloc::rc::Rc<TransportStats>>,
@@ -2021,14 +2025,22 @@ where
         due,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_gate,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        #[cfg(all(
+            feature = "alloc",
+            not(feature = "session-slot"),
+            feature = "face-departures"
+        ))]
         rows_held,
         #[cfg(feature = "transport-stats")]
         stats,
         #[cfg(feature = "resource-snapshot")]
         meter,
     } = holding;
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "face-departures"
+    ))]
     dispatcher.set_rows_held(rows_held);
     let mut pump = MulticastPump::new(
         dispatcher,
@@ -2155,7 +2167,11 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     /// The session counts the rows `held` says the holder keeps for members that went against
     /// its cap at each new member's admission (`MulticastDispatcher::set_rows_held`): the holder
     /// keeps a clone of `held` and writes it as its rows change.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "face-departures"
+    ))]
     pub fn with_rows_held(mut self, held: wz_session_core::multicast_dispatch::RowsHeld) -> Self {
         self.holding.rows_held = Some(held);
         self

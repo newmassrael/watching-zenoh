@@ -106,6 +106,7 @@ default = [
     "declaration-sync-watch",
     "link-admission",
     "publish-statements",
+    "face-departures",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -159,6 +160,17 @@ handshake-regions = []
 # one without its defaults and has a door that states one names it (the zenoh-c ABI, the Rust API
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
+
+# `face-departures`: a face's departure is held for the session's watchers of its faces until it is
+# told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
+# the departure is told (`link_life::LinkIo::departure`), and a group's admission counts the member
+# rows its host keeps for departures untold (`multicast_dispatch::RowsHeld`) and counts apart the
+# members those rows turn away. Without it no departure is held, as in a build with no watcher of
+# its faces: a lost link is dialled again at once (`link.redial`), the `Departing` state is never
+# entered, and a group admits by the members that stand alone. On by default; a crate that takes
+# this one without its defaults and tells its faces to watchers names it (the cooperative engine's
+# `connectivity`), and the zenoh-pico client without connectivity leaves it off.
+face-departures = []
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that

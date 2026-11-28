@@ -138,11 +138,16 @@ pub trait FaceRecord<N: CountKind = OneTask> {
 
     /// Whether the face's place holds the departure of its lost link untold to the session's
     /// watchers of its faces: the dial role's face dials again only once it does not, so its one
-    /// place never holds the next arrival beside that departure.
-    fn owes_departure(&self) -> bool;
+    /// place never holds the next arrival beside that departure. A record whose faces nothing
+    /// watches holds none, the provided answer.
+    #[cfg(feature = "connectivity")]
+    fn owes_departure(&self) -> bool {
+        false
+    }
 
     /// What a look at the face reads of the departure of its lost link
     /// ([`UnicastLink::read_departure`]): the input that dials the dial role's face again.
+    #[cfg(feature = "connectivity")]
     fn read_departure(&self) -> LinkInput {
         self.life().read_departure(|| self.owes_departure())
     }
@@ -3012,15 +3017,18 @@ impl<
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
-        // face waits for before it dials again.
+        // face waits for before it dials again where its departures are held for watchers.
         let LinkRead { input, over } = match face.link().wire() {
             Some(wire) => face
                 .life()
                 .read_link(now_us, || wire.established(), || wire.finished()),
+            #[cfg(feature = "connectivity")]
             None => LinkRead {
                 input: face.read_departure(),
                 over: false,
             },
+            #[cfg(not(feature = "connectivity"))]
+            None => LinkRead::NOTHING,
         };
         #[cfg(feature = "listen")]
         let input = self.read_node(at, id, role, phase, input, over);
@@ -3535,16 +3543,21 @@ mod tests {
 
     /// A life waiting until 5 ms to dial again: up once, lost, then both endpoints refused.
     fn backing_off() -> UnicastLink {
-        life_in(&[
+        let mut life = life_in(&[
             LinkInput::Open,
             LinkInput::DialMade,
             LinkInput::HandshakeBegun,
             LinkInput::Established,
             LinkInput::Ended,
-            LinkInput::DepartureTold,
-            LinkInput::DialRefused,
-            LinkInput::DialRefused,
-        ])
+        ]);
+        // Where the session core holds departures, the lost link waits for its own to be told.
+        if life.phase() == LinkPhase::Departing {
+            let _ = life.input(LinkInput::DepartureTold, 0);
+        }
+        for input in [LinkInput::DialRefused, LinkInput::DialRefused] {
+            let _ = life.input(input, 0);
+        }
+        life
     }
 
     /// A life standing by for a node another face held when its handshake ended.
@@ -3589,11 +3602,6 @@ mod tests {
 
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
-        }
-
-        /// Nothing watches these tests' faces, so no departure is held.
-        fn owes_departure(&self) -> bool {
-            false
         }
     }
 
@@ -4265,11 +4273,6 @@ mod tests {
 
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
-        }
-
-        /// Nothing watches these tests' faces, so no departure is held.
-        fn owes_departure(&self) -> bool {
-            false
         }
     }
 
@@ -5245,11 +5248,6 @@ mod tests {
         fn life_mut(&mut self) -> &mut UnicastLink {
             &mut self.life
         }
-
-        /// Nothing watches these tests' faces, so no departure is held.
-        fn owes_departure(&self) -> bool {
-            false
-        }
     }
 
     /// The faces ended while a read holds a face's place: the face's link is aborted at once and
@@ -5558,6 +5556,7 @@ mod tests {
     /// place holds it no more, so its life dials again; a face that holds no link and waits for
     /// nothing reads only the time. Turned red by a look that reads nothing for a face with no
     /// link (`LinkRead::NOTHING`), which leaves the lost link's life departing for good.
+    #[cfg(feature = "connectivity")]
     #[test]
     fn a_face_whose_link_was_lost_reads_its_departure_told() {
         let mut faces = supervisor(Link::Idle, 1);

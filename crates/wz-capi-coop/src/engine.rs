@@ -3508,15 +3508,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> FaceRecord<LinkCount> for
     }
 
     /// A departure is held only where the session's watchers of its faces are told them.
+    #[cfg(feature = "connectivity")]
     fn owes_departure(&self) -> bool {
-        #[cfg(feature = "connectivity")]
-        {
-            self.untold.owes_departure()
-        }
-        #[cfg(not(feature = "connectivity"))]
-        {
-            false
-        }
+        self.untold.owes_departure()
     }
 }
 
@@ -5588,6 +5582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> LinkIo for RoundL
 
     /// The departure the loss held is told by the hand-out after the step, which the life's next
     /// look reads (`LinkSupervisor::read_face`).
+    #[cfg(feature = "connectivity")]
     fn departure(&mut self) -> LinkInput {
         self.core
             .transport
