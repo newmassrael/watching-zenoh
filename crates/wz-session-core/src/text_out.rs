@@ -752,11 +752,11 @@ mod tests {
         for at in ends {
             let mut s = alloc::string::String::new();
             s.push_socket_addr(at);
-            s.push_str(" ");
+            s.push(' ');
             s.push_ip(at.ip());
             let mut f: FixedText<128> = FixedText::new();
             f.push_socket_addr(at);
-            f.push_str(" ");
+            f.push(' ');
             f.push_ip(at.ip());
             assert_eq!(f.finish(), Ok(s.as_str()), "{at:?}");
             assert_eq!(s, std::format!("{at} {}", at.ip()), "{at:?}");
