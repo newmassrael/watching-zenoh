@@ -356,6 +356,21 @@ build their own arms afresh under the lock (`bench_build_locked`); a run directo
 previous one to end; it never writes under them. Two selftest arms hold it: two builders of one set build once,
 and a build waits for a run that holds the lock shared.
 
+### 2.1h The integration branch's modes on the one start and build path
+
+The merge of the integration branch (`c313912d8e`) brought modes and rows of other lanes into the two files this
+lane had moved onto readiness and the build lock. They ride on that path, none beside it: the build of the
+libraries is named by its modes (`rtt`, `thr`, `nodrop`, `profile`, `tids`), so `run-text` and
+`subprofile-c` no longer build the pico library they do not read; `subprofile-c` builds the zenoh-c family's
+arms under the exclusive lock (`subprofile_c_build` through `bench_build_locked`, as `parity c` builds them)
+and its runs start on readiness from `subprofile_bin`, as subprofile's do (count_sub and paced_pub read the
+ready, heard and end lines on both families, `bench_api.h`); perf's paced throughput cell starts its publisher
+on the subscriber's listed socket. The Python selftest layer rule (`docs/deterministic-tests.md` section 10)
+came with the merge: `readiness.py`'s wait read the host's clock in its selftest, so `await_listed` takes the
+clock and the sleep it reads its bound on, and the selftest hands its own; the one host fact left, a listener of
+the selftest's own read back from `/proc/net/tcp`, is the script's subject, a row of kind `system` with
+`socket` alone.
+
 ### 2.2 The stages
 
 The same names on both arms, each one piece of the get's work. The rows of `op_stages.tsv` place each
@@ -622,7 +637,8 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `scripts/host-bench/op_stages.py`, `op_stages.tsv` | the stage reader and the get's rules (section 2.1) |
 | `scripts/pico-compare.sh` | `opprofile_stages`: the stages written beside the line; `opprofile_trial` and `subprofile_window_trial`: runs started on readiness by the shared `bench_*` helpers (sections 2.1b, 2.1c); the build dispatch names `rtt` and `thr`; every other mode's dialer on its listener (`bench_ready`, `bench_listening`, 2.1e) |
 | `scripts/host-bench/bench_window.h`, `count_sub.c`, `paced_pub.c` | the start on readiness: the ready line, the instant and the end line (2.1c); count_sub's line said always (2.1e); the line `now`, count_sub's member heard and its end on the line and the publisher's leave (2.1f) |
-| `scripts/host-bench/readiness.py`, `parity.py`, `perf_matrix.py`, `fanin.py` | the server side's socket listed by the kernel, per transport, which the client side starts on (2.1f) |
+| `scripts/host-bench/readiness.py`, `parity.py`, `perf_matrix.py`, `fanin.py` | the server side's socket listed by the kernel, per transport, which the client side starts on (2.1f); the wait's clock handed (2.1h) |
+| `docs/deterministic-tests/python-system-layer.tsv` | the row of `readiness.py`, kind `system`, `socket` (2.1h) |
 | `scripts/host-bench/bench_api.h` | `bench_wait_matching`: a publisher's first subscriber by its matching status (2.1d), on a group a member heard (2.1e); the members listed on every build (2.1f) |
 | `scripts/host-bench/nodrop.py` | a trial's publisher started on count_sub's ready line (2.1e) |
 | `scripts/host-bench/get_relay.c` | the get's link (section 2.1a), its port the system's (2.1b) |
@@ -648,3 +664,5 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 | `d822d14c38` | 2.1f | `readiness.py`: the kernel's tables of tcp, udp and unix sockets and the wait on them; parity, perf (`server_socket`, `Matrix.await_server`) and fanin start their client sides on it, `SETTLE_S` and `LISTEN_SETTLE_S` gone, the Windows plan's `settle_s` kept as `WINDOWS_SETTLE_S`; a Layer C0 leg | `readiness.py --selftest`: a LISTEN row is a listener and an established row is not (red if the state test goes), a bound udp socket is listed whatever its state, a listening unix stream of the name is and a connected one is not (red if the flag test goes), a server that ended or ran out its bound answers why, the endpoint's kind and port, and this process's own listener found in the real tables (red if the hex port read changes); the runners by main's `parity`, `perf` and `fanin` runs |
 | (this commit) | 2.3a | the relay's stage table and the ranking; G2, G6 and the open moved to `turn-structure-1128`, with this lane's read of wz's open by function | none (a note) |
 | `a441ccdb1a` | 2.1g | `pico-compare.sh`: `bench_lock`, `bench_tree_stamp`, `bench_build`, `bench_build_locked`, `bench_run_dir`; the libraries, the shipped arm, the bench programs, the examples, get_relay and the zenoh-c family built once per tree stamp under the exclusive lock, parity, perf, run-text, batch and fanin under it every time, every run under the shared lock | two selftest arms: two builders of one set leave `start end` once (red if the stamp is not looked at again under the exclusive lock, or the lock goes), and a build under the lock waits for a reader that holds it shared (`read done start end`; red if the build takes no lock or the reader takes none); the modes by main's concurrent runs of `nodrop`, `rtt` and `subprofile` in one tree |
+| `ec9a1dc558` | 2.1h | the merge of `c313912d8e`: the build of the libraries named by its modes; `subprofile-c` built under `bench_build_locked` and run from `subprofile_bin` on readiness; perf's paced throughput cell on the listed socket | the selftest arms of 2.1f and 2.1g unchanged; the modes by main's `pico-compare.sh selftest`, `opprofile` and `subprofile` on the merged tree |
+| `b7ae57dc31` | 2.1h | `await_listed` reads its bound on a `clock` and looks `LOOK_S` apart with a `sleep` a caller may hand, the host's by default; the row of `readiness.py` in `python-system-layer.tsv` | `readiness.py --selftest` on a clock that moves only when the wait sleeps: a server that ended unbound answers why with no look waited (red if the alive check moves after the sleep), one unbound past two looks answers the bound (red if the bound is read on another clock), one that binds during the first look is ready at the next (red if the tables are not read again after a look); the layer gate's `--check` holds the row both ways |
