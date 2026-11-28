@@ -369,13 +369,13 @@ Each lands alone, behind M0 for the estimates marked "per M0".
 | TB2 | time-base | the program's word through one slot of the time base's room read by the read's wait, not an `Arc<dyn ClockMoves>` with a lock of its own | -1 to -3 KB | none | `clock_moves_tests` |
 | AT1 | app-transport | the program's links one kind of the host's stack (the per-kind dispatch where a stream and a datagram link differ gains one arm), not `EitherLinks` over two stacks around every engine body | -15 to -25 KB, per M0 | none on the host's links (no second arm at their sites) | the app transport doors' tests and the engine's tests over app links |
 | AT3 | app-transport | the links' waits (`wait_writable`, `wait_for_room`, `wait_readable`, `wait_parked`, 6 KB) through the runtime's link waits, as every other link kind's | -3 to -5 KB | none | the would-block and writable tests of `app_link` |
-| AT4 | app-transport | the receive ring that grows (`RxRing::grow_for`) a row of the region sized by the link's batch | -0.5 to -1 KB; no allocation after open | none | the no-heap-after-open test with the door |
+| AT4 (dropped, below) | app-transport | the receive ring that grows (`RxRing::grow_for`) a row of the region sized by the link's batch | -0.5 to -1 KB; no allocation after open | none | the no-heap-after-open test with the door |
 | CP1 | config-policy | the names of the policies, values and profiles as one string and a table of `(offset, length)` | .rdata -3 to -5 KB on x64, -1 to -2 KB on x86 | none (run at a door and at open) | the name lookup tests of `policy_binding` |
 | CP2 | config-policy | each field's `select_*` as one select over a domain table, not a body per field inlined into the open | per M0 | none | `policy_document` resolution tests |
 | CD1 | config-document | one pass of the lexer over the document into the statements the resolver composes; `compose_document` and `compose` (3.3 and 2.1 KB) one body | -4 to -7 KB | none | `config_policy` document tests, `policy_document` tests |
 | SK1 | shared-key-ids | the send's key-wire choice and the reply's mirror each one out-of-line body the send paths call | -4 to -8 KB, per M0 | one call per send under a dictionary, in builds with the door only | `shared_key_ids` tests, the engine's tests of the shared form |
 | RW1 | remote-declaration-watch | per M0: the registry's and the dispatch's hooks (the rest, 9 KB) read body by body before a step is written | per M0 | none | the `decl_watch` tests of the engine and the doors |
-| ES1 | e2e-supervision | the supervisor's task on the runtime's task (`zext_stream_supervisor_start_task` 2,521) | -1.5 to -2 KB | none | `stream_supervision` task tests |
+| ES1 (dropped, below) | e2e-supervision | the supervisor's task on the runtime's task (`zext_stream_supervisor_start_task` 2,521) | -1.5 to -2 KB | none | `stream_supervision` task tests |
 
 Two candidates read from the bodies' names were dropped on reading their source: the five
 `AppTransport::with` closures are each the one table method a call of the program makes, inlined
@@ -383,11 +383,25 @@ into its one locked call (`wz-session-core/src/app_transport.rs`), and the size 
 `zext_decl_watch_declare` is the engine's `declare_decl_watch` inlined through the port into its
 one caller; neither is a fact held twice.
 
+Two steps of the table were dropped on reading their source, their premise false:
+
+- **ES1.** The supervisor's task is already a thread of the host's own pool
+  (`wz_host_sync::spawn_fn`, `wz-capi-pico/src/stream_supervision.rs`), and a supervisor belongs
+  to no session (`zext_stream_supervisor_new` takes the program's table and clock, no session), so
+  there is no runtime whose task it could run on. What `zext_stream_supervisor_start_task` holds is
+  that thread's start, its stop pair and the period's wait, the door's own work.
+- **AT4.** A link's receive ring takes its bound's storage with the link's row
+  (`rx_capacity`, `wz-session-core/src/app_link_table.rs`); only a link whose queue the session's
+  limit `app_link_queue_bytes` states unbounded starts empty and grows (`RxRing::grow_for`), which
+  is what that statement asks for. Bounding it by the link's batch would refuse bytes the statement
+  admitted; whether a build with no heap after the open should refuse the unbounded statement at the
+  open is a ruling of the limit's, not a step of this door.
+
 Expected ends, from the middle of each door's estimates (the steps "per M0" counted at their middle
 too, their overlap with the rest not removed): device-requires 44 to about 25 KB (DR1 to DR3; DR3's
 estimate read down once its source showed the door already called the open's bodies),
 time-base 22 to about 11 KB, app-transport 70 to about 45 KB, shared-key-ids 28 to about 22 KB,
-config-policy 25 to about 21 KB with CP1 alone, e2e-supervision 14 to about 12 KB; for
-remote-declaration-watch no step is estimated before M0. None reaches its budget by these steps
+config-policy 25 to about 21 KB with CP1 alone; for remote-declaration-watch and, ES1 dropped,
+for e2e-supervision no step is estimated before M0. None reaches its budget by these steps
 alone; what is left past them is what M0 reads in the rest column, and each door's next steps are
 written from that reading.
