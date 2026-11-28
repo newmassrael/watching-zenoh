@@ -9249,6 +9249,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // marks the engine again, and the next delivery finds it.
         let mut cursor = 0;
         let mut current = None;
+        // The room each reply a get held back is copied into, its parts and not its row's room, to
+        // be handed with no lock held: one for the walk, its row freed in the tables.
+        let mut room = wz_session_core::reply_hold::HeldReply::room();
         loop {
             let Some(mut core) = self.unreleased() else {
                 break;
@@ -9260,14 +9263,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 break;
             };
             current = found;
-            if let Some(reply) = tables.take_held(handle) {
+            if tables.take_held_into(handle, &mut room) {
                 let call = tables.begin_reply(handle).map(GetCall::new);
                 drop(core);
                 if let Some(call) = call {
-                    self.make_get_call(call, &reply);
+                    self.make_get_call(call, &room);
                     handed = true;
                 }
-                drop(reply);
                 continue;
             }
             let timeout = match end {
