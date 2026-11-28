@@ -8,7 +8,8 @@
 //   * how a config value is stated: zenoh-pico takes the text of the value, zenoh-c takes JSON5 (the
 //     mode is a string, an endpoint key a list);
 //   * the Z_FEATURE_* macros the benches test, which zenoh-pico's configuration defines and zenoh-c's
-//     does not (it has the publication, the subscription and no batching);
+//     does not (it has the publication, the subscription, tasks of its own that read its links, and no
+//     batching);
 //   * the wait for a publisher's first subscriber (bench_wait_matching): a put before the subscriber's
 //     declaration reached the publisher reaches nobody and is counted as lost, so a bench waits for the
 //     fact, the publisher's matching status, and not for a time. It answers BENCH_MATCHED once a subscriber
@@ -66,6 +67,9 @@ static inline int bench_endpoint_is_group(const char *endpoint) {
 #define Z_FEATURE_PUBLICATION 1
 #define Z_FEATURE_SUBSCRIPTION 1
 #define Z_FEATURE_BATCHING 0
+// zenoh-c reads its links on tasks of its own, so a bench of it waits and never spins a session (zenoh-c has
+// no zp_spin_once).
+#define Z_FEATURE_MULTI_THREAD 1
 
 static inline int bench_config_insert(z_loaned_config_t *config, const char *key, const char *value) {
     char json[512];
