@@ -507,7 +507,7 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource>(
     received_ms: u64,
 ) -> DriverLoopOutcome {
     #[cfg(all(feature = "alloc", feature = "transport-lowlatency"))]
-    if let Some(outcome) = dispatch_lean_unit(bytes, shared, actions, engine) {
+    if let Some(outcome) = dispatch_lean_unit(bytes, shared, actions, engine, received_ms) {
         return outcome;
     }
     #[cfg(feature = "alloc")]
@@ -569,13 +569,15 @@ type DecodedUnit = Result<usize, crate::parse_error::InboundParseError>;
 
 /// transport-lowlatency — the unit of an established lowlatency session that is
 /// a bare network message batch, dispatched as one; `None` for every other unit,
-/// which [`dispatch_unit_in`] decodes as a transport message.
+/// which [`dispatch_unit_in`] decodes as a transport message. A batch read whole is
+/// a transport message received at `received_ms`, which the link's receipt takes.
 #[cfg(all(feature = "alloc", feature = "transport-lowlatency"))]
 fn dispatch_lean_unit<R: SessionRuntime, T: TimeSource>(
     bytes: &[u8],
     shared: Option<&crate::link::RxBytes>,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    received_ms: u64,
 ) -> Option<DriverLoopOutcome> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // transport-lowlatency — lean rx: once this session negotiated
@@ -610,6 +612,10 @@ fn dispatch_lean_unit<R: SessionRuntime, T: TimeSource>(
             };
             return Some(match parse_frame_payload_out_of_line(unit) {
                 Ok(messages) => {
+                    // The lean wire has no transport message around its data, so
+                    // the batch is the receipt that keeps the peer's lease, as a
+                    // `Frame` is: a peer that sends data may send no KeepAlive.
+                    actions.stamp_rx_activity_at(received_ms);
                     // R2825 — a lean datagram is ONE transport message whatever
                     // it carries, which is how upstream's lowlatency rx counts it.
                     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
@@ -2287,7 +2293,7 @@ fn dispatch_datagram_unit<
         }
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
-            lean_in_place(unit, actions, engine, record, on_event),
+            lean_in_place(unit, actions, engine, record, step.received_ms, on_event),
             unit.len(),
             false,
         ),
@@ -2491,7 +2497,7 @@ where
         }
         #[cfg(feature = "transport-lowlatency")]
         Ok(InPlaceUnit::Lean) => (
-            lean_in_place(unit, actions, engine, record, on_event),
+            lean_in_place(unit, actions, engine, record, step.received_ms, on_event),
             unit.len(),
             false,
         ),
@@ -2776,16 +2782,18 @@ fn account_bytes_in_place<R: SessionRuntime, T: TimeSource>(
 /// the lean wire has no envelope, no SN and no per-priority conduit).
 ///
 /// What the copying lean path does, kept: no SN gate (lowlatency tracks no
-/// SN), the unit's bytes counted first and the one transport message counted
-/// once the batch has been read, and a batch that does not decode raised as
-/// `framing.error`. What differs is the frame path's difference: records before
-/// a bad one have been dispatched when it is reported.
+/// SN), the unit's bytes counted first, the link's receipt stamped at
+/// `received_ms` and the one transport message counted once the batch has been
+/// read, and a batch that does not decode raised as `framing.error`. What
+/// differs is the frame path's difference: records before a bad one have been
+/// dispatched when it is reported.
 #[cfg(feature = "transport-lowlatency")]
 fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     record: &mut crate::network_message::RecordBuf,
+    received_ms: u64,
     on_event: &mut F,
 ) -> DatagramPath {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -2813,12 +2821,15 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         on_event,
     );
     match walked {
-        // R2825 — a lean datagram is ONE transport message whatever it
-        // carries, which is how upstream's lowlatency rx counts it.
-        #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
-        Ok(_) => note_rx_transport_message(actions),
-        #[cfg(not(any(feature = "transport-stats", feature = "resource-snapshot")))]
-        Ok(_) => {}
+        Ok(_) => {
+            // The receipt of the transport message the batch is, which keeps the
+            // peer's lease as a `Frame`'s head does (`admit_head_in_place`).
+            actions.stamp_rx_activity_at(received_ms);
+            // R2825 — a lean datagram is ONE transport message whatever it
+            // carries, which is how upstream's lowlatency rx counts it.
+            #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+            note_rx_transport_message(actions);
+        }
         Err(parse_err) => {
             engine.process_event(E::FramingError);
             on_event.event(crate::driver_loop::IterationEvent::Poll(
