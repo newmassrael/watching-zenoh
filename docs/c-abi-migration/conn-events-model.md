@@ -5,8 +5,10 @@ Status, 2026-11-28. The model is `docs/formal/conn-events/` (`ConnEventsService.
 hand by the formal track after the owner's second ruling on CN4
 (`docs/c-abi-migration/feat-conn-scout.md`, section 8). This file holds two things the model's
 README asks of wz: its assumptions about the engine, each read against the code at this branch's
-base (8d1720b2cf), and a design for each of the four parts the ruling left open. It edits no
-section of `feat-conn-scout.md`.
+base (8d1720b2cf), and a design for each of the four parts the ruling left open. Section 3 opens
+with DEC2, the decisions of 2026-11-28 on two of those parts, and section 4 is the one request to
+the formal track that follows from the comparison and from DEC2. It edits no section of
+`feat-conn-scout.md`.
 
 Vocabulary: the model's "announce" is the engine's taking a change out of its place
 (`Core::take_face_change`); its "slot" is one of the two halves of a place's `Untold`
@@ -34,7 +36,7 @@ fairness (`Delivered`), and a state with nothing left to deliver stays reachable
 | 5 | one deliverer, claimed under the lock when none is active, kept across finish and next take while a change is held | `Telling::claim` under the order lock (`face_plane.rs:368-373`), kept across the inner take loop (`face_plane.rs:328-331`); a thread that finds it held returns (`face_plane.rs:325-327`); the holder looks again after letting go (`face_plane.rs:324`) | yes; the drain is a look after the release, not a take before it (section 3.2) |
 | 6 | the "already announced" mark is set at the take, in the lock section that fixes the listeners the change goes to | there is no mark: the take empties the slot (`engine/told.rs:207`); the core lock is let go of before any listener is read (`engine.rs:9042-9058`); `FacePlane::tell` reads the watchers' bound when it starts telling (`face_plane.rs:342`) and the hub's `fan` walks the live table a row at a time (`connectivity.rs:1173-1190`, `1284-1299`) | no |
 | 7 | a delivery callback may take the session lock and returns | listeners are called with no engine lock held (`face_plane.rs:336-348`, `connectivity.rs:1170-1172`); a callback that steps the session hands out nothing itself (`engine/deliveries.rs:65`, `150`); the listener's own `gate` is held across its call (`connectivity.rs:821-840`) | yes |
-| 8 | a history callback is called inside the lock and does not take it | the history is walked one row at a time, each row read under the core lock and called with none held (`connectivity.rs:462-473`, `1381-1399`); what arrives meanwhile waits in the listener's `Replay` rows and is reconciled against the engine's told notes (`connectivity.rs:807-816`, `849-878`, `engine/told.rs:224-250`) | no: the code is the on form of K3, the model is its off form |
+| 8 | a history callback is called inside the lock and does not take it | the history is walked one row at a time, each row read under the core lock and called with none held (`connectivity.rs:462-473`, `1381-1399`); what arrives meanwhile waits in the listener's `Replay` rows and is reconciled against the engine's told notes (`connectivity.rs:807-816`, `849-878`, `engine/told.rs:224-250`) | no: the code is the on form of K3, the model is its off form, which DEC2 drops (R6) |
 | 9 | no listener is released | `Connectivity::undeclare` (`connectivity.rs:1405-1409`) and `FacePlane::unwatch` (`face_plane.rs:260-266`) | no |
 
 ### 2.1 What each mismatch means for the model
@@ -60,8 +62,8 @@ fairness (`Delivered`), and a state with nothing left to deliver stays reachable
 - **6 (no mark, no snapshot).** The model's `SnapshotAtTake` is absent from the code, and
   `ConnEvents_without_snapshot_at_take.cfg` shows what that costs: `AtMostOnce`. Combined with 8,
   the code has two defects the model predicts (section 2.3).
-- **8 (history outside the lock).** The model is of K3's off form, which is not implemented
-  (`feat-conn-scout.md`, section 8, "K3's off form, recorded for the owner's ruling"). The code's
+- **8 (history outside the lock).** The model is of K3's off form, which is not implemented and
+  which DEC2 drops: the on form is the one structure, and the model moves to it (R6). The code's
   on form reads the history from the faces that STAND (`engine/told.rs:255-277`, a face's facts),
   not from what was ANNOUNCED. The two differ by every change held untold.
 - **9 (undeclare).** Section 3.4.
@@ -77,9 +79,15 @@ fairness (`Delivered`), and a state with nothing left to deliver stays reachable
 - **A close.** `Core::end_links` ends every face in one step (`engine.rs:7061-7090`), but
   `end_faces` notes no departure (`wz-runtime-coop/src/faces.rs:3413-3434`) and the group members'
   departures it notes are never taken: a released session hands out nothing
-  (`engine.rs:9049-9050`). A close tells a listener nothing; whether zenoh-pico tells its listeners
-  the departures at its close is to be read in the pinned zenoh-pico source before this is called a
-  difference.
+  (`engine.rs:9049-9050`). A close tells a listener nothing, and neither does zenoh-pico's:
+  `_z_session_close` (`src/session/utils.c:176-237`) marks the session closed, stops the runtime
+  so the read task calls nothing more, clears both listener maps
+  (`_z_connectivity_transport_listener_intmap_clear`, `_z_connectivity_link_listener_intmap_clear`)
+  and waits for the callbacks under way (`_z_sync_group_wait`); no path of it reaches
+  `_z_connectivity_peer_disconnected`, whose callers are a lease that expired, a failed transport,
+  a Close received and a group's member lost (`transport/unicast/lease.c`, `unicast/read.c`,
+  `multicast/lease.c`, `multicast/rx.c`). So a close is no difference: the listener's sequence
+  ends at the close, and what was held untold is dropped with the listeners (R8).
 - **The same place twice.** Since c0fa694eb3 the dial role dials again only once its departure is
   told, so a loss and a redial's arrival are no longer one step. An arrival and its departure in one
   step (a face brought up whose first turn ends its link, `engine.rs:6262-6265`) remain possible;
@@ -124,8 +132,32 @@ model's.
 
 ## 3. The four parts the ruling left open
 
-Each is designed on the ruling's principles (nothing lost, each change told once, memory fixed at
-the open) and on one fact the code already keeps: the hand-out takes the changes out in the order
+### DEC2: the decisions of 2026-11-28 (owner-delegated to main)
+
+- **(c) Every place held: refuse, wait only for one's own.** An accepted link or a group member that
+  comes when every place of its pool is held, by a face or by a departure not yet told, is
+  REFUSED; only the dial role waits, and only for its own place. No place is reserved for untold
+  departures beyond `max_faces` (`MAX_GROUP_MEMBERS` for a group): a reserve would be memory
+  that no limit fixed at the open names. A refusal made because a place is held by an untold
+  departure is counted apart from one made because faces stand, so a slow callback shows in the
+  stats. Section 3.3 is the design.
+- **K3: one structure, the on form, an explicit exception in every preset.** After design (a)
+  (section 3.1) the on and the off form differ only in where a history callback runs: the off form
+  calls it under the engine's lock, as zenoh-pico calls it under its peer lock
+  (`src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`), so a history
+  callback that reads the connection list (`z_info_transports`, `z_info_links`) or otherwise
+  calls into the session waits on itself; the on form calls it with no lock held. That is the same
+  reason `feat-conn-scout.md` gives for K3. It is taken as an exception to the zenoh-pico
+  preset's parity and is not a switch: one form in every preset, no
+  `connectivity-unlocked-replay` capability, no `CONFIG_WZ_CAP_CONNECTIVITY_UNLOCKED_REPLAY`,
+  and the off form is dropped from the code's plans and from the model's scope (R6). What a
+  listener is handed is unchanged by it: under section 3.1 the history is the announced state at
+  the listener's `since` and runs inside the declare, before it returns, then every change after,
+  which is the sequence zenoh-pico's listener sees; a program that does not call back into the
+  session from a history callback cannot tell the two apart.
+
+Each part is designed on the ruling's principles (nothing lost, each change told once, memory fixed
+at the open) and on one fact the code already keeps: the hand-out takes the changes out in the order
 of their numbers, one caller at a time (I1, `face_plane.rs:315-334`). So "the changes taken so
 far" is always a prefix of the numbers, and the stamp of the last one taken names a point of the
 promise's sequence of announcements. Every design below hangs on that point.
@@ -154,15 +186,15 @@ A group's member row reads the same way, a member's row made by `MemberEvents::r
    table with it (the hub's lock taken inside the core lock; no path takes them the other way:
    `fan` and `next_listener` take the hub's lock with no engine lock held,
    `connectivity.rs:1173-1190`).
-3. The history is the announced state of every place, in the order of the places.
-   - Off form (zenoh-pico's): walked and called inside that same span. A history callback that calls
-     into the session waits on itself, as zenoh-pico's does.
-   - On form (a callback may call into the session): the span also counts a history in progress in
-     the order (`histories += 1`); the walk reads one place at a time under the core lock and calls
-     with none held; at its end `histories -= 1` under the order lock, then the registering thread
-     hands out (`FacePlane::hand_out`). While `histories > 0` the take answers "paused" and takes
-     nothing, so the announced state the walk reads cannot move under it. Arrivals and departures
-     go on being held untold meanwhile; the steps are not stopped, only the hand-out.
+3. The history is the announced state of every place, in the order of the places, walked in the
+   form DEC2 keeps: the span of step 2 also counts a history in progress in the order
+   (`histories += 1`); the walk reads one place at a time under the core lock and calls with none
+   held, so a history callback may call into the session; at its end `histories -= 1` under the
+   order lock, then the registering thread hands out (`FacePlane::hand_out`). While
+   `histories > 0` the take answers "paused" and takes nothing, so the announced state the walk
+   reads cannot move under it. Arrivals and departures go on being held untold meanwhile; the steps
+   are not stopped, only the hand-out. The walk runs inside the declare, which returns after it, as
+   zenoh-pico's replay runs before its declare returns.
 4. The hand-out tells change `n` to a listener only when `n > since`: `fan` skips a row whose
    `since` is not below the change's stamp, which the take hands out with the row.
 
@@ -232,7 +264,7 @@ hold every place. What the code does today, by kind of place:
 - a group member: turned away at admission, the rows holding an untold change counted as held
   (`engine/group.rs:236-254`).
 
-**Recommendation: refuse at every admission to a shared pool, wait only for a place that is the
+**Decided (DEC2): refuse at every admission to a shared pool, wait only for a place that is the
 waiter's own.** Reasons:
 1. The engine is sans-I/O (P2 of `docs/c-abi-architecture.md`): a step cannot wait for a
    callback, and a callback may step the session, so a wait inside a step is a cycle.
@@ -247,9 +279,13 @@ waiter's own.** Reasons:
 
 The code change: count the refusals made because a place holds an untold departure apart from those
 made because faces stand (`FacePlane`'s counters beside `coalesced`, which can go once a test shows
-it stays zero under I2), so a slow callback is visible in the stats. **Owner question**: confirm
-"refuse" for accepted links and group members, with no places reserved for untold departures
-beyond `max_faces`.
+it stays zero under I2), so a slow callback is visible in the stats. The admission itself already
+does what DEC2 decided: an accepted link is refused (`faces_full`, `give_up_a_departure`), a group
+member turned away (`admits_another` over the members that stand and `rows_held`), the dial role
+waits in `Departing`, and no place beyond `max_faces` is reserved. Tests of the counters: a link
+refused while every place holds an untold departure counts one held refusal and no full one, and
+one refused while faces stand counts the reverse (red if the two share a counter); the same for a
+group member turned away.
 
 **The invariant.** Each slot holds at most one change (by the type), and an admission is refused
 for want of a place only when every place is held by a face or an untold departure.
@@ -278,49 +314,116 @@ after it; `retire` reads `calling` first. Tests: a callback that undeclares its 
 returns, is called no more, and its drop runs once (red today: it waits on itself); an undeclare
 from another thread during a slow call returns after that call.
 
-## 4. Requests for the model
+## 4. The request to the formal track (R1 to R8), after DEC2
 
-Each is a change to `docs/formal/conn-events/ConnEvents.tla` (and its promise where named), to be
-run by the formal track and its outcome declared in `conn-events/models.json`.
+One request, for the formal track's model of the connection events
+(`docs/formal/conn-events/`, `ConnEvents.tla`, `ConnEventsService.tla`, their configurations
+and `models.json`). Each item is a change of the model; its outcome is run with TLC and declared
+in `conn-events/models.json` under the judge's rules (SCE `sce-build/src/formal/models.rs`,
+`declared`): every invariant and property a holding run checks has a run that shows it fail,
+every part has a run that takes it out and says whether the promise is broken or kept (and why,
+when kept), each stated progress has a run where it fails, no run that checks a temporal property
+has a `CONSTRAINT`, and every holding run records its distinct states. What each item expects is
+what this side reads from the code and the designs of section 3; where TLC answers otherwise, the
+answer is the finding, and it comes back to this file.
 
-- **R1, the slot freed at the take.** `TakeFor` empties the change's slot; `Finish` frees nothing.
-  `HoldUntilDelivered` keeps reading the detach slot (it becomes "until taken"; rename it
-  `HoldUntilTaken`). Restate `SlotBound` as the code's bound, at most one change a slot, and add
-  `InFlightBound`: at most three changes of one place undelivered (two held, one being told).
-  Expected: `InOrder` and `AtMostOnce` hold; the run without the part still breaks a bound.
-- **R2, several changes a step.** `Step(t, S)` for a nonempty set `S` of changes, at most an arrival
-  then its departure at one place, numbered consecutively in one step, `MaxChanges` bounding the
-  total. Expected: nothing changes in what holds; the state count grows.
-- **R3, the hand-out as the code lets go of it.** An `owed` word set by `Step` and cleared by a take
-  that finds nothing; `Finish` with nothing left lets go of the role; a thread whose `Attempt`
-  finds the role held goes idle; the holder, after letting go, `Recheck`s `owed` and claims again.
-  Replace `DrainBeforeLeave` with `LookAfterRelease`, whose removal (no recheck) must lose
-  `Delivered` and `Quiet` as the current part does.
-- **R4, refusal.** An attach at a place whose detach is untold is a `Refuse` step that changes no
-  place and counts the refusal (`refused`), in place of a `Step` that is not enabled; add
-  `RefusedOnlyWhenHeld`: a refusal happens only while the place holds an untold detach.
-- **R5, undeclare.** `Undeclare(l)` takes `l` out of the table (`gone[l]`), enabled when no thread
-  is calling `l` from another thread; `CallAndUndeclare(t, l)` for an undeclare from `l`'s own
-  call. In the promise, an undeclared listener's `received` is a prefix of what it is owed and grows
-  no more (`NothingAfterGone`); `Delivered` is owed only to listeners not gone.
-- **R6, the on form of registration (3.1).** `since` in place of the snapshot (`Callable(t)` is the
-  table filtered by `since[l] < cur[t]`); `RegisterBegin` (`from`, `since`, insert,
-  `histories + 1`), `HistoryCall(l, p)` outside the lock reading `told[p]`, `RegisterEnd`
-  (`histories - 1`, then a hand-out attempt by the registering thread); `TakeFor` and the take in
-  `Finish` enabled only while `histories = 0`. Parts: `PauseForHistory` (without it a change taken
-  during the walk is in the history and handed again: `AtMostOnce`) and `SinceFilter` (without it
-  the change being told when `l` registered reaches `l` again: `AtMostOnce`).
-- **R7, the history's source.** A part `HistoryOfAnnounced`, whose removal reads the history from
-  the changes made rather than those announced (the code's `face_link_at` today). Expected without
-  it: `AtMostOnce` (D1) and `InOrder` (D2). This pins the defect class to a run.
-- **R8, a close.** Not modelled until the pinned zenoh-pico source says whether its close tells the
-  listeners the departures (section 2.2); then either the promise ends at a close or it owes the
-  departures, and the model follows.
+**Scope.** The model is of the one structure DEC2 keeps: the history is read under the lock a place
+at a time and called with no lock held, the hand-out paused while it runs (section 3.1). K3's off
+form (history read and called inside the lock that inserts the listener) is out of the model's
+scope: `ReplayInLock` and its run go, and the README's assumption 8 and its "Left open" item on
+the history are restated for the on form. Assumption 7 (a delivery callback may take the session
+lock and returns) now holds of a history callback too.
+
+- **R1, the slot freed at the take.** `TakeFor` empties the change's slot; `Finish` frees
+  nothing. `HoldUntilDelivered` becomes `HoldUntilTaken`: an attach at a place is not admitted
+  while its detach slot holds a change not taken. Restate `SlotBound` as the code's bound, no
+  change written over one not taken (each slot holds at most one), and add `InFlightBound`: at
+  most three changes of one place undelivered (two held, one being told). Expected: `InOrder`
+  and `AtMostOnce` hold; without `HoldUntilTaken`, `SlotBound` fails (and `InFlightBound` in
+  a run of its own, or it is dropped if no part breaks it apart from `SlotBound`).
+- **R2, several changes a step.** `Step(t, S)` for a nonempty set `S` of changes, at most an
+  arrival then its departure at one place, numbered consecutively in one atomic step,
+  `MaxChanges` bounding the total; a group's end (every member's departure in one step) is such a
+  step. Expected: nothing changes in what holds; the state count grows.
+- **R3, the hand-out as the code lets go of it.** An `owed` flag set by `Step` and cleared by a
+  take that finds nothing; `Finish` with nothing left lets go of the role; a thread whose
+  `Attempt` finds the role held goes idle; the holder, after letting go, `Recheck`s `owed` and
+  claims again. `LookAfterRelease` replaces `DrainBeforeLeave`; without it, `Delivered` fails
+  and `Quiet` is lost, promise kept, as the current part's runs say.
+- **R4, every place held: refuse, or wait for one's own (DEC2 (c)).** The places are the
+  constants and nothing more: a pool (`Pool`, the accepted links' `max_faces` places, which also
+  stands for a group's member rows, whose rule is the same) and the dial role's own place
+  (`DialPlace`); no action makes a place, so no place is reserved beyond them. An arrival to the
+  pool (`Arrive`) is answered in the step it comes: it takes a free place (no face, no detach not
+  taken), or, with none free, is REFUSED, a step that changes no place and hands no listener
+  anything, counted in `refusedHeld` when some place of the pool holds a detach not taken and in
+  `refusedFull` otherwise; it never waits. The dial role's arrival (`Redial`) is enabled only
+  while its own place's detach slot is empty: it waits, and no other arrival takes that place. New
+  checks: `RefusedOnlyWhenHeld` (a refusal counted held happened with no place of the pool free
+  and at least one holding a detach not taken; a history variable of the last refusal states it as
+  an invariant) and the progress `DialReturns` (a dial role waiting for its place is attached in
+  the end, under the deliverers' fairness and the dial's own). New part `CountApart` (each refusal
+  counted by its cause): without it every refusal is counted held, and `RefusedOnlyWhenHeld` fails
+  when the pool is full of faces; promise kept, since a counter tells a listener nothing (it is what
+  shows a slow callback in the stats). `DialReturns` fails without the deliverers' fairness (a run
+  checking that one property, as `ConnEvents_live_without_fairness.cfg` does for `Delivered`).
+  Bounds: the pool of two places and the dial's one, or the pool of one where the state count asks
+  for it; `RefusedOnlyWhenHeld` says something only with a pool of two.
+- **R5, undeclare.** `Undeclare(l)` takes `l` out of the table (`gone[l]`), then waits until no
+  other thread is calling `l`; `CallAndUndeclare(t, l)` is an undeclare from `l`'s own call,
+  which marks `l` retired and returns, the call dropping the closure as it returns (section 3.4).
+  In the promise, an undeclared listener's `received` is a prefix of what it is owed and grows no
+  more (`NothingAfterGone`), and `Delivered` is owed only to listeners not gone. Parts:
+  `WaitForCall` (without it an undeclare returns while another thread's call is under way, and
+  that call is handed to the listener after: `NothingAfterGone`, promise broken) and
+  `RetireOwnCall` (without it an undeclare from the listener's own call waits on itself:
+  `Delivered` fails, promise kept, since nothing false is handed out; this is D4).
+- **R6, registration in the one form DEC2 keeps (section 3.1).** `lastTaken` in the order and
+  `since[l]` a listener; the listeners a change goes to are the table as it stands at each call,
+  filtered by `since[l] < cur[t]` (`Callable(t)`), in place of the snapshot at the take.
+  `RegisterBegin(t, l)`, one atomic step: `since[l] := lastTaken`, `from[l]` the count of
+  changes announced so far, `l` put in the table, `histories := histories + 1`.
+  `HistoryCall(t, l, p)`, one place a step, with no lock held: `l` handed the attach of `p` when
+  `p`'s announced state (section 3.1's table) is standing. `RegisterEnd(t, l)`:
+  `histories := histories - 1`, then the registering thread attempts the hand-out. `TakeFor` and
+  the take in `Finish` are enabled only while `histories = 0`. Parts, replacing `ReplayInLock`,
+  `InsertInLock` and `SnapshotAtTake`: `PauseForHistory` (without it a change taken during the
+  walk is in the history and handed again: `AtMostOnce`, broken), `SinceFilter` (without it the
+  change being told when `l` registered, already in `l`'s history, reaches `l` again from the
+  live table: `AtMostOnce`, broken) and `RegisterInOneSpan` (`since`, the insert and the pause in
+  one step; without it a change taken between the read of `since` and the insert is owed to `l`
+  and reaches it neither by the hand-out nor as itself in the history: the run declares what TLC
+  finds, `InOrder`, `Delivered` or `Refines`). `CallOutsideLock` stays and covers the history
+  calls: without it a history or a delivery callback that reads the faces waits on itself:
+  `Delivered`, promise kept.
+- **R7, the history's source.** A part `HistoryOfAnnounced`, whose removal reads a place's history
+  from the changes made, not those announced (the code's `face_link_at` today). Expected without
+  it, one run each: `AtMostOnce` (D1, an arrival held untold in the history and then handed out)
+  and `InOrder` (D2, the detach of a face whose attach the history left out). This pins the
+  defect class of section 2.3 to two runs, which go red on the code's shape and green on 3.1's.
+- **R8, a close.** zenoh-pico's close tells its listeners nothing and drops them after the callbacks
+  under way return (section 2.2, `src/session/utils.c:176-237`); wz's close does the same. Model
+  it as `Close`, a step after which no step and no call happens: every listener is gone, what was
+  held untold is dropped, and the promise ends there. `Delivered` and `DialReturns` are owed only
+  to behaviours that do not close; `NothingAfterGone` covers every listener after the close. No
+  part: a close that told the departures held would be a difference from zenoh-pico, not a
+  mechanism of this protocol.
+
+**The parts after the request.** `TwoSlots`, `HoldUntilTaken`, `SeqOrder`, `OneDeliverer`,
+`LookAfterRelease`, `CallOutsideLock`, `PauseForHistory`, `SinceFilter`, `RegisterInOneSpan`,
+`HistoryOfAnnounced`, `CountApart`, `WaitForCall`, `RetireOwnCall`. Gone: `ReplayInLock` (out of
+scope with the off form), `InsertInLock` (into `RegisterInOneSpan`), `SnapshotAtTake` (replaced by
+`SinceFilter`), `DrainBeforeLeave` and `HoldUntilDelivered` (renamed with their new meaning). The
+checks: `InOrder`, `AtMostOnce`, `NothingAfterGone` and `Refines` of the promise; `SlotBound`,
+`InFlightBound` and `RefusedOnlyWhenHeld` of the protocol; progress `Delivered` and
+`DialReturns`; `Quiet` always possible. The holding runs' bounds stay those of today where the
+state count allows (two pool places and the dial's, two listeners, two threads, three changes; four
+for the `HoldUntilTaken` run), and each holding run records its count.
 
 ## 5. What is not settled here
 
-- Whether K3's on form stays beside its off form: 3.1 makes the two differ by the pause and where the
-  history is called, which is small enough to ask the owner whether one form serves both.
-- Close (R8).
 - The measurements of 3.1's removal (the told notes and the replay rows), which this file does not
   claim.
+- `feat-conn-scout.md` still describes K3 as a capability (its section 5 row and section 8's "K3's
+  off form, recorded for the owner's ruling"); DEC2 makes it the one structure, an explicit
+  exception, and that file's lane restates it.
