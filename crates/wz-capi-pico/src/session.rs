@@ -2856,6 +2856,66 @@ mod preset_region_tests {
             );
         }
     }
+
+    /// The arena each session the build opens reserves, by the region of its shape: the shape, the
+    /// rows of its tables under the opening limits by layer, and row by row where the build keeps a
+    /// list of them (one that lays plans out at the open, `config-policy` or `config-limits`); the
+    /// bytes those tables take and the bytes the region reserves, the engine's places and the ABI's
+    /// after the tables; then the bytes a real open of a listener reserved against its region's,
+    /// which are one where the open took the region whole. Run with `cargo test -p wz-capi-pico
+    /// --lib the_arena_a_listening_session_opens_by_row_measured -- --ignored --nocapture` under
+    /// the features and limits of the build to read.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[ignore = "a measurement printed for reading, not a check"]
+    fn the_arena_a_listening_session_opens_by_row_measured() {
+        use super::{
+            engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
+            z_session_loan, z_session_move,
+        };
+        use wz_capi_coop::arena::{ArenaPlan, RegionSet};
+
+        let limits = opening_limits();
+        let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
+        for (region, shape) in regions.regions().iter().zip(preset_shapes(&limits)) {
+            let region = region.as_ref().expect("the shape's region lays out");
+            let shape = shape.expect("the build's limits admit each shape");
+            let tables = ArenaPlan::planned(shape, &limits).expect("the shape's tables lay out");
+            std::println!("arena-region: {shape:?}");
+            std::println!("arena-region:   transport {:?}", tables.transport());
+            std::println!("arena-region:   session {:?}", tables.session());
+            #[cfg(any(feature = "config-policy", feature = "config-limits"))]
+            for row in tables.rows() {
+                std::println!(
+                    "arena-region:   {:<36} {:<52} {:>6} x {:>7} = {:>9}",
+                    row.part(),
+                    row.basis(),
+                    row.count,
+                    row.entry_bytes,
+                    row.bytes().unwrap_or(usize::MAX),
+                );
+            }
+            std::println!(
+                "arena-region:   tables {}, region {}",
+                tables.reserved_bytes().unwrap_or(usize::MAX),
+                region.reserved_bytes().unwrap_or(usize::MAX)
+            );
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) };
+        let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
+        let listener = listener_shape(&limits, false).expect("the build's limits admit a listener");
+        let laid = regions
+            .region_of(listener, &limits)
+            .ok()
+            .and_then(|region| region.reserved_bytes())
+            .unwrap_or(usize::MAX);
+        std::println!("arena-region: a listener's open reserved {opened}, its region {laid}");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
 }
 
 /// Open `request` on the cooperative engine and install the session in `zs`: a session dialled
