@@ -23,6 +23,11 @@ pub fn read_socket_addr(text: &[u8]) -> Option<SocketAddr> {
 
 /// The whole of `text` as a port, as a socket address's reader reads one: decimal digits only,
 /// leading zeros taken, none above 65535.
+///
+/// Compiled into its caller's crate, as `Text::port` is: a dialler that reads a host's port and
+/// no address (a client that resolves its endpoints) reads it at one place, and the rule is
+/// inlined there rather than called across the crates.
+#[inline]
 pub fn read_port(text: &[u8]) -> Option<u16> {
     Text(text).port()
 }
@@ -240,7 +245,8 @@ impl Text<'_> {
     }
 
     /// The whole of the rest as a port: decimal digits only, leading zeros taken, none above
-    /// 65535.
+    /// 65535. Inlined across crates for [`read_port`]; the digits are read by [`Self::number`].
+    #[inline]
     fn port(mut self) -> Option<u16> {
         let (digits, value) = self.number(10);
         if digits == 0 || !self.0.is_empty() {
