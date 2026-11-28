@@ -449,14 +449,16 @@ fn a_header_out_of_order_or_unprotected_is_not_the_format() {
 #[test]
 fn an_object_untagged_detached_or_followed_by_bytes_is_not_the_format() {
     let pinned = hex(PINNED_SEALED_HEX);
-    let open = |bytes: &[u8]| {
+    // A function and not a closure: the object it opens borrows the bytes it is handed, and a
+    // closure's signature cannot say so.
+    fn open(bytes: &[u8]) -> Result<Sealed<'_>, SealError> {
         open_sealed(
             bytes,
             &NODE,
             &mut granting(&[pinned_commander()]),
             &Recording::answering(true),
         )
-    };
+    }
     assert_eq!(open(&pinned[1..]), Err(SealError::Malformed), "untagged");
     let mut trailing = pinned.clone();
     trailing.push(0x00);

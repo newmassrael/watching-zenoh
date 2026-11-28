@@ -1986,11 +1986,11 @@ mod tests {
             .with_seal(host())
         }
 
-        fn command(verb: seal::Verb, counter: u64, echo: Option<Echo>) -> seal::Command {
+        fn command(verb: seal::Verb, counter: u64, echo: Option<Echo>) -> seal::Command<'static> {
             seal::Command {
                 verb,
                 node: me(),
-                object: seal::Object {
+                object: seal::Object::Peer {
                     peer: peer_a(),
                     generation: (verb == seal::Verb::Reset).then_some(3),
                 },
@@ -2159,7 +2159,7 @@ mod tests {
             let other_peer = sealed_by(
                 LISTED,
                 &seal::Command {
-                    object: seal::Object {
+                    object: seal::Object::Peer {
                         peer: zid_from_key_text(PEER_B).expect("a zid"),
                         generation: None,
                     },
