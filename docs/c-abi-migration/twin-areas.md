@@ -530,3 +530,37 @@ names no further step there.
   group's keys); the dial and accept tests of `faces` and `ip_stack` over plans.
 - TL4: the direct engine's tests with `threads` (the read and the doors on two threads), since the
   row's hold replaces the session's own locks there.
+
+## 10. The release profile's behaviours as contract-switches rows
+
+Section 2's sixteen behaviours (15,275 driver bytes of the twin) each have a row of
+`docs/c-abi-migration/contract-switches.md` (branch `contract-rows-1128`, `a605a9b7b2`), with its
+evidence, its switch and what breaks if it is off. What the twin adds to each row is its driver
+figure, read from the per-feature report of section 1 (each step's `wz_added` in the driver
+area, the twin's chain), which several rows hold as "to measure". The proposals below are for
+that note's owner to merge into the rows' cost and recommendation columns; the owner's column
+stays the owner's.
+
+| row | capability | twin driver B | what breaks if off (the row's reading, short) | recommendation |
+|---|---|---:|---|---|
+| C21 | `udp-listen` | 7,268 | a `udp/` endpoint to listen on is refused by name and a peer that dials `udp/` is not accepted, where zenoh listens on unicast UDP | on in the release profiles, off in the zenoh-pico preset, as the row; the figure is the port (`IpUdpListener::accept` 2,043, the port's reads 1,002 and book 538, `PortPeer`'s drop 315) and the largest of the sixteen; section 9's TL1 leaves the port's shared count (`Atomic`) as it is, since several faces read one port |
+| C18 | `advanced-node-clock` | 2,456 | an advanced publisher stamps from the system clock, two puts in one tick are not ordered by the stamp, `trusted-only` holds nothing back | on wherever `advanced` is (zenoh stamps from the session's HLC), off in the preset; the figure is `wz_node_time` (J10) |
+| C5 | `tx-stream-owed` | 1,827 | a frame is written whole by a send that waits for its stream, so one slow stream holds the caller and, with one thread, every link | on in the release (zenoh's link write is its own task), off in the preset; the row's 2,429 + 179 is the client's reading of the bodies whole, the twin's the feature's driver bytes alone |
+| C6 | `dial-in-flight` | 957 | an unanswered connect holds the open or a redial for the system's whole connect timeout | on in the release, off in the preset |
+| C4 | `tx-held-wait` | 724 | a droppable message that finds its conduit or session held is dropped at once under every queue profile | on in the release (zenoh waits up to `wait_before_drop`), off in the preset; the row's "to measure (M14)" reads 724 in the driver area of the twin |
+| C25 | `accept-cookie` | 596 | each accept is held by its link's session until the OpenSyn, bounded by `MAX_ACCEPT_PENDING`, and the InitAck carries an empty cookie | on in the release (zenoh's acceptor is stateless), off in the preset; the driver holds 596 of the row's 7,000 to 9,000, the rest in transport, sessions and codec (section 7.1, W1's split) |
+| C7 | `dial-address-reader` | 452 | every host text goes to the C library's resolver, whose grammar then decides what an address is | on in the release, off in the preset |
+| C23 | `link-admission` | 359 | two nodes that dial each other hold two faces and deliver each sample twice | on in the release (zenoh keeps one transport a node), off in the preset; C24 (the dial role standing by, `read_node` 481 in section 9.2's reading) is proposed as part of this switch, which the twin's figure would then carry |
+| C17 | `advanced-source-retention` | 274 | a source keeps its row until the subscriber goes or a new source takes the oldest row | on wherever `advanced` is (the owner's ruling of 2026-11-27), off in the preset |
+| C1 | `tx-probe` | 129 | a listener whose faces outnumber its slots sends to each face in turn under the session, the slowest holding every other | on in the release, off in the preset; the row's "to measure" reads 129 in the twin's driver area (its bytes are in the transport and sessions areas) |
+| C10 | `multicast-locator-keys` | 94 | `#ttl=`, `#bind=` and `#dscp=` on a group endpoint are refused by name | on in the release, off in the preset; after TD3 its `#bind=` refusal is part of the one link plan, so the figure does not grow with it |
+| C8 | `handshake-regions` | 82 | neither region extension read or written; a peer that states a region gets no bound | on in the release, off in the preset |
+| C2 | `tx-expiry-run` | 34 | a kept expiry never closes the session, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused | on in the release, off in the preset; the row's "to measure" reads 34 in the driver area |
+| C3 | `tx-fragment-credit` | 26 | a chain cut after some fragments left sends no stop fragment, and no budget bounds a session's fragments | on in the release, off in the preset; 26 in the driver area, its share of the row's 1,302 lies in transport |
+| C14 | `query-replies-with-final` | 9 | each reply leaves as made and the Final after the callbacks, perhaps in a later frame; no wire contract broken | on in the release, off in the preset; its bytes are not the driver's |
+| C9 | `config-limits` | -12 | `ZEXT_CONFIG_LIMITS_KEY` held unread, each session opened at the preset's bound | on in the release, off in the preset; -12 is the layout's noise, its bytes are the doors' (`base-doors.md` W1) |
+
+None of the sixteen reads as form on the twin: each figure is the behaviour's own work as the
+switch gates it, so no step of this note moves them, and the like-for-like reading stays on the
+zenoh-pico preset (section 4's "Expected"). No row's recommendation changes with this reading;
+three rows' cost cells gain a figure where they read "to measure" (C1, C2, C4).
