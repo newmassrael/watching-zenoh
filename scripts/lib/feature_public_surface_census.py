@@ -524,6 +524,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "Rust API and the cooperative engine's `liveliness` tests make and this crate's own "
         "`tests::a_kept_` run; without it `KeyAnchor` is of no size, which "
         "`tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` holds. "
+        "`owned-key-rests` gates `WireKey::aliased`, a key whose rest is a copy of its own, which "
+        "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
+        "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
+        "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
         "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
         "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
         "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
@@ -534,6 +538,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "event-ring",
                 "key-anchors",
                 "os-sys",
+                "owned-key-rests",
                 "resource-snapshot",
                 "shared-key-ids",
                 "shared-sinks",

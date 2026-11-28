@@ -721,6 +721,10 @@ files::decl_watch_doors::"
     # advanced subscriber's host and the Rust API make and a build without them never does: the
     # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
     "wz-capi-port|hook|key-anchors|tests::a_kept_"
+    # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
+    # Rust API and the advanced subscriber's host make and a C library never does: the rest is
+    # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
+    "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and

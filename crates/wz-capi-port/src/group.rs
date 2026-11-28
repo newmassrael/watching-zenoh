@@ -277,7 +277,6 @@ mod tests {
     /// told the session's keyexprs.
     #[test]
     fn what_a_group_is_told_of_an_entity_follows_how_it_is_told() {
-        use alloc::string::ToString;
         let remote = Locality::Any;
         let sub = GroupDeclaration::Subscriber;
         let qbl = GroupDeclaration::Queryable { complete: true };
@@ -306,7 +305,7 @@ mod tests {
         assert!(!GroupDeclarations::Subscribers.retracts());
         assert!(!GroupDeclarations::None.retracts());
 
-        let wire = WireKey::aliased(3, Some("rest".to_string()));
+        let wire = WireKey::aliased_tail(3, "/a".len());
         let own = RetractionKey::declared(5, "/a");
         assert_eq!(
             GroupDeclarations::Entities.key("demo/a", &wire),
@@ -316,7 +315,7 @@ mod tests {
             GroupDeclarations::Mapped.key("demo/a", &wire),
             GroupKey {
                 mapping_id: 3,
-                suffix: Some("rest")
+                suffix: Some("/a")
             }
         );
         assert_eq!(

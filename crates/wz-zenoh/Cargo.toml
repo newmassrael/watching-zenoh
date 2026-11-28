@@ -167,8 +167,8 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 # The vocabulary of the port the engine is run through: the query a queryable keeps and answers
 # later, which the engine's crate does not re-export. `shared-sinks`: a matching listener's
 # callback is the program's closure. `key-anchors`: an entity's key keeps what the program's
-# declaration of it holds.
-wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors"] }
+# declaration of it holds. `owned-key-rests`: a publication's rest is a copy of its own.
+wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false, features = [
     "routing-accept",
     "routing-router-hat",
