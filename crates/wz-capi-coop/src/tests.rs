@@ -307,6 +307,9 @@ struct Seen {
     /// The queries the session asked.
     #[cfg(feature = "query")]
     queries: usize,
+    /// The request id each query the session asked carried, in the order they arrived.
+    #[cfg(feature = "query")]
+    request_ids: Vec<wz_session_core::wire_id::RequestId>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(feature = "ticker", feature = "query", feature = "liveliness"))]
     selectors: Vec<String>,
@@ -747,7 +750,10 @@ fn run_router(
                         #[cfg(feature = "queryable")]
                         NetworkMessage::ResponseFinal(_) => seen.answers.push("final"),
                         #[cfg(feature = "query")]
-                        NetworkMessage::Request(_) => seen.queries += 1,
+                        NetworkMessage::Request(request) => {
+                            seen.queries += 1;
+                            seen.request_ids.push(request.rid);
+                        }
                         _ => {}
                     }
                 }
@@ -844,8 +850,9 @@ fn run_router(
                     seen.answers.push("final");
                 }
                 #[cfg(feature = "query")]
-                if record.request().is_some() {
+                if let Some(request) = record.request() {
                     seen.queries += 1;
+                    seen.request_ids.push(request.rid);
                 }
                 drop(seen);
                 #[cfg(feature = "query")]

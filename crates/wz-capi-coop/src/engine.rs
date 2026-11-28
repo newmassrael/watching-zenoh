@@ -4105,7 +4105,7 @@ fn send_through<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `f` on the actions of the face whose record holds `wire`, reached as [`send_through`]
 /// reaches it: what a send reads of the link before it is made (an id the link allocates).
 /// `None` while the face's place holds no wire, or is not lent.
-#[cfg(all(feature = "query", not(wz_round)))]
+#[cfg(all(feature = "liveliness-get", not(wz_round)))]
 fn lend_through<L: CoopLinks + 'static, C: ClockSource + 'static, U: Send>(
     wire: &direct::DirectWire<L, C>,
     tx: LinkTx<'_, C, SinkOf<L>>,
@@ -4119,7 +4119,7 @@ fn lend_through<L: CoopLinks + 'static, C: ClockSource + 'static, U: Send>(
 
 /// `f` on the actions of the link `wire` holds, through the face's record, which the session's
 /// lock alone reaches where each record holds its link ([`lend_actions`]).
-#[cfg(all(feature = "query", wz_round))]
+#[cfg(all(feature = "liveliness-get", wz_round))]
 fn lend_through<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     _tx: LinkTx<'_, C, D>,
@@ -4145,9 +4145,9 @@ enum LegTurn {
 /// nothing ([`LendsSession::try_session`]): what a send reads of the link before it is made (an
 /// id the link allocates). `None` while the link is not lent.
 #[cfg(any(
-    feature = "query",
+    feature = "liveliness-get",
     feature = "transport-stats",
-    all(test, any(feature = "std", feature = "liveliness-get"))
+    all(test, feature = "std")
 ))]
 fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
@@ -4405,10 +4405,10 @@ struct LegEntry {
 /// The request id a leg is held under (`CoopEngine::hold_leg`).
 #[cfg(feature = "query")]
 enum LegRid {
-    /// A serial the face's counter gave, the row the leg's entry takes in the face's table put
-    /// below it (`request_id_at`), so the answer that names the id names the row and the table
-    /// finds the entry there with no walk.
-    Serial(wz_session_core::wire_id::RequestId),
+    /// The get's own (`session_tables::request_of`), which every leg to a peer carries: a peer's
+    /// answer names the get's row in the tables, as zenoh-pico keeps one id a pending query in the
+    /// session, and no face or group keeps a counter of its own for it.
+    OfGet,
     /// An id taken before the leg is held, which it is held under as it is: the session's own,
     /// which its held Final was taken under.
     #[cfg(feature = "local-queryable")]
@@ -4417,10 +4417,10 @@ enum LegRid {
 
 #[cfg(feature = "query")]
 impl LegRid {
-    /// The id of a leg whose entry takes row `row`.
-    fn at(self, row: usize) -> wz_session_core::wire_id::RequestId {
+    /// The id of a leg of the get `get` names.
+    fn of(self, get: PendingGetHandle) -> wz_session_core::wire_id::RequestId {
         match self {
-            Self::Serial(serial) => wz_session_core::wire_id::request_id_at(serial, row),
+            Self::OfGet => wz_session_core::session_tables::request_of(get),
             #[cfg(feature = "local-queryable")]
             Self::Taken(rid) => rid,
         }
@@ -8910,8 +8910,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let timeout = match end {
                 GetEnd::TimedOut => tables
                     .pending_gets()
-                    .get(handle)
-                    .map(|row| row.request())
+                    .contains(handle)
+                    .then(|| wz_session_core::session_tables::request_of(handle))
                     .zip(tables.begin_reply(handle).map(GetCall::new)),
                 GetEnd::Answered | GetEnd::Standing => None,
             };
@@ -10738,24 +10738,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return LegTurn::Done;
                 };
                 asked = Some(face);
-                // A serial the face's actions allocate, which the entry's row is put below.
-                let Some(serial) = core.up_wire(face).and_then(|link| {
-                    lend_through(link, tx, |actions: &LinkActions<C, SinkOf<L>>| {
-                        actions.alloc_next_request_id()
-                    })
-                }) else {
+                // A face whose link went since the walk found it is not asked.
+                if core.up_wire(face).is_none() {
                     return LegTurn::Skipped;
-                };
+                }
                 // One Final: the face's peer's. Held before the request goes out, so no answer
-                // can arrive before its entry, under a request id of the face's actions' serial
-                // and the entry's row, so its peer's answer names both.
+                // can arrive before its entry, under the get's own request id, which its peer's
+                // answer names.
                 let rid = match self.hold_leg(
                     &mut core.session.registry,
                     &mut core.ledger,
                     &mut ask,
                     LegEntry {
                         face,
-                        rid: LegRid::Serial(serial),
+                        rid: LegRid::OfGet,
                         finals: 1,
                     },
                 ) {
@@ -10868,16 +10864,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if finals == 0 {
                 continue;
             }
-            // Held before the query is queued, as a link's leg is before it is sent, under a
-            // request id of the group's serial and the entry's row, so a member's answer names it
-            // on this face.
+            // Held before the query is queued, as a link's leg is before it is sent, under the
+            // get's own request id, which a member's answer names.
             let rid = match self.hold_leg(
                 &mut core.session.registry,
                 &mut core.ledger,
                 &mut ask,
                 LegEntry {
                     face,
-                    rid: LegRid::Serial(group.alloc_request_id()),
+                    rid: LegRid::OfGet,
                     finals,
                 },
             ) {
@@ -11128,13 +11123,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         entry: LegEntry,
     ) -> LegHeld {
         let LegEntry { face, rid, finals } = entry;
-        // A leg no row of its face holds is refused before the get's row is begun; the row it
-        // takes is what its id carries.
-        let rid = match registry.gets_mut(face) {
-            Some(gets) if gets.legs.has_room() => rid.at(gets.legs.next_row()),
-            Some(_) => return LegHeld::NoRoom,
-            None => return LegHeld::Gone,
+        // A leg no row of its face holds is refused before the get's row is begun.
+        let Some(gets) = registry.gets_mut(face) else {
+            return LegHeld::Gone;
         };
+        if !gets.legs.has_room() {
+            return LegHeld::NoRoom;
+        }
         let get = match *ask.get {
             Some(get) => get,
             None => {
@@ -11167,6 +11162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !tables_mut(registry).add_leg(get) {
             return LegHeld::NoRoom;
         }
+        let rid = rid.of(get);
         let held = registry
             .gets_mut(face)
             .is_some_and(|gets| gets.legs.hold_owing(rid, get, finals));
