@@ -1900,6 +1900,18 @@ attachment (none given, or a build without `sealed-commands`, refuses it by name
 Zephyr admin image verifies with a window of `distinct_commanders` slots from its lists and an
 echo from the TLS library's generator; the sealed scenario joins D18's matrix.
 
+D22 is built in part (2026-11-28): `wz-command-seal` seals `configure` with the object `[key,
+digest]` (`Object::Write`, `digest_of`, a key of at most `MAX_KEY_LEN` 128 bytes, so
+`MAX_SEALED_LEN` is 375), `lifecycle_node::Command::Configure` carries the key and the value,
+`claim_bound` holds a sealed write to the key it names and to the SHA-256 of the value before the
+monitor (`SealRefused::NotTheValue`), `lifecycle_verdict` judges it with `Request::write` (the node
+and the key; the digest recorded, judged by no grant) and applies it through
+`LifecycleNode::configure`, a declaration grants `configure` to a zid, and a decision row keeps the
+first sixteen bytes of the digest (`Decided::digest`, written `digest=<hex>` before the key, which
+grows a ring row by the 17 bytes of an `Option<[u8; 16]>` before padding). Not built yet: the
+`configure` word in `VERBS` and the key of the query, the effect on each profile
+(`LifecycleQueries` and `InBandVerbs` bind `Verb::Configure` to no write path), and D23.
+
 Order of work: D19 and D20 (one change of `wz-command-seal` and its two hosts), D24 (independent of
 the others), D25, D21 (a signer on each profile: `ring` on the heap profile, the PSA Crypto API's
 message signature with the identity key on the fixed one), then D22 and D23 together, since the
