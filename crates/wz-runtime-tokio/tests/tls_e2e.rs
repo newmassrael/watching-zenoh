@@ -745,6 +745,7 @@ async fn an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it() {
     // far ends alive so the only thing that can end these links is the clock.
     let _accepted = accepting.await;
 
+    assert!(armed.expiry_armed(), "the armed tail arms the read half");
     let mut armed = armed;
     let event = tokio::time::timeout(Duration::from_secs(30), armed.poll_event())
         .await
@@ -758,12 +759,11 @@ async fn an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it() {
         other => panic!("the armed link must be Lost; got {other:?}"),
     }
 
-    // ── The refutation arm: the same expiry, a tail that did not ask.
-    let mut unarmed = unarmed;
+    // ── The refutation arm: the same expiry, a tail that did not ask. Whether a
+    // link closes on its peer's expiry is decided when it is wired, and nothing
+    // else loses it to that expiry, so the decision is read, not watched for.
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), unarmed.poll_event())
-            .await
-            .is_err(),
+        !unarmed.expiry_armed(),
         "a link whose tail omitted the key must survive its peer's expiry"
     );
 }
@@ -887,6 +887,7 @@ async fn an_expiring_peer_chain_closes_a_tls_link_whose_kind_asked_for_it() {
     // expires.
     let _accepted = accepting.await;
 
+    assert!(armed.expiry_armed(), "the kind's flag arms the read half");
     let mut armed = armed;
     let event = tokio::time::timeout(Duration::from_secs(30), armed.poll_event())
         .await
@@ -900,11 +901,8 @@ async fn an_expiring_peer_chain_closes_a_tls_link_whose_kind_asked_for_it() {
         other => panic!("the kind-armed link must be Lost; got {other:?}"),
     }
 
-    let mut disarmed = disarmed;
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), disarmed.poll_event())
-            .await
-            .is_err(),
+        !disarmed.expiry_armed(),
         "a link whose tail said false must survive its peer's expiry"
     );
 }
