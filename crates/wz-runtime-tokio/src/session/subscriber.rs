@@ -809,13 +809,16 @@ mod plain_lists_tests {
     use super::*;
     use wz_session_core::sink::{FrameSink as _, PlainSample};
 
+    /// The samples a callback saw, each its key and its payload, in the order it saw them.
+    type Delivered = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
     /// A frame gathered in the lists the frame before it handed back delivers its own keys and
     /// payloads. Its keys are written over the earlier frame's text and never looked up in it: a
     /// lookup that found `k/b` in the first frame's room would hand it out while the room is
     /// still free, and the third key, written there next, would rename the item that took it.
     #[test]
     fn a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys() {
-        let delivered: Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+        let delivered: Delivered = Arc::default();
         let seen = Arc::clone(&delivered);
         let callback: BoxedSampleCallback = Box::new(move |view: &dyn SampleView| {
             seen.lock()
