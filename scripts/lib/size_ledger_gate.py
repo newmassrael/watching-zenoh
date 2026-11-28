@@ -222,6 +222,19 @@ the hand-written code than it added to the generated.
 Names are demangled by `c++filt` (binutils, beside the `nm` this gate reads with), and shown
 mangled when it cannot.
 
+## A Windows DLL by area
+
+`--explain --dll DLL CASE` reads a Windows DLL of one of the Windows cases of the ceiling table
+(pico_windows_package.py) and its PDB by the same areas, rules and placing as above, the facts
+read from CodeView in place of DWARF (pdb_facts.py, the one reader of a PDB): a byte's source is
+the deepest inline site that covers it, else its procedure's line row; a procedure and each range
+of a site are its frames; one body per address, as the linker folds identical functions. It prints
+and keeps beside the Linux reports what holds each area, the DLL's text by part (functions, the
+fill between them, the unwind table and records, the import and export tables, other read-only
+data), adding up to the text the Windows rows read, and, for the like-for-like library, the excess
+over its Linux twin by area and by owner. It grades nothing. docs/c-abi-migration/dll-explain.md
+is the design.
+
 ## Where it runs
 
 Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds nothing of its own.
@@ -241,6 +254,8 @@ Usage:
                                read the same and print each table and the rows to commit
     size_ledger_gate.py --explain [--shards N --shard K | --part P] [ID...]
                                --measure, then what holds each area's bytes, kept as JSON
+    size_ledger_gate.py --explain --dll DLL [--pdb PDB] [--twin JSON] CASE
+                               a Windows DLL of CASE by area, from its PDB, against its Linux twin
     size_ledger_gate.py --per-feature [ID...]
                                step from the base case to each case, one feature at a time
     size_ledger_gate.py --selftest
@@ -254,6 +269,7 @@ import argparse
 import bisect
 import datetime
 import json
+import os
 import pathlib
 import posixpath
 import re
@@ -270,9 +286,12 @@ import build_normalization  # noqa: E402  (the prefixes a build's paths are mapp
 import capability_cost_gate as cost  # noqa: E402  (the builds this gate reads, one copy)
 import census_shard_plan  # noqa: E402  (the shard plan of Layer C1cs)
 import elf_facts  # noqa: E402  (the one reader of an ELF's sections)
+import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
+import pico_windows_package  # noqa: E402  (the one PE reader, and the Windows cases)
 import wz_config  # noqa: E402  (the declaration a reference is derived from)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of a ratio row)
-    ceiling_reading, ceiling_row, format_row, grade_ceiling, row_findings,
+    ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
+    row_findings,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -3007,6 +3026,734 @@ def explain_case(case_id: str, read: CaseRead, areas: list[str],
     return 0
 
 
+# ── a Windows DLL by area: --explain --dll ──────────────────────────────────────────────────────
+
+# --explain --dll (docs/c-abi-migration/dll-explain.md): the report's schema; a PE section's flags
+# that say it holds code; the debug directory's index, the size of one of its entries and the
+# kind and signature of the CodeView record that names the DLL's PDB; the int3 a linker fills
+# between functions with.
+DLL_EXPLAIN_SCHEMA = 1
+IMAGE_SCN_CNT_CODE = 0x00000020
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+DEBUG_DIRECTORY = 6
+DEBUG_ENTRY = 28
+IMAGE_DEBUG_TYPE_CODEVIEW = 2
+CODEVIEW_RSDS = b"RSDS"
+INT3 = 0xCC
+# The parts of a DLL's text (dll-explain.md 5), in the order they are printed.
+BRIDGE_FUNCTIONS = "functions"
+BRIDGE_UNRECORDED = "functions with no debug record"
+BRIDGE_INT3 = "fill between functions: int3"
+BRIDGE_ZERO = "fill between functions: zero"
+BRIDGE_OTHER_CODE = "other code outside every function"
+BRIDGE_UNWIND_TABLE = "unwind table (.pdata)"
+BRIDGE_UNWIND_RECORDS = "unwind records (.xdata)"
+BRIDGE_IMPORTS = "import tables (.idata)"
+BRIDGE_EXPORTS = "export table (.edata)"
+BRIDGE_DATA = "other read-only data"
+BRIDGE_OUTSIDE = "section bytes outside every group"
+BRIDGE_KINDS = (BRIDGE_FUNCTIONS, BRIDGE_UNRECORDED, BRIDGE_INT3, BRIDGE_ZERO, BRIDGE_OTHER_CODE,
+                BRIDGE_UNWIND_TABLE, BRIDGE_UNWIND_RECORDS, BRIDGE_IMPORTS, BRIDGE_EXPORTS,
+                BRIDGE_DATA, BRIDGE_OUTSIDE)
+# How many owners of an area the twin's table prints, by their excess.
+TWIN_OWNERS = 15
+# A file of a registry crate as cargo unpacks it, and the segments the debugger writes in a name
+# where an item has none (impl$3, closure$0) or where it wraps a type (enum2$<T>, ref$<T>).
+_REGISTRY_SOURCE = re.compile(r"/registry/src/[^/]+/([A-Za-z0-9_.-]+?)-\d[^/]*/src/(.+)$")
+_ANONYMOUS_SEGMENT = re.compile(r"^[a-z_][a-z0-9_]*\$\d+$")
+_WRAPPED_TYPE = re.compile(r"^[a-z_][a-z0-9_]*\$<(.*)>$")
+_PATH_SEGMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def dll_cases() -> dict[str, str]:
+    """Each Windows case of the ceiling table -> its width: the release DLL's, the like-for-like
+    library's and each door's over it (pico_windows_package.py)."""
+    cases = dict(pico_windows_package.CEILING_CASES)
+    cases.update({case: arch for case, (arch, _) in pico_windows_package.FEATURE_CASES.items()})
+    return cases
+
+
+def dll_machine_finding(case_id: str, machine: int) -> str | None:
+    """Why a DLL of `machine` is no reading of `case_id`, or None when its machine is the case's
+    width's."""
+    arch = dll_cases()[case_id]
+    wanted = pico_windows_package.MACHINES[arch]
+    if machine == wanted:
+        return None
+    return (f"the DLL is of machine {machine:#06x} and {case_id} is the {arch} DLL "
+            f"({wanted:#06x})")
+
+
+def twin_case(case_id: str, ledger_ids: Iterable[str]) -> str | None:
+    """The ledger case built on Linux from the profile the Windows case `case_id` is built from
+    (dll-explain.md 6): the like-for-like library of each width has one; the release DLL and a
+    door's row have none."""
+    found = pico_windows_package.FEATURE_CASES.get(case_id)
+    if found is None or found[1] is not None:
+        return None
+    ids = set(ledger_ids)
+    twins = [case.id for case in cost.CASES
+             if case.features_from == pico_windows_package.LIKE_PROFILE and case.id in ids]
+    return twins[0] if len(twins) == 1 else None
+
+
+@dataclass(frozen=True)
+class PeSection:
+    """A section of a DLL: its number (the segment a PDB record names), name, address, size in
+    memory, size stored, file offset and characteristics."""
+    number: int
+    name: str
+    rva: int
+    size: int
+    stored: int
+    offset: int
+    flags: int
+
+    @property
+    def code(self) -> bool:
+        return bool(self.flags & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE))
+
+    @property
+    def counted(self) -> bool:
+        """Whether the Windows rows count it as text (`pe_sizes`: loaded, read-only, stored)."""
+        return not self.flags & (pico_windows_package.SCN_MEM_DISCARDABLE
+                                 | pico_windows_package.SCN_CNT_UNINITIALIZED_DATA
+                                 | pico_windows_package.SCN_MEM_WRITE)
+
+
+def dll_sections(image: bytes) -> list[PeSection]:
+    """The sections of a DLL, read by the Windows lane's PE reader (one reader of the format)."""
+    named = pico_windows_package.pe_sections(image)
+    placed, _ = pico_windows_package.pe_directories(image)
+    return [PeSection(n + 1, name, rva, size, stored, offset, flags)
+            for n, ((name, size, flags), (rva, _, stored, offset)) in enumerate(zip(named, placed))]
+
+
+def image_bytes(image: bytes, section: PeSection, start: int, end: int) -> bytes:
+    """The bytes of addresses [start, end) of `section` as loaded: what it stores, then zeros."""
+    stop = min(end, section.rva + section.stored)
+    held = (image[section.offset + start - section.rva:section.offset + stop - section.rva]
+            if stop > start else b"")
+    return held + bytes(end - start - len(held))
+
+
+def dll_codeview(image: bytes) -> tuple[bytes, int, str]:
+    """(GUID, age, PDB name) of the CodeView record a DLL's debug directory points at, which pairs
+    it with its PDB; a DLL with no such record is refused."""
+    refusal = pico_windows_package.Refusal
+    sections, directories = pico_windows_package.pe_directories(image)
+    if len(directories) <= DEBUG_DIRECTORY or not directories[DEBUG_DIRECTORY][0]:
+        raise refusal("the DLL has no debug directory, so no PDB is its")
+    address, size = directories[DEBUG_DIRECTORY]
+    at = pico_windows_package.pe_offset(sections, address)
+    for n in range(size // DEBUG_ENTRY):
+        entry = image[at + DEBUG_ENTRY * n:at + DEBUG_ENTRY * (n + 1)]
+        if len(entry) < DEBUG_ENTRY:
+            raise refusal("the DLL's debug directory runs past the file")
+        kind, length, _, stored = struct.unpack_from("<IIII", entry, 12)
+        if kind != IMAGE_DEBUG_TYPE_CODEVIEW:
+            continue
+        found = image[stored:stored + length]
+        if len(found) < 24 or found[:4] != CODEVIEW_RSDS:
+            raise refusal("the DLL's CodeView record is not the RSDS form that names a PDB 7.00")
+        name = found[24:].split(b"\0", 1)[0].decode("utf-8", "replace")
+        return found[4:20], int.from_bytes(found[20:24], "little"), name
+    raise refusal("the DLL's debug directory holds no CodeView record, so no PDB is its")
+
+
+def pdb_path(name: str) -> str:
+    """A file name a PDB holds, as the ledger reads a path: / for a backslash, .. resolved."""
+    return posixpath.normpath(name.replace("\\", "/"))
+
+
+def _top_level(name: str) -> list[str]:
+    """The segments of a debugger's name split at each :: outside its generic arguments (an -> in
+    them closes nothing)."""
+    parts: list[str] = []
+    depth = start = i = 0
+    while i < len(name):
+        if name.startswith("->", i):
+            i += 2
+            continue
+        c = name[i]
+        if c == "<":
+            depth += 1
+        elif c == ">":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and name.startswith("::", i):
+            parts.append(name[start:i])
+            i += 2
+            start = i
+            continue
+        i += 1
+    parts.append(name[start:])
+    return parts
+
+
+def codeview_owner(name: str) -> tuple[str, ...]:
+    """The owner the symbol reading gives a procedure's name in a PDB (dll-explain.md 4): its path
+    with the generic arguments, the nameless segments (impl$3, closure$0) and the debugger's type
+    wrappers (enum2$<T>) removed, which is the module that wrote an impl as v0 names it; none for
+    a name that is no path."""
+    segments = _top_level(name)
+    wrapped = _WRAPPED_TYPE.match(segments[0])
+    if wrapped is not None:
+        segments = _top_level(wrapped.group(1)) + segments[1:]
+    path: list[str] = []
+    for segment in segments:
+        base = segment.split("<", 1)[0]
+        if _ANONYMOUS_SEGMENT.match(base):
+            continue
+        if not _PATH_SEGMENT.match(base):
+            return ()
+        path.append(base)
+    return ("::".join(path),) if len(path) > 1 else ()
+
+
+def public_owners(name: str) -> tuple[str, ...]:
+    """The owner of a public name: a v0 name's (`_R`, or `__R` with x86's leading underscore),
+    read by the ledger's v0 reader; none for another name."""
+    text = name[1:] if name.startswith("__R") else name
+    if not text.startswith("_R"):
+        return ()
+    try:
+        return ("::".join(v0_owner(text)),)
+    except ManglingError:
+        return ()
+
+
+def registry_owner(path: str) -> str | None:
+    """The owner of a registry crate's file read from its path alone (dll-explain.md 4), for a
+    crate this host has no manifest of."""
+    found = _REGISTRY_SOURCE.search(path)
+    if found is None:
+        return None
+    modules = module_of_file(found.group(2), "lib.rs")
+    return None if modules is None else "::".join([found.group(1).replace("-", "_"), *modules])
+
+
+class DllSources(RustSources):
+    """`RustSources` over the paths a DLL's PDB holds: a registry crate this host has no manifest
+    of is read from its path."""
+
+    def owner(self, path: str) -> str | None:
+        found = super().owner(path)
+        return found if found is not None else registry_owner(path)
+
+
+def binary_roots(paths: Iterable[str], checkout: pathlib.Path,
+                 cargo_home: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The roots a DLL's source paths are under (dll-explain.md 4): the checkout the binary names,
+    the prefix most of its paths share before crates/<dir>/ or out/<dir>/ where <dir> is a
+    directory of `checkout`'s, standing for `checkout`; and each cargo home it names, the prefix
+    before registry/src/, standing for `cargo_home`."""
+    votes: dict[str, int] = {}
+    homes: set[str] = set()
+    for path in paths:
+        for tree in ("crates", "out"):
+            marker = f"/{tree}/"
+            at = path.find(marker)
+            while at >= 0:
+                head = path[at + len(marker):].split("/", 1)[0]
+                if head and (checkout / tree / head).is_dir():
+                    votes[path[:at]] = votes.get(path[:at], 0) + 1
+                    break
+                at = path.find(marker, at + 1)
+        at = path.find("/registry/src/")
+        if at > 0:
+            homes.add(path[:at])
+    roots: list[tuple[str, pathlib.Path]] = []
+    if votes:
+        roots.append((max(votes, key=lambda prefix: (votes[prefix], prefix)), checkout))
+    roots += [(home, cargo_home) for home in sorted(homes)]
+    return roots
+
+
+def host_cargo_home() -> pathlib.Path:
+    home = os.environ.get("CARGO_HOME")
+    return pathlib.Path(home) if home else pathlib.Path.home() / ".cargo"
+
+
+def procedure_frames(at: int, module: pdb_facts.Module, procedure: pdb_facts.Procedure
+                     ) -> tuple[list[LineRow], list[Frame]]:
+    """The line rows and the frames of one procedure's code at address `at` (dll-explain.md 3):
+    each byte has the source of the deepest inline site that covers it, else of the procedure's
+    row that does; a line of no source, and a byte nothing covers, have none. The procedure is a
+    frame of depth 0 declared in the file of its first row; each range of a site is a frame of
+    the site's depth, its call in the file the enclosing frame's rows give the range's first byte,
+    declared in the file the module's inlinee lines give its function."""
+    files = {file: pdb_path(name) for file, name in module.files.items()}
+
+    def source(file: int | None, line: int) -> str | None:
+        if file is None or line in pdb_facts.NO_SOURCE_LINES:
+            return None
+        return files.get(file)
+
+    size = procedure.size
+    block = module.lines.get((procedure.segment, procedure.offset))
+    rows = list(block.rows) if block is not None else []
+    painted: list[str | None] = [None] * size
+    outer: list[tuple[int, int, int | None]] = []
+    for n, row in enumerate(rows):
+        end = rows[n + 1].offset if n + 1 < len(rows) else block.size
+        start, end = max(row.offset, 0), min(end, size)
+        if end > start:
+            painted[start:end] = [source(row.file, row.line)] * (end - start)
+            outer.append((start, end, row.file))
+    frames = [Frame(at, at + size, 0, None, files.get(rows[0].file) if rows else None)]
+    for site in sorted(procedure.sites, key=lambda s: s.depth):
+        enclosing = (outer if site.parent < 0 else
+                     [(r.start, r.end, r.file) for r in procedure.sites[site.parent].ranges])
+        place = module.inlinees.get(site.inlinee)
+        declared = files.get(place[0]) if place is not None else None
+        for piece in site.ranges:
+            start, end = max(piece.start, 0), min(piece.end, size)
+            if end <= start:
+                continue
+            painted[start:end] = [source(piece.file, piece.line)] * (end - start)
+            call = next((files.get(file) for low, high, file in enclosing
+                         if low <= piece.start < high and file is not None), None)
+            frames.append(Frame(at + start, at + end, site.depth, call, declared))
+    line_rows: list[LineRow] = []
+    for offset, named in enumerate(painted):
+        if not line_rows or line_rows[-1].source != named:
+            line_rows.append(LineRow(at + offset, named, 0))
+    return line_rows, frames
+
+
+@dataclass(frozen=True)
+class DllRead:
+    """What --explain --dll reads of a DLL and its PDB: the DLL's machine and sections, every name
+    of every body, the line spans of its code read with its frames, the addresses of the bodies a
+    procedure record describes, the name each name is shown by, the section groups of the
+    sections the rows count (section, start, end, name), and every file name the PDB holds."""
+    machine: int
+    sections: list[PeSection]
+    symbols: list[Symbol]
+    spans: list[Span]
+    recorded: frozenset[int]
+    shown: Mapping[str, str]
+    groups: list[tuple[PeSection, int, int, str]]
+    files: list[str]
+
+
+def dll_groups(sections: list[PeSection], pdb: pdb_facts.Pdb
+               ) -> list[tuple[PeSection, int, int, str]]:
+    """The groups of each section the rows count, as the linker's module records them, clipped to
+    the section and to the groups before them; a section with no group record is one group of its
+    own name."""
+    recorded: dict[int, list[pdb_facts.Group]] = {}
+    for module in pdb.modules:
+        for group in module.groups:
+            recorded.setdefault(group.segment, []).append(group)
+    out: list[tuple[PeSection, int, int, str]] = []
+    for section in sections:
+        if not section.counted or not section.size:
+            continue
+        groups = recorded.get(section.number) or [
+            pdb_facts.Group(section.number, 0, section.size, section.flags, section.name)]
+        reach = section.rva
+        for group in sorted(groups, key=lambda g: (g.offset, g.name)):
+            start = max(section.rva + group.offset, reach)
+            end = min(section.rva + group.offset + group.size, section.rva + section.size)
+            if end > start:
+                out.append((section, start, end, group.name))
+                reach = end
+    return out
+
+
+def read_dll(image: bytes, pdb_data: bytes) -> DllRead:
+    """Read a DLL and its PDB (dll-explain.md 3 and 4): a PDB whose GUID and age are not the ones
+    the DLL's CodeView record names is refused. Each address of code a procedure record names is
+    one body at its largest size, its lines and frames those of its first record in module order;
+    a public in code at no procedure's address and inside no procedure's code is a body up to the
+    next body or its section's end, less the fill before it."""
+    refusal = pico_windows_package.Refusal
+    sections = dll_sections(image)
+    machine = pico_windows_package.pe_header(image)[0]
+    guid, age, _ = dll_codeview(image)
+    pdb = pdb_facts.read_pdb(pdb_data)
+    if (pdb.guid, pdb.age) != (guid, age):
+        raise refusal(f"the PDB is not the DLL's: the DLL names GUID {guid.hex()} age {age}, the "
+                      f"PDB is {pdb.guid.hex()} age {pdb.age}")
+    code = [(s.rva, s.rva + s.size) for s in sections if s.code and s.size]
+
+    def address(segment: int, offset: int) -> int | None:
+        if not 1 <= segment <= len(sections):
+            return None
+        at = sections[segment - 1].rva + offset
+        return at if any(low <= at < high for low, high in code) else None
+
+    first: dict[int, tuple[pdb_facts.Module, pdb_facts.Procedure]] = {}
+    sizes: dict[int, int] = {}
+    named: dict[int, list[str]] = {}
+    for module in pdb.modules:
+        for procedure in module.procedures:
+            at = address(procedure.segment, procedure.offset)
+            if at is None or not procedure.size:
+                continue
+            first.setdefault(at, (module, procedure))
+            sizes[at] = max(sizes.get(at, 0), procedure.size)
+            named.setdefault(at, []).append(procedure.name)
+    publics: dict[int, list[str]] = {}
+    for public in pdb.publics:
+        at = address(public.segment, public.offset)
+        if at is not None:
+            publics.setdefault(at, []).append(public.name)
+    starts = sorted(set(sizes) | set(publics))
+    lone: dict[int, int] = {}
+    recorded = sorted(sizes)
+    for n, at in enumerate(starts):
+        if at in sizes:
+            continue
+        before = bisect.bisect_right(recorded, at) - 1
+        if before >= 0 and at < recorded[before] + sizes[recorded[before]]:
+            continue
+        section = next(s for s in sections if s.code and s.rva <= at < s.rva + s.size)
+        bound = section.rva + section.size
+        if n + 1 < len(starts):
+            bound = min(bound, starts[n + 1])
+        size = len(image_bytes(image, section, at, bound).rstrip(bytes((INT3, 0))))
+        if size:
+            lone[at] = size
+    symbols: list[Symbol] = []
+    shown: dict[str, str] = {}
+    for at, size in sorted(sizes.items()):
+        symbols += [Symbol(at, size, name, codeview_owner(name)) for name in named[at]]
+        symbols += [Symbol(at, size, name, public_owners(name)) for name in publics.get(at, ())]
+        display = first[at][1].name
+        for name in named[at] + publics.get(at, []):
+            shown.setdefault(name, display)
+    for at, size in sorted(lone.items()):
+        symbols += [Symbol(at, size, name, public_owners(name)) for name in publics[at]]
+    sequences: list[LineSequence] = []
+    frames: list[Frame] = []
+    for at, (module, procedure) in sorted(first.items()):
+        rows, found = procedure_frames(at, module, procedure)
+        sequences.append((rows, at + procedure.size))
+        frames += found
+    spans = to_frames(live_spans(sequences, code), frames)
+    files = sorted({pdb_path(name) for module in pdb.modules for name in module.files.values()})
+    return DllRead(machine, sections, symbols, spans, frozenset(sizes), shown,
+                   dll_groups(sections, pdb), files)
+
+
+@dataclass(frozen=True)
+class DllCounted:
+    """A DLL's bytes by area under the ledger's rules: its bodies, the pieces the line reading
+    placed and their tally, the symbol reading's tally, and the owner of each source file."""
+    bodies: list[Body]
+    pieces: list[Piece]
+    tallied: Tally
+    by_symbol: Tally
+    sources: Mapping[str, tuple[str | None, str | None]]
+
+
+def count_dll(read: DllRead, table: dict, checkout: pathlib.Path = ROOT,
+              cargo_home: pathlib.Path | None = None) -> DllCounted:
+    """The bytes of each area of a DLL `read_dll` read, by the wz areas and rules of `table`, with
+    the Linux ledger's own functions (`place_bodies`, `wz_source_owners`, `attribute`)."""
+    areas = area_ids(table)
+    rules = side_rules(table, "wz")
+    bodies, used = place_bodies(read.symbols, rules, areas)
+    home = cargo_home if cargo_home is not None else host_cargo_home()
+    reader = DllSources(binary_roots(read.files, checkout, home), checkout)
+    sources = wz_source_owners(read.spans, bodies, reader)
+    pieces, placed = attribute(bodies, read.spans, sources, rules, areas)
+    return DllCounted(bodies, pieces, tally_pieces(pieces, placed, areas),
+                      tally_bodies(bodies, used, areas), sources)
+
+
+def group_kind(section: PeSection, name: str) -> str | None:
+    """The part of the text a group of a section that holds no code is (dll-explain.md 5); None
+    for a group of code, whose bytes are read one by one."""
+    if section.code:
+        return None
+    if section.name == ".pdata" or name.startswith(".pdata"):
+        return BRIDGE_UNWIND_TABLE
+    if name.startswith(".xdata"):
+        return BRIDGE_UNWIND_RECORDS
+    if name.startswith(".idata"):
+        return BRIDGE_IMPORTS
+    if name.startswith(".edata"):
+        return BRIDGE_EXPORTS
+    return BRIDGE_DATA
+
+
+def dll_bridge(image: bytes, read: DllRead, bodies: Iterable[Body]) -> dict:
+    """The DLL's text by part (dll-explain.md 5): in each group of code, the bytes of the bodies a
+    procedure record describes, of the bodies of a public alone, and between them the int3 and
+    zero fill and every other byte; each other group by its kind; and each counted section's bytes
+    outside its groups. The parts add up to the text `pe_sizes` reads."""
+    kinds = {kind: 0 for kind in BRIDGE_KINDS}
+    held = sorted((body.address, body.address + body.size, body.address in read.recorded)
+                  for body in bodies)
+    starts = [start for start, _, _ in held]
+    groups: list[dict] = []
+    for section, start, end, name in read.groups:
+        kind = group_kind(section, name)
+        groups.append({"section": section.name, "group": name, "bytes": end - start,
+                       "kind": kind or "code"})
+        if kind is not None:
+            kinds[kind] += end - start
+            continue
+        at = start
+        n = max(bisect.bisect_right(starts, start) - 1, 0)
+        while at < end:
+            while n < len(held) and held[n][1] <= at:
+                n += 1
+            if n < len(held) and held[n][0] <= at:
+                stop = min(held[n][1], end)
+                kinds[BRIDGE_FUNCTIONS if held[n][2] else BRIDGE_UNRECORDED] += stop - at
+                at = stop
+                continue
+            stop = min(held[n][0], end) if n < len(held) else end
+            gap = image_bytes(image, section, at, stop)
+            fill, zero = gap.count(INT3), gap.count(0)
+            kinds[BRIDGE_INT3] += fill
+            kinds[BRIDGE_ZERO] += zero
+            kinds[BRIDGE_OTHER_CODE] += len(gap) - fill - zero
+            at = stop
+    for section in read.sections:
+        if section.counted:
+            inside = sum(end - start for s, start, end, _ in read.groups
+                         if s.number == section.number)
+            kinds[BRIDGE_OUTSIDE] += section.size - inside
+    return {"total": sum(kinds.values()), "kinds": kinds, "groups": groups}
+
+
+def twin_from_report(report: object) -> dict[str, dict] | None:
+    """Each area's wz bytes and its owners' bytes in a Linux explain report (`explain_report`), or
+    None when `report` is no such report."""
+    if not isinstance(report, dict) or report.get("kind") == "dll":
+        return None
+    areas = report.get("areas")
+    if not isinstance(areas, dict) or not areas:
+        return None
+    out: dict[str, dict] = {}
+    for area, sides in areas.items():
+        wz = sides.get("wz") if isinstance(sides, dict) else None
+        if not isinstance(wz, dict) or type(wz.get("bytes")) is not int:
+            return None
+        owners = {row["owner"]: row["bytes"] for row in wz.get("owners", [])
+                  if isinstance(row, dict) and isinstance(row.get("owner"), str)
+                  and type(row.get("bytes")) is int}
+        out[area] = {"bytes": wz["bytes"], "owners": owners}
+    return out
+
+
+def twin_from_rows(rows: Mapping[str, object]) -> dict[str, dict]:
+    """Each area's wz bytes in the twin's committed ledger rows, with the date of its reading."""
+    out: dict[str, dict] = {}
+    for area, row in rows.items():
+        reading = row.get("reading") if isinstance(row, dict) else None
+        if isinstance(reading, dict) and type(reading.get("wz_text")) is int:
+            out[area] = {"bytes": reading["wz_text"], "date": reading.get("date")}
+    return out
+
+
+def twin_comparison(areas: Mapping[str, dict], twin: Mapping[str, dict]) -> dict[str, dict]:
+    """Each area's DLL bytes (`explain_area`'s) against the twin's, and, when the twin has its
+    owners, each owner's in both, the largest excess first (dll-explain.md 6)."""
+    out: dict[str, dict] = {}
+    for area in list(areas) + [a for a in twin if a not in areas]:
+        dll = areas.get(area, {}).get("bytes", 0)
+        theirs = twin.get(area, {})
+        row: dict = {"dll": dll, "twin": theirs.get("bytes", 0),
+                     "excess": dll - theirs.get("bytes", 0)}
+        if "owners" in theirs:
+            mine = {r["owner"]: r["bytes"] for r in areas.get(area, {}).get("owners", [])}
+            row["owners"] = sorted(
+                ({"owner": owner, "dll": mine.get(owner, 0), "twin": theirs["owners"].get(owner, 0),
+                  "excess": mine.get(owner, 0) - theirs["owners"].get(owner, 0)}
+                 for owner in set(mine) | set(theirs["owners"])),
+                key=lambda r: (-r["excess"], r["owner"]))
+        out[area] = row
+    return out
+
+
+def twin_text_split(dll_text: int, dll_functions: int, twin_text: int,
+                    twin_functions: int) -> dict[str, int]:
+    """The DLL's text over the twin's, split into the function bytes' excess and the rest's: the
+    bytes that are no function on either side (dll-explain.md 6)."""
+    excess = dll_text - twin_text
+    functions = dll_functions - twin_functions
+    return {"dll_text": dll_text, "twin_text": twin_text, "excess": excess,
+            "functions": functions, "rest": excess - functions}
+
+
+def dll_report(case_id: str, dll: str, pdb: str, machine: int, date: str, areas: list[str],
+               counted: DllCounted, shown: Mapping[str, str], text: int, bridge: dict) -> dict:
+    """The DLL's report: its text and its parts, each area's explanation in the shape of the wz
+    side of a Linux report (`explain_area`), then the unclassified and the unattributed bytes' when
+    there are any, and every source file with its owner, how it was read and its bytes."""
+    report: dict = {"schema": DLL_EXPLAIN_SCHEMA, "kind": "dll", "case": case_id, "dll": dll,
+                    "pdb": pdb, "machine": f"{machine:#06x}", "date": date, "text": text,
+                    "bridge": bridge, "areas": {}, "sources": {}}
+    listed = list(areas) + [extra for extra in (UNCLASSIFIED_AREA, UNATTRIBUTED_AREA)
+                            if any(piece_area(p) == extra for p in counted.pieces)]
+    for area in listed:
+        report["areas"][area] = {"wz": explain_area(
+            "wz", [p for p in counted.pieces if piece_area(p) == area], shown,
+            symbol_bytes(counted.by_symbol, area))}
+    held: dict[str, int] = {}
+    for piece in counted.pieces:
+        if piece.source is not None:
+            held[piece.source] = held.get(piece.source, 0) + piece.size
+    report["sources"]["wz"] = sorted(
+        ({"file": path, "owner": owner, "how": how, "bytes": held.get(path, 0)}
+         for path, (owner, how) in counted.sources.items()),
+        key=lambda row: (-row["bytes"], row["file"]))
+    return report
+
+
+def dll_lines(report: dict, previous: object) -> list[str]:
+    """The head of each list of a DLL's report, each area's bytes against `previous`'s when it has
+    them, the parts of its text, and the twin's comparison when it has one."""
+    case = report["case"]
+    lines = [f"  size-ledger explain {case}: text {report['text']} B ({report['dll']}, machine "
+             f"{report['machine']}), by part:"]
+    lines += [f"    {report['bridge']['kinds'][kind]:>10}  {kind}" for kind in BRIDGE_KINDS]
+    for area, sides in report["areas"].items():
+        now = sides["wz"]
+        before = previous_bytes(previous, area, "wz")
+        delta = "" if before is None else f" ({now['bytes'] - before:+d} since the previous)"
+        by_symbol = now.get("by_symbol")
+        symbol = ("" if by_symbol is None
+                  else f", {by_symbol} B by symbol ({now['bytes'] - by_symbol:+d})")
+        lines.append(f"  size-ledger explain {case}: {area}: {now['bytes']} B in {now['bodies']} "
+                     f"bodies{symbol}{delta}")
+        lines.append(f"    language runtime code inlined and counted here by its caller's file "
+                     f"{now['inlined']} B in {now['inlined_bodies']} bodies; code of no source "
+                     f"line by its frame's file {now['framed']} B in {now['framed_bodies']} "
+                     f"bodies, by its body's symbol {now['symbol_placed']} B in "
+                     f"{now['symbol_placed_bodies']} bodies")
+        lines += explain_table("modules", now["owners"], EXPLAIN_OWNERS, ("bytes", "bodies"),
+                               lambda row: row["owner"])
+        lines += explain_owner_bodies("modules by the bodies that hold their bytes", now["owners"],
+                                      EXPLAIN_OWNERS)
+        lines += explain_table("source files", now["files"], EXPLAIN_OWNERS, ("bytes", "bodies"),
+                               lambda row: row["file"])
+        lines += explain_table("bodies (bytes in this area; aliases: the other names of its "
+                               "address)", now["symbols"], EXPLAIN_SYMBOLS, ("bytes", "aliases"),
+                               lambda row: f"{row['name']}  [{row['owner']}]")
+        lines += explain_table("generic functions with more than one copy", now["generics"],
+                               EXPLAIN_GENERICS, ("bytes", "bodies", "largest"),
+                               lambda row: row["function"])
+    twin = report.get("twin")
+    if isinstance(twin, dict):
+        lines.append(f"  size-ledger explain {case}: against its Linux twin {twin['case']}, read "
+                     f"from {twin['source']}:")
+        for area, row in twin["areas"].items():
+            lines.append(f"    {area}: {row['dll']} B against {row['twin']} B, "
+                         f"{row['excess']:+d}")
+            if "owners" in row:
+                lines += explain_table(f"{area}: owners by their excess", row["owners"],
+                                       TWIN_OWNERS, ("excess", "dll", "twin"),
+                                       lambda r: r["owner"])
+        split = twin.get("text")
+        if isinstance(split, dict):
+            lines.append(f"    text {split['dll_text']} B against the twin's row "
+                         f"{split['twin_text']} B ({twin['text_date']}): {split['excess']:+d}, of "
+                         f"which functions {split['functions']:+d} and the rest "
+                         f"{split['rest']:+d}")
+    return lines
+
+
+def explain_twin(report: dict, case_id: str, table: dict, twin_path: pathlib.Path | None
+                 ) -> str | None:
+    """Add the twin's comparison to a DLL's report when its case has a twin (dll-explain.md 6);
+    say why when the twin it was given cannot be read."""
+    cases = ledger_cases(table)
+    twin_id = twin_case(case_id, cases)
+    if twin_id is None:
+        return None if twin_path is None else f"{case_id} has no Linux twin to compare with"
+    path = twin_path if twin_path is not None else explain_path(twin_id)
+    twin = None
+    source = ""
+    if path.is_file():
+        try:
+            twin = twin_from_report(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            twin = None
+        source = f"its explain report {path}"
+    if twin is None and twin_path is not None:
+        return f"{twin_path} is no explain report of {twin_id} that reads"
+    if twin is None:
+        rows = cases.get(twin_id)
+        twin = twin_from_rows(rows if isinstance(rows, dict) else {})
+        dates = sorted({str(row.get("date")) for row in twin.values()})
+        source = f"its rows of {LEDGER.relative_to(ROOT)} ({', '.join(dates)})"
+    areas = {area: sides["wz"] for area, sides in report["areas"].items()}
+    entry: dict = {"case": twin_id, "source": source, "areas": twin_comparison(areas, twin),
+                   "text": None, "text_date": None}
+    row = ceiling_rows(load_ceiling()).get(twin_id)
+    reading = row.get("reading") if isinstance(row, dict) else None
+    if isinstance(reading, dict) and type(reading.get("wz_text")) is int:
+        functions = sum(side["bytes"] for side in areas.values())
+        entry["text"] = twin_text_split(report["text"], functions, reading["wz_text"],
+                                        sum(t["bytes"] for t in twin.values()))
+        entry["text_date"] = reading.get("date")
+    report["twin"] = entry
+    return None
+
+
+def cmd_explain_dll(case_id: str, dll: pathlib.Path, pdb: pathlib.Path | None,
+                    twin_path: pathlib.Path | None) -> int:
+    """--explain --dll: read a Windows DLL and its PDB by area under the ledger's rules, print what
+    holds each area and the parts of its text, compare it with its Linux twin when its case has
+    one, and keep the report as JSON (dll-explain.md 7). It grades nothing."""
+    cases = dll_cases()
+    if case_id not in cases:
+        print(f"  size-ledger: {case_id} is no Windows case: {', '.join(sorted(cases))}",
+              file=sys.stderr)
+        return 2
+    table = load_ledger()
+    blocking = rule_findings(table, pico_case_ids())
+    for finding in blocking:
+        print(f"  size-ledger FAIL: {finding}", file=sys.stderr)
+    if blocking or not isinstance(table, dict):
+        return 1
+    pdb_file = pdb if pdb is not None else dll.with_suffix(".pdb")
+    try:
+        image = dll.read_bytes()
+        read = read_dll(image, pdb_file.read_bytes())
+    except (OSError, pdb_facts.PdbError, pico_windows_package.Refusal) as e:
+        print(f"  size-ledger FAIL: {case_id}: {dll} and {pdb_file} do not read as a DLL and its "
+              f"PDB: {e}", file=sys.stderr)
+        return 1
+    refused = dll_machine_finding(case_id, read.machine)
+    if refused is not None:
+        print(f"  size-ledger FAIL: {refused}", file=sys.stderr)
+        return 1
+    counted = count_dll(read, table)
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    report = dll_report(case_id, dll.name, pdb_file.name, read.machine, today, area_ids(table),
+                        counted, read.shown, pico_windows_package.pe_sizes(image)["text"],
+                        dll_bridge(image, read, counted.bodies))
+    if report["bridge"]["total"] != report["text"]:
+        print(f"  size-ledger FAIL: {case_id}: its parts add up to {report['bridge']['total']} B "
+              f"and its text is {report['text']} B", file=sys.stderr)
+        return 1
+    twin_refused = explain_twin(report, case_id, table, twin_path)
+    if twin_refused is not None:
+        print(f"  size-ledger FAIL: {twin_refused}", file=sys.stderr)
+        return 1
+    path = explain_path(case_id)
+    try:
+        previous = write_explain(report, path)
+    except OSError as e:
+        print(f"  size-ledger FAIL: the explanation could not be kept at {path}: {e}",
+              file=sys.stderr)
+        return 1
+    for line in dll_lines(report, previous):
+        print(line)
+    kept = (f", the one it replaced at {path.with_suffix('.previous.json')}"
+            if previous is not None else "")
+    print(f"  size-ledger: every row of these lists is at {path}{kept}")
+    return 0
+
+
 # ── one feature at a time: --per-feature ────────────────────────────────────────────────────────
 
 
@@ -3245,6 +3992,323 @@ def cmd_per_feature(only: Iterable[str]) -> int:
 
 
 # ── selftest ───────────────────────────────────────────────────────────────────────────────────
+
+def _built_dll(sections: list[tuple[bytes, int, bytes, int]], guid: bytes, age: int,
+               debug: tuple[int, int], machine: int = 0x8664, pdb_name: str = "t.pdb") -> bytes:
+    """A DLL of `sections` (name, address, stored bytes, characteristics; each stored whole), its
+    CodeView record naming `guid`, `age` and `pdb_name` written at offset debug[1] of section
+    debug[0] right after the one entry of the debug directory, which its optional header points
+    at; the selftest's input."""
+    first = 112
+    optional = bytearray(first + 16 * 8)
+    optional[0:2] = (0x20B).to_bytes(2, "little")
+    optional[2:4] = bytes((14, 0))
+    optional[first - 4:first] = (16).to_bytes(4, "little")
+    header = 0x40 + 4 + 20 + len(optional) + 40 * len(sections)
+    placed: list[int] = []
+    at = -(-header // 0x200) * 0x200
+    for _, _, data, _ in sections:
+        placed.append(at)
+        at += -(-len(data) // 0x200) * 0x200
+    index, offset = debug
+    name, rva, data, flags = sections[index]
+    found = CODEVIEW_RSDS + guid + age.to_bytes(4, "little") + pdb_name.encode() + b"\0"
+    entry = struct.pack("<IIHHIIII", 0, 0, 0, 0, IMAGE_DEBUG_TYPE_CODEVIEW, len(found),
+                        rva + offset + DEBUG_ENTRY, placed[index] + offset + DEBUG_ENTRY)
+    data = data[:offset] + entry + found + data[offset + DEBUG_ENTRY + len(found):]
+    sections = list(sections)
+    sections[index] = (name, rva, data, flags)
+    optional[first + 8 * DEBUG_DIRECTORY:first + 8 * DEBUG_DIRECTORY + 8] = struct.pack(
+        "<II", rva + offset, DEBUG_ENTRY)
+    image = bytearray(b"MZ" + b"\0" * 0x3E)
+    image[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    image += (b"PE\0\0" + struct.pack("<HHIIIHH", machine, len(sections), 0, 0, 0, len(optional), 0)
+              + bytes(optional))
+    for (name, rva, data, flags), stored_at in zip(sections, placed):
+        image += name.ljust(8, b"\0") + struct.pack("<IIIIIIHHI", len(data), rva, len(data),
+                                                    stored_at, 0, 0, 0, 0, flags)
+    for (_, _, data, _), stored_at in zip(sections, placed):
+        image = image.ljust(stored_at, b"\0") + data
+    return bytes(image)
+
+
+def dll_selftest(expect: Callable[[str, bool], None]) -> None:
+    """The arm "a Windows DLL by area" (dll-explain.md 10): the PDB reader, the placing of a DLL's
+    bytes, its parts and its twin, on a DLL and a PDB built here."""
+    pf = pdb_facts
+
+    def refused(call: Callable[[], object]) -> bool:
+        try:
+            call()
+        except (pf.PdbError, pico_windows_package.Refusal):
+            return True
+        return False
+
+    # The binary annotations, opcode by opcode.
+    def ranges(ops: list[tuple[int, ...]], file: int | None = 7, line: int = 1) -> list[tuple]:
+        return [(r.start, r.end, r.file, r.line)
+                for r in pf.site_ranges(pf.annotations(ops), file, line)]
+
+    expect("a code offset opens a range at the inlinee's file and line, and a length ends it",
+           ranges([(pf.BA_CHANGE_CODE_OFFSET, 0x10), (pf.BA_CHANGE_CODE_LENGTH, 0x10)])
+           == [(0x10, 0x20, 7, 1)])
+    expect("a range opened after another ends that one where it begins, with the line moved",
+           ranges([(pf.BA_CHANGE_CODE_OFFSET, 0),
+                   (pf.BA_CHANGE_CODE_OFFSET_AND_LINE_OFFSET, pf.signed_operand(1) << 4 | 4),
+                   (pf.BA_CHANGE_CODE_LENGTH, 2)]) == [(0, 4, 7, 1), (4, 6, 7, 2)])
+    expect("a length and an offset together open a range of that length, a file change moves the "
+           "file and a line offset may be negative",
+           ranges([(pf.BA_CHANGE_CODE_LENGTH_AND_CODE_OFFSET, 8, 0x20), (pf.BA_CHANGE_FILE, 16),
+                   (pf.BA_CHANGE_LINE_OFFSET, pf.signed_operand(-1)),
+                   (pf.BA_CHANGE_CODE_OFFSET, 0xC), (pf.BA_CHANGE_CODE_LENGTH, 3)])
+           == [(0x20, 0x28, 7, 1), (0x2C, 0x2F, 16, 0)])
+    expect("an absolute code offset moves without opening a range, and a column is passed over",
+           ranges([(pf.BA_CODE_OFFSET, 0x40), (pf.BA_CHANGE_COLUMN_START, 5),
+                   (pf.BA_CHANGE_CODE_OFFSET, 0), (pf.BA_CHANGE_CODE_LENGTH, 8)])
+           == [(0x40, 0x48, 7, 1)])
+    expect("a range that nothing ends is not kept", ranges([(pf.BA_CHANGE_CODE_OFFSET, 4)]) == [])
+    expect("a zero opcode, the record's padding, ends the annotations",
+           [(r.start, r.end) for r in pf.site_ranges(
+               pf.annotations([(pf.BA_CHANGE_CODE_OFFSET, 0), (pf.BA_CHANGE_CODE_LENGTH, 2)])
+               + b"\0\x03\x05", None, 0)] == [(0, 2)])
+    expect("an opcode the format does not define is refused",
+           refused(lambda: pf.site_ranges(bytes((14, 0)), None, 0)))
+    expect("an operand cut short is refused",
+           refused(lambda: pf.site_ranges(bytes((pf.BA_CHANGE_CODE_OFFSET,)), None, 0))
+           and refused(lambda: pf.site_ranges(bytes((pf.BA_CHANGE_CODE_OFFSET, 0x81)), None, 0)))
+    expect("a number that begins with a byte no length encodes is refused",
+           refused(lambda: pf.site_ranges(bytes((pf.BA_CHANGE_CODE_OFFSET, 0xE0)), None, 0)))
+    expect("each width of a compressed number reads back",
+           all(pf.site_ranges(pf.annotations([(pf.BA_CHANGE_CODE_OFFSET, v),
+                                              (pf.BA_CHANGE_CODE_LENGTH, 1)]), None, 0)[0].start
+               == v for v in (0, 0x7F, 0x80, 0x3FFF, 0x4000, 0x1FFFFFFF)))
+
+    # The container.
+    multi = pf.msf_file([b"", b"x" * 1000, None, b"y" * 512])
+    expect("streams are read across blocks, a nil stream is empty, and one of a block exactly",
+           pf.msf_streams(multi) == [b"", b"x" * 1000, b"", b"y" * 512])
+    expect("bytes that are no MSF container are refused",
+           refused(lambda: pf.msf_streams(b"Microsoft C/C++ MSF 2.00" + bytes(600))))
+    expect("a container shorter than the blocks its superblock counts is refused",
+           refused(lambda: pf.msf_streams(multi[:-512])))
+
+    # The DLL: three sections the rows count (code, read-only data, the unwind table), one they
+    # do not (written data) and one dropped once loaded (relocations).
+    guid = bytes(range(16))
+    nop, fill = b"\x90", bytes((INT3,))
+    text = (nop * 0x40 + fill * 0x10 + nop * 0x20 + b"\0" * 4 + b"\xff\x25\x11\x22\x33\x44"
+            + fill * 6 + nop * 8 + fill * 8)
+    rdata = bytes(range(0x50)) + bytes(DEBUG_ENTRY + 24 + len("t.pdb") + 1)
+    sections = [(b".text", 0x1000, text, 0x60000020), (b".rdata", 0x2000, rdata, 0x40000040),
+                (b".pdata", 0x3000, b"\1" * 24, 0x40000040), (b".data", 0x4000, b"\0" * 16, 0xC0000040),
+                (b".reloc", 0x5000, b"\0" * 8, 0x42000040)]
+    image = _built_dll(sections, guid, 3, (1, 0x50))
+    tx = "C:\\w\\crates\\wz-session-core\\src\\tx_buf.rs"
+    ptr = "/rustc/0123abcd\\library\\core\\src\\ptr\\mod.rs"
+    matcher = "C:\\w\\crates\\wz-session-core\\src\\keyexpr_match.rs"
+    vec = ("C:\\Users\\u\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\heapless-0.8.0"
+           "\\src\\vec.rs")
+    put = "C:\\w\\crates\\wz-capi-pico\\src\\put.rs"
+    end_site = pf.record(pf.S_INLINESITE_END, b"")
+    end = pf.record(pf.S_END, b"")
+    linker = pf.ModuleSpec("* Linker *", symbols=(
+        pf.section_record(1, 0x1000, len(text), 0x60000020, ".text"),
+        pf.group_record(1, 0, len(text), 0x60000020, ".text$mn"),
+        pf.section_record(2, 0x2000, len(rdata), 0x40000040, ".rdata"),
+        pf.group_record(2, 0, 0x20, 0x40000040, ".rdata"),
+        pf.group_record(2, 0x20, 0x10, 0x40000040, ".xdata"),
+        pf.group_record(2, 0x30, 0x10, 0x40000040, ".edata"),
+        pf.group_record(2, 0x40, 8, 0xC0000040, ".idata$5"),
+        pf.section_record(3, 0x3000, 24, 0x40000040, ".pdata"),
+        pf.group_record(3, 0, 24, 0x40000040, ".pdata")))
+    code = pf.ModuleSpec("wz", files=(tx, ptr, matcher, vec, put), symbols=(
+        pf.procedure_record(1, 0, 0x40, "wz_session_core::tx_buf::impl$3::write_wire<u8>"),
+        pf.site_record(0x1001, [(pf.BA_CHANGE_CODE_OFFSET, 0x10), (pf.BA_CHANGE_CODE_LENGTH, 0x10)]),
+        pf.site_record(0x1002, [(pf.BA_CHANGE_CODE_OFFSET, 0x18), (pf.BA_CHANGE_CODE_LENGTH, 4)]),
+        end_site, end_site,
+        pf.site_record(0x1003, [(pf.BA_CHANGE_CODE_LENGTH_AND_CODE_OFFSET, 8, 0x20),
+                                (pf.BA_CHANGE_FILE, pf.built_file_id(0)),
+                                (pf.BA_CHANGE_CODE_OFFSET_AND_LINE_OFFSET,
+                                 pf.signed_operand(2) << 4 | 8),
+                                (pf.BA_CHANGE_CODE_LENGTH, 4)], kind=pf.S_INLINESITE2),
+        end_site, end,
+        pf.procedure_record(1, 0x50, 0x20, "wz_capi_pico::put::z_put", kind=pf.S_GPROC32_ID),
+        pf.record(pf.S_PROC_ID_END, b"")),
+        lines=((1, 0, 0x40, ((0, 0, 10), (0x30, 0, 0))), (1, 0x50, 0x20, ((0, 4, 3),))),
+        inlinees=((0x1001, 2, 5), (0x1002, 1, 100), (0x1003, 3, 7)))
+    # A function the linker folded into z_put: its record is read second, and its rows (of
+    # tx_buf.rs) are no row of the body's.
+    folded = pf.ModuleSpec("folded", files=(tx,), symbols=(
+        pf.procedure_record(1, 0x50, 0x20, "wz_capi_pico::put::z_put_alias"), end),
+        lines=((1, 0x50, 0x20, ((0, 0, 1),)),))
+    publics = (pf.public_record(1, 0x50, "z_put"), pf.public_record(1, 0x80, "__chkstk"),
+               pf.public_record(2, 0x10, "a_constant"))
+    pdb = pf.build_test_pdb(guid, 3, 0x8664, [linker, code, folded], publics)
+
+    facts = pf.read_pdb(pdb)
+    module = facts.modules[1]
+    write_wire = module.procedures[0]
+    expect("the PDB's GUID, age, machine, modules and publics read back",
+           (facts.guid, facts.age, facts.machine) == (guid, 3, 0x8664)
+           and [m.name for m in facts.modules] == ["* Linker *", "wz", "folded"]
+           and [(p.segment, p.offset, p.name) for p in facts.publics]
+           == [(1, 0x50, "z_put"), (1, 0x80, "__chkstk"), (2, 0x10, "a_constant")])
+    expect("a procedure's sites keep their depth and parent, and a site's ranges start from its "
+           "inlinee's declared file and line",
+           [(s.parent, s.depth, s.inlinee) for s in write_wire.sites]
+           == [(-1, 1, 0x1001), (0, 2, 0x1002), (-1, 1, 0x1003)]
+           and [(r.start, r.end, r.file, r.line) for r in write_wire.sites[2].ranges]
+           == [(0x20, 0x28, pf.built_file_id(3), 7), (0x28, 0x2C, pf.built_file_id(0), 9)])
+    expect("an ID procedure closed by its own end record reads as a procedure",
+           [(p.offset, p.size, p.name) for p in module.procedures]
+           == [(0, 0x40, "wz_session_core::tx_buf::impl$3::write_wire<u8>"),
+               (0x50, 0x20, "wz_capi_pico::put::z_put")])
+    expect("a line block's rows and a module's files read back, by the file's checksum entry",
+           [(r.offset, r.file, r.line) for r in module.lines[(1, 0)].rows]
+           == [(0, 0, 10), (0x30, 0, 0)]
+           and module.files[pf.built_file_id(4)] == put
+           and module.inlinees[0x1003] == (pf.built_file_id(3), 7))
+    expect("the linker's sections and groups read back",
+           [(s.number, s.rva, s.name) for s in facts.modules[0].sections]
+           == [(1, 0x1000, ".text"), (2, 0x2000, ".rdata"), (3, 0x3000, ".pdata")]
+           and [(g.segment, g.offset, g.size, g.name) for g in facts.modules[0].groups][1:3]
+           == [(2, 0, 0x20, ".rdata"), (2, 0x20, 0x10, ".xdata")])
+    expect("a scope left open at a module's end is refused",
+           refused(lambda: pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [pf.ModuleSpec(
+               "open", symbols=(pf.procedure_record(1, 0, 4, "f"),))]))))
+    expect("a scope closed that was never opened is refused",
+           refused(lambda: pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [pf.ModuleSpec(
+               "closed", symbols=(end,))]))))
+
+    # The names and the paths.
+    expect("a debugger's name owns its path without generic arguments and nameless segments",
+           codeview_owner("wz_session_core::tx_buf::impl$3::write_wire<wz_x::Y<u8> >")
+           == ("wz_session_core::tx_buf::write_wire",)
+           and codeview_owner("wz_x::m::f::closure$0") == ("wz_x::m::f",)
+           and codeview_owner("core::ptr::drop_in_place<wz_x::Y>") == ("core::ptr::drop_in_place",))
+    expect("a method of an enum is read through the debugger's wrapper of its type",
+           codeview_owner("enum2$<wz_session_core::sn::Sn>::next")
+           == ("wz_session_core::sn::Sn::next",))
+    expect("a name of one segment, and one that is no path, own nothing",
+           codeview_owner("memcpy") == () and codeview_owner("tuple$<u8,u8>::f") == ())
+    shim = "_RNvCs9hJ03s5DiqP_7___rustc35___rust_no_alloc_shim_is_unstable_v2"
+    expect("a v0 public is read by the v0 reader, with or without x86's leading underscore",
+           public_owners(shim) == ("__rustc::__rust_no_alloc_shim_is_unstable_v2",)
+           and public_owners("_" + shim) == public_owners(shim)
+           and public_owners("z_put") == () and public_owners("_z_put") == ())
+    expect("a PDB's path reads with / and .. resolved",
+           pdb_path("C:\\w\\crates\\x\\..\\y\\src\\a.rs") == "C:/w/crates/y/src/a.rs"
+           and pdb_path(ptr) == "/rustc/0123abcd/library/core/src/ptr/mod.rs"
+           and language_runtime_file(pdb_path(ptr)))
+    expect("a registry crate's file is read from its path when no manifest is at hand",
+           registry_owner(pdb_path(vec)) == "heapless::vec"
+           and registry_owner("C:/c/registry/src/i/foo-bar-1.2.3/src/lib.rs") == "foo_bar"
+           and registry_owner("C:/w/crates/wz-x/src/a.rs") is None)
+    roots = binary_roots([pdb_path(tx), pdb_path(vec), pdb_path(ptr)], ROOT,
+                         pathlib.Path("/no/cargo"))
+    expect("the checkout and the cargo home a DLL names are found from its paths",
+           roots == [("C:/w", ROOT), ("C:/Users/u/.cargo", pathlib.Path("/no/cargo"))])
+
+    # Reading the DLL.
+    read = read_dll(image, pdb)
+    expect("a PDB of another build is refused, by its GUID and by its age",
+           refused(lambda: read_dll(image, pf.build_test_pdb(bytes(16), 3, 0x8664, [code])))
+           and refused(lambda: read_dll(image, pf.build_test_pdb(guid, 4, 0x8664, [code]))))
+    directory = 0x40 + 4 + 20 + 112 + 8 * DEBUG_DIRECTORY
+    expect("a DLL whose debug directory names no PDB is refused",
+           refused(lambda: dll_codeview(image[:directory] + bytes(8) + image[directory + 8:])))
+    by_address = {}
+    for symbol in read.symbols:
+        by_address.setdefault(symbol.address, set()).add((symbol.name, symbol.size))
+    expect("one body per address at its largest size, a folded record's name beside it, and a "
+           "public alone sized to its section's end less the fill",
+           by_address == {0x1000: {("wz_session_core::tx_buf::impl$3::write_wire<u8>", 0x40)},
+                          0x1050: {("wz_capi_pico::put::z_put", 0x20),
+                                   ("wz_capi_pico::put::z_put_alias", 0x20), ("z_put", 0x20)},
+                          0x1080: {("__chkstk", 8)}}
+           and read.recorded == frozenset((0x1000, 0x1050)))
+    expect("a public is shown by the debugger's name of its body's first record",
+           read.shown["z_put"] == "wz_capi_pico::put::z_put"
+           and read.shown["wz_capi_pico::put::z_put_alias"] == "wz_capi_pico::put::z_put")
+    placed = [(s.start, s.end, s.source, s.inlined, s.framed) for s in read.spans
+              if s.start < 0x1040]
+    expect("each byte goes to its innermost site's file, a runtime file inlined to its caller's, "
+           "and a line 0 to its function's file",
+           placed == [(0x1000, 0x1010, pdb_path(tx), None, False),
+                      (0x1010, 0x1018, pdb_path(matcher), None, False),
+                      (0x1018, 0x101C, pdb_path(matcher), pdb_path(ptr), False),
+                      (0x101C, 0x1020, pdb_path(matcher), None, False),
+                      (0x1020, 0x1028, pdb_path(vec), None, False),
+                      (0x1028, 0x1030, pdb_path(tx), None, False),
+                      (0x1030, 0x1040, pdb_path(tx), None, True)])
+    expect("a folded body's lines are its first record's",
+           [(s.start, s.end, s.source) for s in read.spans if 0x1050 <= s.start < 0x1070]
+           == [(0x1050, 0x1070, pdb_path(put))])
+
+    # By area, under rules of the test's own, so the arm holds the reading and not the ledger's.
+    table = {"areas": [{"id": a} for a in ("transport", "keyexpr", "doors", "language")],
+             "rules": {"wz": {"names": {"^_?z[a-z]?_": "doors"},
+                              "owners": {"wz_session_core": "transport",
+                                         "wz_session_core::keyexpr_match": "keyexpr",
+                                         "wz_capi_pico": "doors", "heapless": "language"}},
+                       "pico": {"names": {}, "owners": {}}}}
+    counted = count_dll(read, table, cargo_home=pathlib.Path("/no/cargo"))
+    expect("the DLL's bytes by area: the frames rule, a name rule over its own file, a folded "
+           "record left out, and a public alone unattributed",
+           counted.tallied.by_area == {"transport": 40, "keyexpr": 16, "doors": 32, "language": 8}
+           and counted.tallied.unattributed == [(8, ("__chkstk",))]
+           and counted.tallied.total == 104)
+    expect("the owners of the files are read from the checkout and from a registry path",
+           counted.sources[pdb_path(tx)] == ("wz_session_core::tx_buf", BY_PATH)
+           and counted.sources[pdb_path(vec)] == ("heapless::vec", BY_PATH))
+    bridge = dll_bridge(image, read, counted.bodies)
+    expect("the text by part adds up to the text the Windows rows read",
+           bridge["kinds"] == {BRIDGE_FUNCTIONS: 96, BRIDGE_UNRECORDED: 8, BRIDGE_INT3: 30,
+                               BRIDGE_ZERO: 4, BRIDGE_OTHER_CODE: 6, BRIDGE_UNWIND_TABLE: 24,
+                               BRIDGE_UNWIND_RECORDS: 16, BRIDGE_IMPORTS: 8, BRIDGE_EXPORTS: 16,
+                               BRIDGE_DATA: 32, BRIDGE_OUTSIDE: len(rdata) - 0x48}
+           and bridge["total"] == pico_windows_package.pe_sizes(image)["text"] == 306)
+    report = dll_report("pico-api-windows-x64", "t.dll", "t.pdb", read.machine, "2026-11-28",
+                        area_ids(table), counted, read.shown, 306, bridge)
+    expect("the report lists every area and the unattributed bytes, and reads back as JSON",
+           list(report["areas"]) == ["transport", "keyexpr", "doors", "language",
+                                     UNATTRIBUTED_AREA]
+           and report["areas"]["keyexpr"]["wz"]["inlined"] == 4
+           and report["areas"]["transport"]["wz"]["framed"] == 16
+           and json.loads(json.dumps(report)) == report
+           and any(line.endswith("keyexpr: 16 B in 1 bodies, 0 B by symbol (+16)")
+                   for line in dll_lines(report, None)))
+
+    # The case and the twin.
+    expect("a DLL of the other width than its case's is refused, and one of its width is not",
+           dll_machine_finding("pico-api-windows-x86", 0x8664) is not None
+           and dll_machine_finding("pico-api-windows-x64", 0x8664) is None)
+    ledger_ids = list(ledger_cases(load_ledger()))
+    expect("the like-for-like DLL's twin is the ledger case of its profile, and the release DLL "
+           "and a door's row have none",
+           twin_case("pico-api-windows-x64", ledger_ids) == "pico-api-coop-nostd"
+           and twin_case("pico-api-windows-x86", ledger_ids) == "pico-api-coop-nostd"
+           and twin_case("pico-release-windows-x64", ledger_ids) is None
+           and twin_case("pico-api-windows-x64-with-time-base", ledger_ids) is None
+           and twin_case("pico-api-windows-x64", []) is None)
+    twin = twin_from_report({"areas": {"transport": {"wz": {"bytes": 30, "owners": [
+        {"owner": "wz_session_core::tx_buf", "bytes": 25},
+        {"owner": "wz_session_core::sn", "bytes": 5}]}, "pico": {}}}})
+    compared = twin_comparison({a: s["wz"] for a, s in report["areas"].items()}, twin or {})
+    expect("the excess by area and, from a report, by owner, the largest first",
+           compared["transport"]["excess"] == 10
+           and [(r["owner"], r["excess"]) for r in compared["transport"]["owners"]]
+           == [("wz_session_core::tx_buf", 15), ("wz_session_core::sn", -5)]
+           and compared["keyexpr"] == {"dll": 16, "twin": 0, "excess": 16})
+    expect("the committed rows give area totals alone, and a DLL's report is no twin",
+           twin_from_rows({"transport": {"reading": {"wz_text": 30, "date": "d"}},
+                           "codec": {"verdict": "win"}}) == {"transport": {"bytes": 30, "date": "d"}}
+           and "owners" not in twin_comparison({}, {"transport": {"bytes": 30}})["transport"]
+           and twin_from_report(report) is None)
+    expect("the text's excess splits into the functions' and the rest's",
+           twin_text_split(306, 104, 250, 90)
+           == {"dll_text": 306, "twin_text": 250, "excess": 56, "functions": 14, "rest": 42})
+
 
 _SELFTEST_C = """\
 /* a comment with a body { in it } */
@@ -4354,6 +5418,8 @@ def cmd_selftest() -> int:
            and pf_lines[-1].endswith("15 against 13 (1.1538) at base, 38 against 18 (2.1111) "
                                      "after the last step"))
 
+    dll_selftest(expect)
+
     print(f"  size-ledger selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -4369,11 +5435,27 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
     parser.add_argument("--part")
+    parser.add_argument("--dll")
+    parser.add_argument("--pdb")
+    parser.add_argument("--twin")
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
+    if args.dll is None and (args.pdb is not None or args.twin is not None):
+        print("  size-ledger: --pdb and --twin go with --dll", file=sys.stderr)
+        return 2
+    if args.dll is not None:
+        if (argv[1] != "--explain" or len(args.ids) != 1 or args.part is not None
+                or args.shards is not None or args.shard is not None):
+            print("  size-ledger: --dll is read by --explain, for one Windows case, on no shard",
+                  file=sys.stderr)
+            return 2
+        sys.stdout.reconfigure(line_buffering=True)
+        return cmd_explain_dll(args.ids[0], pathlib.Path(args.dll),
+                               None if args.pdb is None else pathlib.Path(args.pdb),
+                               None if args.twin is None else pathlib.Path(args.twin))
     shard = None
     if argv[1] == "--per-feature" and (args.part is not None or args.shards is not None
                                        or args.shard is not None):
