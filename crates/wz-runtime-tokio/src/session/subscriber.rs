@@ -281,6 +281,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             cell: cell.clone(),
             queue: self.fires.clone(),
             batch: None,
+            spare: Arc::new(R::new_mutex(PlainLists::default())),
         };
         (
             cell,
@@ -308,6 +309,10 @@ struct DeferredSampleSink<R: SessionRuntime> {
     queue: wz_session_core::deferred_fire::DeferredFireQueue<R>,
     /// The plain `Put`s of the frame being delivered, gathered until its end.
     batch: Option<PlainBatch>,
+    /// The lists of a frame whose job has run, handed back by the job for the next frame to
+    /// gather into: a frame of a stream is gathered and delivered with the room the frame
+    /// before it made, not with lists, and key text, of its own.
+    spare: Arc<<R as Runtime>::Mutex<PlainLists>>,
 }
 
 /// What a callback is called with for the plain `Put`s of one frame.
@@ -319,12 +324,42 @@ struct PlainBatch {
     /// and not for every payload, a range of it, the callback is handed.
     single_run: bool,
     reliability: wz_session_core::reliability::Reliability,
-    /// The distinct keys of the frame, in order of first appearance; a stream has one.
+    /// The distinct keys of the frame, in order of first appearance, and the room of earlier
+    /// frames' after them; a stream has one.
+    lists: PlainLists,
+    /// How many of `lists.keys` are this frame's.
+    keys_held: usize,
+}
+
+/// The two lists a frame's plain `Put`s are gathered in, which pass from one frame to the next.
+#[derive(Default)]
+struct PlainLists {
     keys: Vec<String>,
     items: Vec<PlainItem>,
 }
 
-/// One gathered `Put`: its key (an index into [`PlainBatch::keys`]), the range of the
+impl PlainBatch {
+    /// The entry of `key` among this frame's keys, made in the room of an earlier frame's key
+    /// when there is one.
+    fn key_entry(&mut self, key: &str) -> usize {
+        let held = self.lists.keys.get(..self.keys_held).unwrap_or_default();
+        if let Some(index) = held.iter().rposition(|known| known == key) {
+            return index;
+        }
+        let index = self.keys_held;
+        match self.lists.keys.get_mut(index) {
+            Some(room) => {
+                room.clear();
+                room.push_str(key);
+            }
+            None => self.lists.keys.push(String::from(key)),
+        }
+        self.keys_held += 1;
+        index
+    }
+}
+
+/// One gathered `Put`: its key (an index into the frame's keys), the range of the
 /// frame that is its payload, and its QoS.
 struct PlainItem {
     key: u32,
@@ -340,34 +375,29 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
     }
 
     fn plain(&mut self, sample: &wz_session_core::sink::PlainSample<'_>) {
+        let spare = &self.spare;
         let batch = self.batch.get_or_insert_with(|| PlainBatch {
             frame: sample.frame().clone(),
             single_run: sample.frame().single_run_len().is_some(),
             reliability: sample.reliability(),
-            keys: Vec::new(),
-            items: Vec::new(),
+            lists: R::with_mutex_mut(spare, core::mem::take),
+            keys_held: 0,
         });
         let key = sample.keyexpr();
         // A sample that names the key of the one offered before it in this frame, to every sink
         // alike, was given the entry of that one: no text is compared. Otherwise the last key
         // first, since consecutive messages of a stream carry the same one.
         let repeated = if sample.repeats_previous_key() {
-            batch.items.last().map(|last| last.key as usize)
+            batch.lists.items.last().map(|last| last.key as usize)
         } else {
             None
         };
         let index = match repeated {
             Some(index) => index,
-            None => match batch.keys.iter().rposition(|held| held == key) {
-                Some(index) => index,
-                None => {
-                    batch.keys.push(String::from(key));
-                    batch.keys.len() - 1
-                }
-            },
+            None => batch.key_entry(key),
         };
         let range = sample.payload_range();
-        batch.items.push(PlainItem {
+        batch.lists.items.push(PlainItem {
             key: index as u32,
             range: (range.start as u32, range.end as u32),
             qos: sample.qos(),
@@ -380,12 +410,13 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
         };
         let cell = self.cell.clone();
         let watched = cell.clone();
+        let spare = Arc::clone(&self.spare);
         cell.stage(&self.queue, move |cb| {
             // The entry of the key the callback was handed last in this loop: an item on the
             // same entry names the same key, which the callback is told so that it need not
             // read the text to find out.
             let mut previous = None;
-            for item in &batch.items {
+            for item in &batch.lists.items {
                 // A call that undeclared the subscriber stops the calls after it, as the
                 // cell stops a later job: the callback is not started again once its
                 // undeclare has returned.
@@ -393,7 +424,7 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
                     break;
                 }
                 let mut sample = wz_session_core::sink::PlainSample::new(
-                    &batch.keys[item.key as usize],
+                    &batch.lists.keys[item.key as usize],
                     &batch.frame,
                     item.range,
                     batch.reliability,
@@ -408,6 +439,14 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
                 previous = Some(item.key);
                 cb(&sample);
             }
+            // The frame goes back to its pool now; the lists go back to the sink, emptied of
+            // items and keeping their key text's room for the next frame.
+            let PlainBatch {
+                frame, mut lists, ..
+            } = batch;
+            drop(frame);
+            lists.items.clear();
+            R::with_mutex_mut(&spare, |held| *held = lists);
         });
     }
 }
@@ -764,3 +803,62 @@ impl std::fmt::Display for SubscribeError {
 
 #[cfg(feature = "transport-unicast")]
 impl std::error::Error for SubscribeError {}
+
+#[cfg(test)]
+mod plain_lists_tests {
+    use super::*;
+    use wz_session_core::sink::{FrameSink as _, PlainSample};
+
+    /// A frame gathered in the lists the frame before it handed back delivers its own keys and
+    /// payloads. Its keys are written over the earlier frame's text and never looked up in it: a
+    /// lookup that found `k/b` in the first frame's room would hand it out while the room is
+    /// still free, and the third key, written there next, would rename the item that took it.
+    #[test]
+    fn a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys() {
+        let delivered: Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+        let seen = Arc::clone(&delivered);
+        let callback: BoxedSampleCallback = Box::new(move |view: &dyn SampleView| {
+            seen.lock()
+                .expect("the log")
+                .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+        });
+        let queue = wz_session_core::deferred_fire::DeferredFireQueue::<TokioRuntime>::new();
+        let mut sink = DeferredSampleSink {
+            cell: wz_session_core::deferred_fire::DeferredListenerCell::new(callback),
+            queue: queue.clone(),
+            batch: None,
+            spare: Arc::new(TokioRuntime::new_mutex(PlainLists::default())),
+        };
+        let serializer = TokioRuntime::new_mutex(());
+        let frame = wz_session_core::link::RxBytes::from(b"abcdefghij".to_vec());
+        let reliability = wz_session_core::reliability::Reliability::default();
+        let mut deliver = |puts: &[(&str, (u32, u32))]| {
+            for &(key, range) in puts {
+                sink.plain(&PlainSample::new(key, &frame, range, reliability, None));
+            }
+            sink.plain_frame_end();
+            queue.drain(&serializer);
+        };
+        deliver(&[("k/a", (0, 2)), ("k/b", (2, 4))]);
+        deliver(&[("k/b", (4, 6)), ("k/x", (6, 8)), ("k/y", (8, 10))]);
+        let expected: Vec<(String, Vec<u8>)> = [
+            ("k/a", "ab"),
+            ("k/b", "cd"),
+            ("k/b", "ef"),
+            ("k/x", "gh"),
+            ("k/y", "ij"),
+        ]
+        .iter()
+        .map(|(key, payload)| ((*key).to_owned(), payload.as_bytes().to_vec()))
+        .collect();
+        assert_eq!(*delivered.lock().expect("the log"), expected);
+        let kept = TokioRuntime::with_mutex_mut(&sink.spare, |lists| {
+            (lists.keys.len(), lists.items.is_empty())
+        });
+        assert_eq!(
+            kept,
+            (3, true),
+            "the lists come back with their keys' room and no items"
+        );
+    }
+}
