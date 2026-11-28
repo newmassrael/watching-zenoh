@@ -222,7 +222,12 @@ enum TcpWrite {
 /// when the send buffer has room again after a write that found none, and not for each message
 /// the link receives.
 #[cfg(unix)]
-struct WritableSocket(tokio::io::unix::AsyncFd<std::net::TcpStream>);
+struct WritableSocket(
+    tokio::io::unix::AsyncFd<std::net::TcpStream>,
+    /// The interest the registration was made with, for a test to read.
+    #[cfg(test)]
+    tokio::io::Interest,
+);
 
 #[cfg(unix)]
 impl WritableSocket {
@@ -235,9 +240,13 @@ impl WritableSocket {
     fn of(stream: &TcpStream) -> io::Result<Self> {
         use std::os::fd::AsFd;
         let duplicate = std::net::TcpStream::from(stream.as_fd().try_clone_to_owned()?);
-        let registered =
-            tokio::io::unix::AsyncFd::with_interest(duplicate, tokio::io::Interest::WRITABLE)?;
-        Ok(Self(registered))
+        let interest = tokio::io::Interest::WRITABLE;
+        let registered = tokio::io::unix::AsyncFd::with_interest(duplicate, interest)?;
+        Ok(Self(
+            registered,
+            #[cfg(test)]
+            interest,
+        ))
     }
 
     fn poll_write(
@@ -1008,73 +1017,94 @@ pub(crate) fn tcp_link_mtu(stream: &TcpStream, rule: TcpLinkMtu) -> usize {
 mod tests {
     use super::*;
 
-    /// A segment that arrives on a TCP link wakes the reactor that reads it and no other.
-    ///
-    /// The link is made on one runtime and its read half is taken to a thread with a runtime of
-    /// its own, as a face read on its own thread is. While the write half's registration asked
-    /// for readability too, every segment woke the runtime that made the link: its worker left
-    /// its wait, found no task to run and parked again, once a segment. The control is the
-    /// write half itself, written and shut after the reads: the registration that asks for
-    /// writability alone still writes, and still ends the stream.
-    #[cfg(all(unix, target_has_atomic = "64"))]
+    /// A connected TCP pair of std streams: the client end, blocking, and the accepted end,
+    /// non-blocking as a stream registered with a reactor must be.
+    #[cfg(unix)]
+    fn tcp_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client =
+            std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (accepted, _) = listener.accept().expect("accept");
+        accepted.set_nonblocking(true).expect("non-blocking");
+        (client, accepted)
+    }
+
+    #[cfg(unix)]
+    fn current_thread_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// The write half asks its reactor for writability and nothing else. An arriving segment is
+    /// an event of readability, so a registration that asked for it too would wake the reactor
+    /// the link was made on for every segment, wherever the reader is read. Red on `split_tcp`
+    /// falling back to tokio's split, or on `WritableSocket::of` asking for readability.
+    #[cfg(unix)]
     #[test]
-    fn a_received_segment_wakes_only_the_reactor_that_reads_it() {
+    fn the_write_half_of_a_tcp_link_is_registered_for_writability_alone() {
+        let made_on = current_thread_runtime();
+        let (_client, accepted) = tcp_pair();
+        let _made_here = made_on.enter();
+        let (reader, writer) = split_tcp(TcpStream::from_std(accepted).expect("register"));
+        assert!(
+            matches!(reader.0, TcpReadInner::Own(_)),
+            "the read half owns the stream and its registration"
+        );
+        let TcpWrite::Writable(writer) = &writer else {
+            panic!("the write half fell back to tokio's split, sharing the reader's registration");
+        };
+        assert_eq!(writer.1, tokio::io::Interest::WRITABLE);
+    }
+
+    /// A rebound reader waits on its own reactor and on no other: the runtime the link was made
+    /// on is shut down after the rebind and before a byte is sent, and the reader still takes
+    /// every byte. A read left registered there would end in tokio's error of a reactor gone.
+    /// The writer, registered on a runtime that lives on, still writes and still ends the
+    /// stream: the registration that asks for writability alone is a working write half. Red on
+    /// `rebind_to_current_runtime` keeping the old registration, or on `split_tcp` falling back
+    /// to halves that share the registration of the runtime shut down.
+    #[cfg(unix)]
+    #[test]
+    fn a_rebound_reader_reads_on_after_the_runtime_that_made_the_link_is_gone() {
         use std::io::{Read as _, Write as _};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        const SEGMENTS: u64 = 40;
-        let maker = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let mut client =
-            std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        client.set_nodelay(true).expect("nodelay");
-        let (accepted, _) = listener.accept().expect("accept");
-        accepted.set_nonblocking(true).expect("non-blocking");
-        let (reader, mut writer) = {
-            let _made_here = maker.enter();
-            split_tcp(TcpStream::from_std(accepted).expect("register"))
+        const BYTES: usize = 40;
+        let made_on = current_thread_runtime();
+        let writes_on = current_thread_runtime();
+        let (mut client, accepted) = tcp_pair();
+        let stream = {
+            let _made_here = made_on.enter();
+            TcpStream::from_std(accepted).expect("register")
         };
-        assert!(
-            matches!(writer, TcpWrite::Writable(_)),
-            "the write half has a registration of its own"
-        );
+        let (reader, mut writer) = {
+            let _writes_here = writes_on.enter();
+            split_tcp(stream)
+        };
         let (rebound, is_rebound) = std::sync::mpsc::channel();
         let reading = std::thread::spawn(move || {
-            let own = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime");
-            own.block_on(async move {
+            current_thread_runtime().block_on(async move {
                 let mut reader = reader;
                 reader.rebind_to_current_runtime().expect("rebind");
                 rebound.send(()).expect("rebound");
                 let mut byte = [0u8; 1];
-                for _ in 0..SEGMENTS {
-                    reader.read_exact(&mut byte).await.expect("a segment");
+                for _ in 0..BYTES {
+                    reader.read_exact(&mut byte).await.expect("a byte");
                 }
             });
         });
         is_rebound.recv().expect("the reader was rebound");
-        // Letting go of the old registration may wake the worker once; that is not a segment.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let parks = || maker.metrics().worker_park_count(0);
-        let before = parks();
-        for _ in 0..SEGMENTS {
+        drop(made_on);
+        for _ in 0..BYTES {
             client.write_all(&[7]).expect("send");
-            std::thread::sleep(std::time::Duration::from_millis(3));
         }
-        reading.join().expect("the reader took every segment");
-        let woken = parks().saturating_sub(before);
-        assert!(
-            woken < SEGMENTS / 4,
-            "the runtime that made the link was woken {woken} times by {SEGMENTS} segments"
-        );
+        reading
+            .join()
+            .expect("the reader took every byte on its own reactor");
 
-        maker.block_on(async {
+        writes_on.block_on(async {
             writer.write_all(b"ok").await.expect("write");
             writer.shutdown().await.expect("shutdown");
         });
