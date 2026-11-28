@@ -4115,6 +4115,27 @@ fn a_callback_that_drains_for_its_own_call_does_not_wait_for_itself() {
     publisher.join().unwrap();
 }
 
+/// The drain that follows every dispatch reads one word when nothing is staged, which is the
+/// common case once a dispatch makes its subscribers' calls itself: it returns while another
+/// thread holds the observer, which it took before only to find the queue empty. Red on a drain
+/// that takes the observer before it knows something is staged.
+#[test]
+fn a_drain_with_nothing_staged_returns_while_the_observer_is_held() {
+    let (session, _driver) = build_session();
+    let held = session.observer().lock().unwrap();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let drainer = {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(session.drain_deferred_fires());
+        })
+    };
+    let heard = done.recv_timeout(std::time::Duration::from_secs(5));
+    drop(held);
+    drainer.join().unwrap();
+    assert_eq!(heard, Ok(0), "the drain waited for the observer");
+}
+
 /// R2953 (open-debt item 836) — a query this session asked of ITSELF and a
 /// handler kept is waited for, as upstream's is: the GET's final comes when
 /// the held query is dropped, not when the handler returns, and a reply the

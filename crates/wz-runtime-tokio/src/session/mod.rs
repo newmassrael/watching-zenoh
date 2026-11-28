@@ -2705,6 +2705,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// drain-after-dispatch contract); calling it while holding the
     /// observer lock self-deadlocks on the first take.
     pub fn drain_deferred_fires(&self) -> usize {
+        // Nothing staged runs no callback, so the thread is not counted inside a drain for it,
+        // and the queue's count is the one word read.
+        if self.fires.is_empty() {
+            return 0;
+        }
         let _draining = Draining::enter();
         self.fires.drain(&self.observer)
     }
