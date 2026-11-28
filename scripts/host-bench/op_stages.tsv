@@ -60,6 +60,9 @@
 *	W	@caller	*EntityPlaces>::*
 *	W	@caller	wz_capi_coop::engine::registry::place_of
 *	W	@caller	*HeldKey>::release
+*	W	@caller	sce_forge_runtime::codec::encode_*
+*	W	@caller	sce_forge_runtime::fixed_list::*
+*	W	@caller	*kept::Kept>::*
 # the probe: its paced loop, its wait for the final and its two callbacks
 get	*	probe	op_get
 get	*	probe	on_reply
@@ -74,7 +77,7 @@ get	W	entry	z_get
 get	W	entry	z_get_options_default
 get	W	entry	wz_capi_pico::get::get_inner
 get	W	entry	*GetMoved*
-get	W	entry	*object_slot::Lender*::lend
+get	W	entry	*object_slot::Lender*::lend*
 get	W	entry	wz_capi_pico::session::open_session_handle
 get	W	entry	wz_capi_pico::keyexpr::*
 get	W	entry	*KeyText*
@@ -102,6 +105,9 @@ get	W	register	*Lock*>::with::<*open_leg*
 get	W	register	*>::next_up_face
 get	W	register	*QueryOptionsOf>::*
 get	W	register	wz_session_core::selector_params::*
+get	W	register	*SessionTables<*>::begin_get
+get	W	register	*link_life::UnicastLink>::phase
+get	W	register	wz_capi_coop::engine::abi_names
 get	P	register	_z_query
 get	P	register	_z_unsafe_register_pending_query
 get	P	register	_z_register_pending_query
@@ -125,6 +131,17 @@ get	W	request	*>::write_owed
 get	W	request	*>::wait_for_room
 get	W	request	wz_session_core::frame_encode::*
 get	W	request	*StreamSocket>::write
+get	W	request	*SessionLinkActions*>::dispatch_network_message_in*
+get	W	request	*TxRoute*
+get	W	request	*TransportTx*>::emit_on_link
+get	W	request	*CoopEngine*>::ask_get_legs*
+get	W	request	wz_capi_coop::engine::send_through*
+get	W	request	*CoopEngine*>::hold_faces
+get	W	request	*direct::FacesMark*
+get	W	request	*direct::FacesHeld*
+get	W	request	*faces::SiteSend*
+get	W	request	*faces::FaceSite*>::hold_send
+get	W	request	*>::owes_write_if_free
 get	*	request	send
 get	P	request	_z_send_n_msg
 get	P	request	_z_transport_tx_send_n_msg*
@@ -140,13 +157,15 @@ get	P	request	_z_link_send_wbuf
 get	P	request	_z_f_link_write_tcp
 get	P	request	_z_tcp_write
 get	P	request	_z_sn_increment
-# the read task: its wait for the socket and its wake
+# the read task: what it waits on, its wait for the socket and its wake
 get	W	wait	*Core*>::idle_wait
 get	W	wait	wz_runtime_posix::net::poll_on
 get	W	wait	*IdleWait>::wait*
 get	W	wait	*LinkSupervisor*>::waited
 get	W	wait	*ClockSource>::now_us
 get	W	wait	wz_host_sync::*
+get	W	wait	*CoopEngine*>::link_wait
+get	W	wait	*Iter<wz_runtime_coop::session_drive::LinkWait>*
 get	*	wait	poll
 get	*	wait	select
 get	P	wait	__fdelt_chk
@@ -155,7 +174,9 @@ get	P	wait	_z_unicast_wait_iter_*
 get	P	wait	_zp_unicast_read_task_fn
 get	P	wait	z_clock_*
 get	P	wait	zp_clock_*
-# the executor's pass and the round of deliveries
+# what the read runs and when: zenoh-pico's executor over its futures; on wz, a face's turn (its
+# life looked at, its pump stepped, its timers' next due, the facts the step tells its place) and
+# the drain of the deliveries a frame put off
 get	W	executor	*CoopEngine*>::step_after
 get	W	executor	*Core*>::run_tasks_at
 get	W	executor	*ExecutorState>::*
@@ -164,6 +185,13 @@ get	W	executor	*RoundGate*
 get	W	executor	*round::Round*
 get	W	executor	*CoopEngine*>::hand_out
 get	W	executor	*executor::Taking*
+get	W	executor	*CoopEngine*>::face_turn
+get	W	executor	*CoopEngine*>::step_pump
+get	W	executor	*TransportTimers>::*
+get	W	executor	*DirectSlot*>::tell_facts
+get	W	executor	*DirectSlot*>::pay_site
+get	W	executor	*LinkSupervisor*>::read_node
+get	W	executor	*DirectSink*>::drain_pushes
 get	P	executor	_z_executor_*
 get	P	executor	_z_background_executor_*
 get	P	executor	_z_fut_*
@@ -174,6 +202,7 @@ get	W	read	*LinkSession*>::take_input*
 get	W	read	*UnicastRx*
 get	W	read	wz_session_core::drive::*
 get	W	read	wz_session_core::network_message::walk_records
+get	W	read	<wz_session_core::drive::*
 get	*	read	recv
 get	P	read	_z_link_socket_recv_zbuf
 get	P	read	_z_link_recv_zbuf
@@ -198,6 +227,10 @@ get	W	decode	*SceCursor*
 get	W	decode	*>::decode_into
 get	W	decode	*InPlaceExtChain*
 get	W	decode	*judge_ent*
+get	W	decode	wz_session_core::network_message::body_read::*
+get	W	decode	sce_forge_runtime::chain::read_chain_into*
+get	W	decode	<wz_codecs::*>::read_*
+get	W	decode	*SceReader>::*
 get	P	decode	_z_network_message_decode
 get	P	decode	_z_response_decode*
 get	P	decode	_z_response_final_decode
@@ -210,7 +243,6 @@ get	P	decode	_z_*_decode_as_ref
 get	P	decode	_z_bytes_decode
 # the reply handed to its get and to the program's callback
 get	W	reply	*FaceDispatch*
-get	W	reply	*SessionLinkActions*>::dispatch_network_message_in*
 get	W	reply	*CoopEngine*>::deliver*
 get	W	reply	*ReplyRegistry*>::deliver_lent*
 get	W	reply	*ConsolidatingSink*>::on_reply
@@ -221,6 +253,14 @@ get	W	reply	wz_capi_pico::get::leg_callback::call
 get	W	reply	wz_session_core::keyexpr_match::*
 get	W	reply	*flush_pending_replies*
 get	W	reply	wz_capi_pico::reply_keyexpr::*
+get	W	reply	wz_capi_coop::engine::registry::admit_to
+get	W	reply	*Registry>::admit_reply
+get	W	reply	*Registry>::take_lent_answer
+get	W	reply	*CoopEngine*>::hand_lent_reply
+get	W	reply	*CoopEngine*>::hand_reply
+get	W	reply	*CoopEngine*>::make_get_call
+get	W	reply	*DirectSink* as wz_session_core::driver_loop::EventSink>::event
+get	W	reply	*SampleMarshal>::bind_over
 get	*	reply	z_reply_is_ok
 get	P	reply	_z_handle_network_message
 get	P	reply	_z_trigger_reply_partial
@@ -242,6 +282,12 @@ get	W	final	*object_slot::Lender*::give_back
 get	W	final	*CoopEngine*>::let_go_of_released
 get	W	final	core::ptr::drop_glue::<*ConsolidatingSink*
 get	W	final	*reconcile_face
+get	W	final	*SessionTables<*>::retire_get
+get	W	final	*SessionTables<*>::end_leg
+get	W	final	*Registry>::forget_get
+get	W	final	*CoopEngine*>::end_asker*
+get	W	final	wz_capi_pico::get::release_get
+get	W	final	wz_capi_pico::object_slot::give_back_lent_place
 get	P	final	_z_trigger_reply_final
 get	P	final	_z_trigger_query_reply_final
 get	P	final	_z_pending_query_*

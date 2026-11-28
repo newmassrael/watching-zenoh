@@ -462,6 +462,12 @@ def cmd_selftest() -> int:
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
     expect("the committed rules read whole and name the get's stages",
            "unclassified" in stage_order(committed, "get") and len(stage_order(committed, "get")) > 2, True)
+    on_wz = Classifier(committed, "get", "W")
+    expect("the committed rules: a face's turn on the read is the get's executor stage",
+           on_wz.stage("<wz_capi_coop::engine::CoopEngine<L, C>>::face_turn"), "executor")
+    expect("the committed rules: the Request handed to its link is request, ahead of the reply's rows",
+           on_wz.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>"
+                       "::dispatch_network_message_in::<false>"), "request")
     print(f"  op-stages selftest: {ok}/{ok + bad} pass")
     return 0 if bad == 0 else 1
 
