@@ -61,7 +61,7 @@ count leaves out. Step S0a (section 6) replaces this table with bytes by area.
 |---|---|---:|---|---:|
 | C façade | `wz-capi-c` | 26,125 | zenoh-c `src/` | 13,211 |
 | Rust façade | `wz-zenoh` | 25,532 | `zenoh/src/api` | 12,672 |
-| of which the session handle | `wz-zenoh` `api/session.rs` | 14,694 | `zenoh/src/api/session.rs` | 3,266 |
+| of which the session handle | `crates/wz-zenoh/src/api/session.rs` | 14,694 | `zenoh/src/api/session.rs` @ `pub fn zid(&self) -> ZenohId {` | 3,266 |
 | a session model between the façades and the routing | `wz-capi-core` `faces` 6,954, `wz-capi-port` 4,781, `wz-runtime-tokio` `session/` 9,686 | 21,421 | none: its facts are the API session's and the routing tables' | 0 |
 | routing: dispatcher, hats, route memos, interests, link state, gossip | `wz-runtime-tokio` `router_forward` and the modules it computes through | 15,308 | `zenoh/src/net/routing` | 15,589 |
 | open, accept, the faces' lifecycle, reconnect, scouting's glue | `wz-capi-core` `drive` 5,894 (its router node 2,159 of them), `wz-runtime-tokio` 15,214 | 21,108 | `zenoh/src/net/runtime` 3,546, the transport managers 1,783 | 5,329 |
@@ -108,7 +108,7 @@ What each layer holds, read from its fields:
   `SampleTarget` alike) and a copy of the entity's key (`DeclaredKeyexpr`); its session handle
   is `SessionHandle::Registry | Node`. It names `wz_runtime_tokio` 295 times in 33 of its 60
   files. `wz-zenoh`'s session is `Engine::Tokio(SessionState) | Engine::Router(RouterEngine)`
-  (`api/session.rs`, named 94 times in that file), and its `SessionInner` keeps nine lists under
+  (`crates/wz-zenoh/src/api/session.rs`, named 94 times in that file), and its `SessionInner` keeps nine lists under
   nine locks of what the session declared (subscriptions, publishers, queryables, queriers with
   their queries, pending queries, matching listeners, tokens, transport and link listeners) for
   its close to let go of; the node arm keeps a key table of its own (`RouterKeys`) and an id
