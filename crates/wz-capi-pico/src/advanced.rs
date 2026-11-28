@@ -48,7 +48,6 @@ use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 use core::time::Duration;
 
-use wz_capi_port::lodge::{Lodging, Strong};
 use wz_capi_port::os::{condvar_in, mutex_in, Condvar, Mutex};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
@@ -1156,6 +1155,10 @@ pub(crate) struct AdvSubState {
     /// holds open as a background subscriber's closure does; read only while the session is open.
     /// `None` for a state made with no session (a face-less test subscriber).
     session: Option<crate::ffi::CountIn>,
+    /// The forms that name the subscriber's entities, made here once the place is filled
+    /// ([`write_forms`]) and lent to the subscriber with no count: it is their one holder, so
+    /// they are let go of after it, with the state ([`retire_state`]).
+    forms: core::mem::MaybeUninit<PicoSubscriberForms>,
 }
 
 /// An advanced subscriber's place: its state, which its owner lets go of, and what the host reads
@@ -1191,16 +1194,13 @@ impl SampleKept {
 /// The miss listeners' set lies here too, written with the part and ended with the place
 /// ([`end_miss_set`]): the owner, the host's listener and each owned listener's handle reach it
 /// apart, and each holds the place while it does (the host's part its hold, a handle a keep), so
-/// the set needs no count of its own. So do the forms that name the subscriber's entities, with a
-/// keep of their own, and the rooms of the anchors those names stand on, each anchor keeping the
-/// place while it stands.
+/// the set needs no count of its own. So do the rooms of the anchors the names of the
+/// subscriber's entities stand on, each anchor keeping the place while it stands.
 pub(crate) struct AdvSubKept {
     sample: SampleKept,
     core: SubscriberCore<EngineHold>,
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
     miss: MissRooms,
-    forms: core::mem::MaybeUninit<Lodging<PicoSubscriberForms>>,
-    forms_keep: core::mem::MaybeUninit<crate::ffi::KeptIn>,
     anchors: AnchorRooms,
 }
 
@@ -1220,8 +1220,6 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
             MissRooms::write_in(NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).miss)));
-            core::ptr::addr_of_mut!((*at).forms).write(Lodging::vacant());
-            core::ptr::addr_of_mut!((*at).forms_keep).write(core::mem::MaybeUninit::uninit());
             AnchorRooms::write_vacant(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).anchors
             )));
@@ -1233,8 +1231,6 @@ impl AdvSubKept {
                 core: _,
                 core_hold: _,
                 miss: _,
-                forms: _,
-                forms_keep: _,
                 anchors: _,
             } = kept;
         };
@@ -1274,51 +1270,48 @@ unsafe fn miss_set<'a>(state: *const AdvSubState) -> &'a MissRooms {
     }
 }
 
-/// The forms of an advanced subscriber's entities, lodged in its place beside the rooms of their
-/// anchors, with a keep of the place held until the forms' last count is let go of
-/// ([`let_go_forms_place`]); each anchor lodged keeps the place too while it stands.
+/// The forms of an advanced subscriber's entities, made in its state beside the subscriber, their
+/// one holder, and lent to it with no count ([`FormsHandle::lent`]); they lodge each anchor in the
+/// rooms of the place's kept part, and each anchor lodged keeps the place while it stands.
 ///
 /// # Safety
 /// `state` was filled for an `AdvSubPlace`, its owner holds it until the subscriber's entities
-/// are declared, and no forms are lodged in it yet.
-unsafe fn lodge_forms(
+/// are declared, its forms are not written yet, and they are let go of after every copy of the
+/// handle answered ([`retire_state`]).
+unsafe fn write_forms(
     state: *mut AdvSubState,
     session: PicoSession<'_>,
     base: DeclaredKeyexpr,
-) -> Strong<PicoSubscriberForms> {
-    // SAFETY: the caller's; the keep is written before the forms are lodged, and the forms and
-    // the rooms lie in the place, which stands while the keep or an anchor's keep is held.
+) -> FormsHandle {
+    // SAFETY: the caller's: the forms are made in the state's field for them, which stays where it
+    // is while the state does; the rooms lie in the place, vacant, and stand while an anchor's keep
+    // of the place is held, and anchors are lodged only while the owner holds the place, from
+    // which the count is read; the handle is the subscriber's, which goes before the forms.
     unsafe {
         let kept = crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state);
-        let keep = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state);
-        let place = keep.count();
-        (*kept).forms_keep.write(keep);
-        let rooms = core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).anchors));
-        // Inside this block, so the call below is under its SAFETY: the place handed is the
-        // subscriber's, valid for the forms, holding none, never moved while they are counted;
-        // the rooms are vacant and stand as `write_in` asks.
-        let make = |at: NonNull<PicoSubscriberForms>| {
-            PicoSubscriberForms::write_in(at, session, base, rooms, Some(place));
-        };
-        Strong::lodge_in(
-            core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).forms)),
-            make,
-            let_go_forms_place,
-            kept.cast::<c_void>(),
-        )
+        let rooms = NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).anchors));
+        let place = crate::object_slot::entity_count::<AdvSubState, AdvSubKept>(state);
+        let at = NonNull::new_unchecked(
+            core::ptr::addr_of_mut!((*state).forms).cast::<PicoSubscriberForms>(),
+        );
+        PicoSubscriberForms::write_in(at, session, base, rooms, Some(place));
+        FormsHandle::lent(at)
     }
 }
 
-/// The last count of a subscriber's forms was let go of: the keep of the place is too, which
-/// gives the place back if its owner, every closure and every anchor went first.
+/// The owner lets go of an advanced subscriber's state, its subscriber dropped or run in the
+/// background: the forms the subscriber was lent go with the state, after it, and the place goes
+/// back with the last of the owner and what holds or keeps the place.
 ///
 /// # Safety
-/// `context` is the kept part of an advanced subscriber's place whose keep for the forms was
-/// written ([`lodge_forms`]) and is let go of once, here.
-unsafe fn let_go_forms_place(context: *mut c_void) {
-    let kept = context.cast::<AdvSubKept>();
-    // SAFETY: the caller's: the keep is read out of the place once and dropped out of it.
-    drop(unsafe { core::ptr::addr_of!((*kept).forms_keep).read().assume_init() });
+/// `state` is a live handle [`declare_subscriber_state`] made, whose forms were written and whose
+/// subscriber holds no copy of their handle any more; let go of once, here.
+unsafe fn retire_state(state: *mut AdvSubState) {
+    // SAFETY: the caller's.
+    unsafe {
+        (*state).forms.assume_init_drop();
+        crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state);
+    }
 }
 
 /// The host gave back the place of its part: the hold of the subscriber's place it kept open is
@@ -1526,6 +1519,7 @@ unsafe fn declare_subscriber_state(
                 subscriber: core::mem::MaybeUninit::uninit(),
                 loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
                 session: Some(session),
+                forms: core::mem::MaybeUninit::uninit(),
             })
         }
     };
@@ -1579,8 +1573,8 @@ unsafe fn declare_subscriber_state(
         )
     };
     // SAFETY: as above; the forms are asked only while the subscriber's entities are declared,
-    // below, while the owner holds the place.
-    let forms = unsafe { lodge_forms(state, PicoSession::of(handle), base) };
+    // below, while the owner holds the place, and go with the state, after the subscriber.
+    let forms = unsafe { write_forms(state, PicoSession::of(handle), base) };
     let opts = advanced_subscriber_options(options);
     // SAFETY: the context is the state in its place, which the host's part, where the registry
     // lies, holds until after the part goes; the set is read through a shared borrow, which it
@@ -1594,7 +1588,7 @@ unsafe fn declare_subscriber_state(
         engine,
         ke,
         &opts,
-        Some(FormsHandle::lodged(forms)),
+        Some(forms),
         Callbacks { on_sample, misses },
         core,
     );
@@ -1607,7 +1601,7 @@ unsafe fn declare_subscriber_state(
             // The refusal dropped the sample callback, which let the closure go, and the host's
             // part, whose place goes back once nothing holds it; the owner lets go of the place
             // with the state.
-            crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state);
+            retire_state(state);
             Err(match refused {
                 // A bound that asks for nothing is the caller's, as upstream's own builder
                 // refuses it.
@@ -1629,7 +1623,7 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) {
     (*state).subscriber.assume_init_drop();
     miss_set(state).leave_background();
     crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
-    crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state);
+    retire_state(state);
 }
 
 /// Deliver one wz [`Miss`] to every declared C miss listener.
@@ -2301,7 +2295,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
                 // lets go of the place at once, with no wait, and the place stays with the sample
                 // closure, which holds the session's count open, so the close waits for it.
                 (*state).subscriber.assume_init_read().background();
-                crate::object_slot::retire_entity::<AdvSubState, AdvSubKept>(state);
+                retire_state(state);
                 Z_OK
             }
             Err(code) => code,
@@ -2515,6 +2509,7 @@ mod tests {
                     subscriber: core::mem::MaybeUninit::new(subscriber),
                     loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(std::ptr::null(), 0),
                     session: None,
+                    forms: core::mem::MaybeUninit::uninit(),
                 })
             }
         };
@@ -2536,6 +2531,19 @@ mod tests {
                 crate::object_slot::Answering::write_at(at, write_state, write_kept)
             })
         };
+        let base = crate::keyexpr::DeclaredKeyexpr::literal_only("demo/data").expect("a key");
+        // SAFETY: the place was filled just above and is held by the handle made below; its
+        // forms go with its state, after the subscriber, which names its entities by none of them.
+        drop(unsafe {
+            write_forms(
+                state.cast::<AdvSubState>(),
+                PicoSession {
+                    engine: &(*state.cast::<AdvSubState>()).engine,
+                    mode: wz_session_core::WhatAmI::Peer,
+                },
+                base,
+            )
+        });
         ze_owned_advanced_subscriber_t {
             handle: state.cast::<c_void>(),
             _pad: [0u8; SUBSCRIBER_PAD],

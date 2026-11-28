@@ -734,6 +734,19 @@ pub(crate) unsafe fn keep_entity<T, K: KeptPast>(object: *const T) -> crate::ffi
     unsafe { count_of::<T, K>(object) }.keep()
 }
 
+/// The count of the entity whose object is at `object`, from which holds and keeps of its place are
+/// taken ([`crate::ffi::CountIn::keep`]) while its owner holds it: for what lies in the owner's
+/// object and keeps the place for what it hands out.
+///
+/// # Safety
+/// As [`count_in_entity`]; a hold or a keep is taken from the count only while the owner holds
+/// the place.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn entity_count<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
+    // SAFETY: the caller's.
+    unsafe { count_of::<T, K>(object) }
+}
+
 /// A keep [`keep_entity`] made of the place of the entity whose object is at `object`, parted from
 /// its value into the place's pointer ([`crate::ffi::KeptIn::into_place`]), taken back to be let
 /// go of.

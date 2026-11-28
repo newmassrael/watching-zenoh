@@ -169,12 +169,6 @@ impl Drop for KeptIn {
 
 #[cfg(feature = "advanced")]
 impl KeptIn {
-    /// The count this keep is held in, from which more keeps of the same place may be taken while
-    /// this one holds it.
-    pub(crate) fn count(&self) -> CountIn {
-        self.0
-    }
-
     /// The place this keep is counted in, the keep left counted: what lets it go is kept apart
     /// from this value, by one pointer ([`Self::adopt`] takes it back), as a hold's is
     /// ([`HeldIn::into_place`]).
