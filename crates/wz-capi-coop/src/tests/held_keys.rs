@@ -19,8 +19,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 
-use super::entity_tables::{lowered, open_under};
-use super::{open, CatchAll, Engine, Router};
+use super::entity_tables::lowered;
+use super::{open, open_under, CatchAll, Engine, Router};
 
 /// The engine's key arena, which the cooperative engine always keeps.
 fn keys(engine: &Engine) -> &dyn SessionKeys {

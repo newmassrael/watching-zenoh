@@ -546,7 +546,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
+    let engine = super::open_under(&router, limits);
     settle(&router, &engine, Command::Silence);
     let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
     let asked = Arc::new(AtomicUsize::new(0));

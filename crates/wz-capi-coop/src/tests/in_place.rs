@@ -12,8 +12,8 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-use super::entity_tables::{lowered, open_under};
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::entity_tables::lowered;
+use super::{open, open_under, until, CatchAll, Command, Engine, Router};
 use crate::{EngineHandle, EngineHold};
 
 /// A Push the router sends is read in place and reaches the subscriber with its key and payload.

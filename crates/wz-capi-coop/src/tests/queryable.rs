@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
-use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 
+use super::entity_tables::open_under;
 use super::sim::{each_seed, Sim, SimEngine};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, given what the session holds
 /// queries through.
@@ -37,14 +37,6 @@ fn declare(
             QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
         )
         .expect("the engine has queryables in this build");
-}
-
-/// A session of `sim` open to its stand-in under `limits`.
-fn open_under(sim: &Sim, limits: SessionLimits) -> EngineHold<SimEngine> {
-    sim.open(CoopConfig {
-        limits,
-        ..sim.config()
-    })
 }
 
 /// The router's query is answered by the session's queryable, and the Final follows the reply.

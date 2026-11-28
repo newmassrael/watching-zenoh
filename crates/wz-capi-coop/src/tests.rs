@@ -1407,6 +1407,18 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     .expect("the session opens")
 }
 
+/// A session open on the host's links to `router` under `limits`: what the modules still on the
+/// host open a session of lowered limits with (`tests::entity_tables` opens the world's).
+fn open_under(
+    router: &Router,
+    limits: wz_session_core::limits::SessionLimits,
+) -> EngineHold<Engine> {
+    open_with(CoopConfig {
+        limits,
+        ..config(router)
+    })
+}
+
 /// Step `engine` until `done`, for at most five seconds.
 fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2220,7 +2232,7 @@ fn settled_links_are_moved_only_once_a_link_ends() {
 /// `run_tasks_at(None)` there), once a step.
 #[test]
 fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
-    use entity_tables::{lowered, open_under};
+    use entity_tables::lowered;
     use wz_session_core::limit_binding::Quota;
     const SAMPLES: u8 = 8;
     const RECORDS: usize = 4;

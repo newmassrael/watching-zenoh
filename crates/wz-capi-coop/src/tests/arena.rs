@@ -25,9 +25,10 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::transport_tx::{BatchLendCounts, FrameLendCounts};
 
-use super::entity_tables::{lowered, open_under};
+use super::entity_tables::lowered;
 use super::{
-    client_config, config, open, open_with, until, CatchAll, Command, Engine, Router, LOOPBACK,
+    client_config, config, open, open_under, open_with, until, CatchAll, Command, Engine, Router,
+    LOOPBACK,
 };
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
@@ -2786,7 +2787,7 @@ fn the_pico_preset_holds_an_advanced_subscribers_two_liveliness_subscribers() {
     assert_eq!(preset, 2, "z_advanced_sub holds two at once");
     let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(preset)));
     let router = Router::start(CatchAll::None);
-    let engine = super::entity_tables::open_under(&router, limits);
+    let engine = super::open_under(&router, limits);
     let sink = || LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
     let declare = |key: &str| {
         engine.declare_liveliness_subscriber_on_wire(key, WireKey::literal(), false, sink())

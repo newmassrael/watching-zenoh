@@ -426,10 +426,12 @@ no lane builds still counts.
    commands (`Command`) move to the simulated stand-in as each module needs them.
 
    Moved: `tests::ticker`, `tests::program_clock`, `tests::runtime_tables`, `tests::redial_wait`,
-   `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get` and
-   `tests::direct_receive` (section 8),
+   `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
+   `tests::direct_receive` and `tests::entity_tables` (section 8),
    each in a commit that deletes its row of the table. They needed nothing of the world beyond
-   what the step tests use. The next modules each need the world to grow first, in
+   what the step tests use. A helper that a module still on the host takes moves to the test
+   root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
+   session under the same name and keeps no host form beside it. The next modules each need the world to grow first, in
    `tests::sim`:
 
    | Module | What the world needs first |
@@ -510,6 +512,8 @@ size and instruction lanes read the same as on its base.
 | `tests::direct_receive` | Reads that find input held still end a get at its deadline and keep the lease; CONTROL: open halfway | 2 s of wall-clock reads; the end at 300 ms or later | a read every 10 ms of the session's clock, the world turned by the test, since a read on held input waits for nothing and so turns nothing; open at 150 ms, ended at 300 ms or later | a read on held input that leaves the look at the life to the next read that waits |
 | `tests::direct_receive` | A keep-alive runs no bookkeeping; CONTROL: the session open after four leases | 2.4 s of wall-clock reads | a read every 10 ms of the session's clock, for four leases | a timer's verdict dispatched to the face's tables |
 | `tests::direct_receive` | What a read costs: a frame in one take, one delivery a read, no bookkeeping per batch, each face turned once, the read slot tried as the build's table asks, nothing of the session for a wait on held input | counted right after the host's reads, whatever the stand-in thread had sent meanwhile; a 10 s loop | counted once the session rests, so the counted reads read only what the test had the stand-in send | as each test names |
+| `tests::entity_tables` | A declaration, a key, a write filter or a listener past its table, its row, the key arena or the session's bound is refused before an id is taken, a callback minted or anything sent or asked; a row given back takes the next; each is refused as closed on a closed session | host stand-in thread; loops of 5 s; twenty reads, then nothing sent asserted | the world's stand-in, under each seed of `SEEDS`; reads until the stand-in has seen what was sent (`Sim::reads_until`); nothing sent asserted once the session rests (`Sim::rest`) | a refused declaration that sends, asks or mints anything, or keeps its row |
+| `tests::entity_tables` | Each filter and each keys' listener asks an Interest of its own and is told its Final; a filter that asks nothing holds its place and is told nothing | as above | as above, each Interest and Final read off the stand-in's record in order | an Interest shared between two askers, or one told to a filter that asked none |
 
 The program clock's original also held, by its wall clock running 1.6 s, that no timer of the
 engine reads the host's clock. In the world, a read's wait takes no time of the host's, so that
