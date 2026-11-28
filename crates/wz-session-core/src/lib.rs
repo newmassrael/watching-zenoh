@@ -1543,6 +1543,12 @@ pub mod lent_control;
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub mod lent_response;
 
+/// The one layout of a message written from its borrowed parts, into a window of a transmit
+/// buffer, into the codec's sink in turn, or counted: what a lent writer lays its message out over
+/// once, so its count and its writes are one compiled body.
+#[cfg(all(feature = "storage-profile", feature = "codec-response"))]
+mod lent_layout;
+
 /// A `get` written into the slot its link lends from its borrowed description
 /// ([`query_parts::GetParts`]), with nothing allocated. Byte-equal to the owned builder, which
 /// the module's tests hold for every combination its description can state.
