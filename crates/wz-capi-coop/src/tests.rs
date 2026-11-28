@@ -3888,36 +3888,33 @@ fn made_bytes_of_zero_or_seventeen_are_refused_as_a_zid() {
     );
 }
 
-/// The open's refusals of memory, built out of line where they are read, are the values each step
-/// answered in line: the lend's own refusal as the arena gave it, `asked` bytes past none left, and
-/// the heap's refusal of `bytes`. Turned red by a maker that builds a refusal of another class or
-/// size than the step's.
+/// The open's refusals of memory are the arena's, each the value its step answered: `asked` bytes
+/// past none left and the heap's refusal of `bytes`; and the `?` that returns one makes it the
+/// open's refusal of its arena, whatever the arena's refusal is. Turned red by a maker that builds
+/// a refusal of another class or size than the step's, or by a conversion that answers the arena's
+/// refusal as another of the open's or changes it on the way.
 #[test]
 fn the_opens_refusals_of_memory_are_the_values_its_steps_answered() {
     use crate::arena::ArenaRefused;
-    use crate::engine::{heap_refused, lend_exhausted, lend_refused};
+    use crate::engine::{heap_refused, lend_exhausted};
     use crate::OpenError;
     use wz_session_core::bounded::LendRefused;
 
-    let over = LendRefused::OverCeiling {
-        rows: 3,
-        ceiling: 2,
-    };
-    assert_eq!(
-        lend_refused(over),
-        OpenError::Arena(ArenaRefused::Lend(over))
-    );
     assert_eq!(
         lend_exhausted(96),
-        OpenError::Arena(ArenaRefused::Lend(LendRefused::Exhausted {
+        ArenaRefused::Lend(LendRefused::Exhausted {
             asked: Some(96),
             left: 0
-        }))
+        })
     );
-    assert_eq!(
-        heap_refused(40),
-        OpenError::Arena(ArenaRefused::NoMemory { bytes: 40 })
-    );
+    assert_eq!(heap_refused(40), ArenaRefused::NoMemory { bytes: 40 });
+    let over = ArenaRefused::Lend(LendRefused::OverCeiling {
+        rows: 3,
+        ceiling: 2,
+    });
+    for refused in [over, heap_refused(40), ArenaRefused::TooLarge] {
+        assert_eq!(OpenError::from(refused), OpenError::Arena(refused));
+    }
 }
 
 /// The limits an open holds its tables to are read where the config holds them: every reader

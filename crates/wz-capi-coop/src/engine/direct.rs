@@ -2358,7 +2358,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .made_at(group.at(), || core.face_router())
                     .is_none()
                 {
-                    return Err(heap_refused(core::mem::size_of::<DirectFace<L, C>>()));
+                    return Err(heap_refused(core::mem::size_of::<DirectFace<L, C>>()).into());
                 }
                 self.direct.hold_group(group.at());
             }

@@ -769,21 +769,21 @@ impl From<TransportRefusal> for OpenError {
     }
 }
 
-/// The refusal of an open whose arena had no room for a table or a place it lends, as the lend
-/// gave it. Out of line and cold, so each step of the open that may be refused so hands its lend's
-/// refusal here and builds no value of the open's refusal in line.
-#[cold]
-#[inline(never)]
-pub(crate) fn lend_refused(refused: LendRefused) -> OpenError {
-    OpenError::Arena(ArenaRefused::Lend(refused))
+/// The arena's refusal is the open's. Each step of the open that reserves memory refuses with the
+/// arena's refusal, a value of a few words, and the `?` that returns it makes it the open's here,
+/// in the place the open returns: an `OpenError` holds an endpoint's text, so one made in a step
+/// and moved out at each return would be a copy of its whole size at every step.
+impl From<ArenaRefused> for OpenError {
+    fn from(refused: ArenaRefused) -> Self {
+        OpenError::Arena(refused)
+    }
 }
 
 /// The refusal of an open that had no room left for `asked` bytes it would hold for the session
-/// (the runtime's span, the waits a read gathers), built as `lend_refused` builds it.
-#[cold]
-#[inline(never)]
-pub(crate) fn lend_exhausted(asked: usize) -> OpenError {
-    lend_refused(LendRefused::Exhausted {
+/// (the runtime's span, the waits a read gathers), as the arena refuses a lend past what it has.
+#[inline(always)]
+pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
+    ArenaRefused::Lend(LendRefused::Exhausted {
         asked: Some(asked),
         left: 0,
     })
@@ -791,11 +791,10 @@ pub(crate) fn lend_exhausted(asked: usize) -> OpenError {
 
 /// The refusal of an open whose heap had no room for `bytes` it takes there (the entropy's cell,
 /// the admission's rows, the ports' book, and the engine's own allocation where the tables take
-/// their memory on use). Out of line and cold, as `lend_refused` is.
-#[cold]
-#[inline(never)]
-pub(crate) fn heap_refused(bytes: usize) -> OpenError {
-    OpenError::Arena(ArenaRefused::NoMemory { bytes })
+/// their memory on use).
+#[inline(always)]
+pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
+    ArenaRefused::NoMemory { bytes }
 }
 
 /// The key ids every node of a deployment shares that an open hands the session, and the
@@ -7521,9 +7520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let holds = Self::open_holds(
             links.link_cell_bytes(),
             held,
-            tables
-                .placed_bytes::<C>()
-                .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
+            tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
         );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds(held);
@@ -7636,7 +7633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let from = match plan {
             // The first region that admits the config, the regions asked once here.
             PlanFrom::Regions(regions) => Self::by_region(
-                regions.admitted(&config).map_err(OpenError::Arena)?,
+                regions.admitted(&config)?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),
@@ -7676,8 +7673,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &config,
             #[cfg(any(wz_round, not(any(feature = "listen", feature = "group"))))]
             &policy,
-        )
-        .map_err(OpenError::Arena)?;
+        )?;
         // SAFETY: the lend answered Ok, so it wrote the whole value in `lent_at`, which is read
         // once, here, and moved into nothing else.
         let mut lent = unsafe { lent_at.assume_init() };
@@ -7703,13 +7699,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .arena
                 .arena_mut()
                 .vacant::<LinkRooms<L::Waits>>()
-                .map_err(lend_refused)?;
+                .map_err(ArenaRefused::Lend)?;
             // Where the tables take their memory on use, the rooms lie in an allocation of their
             // own, reserved here alike and filled at the same step: a refusal before the fill
             // gives the allocation back unwritten, and once filled their owner (`Core::rooms`)
             // gives it back after it drops them.
             #[cfg(wz_on_use)]
-            let rooms_at = OwnPlaced::<LinkRooms<L::Waits>>::vacant().map_err(OpenError::Arena)?;
+            let rooms_at = OwnPlaced::<LinkRooms<L::Waits>>::vacant()?;
             Ok((wire, entropy, rooms_at))
         })?;
         // The read slots and send places of the faces, the dial role's first, each with a Router
@@ -7725,7 +7721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &policy,
             &lent.transport.reassembly,
         )
-        .map_err(lend_refused)?;
+        .map_err(ArenaRefused::Lend)?;
         // Where the tables take their memory on use, a row for each of those faces and the dial
         // role's alone made: each other face is made at its place's first face or its group's
         // join, its Router over the same chain buffers.
@@ -7734,8 +7730,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             lent.face_rows,
             &policy,
             &lent.transport.reassembly,
-        )
-        .map_err(OpenError::Arena)?;
+        )?;
         let wait_room = read_wait_room(&config);
         // The session's wake (`Core::wake`), made with the session's other holds: whoever reads
         // the session, a get asked from another thread wakes its wait through the ledger, and a
@@ -7764,7 +7759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // this frame, or in the region where the build fixes the session's shape, or in the
         // session's own state where its tables take their memory on use.
         #[cfg(all(feature = "connectivity", wz_lent))]
-        let watchers = FacePlane::place_in(lent.arena.arena_mut()).map_err(lend_refused)?;
+        let watchers = FacePlane::place_in(lent.arena.arena_mut()).map_err(ArenaRefused::Lend)?;
         // SAFETY: the state's places were placed by the open's lend and its faces' field is
         // reached by this write alone; the block is held by `Core` after the session's state,
         // which holds the plane's owner, and neither moves nor goes back before it.
@@ -7786,12 +7781,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .arena
             .arena_mut()
             .place(admission)
-            .map_err(lend_refused)?;
+            .map_err(ArenaRefused::Lend)?;
         // Where the tables take their memory on use, the admission lies in an allocation of its
         // own, owned where the arena's place would be.
         #[cfg(all(feature = "link-admission", wz_on_use))]
         let admission = {
-            let vacant = OwnPlaced::<Admission<C>>::vacant().map_err(OpenError::Arena)?;
+            let vacant = OwnPlaced::<Admission<C>>::vacant()?;
             // SAFETY: the write leaves the whole admission in the allocation reserved for it.
             unsafe { vacant.fill(|at| at.write(admission)) }
         };
