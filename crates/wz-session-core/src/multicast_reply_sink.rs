@@ -142,10 +142,9 @@ impl MulticastReply<'_> {
         self,
         f: impl FnOnce(&crate::multicast_tx::MulticastTxEncoded<'_>) -> R,
     ) -> Option<R> {
-        use crate::multicast_tx as tx;
         match self {
             #[cfg(feature = "codec-response")]
-            Self::Parts(parts) => tx::multicast_tx_reply_parts(parts, f),
+            Self::Parts(parts) => crate::multicast_tx::multicast_tx_reply_parts(parts, f),
             #[cfg(feature = "codec-response")]
             Self::Response(response) => Some(MulticastTxReply::Response(response).encoded(f)),
             #[cfg(feature = "liveliness-token")]
@@ -153,12 +152,14 @@ impl MulticastReply<'_> {
                 token_id,
                 keyexpr,
                 interest_id,
-            } => tx::multicast_tx_token_reply(token_id, keyexpr, interest_id, f),
+            } => crate::multicast_tx::multicast_tx_token_reply(token_id, keyexpr, interest_id, f),
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply) => tx::multicast_tx_declaration_reply(reply, f),
+            Self::Declaration(reply) => {
+                crate::multicast_tx::multicast_tx_declaration_reply(reply, f)
+            }
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal { request_id, qos } => {
-                tx::multicast_tx_response_final(request_id, qos, f)
+                crate::multicast_tx::multicast_tx_response_final(request_id, qos, f)
             }
             #[cfg(not(any(
                 feature = "codec-response",
