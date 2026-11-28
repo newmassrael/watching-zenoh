@@ -141,8 +141,11 @@ impl<'a> PicoEndpoint<'a> {
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
 /// before anything is opened, by the reading the engine's text is made by ([`kept_text`]), into a
 /// locator text of the stack that is let go of here.
+///
+/// What the reading found is answered ([`Kept`]), so the open hands the engine the text it read
+/// and the engine reads no endpoint again where the reading kept each as written.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
+pub(crate) fn checked_endpoint(endpoint: &str) -> Result<Kept, crate::result::ZResult> {
     let scheme = scheme_of(endpoint);
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
     if !scheme.is_empty() && !link_built(scheme) {
@@ -152,7 +155,46 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
         endpoint,
         &mut wz_session_core::locator_directory::LocatorText::new(),
     )
-    .map(|_| ())
+    .map(|kept| {
+        if kept == endpoint {
+            Kept::AsWritten
+        } else {
+            Kept::Read
+        }
+    })
+}
+
+/// What the reading of a unicast endpoint ([`checked_endpoint`]) found it keeps: the text itself,
+/// or a text it makes of it. The verdict of the endpoints an open writes is the reading the engine
+/// writes their rows by ([`Self::reading`]).
+#[cfg(not(feature = "engine-tokio"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// The text is what pico's link keeps of it, as written.
+    AsWritten,
+    /// The text keeps less than it holds, or its pairs in another order ([`engine_text`]).
+    Read,
+}
+
+#[cfg(not(feature = "engine-tokio"))]
+impl Kept {
+    /// The verdict of two endpoints together: as written only where both are.
+    pub(crate) const fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::AsWritten, Self::AsWritten) => Self::AsWritten,
+            _ => Self::Read,
+        }
+    }
+
+    /// The reading the engine writes the endpoints of this verdict by: each text as it is where
+    /// every one is its own kept text, which the door read already, and otherwise each read as
+    /// pico's link reads it, as the door read it.
+    pub(crate) fn reading(self) -> wz_capi_coop::open_source::EndpointReading {
+        match self {
+            Self::AsWritten => wz_capi_coop::open_source::as_written,
+            Self::Read => engine_text,
+        }
+    }
 }
 
 /// Whether this build has a link for `scheme`, as zenoh-pico's build has one for each link its
@@ -224,6 +266,15 @@ fn kept_text<'a>(
     let read = PicoEndpoint::read(endpoint, keys);
     if read.is_malformed() {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    // A text with no config and no metadata is its own kept text: nothing is left out or put in
+    // order, so it is answered where it lies, held to the bound `kept` holds a text to.
+    if read.locator.len() == endpoint.len() {
+        return if endpoint.len() <= wz_session_core::caps::MAX_LOCATOR_LEN {
+            Ok(endpoint)
+        } else {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        };
     }
     let mut fits = true;
     read.write_text("#", |piece| fits = fits && keep_piece(kept, piece));
@@ -426,7 +477,7 @@ mod tests {
         assert_eq!(engine_string(malformed), malformed);
         let unread = "tls/127.0.0.1:9000#root_ca_certificate=x";
         let unread_checked = if cfg!(feature = "tls-mbedtls") {
-            Ok(())
+            Ok(Kept::AsWritten)
         } else {
             Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         };
@@ -448,7 +499,7 @@ mod tests {
             );
         }
         for built in ["tcp/127.0.0.1:7447", "no-scheme"] {
-            assert_eq!(checked_endpoint(built), Ok(()), "{built}");
+            assert_eq!(checked_endpoint(built), Ok(Kept::AsWritten), "{built}");
         }
         for (endpoint, built) in [
             ("udp/127.0.0.1:7447", cfg!(feature = "link-udp")),
@@ -467,12 +518,59 @@ mod tests {
             ),
         ] {
             let expected = if built {
-                Ok(())
+                Ok(Kept::AsWritten)
             } else {
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
             };
             assert_eq!(checked_endpoint(endpoint), expected, "{endpoint}");
         }
+    }
+
+    /// A text with no config and no metadata is kept where it lies, with nothing written into the
+    /// row, and refused past the bound a kept text is held to, as a text the reading writes is.
+    /// Turned red by a plain text copied into the row, or one past the bound let through.
+    #[test]
+    fn a_plain_text_is_kept_where_it_lies_up_to_the_bound() {
+        let written = "tcp/127.0.0.1:9000";
+        let mut kept = wz_session_core::locator_directory::LocatorText::new();
+        let read = kept_text(written, &mut kept);
+        assert!(read.is_ok_and(|text| core::ptr::eq(text, written)));
+        assert!(kept.is_empty(), "nothing is written into the row");
+        let host = "h".repeat(MAX_LOCATOR_LEN);
+        let long = format!("tcp/{host}:9000");
+        assert_eq!(checked_endpoint(&long), Err(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+    }
+
+    /// The door's verdict hands the engine the reading that writes each text as the door read it:
+    /// as written only where the reading keeps the text whole and in its order. Turned red by a
+    /// verdict of as written for a text the reading shortens or puts in order, which the engine
+    /// would then write as the program wrote it.
+    #[test]
+    fn the_verdict_hands_the_engine_the_text_the_door_read() {
+        for (written, verdict) in [
+            ("tcp/127.0.0.1:9000", Kept::AsWritten),
+            ("tcp/127.0.0.1:9000#tout=5", Kept::AsWritten),
+            ("no-scheme", Kept::AsWritten),
+            ("tcp/127.0.0.1:9000#iface=lo", Kept::Read),
+            ("tcp/127.0.0.1:9000?rel=1", Kept::Read),
+            ("udp/127.0.0.1:9000#tout=5;iface=lo", Kept::Read),
+        ] {
+            let Ok(found) = checked_endpoint(written) else {
+                // A scheme this build has no link for is refused before any verdict.
+                assert!(!link_built(scheme_of(written)), "{written}");
+                continue;
+            };
+            assert_eq!(found, verdict, "{written}");
+            let mut by_verdict = wz_session_core::locator_directory::LocatorText::new();
+            assert_eq!(
+                (found.reading())(written, &mut by_verdict),
+                engine_string(written),
+                "{written}"
+            );
+        }
+        assert_eq!(Kept::AsWritten.and(Kept::AsWritten), Kept::AsWritten);
+        assert_eq!(Kept::AsWritten.and(Kept::Read), Kept::Read);
+        assert_eq!(Kept::Read.and(Kept::AsWritten), Kept::Read);
     }
 
     /// Every link's keys have room among the values a reading keeps.

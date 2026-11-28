@@ -1434,6 +1434,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
+    /// What the reading of the unicast endpoints found they keep, the engine's reading of them
+    /// (`crate::endpoint::Kept`).
+    #[cfg(not(feature = "engine-tokio"))]
+    kept: crate::endpoint::Kept,
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1568,9 +1572,12 @@ pub(crate) fn read_open<'cfg>(
         return Err(OpenRefused::Group);
     }
     #[cfg(not(feature = "engine-tokio"))]
+    let mut kept = crate::endpoint::Kept::AsWritten;
+    #[cfg(not(feature = "engine-tokio"))]
     if group.is_none() {
         for endpoint in open.listen.into_iter().chain(open.connect) {
-            crate::endpoint::checked_endpoint(endpoint).map_err(OpenRefused::Endpoint)?;
+            kept = kept
+                .and(crate::endpoint::checked_endpoint(endpoint).map_err(OpenRefused::Endpoint)?);
         }
     }
     Ok(OpenReading {
@@ -1581,6 +1588,8 @@ pub(crate) fn read_open<'cfg>(
         policy,
         #[cfg(feature = "shared-key-ids")]
         key_ids,
+        #[cfg(not(feature = "engine-tokio"))]
+        kept,
     })
 }
 
@@ -1622,6 +1631,8 @@ unsafe fn open_request(
         policy,
         #[cfg(feature = "shared-key-ids")]
         key_ids,
+        #[cfg(not(feature = "engine-tokio"))]
+        kept,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
@@ -1668,9 +1679,9 @@ unsafe fn open_request(
         not(feature = "engine-tokio"),
         any(feature = "scout", feature = "scout-mcu")
     ))]
-    for endpoint in &scouted {
-        crate::endpoint::checked_endpoint(endpoint)?;
-    }
+    let kept = scouted.iter().try_fold(kept, |kept, endpoint| {
+        crate::endpoint::checked_endpoint(endpoint).map(|found| kept.and(found))
+    })?;
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     // The tokio engine holds the texts it dials and listens on as its own.
@@ -1722,6 +1733,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(not(feature = "engine-tokio"))]
+        reading: kept.reading(),
     })
 }
 
@@ -2158,6 +2171,10 @@ struct OpenRequest {
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// How the engine reads the unicast endpoints into its rows: as the open's reading found them
+    /// (`crate::endpoint::Kept::reading`), so a text the reading kept as written is read once.
+    #[cfg(not(feature = "engine-tokio"))]
+    reading: wz_capi_coop::open_source::EndpointReading,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -2528,11 +2545,13 @@ mod faces_besides_dial_tests {
 /// The unicast endpoints the open writes, where the door keeps them: `stated`, the endpoint the
 /// config states to connect to and the one it states to listen on, and `scouted`, those the
 /// scout found, dialled after the stated one. Each is read as pico's link of its scheme reads it
-/// (`crate::endpoint::engine_text`, judged at `open_request`) by the engine as it writes it.
+/// (`crate::endpoint::engine_text`, judged at `open_request`) by the engine as it writes it, by
+/// `reading`, the reading the judgement found (`crate::endpoint::Kept::reading`).
 #[cfg(not(feature = "engine-tokio"))]
 fn unicast_endpoints<'a>(
     stated: &'a [Option<&'a str>; 2],
     scouted: &'a [String],
+    reading: wz_capi_coop::open_source::EndpointReading,
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
     let [connect, listen] = stated;
@@ -2545,7 +2564,7 @@ fn unicast_endpoints<'a>(
             views: listen.as_slice(),
             strings: &[],
         },
-        reading: crate::endpoint::engine_text,
+        reading,
     }
 }
 
@@ -2566,7 +2585,7 @@ mod unicast_endpoint_tests {
             String::from("tcp/10.0.0.2:7447"),
             String::from("tcp/10.0.0.3:7447"),
         ];
-        let endpoints = unicast_endpoints(&stated, &scouted);
+        let endpoints = unicast_endpoints(&stated, &scouted, crate::endpoint::engine_text);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -2588,7 +2607,7 @@ mod unicast_endpoint_tests {
     fn a_config_that_states_nothing_dials_the_scouted_ones() {
         let stated = [None, None];
         let scouted = [String::from("tcp/10.0.0.2:7447")];
-        let endpoints = unicast_endpoints(&stated, &scouted);
+        let endpoints = unicast_endpoints(&stated, &scouted, crate::endpoint::engine_text);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -2599,12 +2618,15 @@ mod unicast_endpoint_tests {
         assert_eq!(endpoints.listen, EndpointTextList::NONE);
     }
 
-    /// The engine reads each text as pico's link reads it: a key pico's TCP link does not know is
-    /// left out. Turned red by the texts handed to the engine as written.
+    /// The engine reads each text as pico's link reads it, by the reading the door's verdict on
+    /// it names: a key pico's TCP link does not know is left out. Turned red by the texts handed
+    /// to the engine as written.
     #[test]
     fn the_engine_reads_each_text_as_picos_link_does() {
         let stated = [Some("tcp/127.0.0.1:7447#iface=lo"), None];
-        let endpoints = unicast_endpoints(&stated, &[]);
+        let verdict = crate::endpoint::checked_endpoint("tcp/127.0.0.1:7447#iface=lo")
+            .expect("a tcp endpoint is read");
+        let endpoints = unicast_endpoints(&stated, &[], verdict.reading());
         let mut kept = LocatorText::new();
         assert_eq!(
             (endpoints.reading)("tcp/127.0.0.1:7447#iface=lo", &mut kept),
@@ -3019,7 +3041,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 // after its replay, as on the tokio engine.
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
             },
-            endpoints: unicast_endpoints(&stated_texts, found),
+            endpoints: unicast_endpoints(&stated_texts, found, request.reading),
         },
         policy,
         request.key_ids,
