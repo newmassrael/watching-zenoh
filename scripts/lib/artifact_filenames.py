@@ -9,6 +9,11 @@ output of the build, and it does so for CACHED units too -- a `compiler-artifact
 message carries `filenames` whether `fresh` is true or false, which is the
 property the reaper needs and the one an mtime comparison can only approximate.
 
+THE EXECUTABLES ONE BUILD LINKED (`built_executables`). The same messages say
+whether the command made a unit or found it current (`fresh`), and name a test
+or bin unit's binary (`executable`). A runner that evicts what it built reads
+exactly those, so it never takes a unit another command made.
+
 WHY THIS EXISTS RATHER THAN A `find` OVER `target/`. The reaper's question is
 "which of these files does the current gate still use", and only cargo can
 answer it: the hash in `deps/wz_capture-1538b00b5385bd2c` is cargo's internal
@@ -32,14 +37,11 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 
-def collect(lines: Iterable[str]) -> tuple[set[str], int]:
-    """The paths the messages declare, and how many `compiler-artifact`
-    messages were read."""
-    seen: set[str] = set()
-    messages = 0
+def messages_of(lines: Iterable[str]) -> Iterator[dict]:
+    """The JSON messages among `lines`; any other line is skipped."""
     for line in lines:
         line = line.strip()
         if not line or not line.startswith("{"):
@@ -48,6 +50,28 @@ def collect(lines: Iterable[str]) -> tuple[set[str], int]:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(msg, dict):
+            yield msg
+
+
+def built_executables(lines: Iterable[str]) -> set[str]:
+    """The executables of the units the command compiled itself (`fresh`
+    false); a unit it found current was made by another command."""
+    return {
+        msg["executable"]
+        for msg in messages_of(lines)
+        if msg.get("reason") == "compiler-artifact"
+        and msg.get("fresh") is False
+        and msg.get("executable")
+    }
+
+
+def collect(lines: Iterable[str]) -> tuple[set[str], int]:
+    """The paths the messages declare, and how many `compiler-artifact`
+    messages were read."""
+    seen: set[str] = set()
+    messages = 0
+    for msg in messages_of(lines):
         reason = msg.get("reason")
         if reason == "build-script-executed":
             out_dir = msg.get("out_dir")
@@ -113,6 +137,21 @@ def selftest() -> int:
     if none != 0:
         failures += 1
         print("artifact-filenames selftest FAIL: a stream without an artifact message counted one")
+    built = built_executables(stream)
+    if built != {"/t/debug/deps/it-fedcba9876543210"}:
+        failures += 1
+        print(f"artifact-filenames selftest FAIL: built {sorted(built)}, want the unit compiled")
+    reused = json.dumps(
+        {
+            "reason": "compiler-artifact",
+            "filenames": [],
+            "executable": "/t/debug/deps/it-0123456789abcdef",
+            "fresh": True,
+        }
+    )
+    if built_executables([reused]):
+        failures += 1
+        print("artifact-filenames selftest FAIL: a unit found current was taken as built")
     if failures:
         return 1
     print("artifact-filenames selftest: ok")

@@ -47,17 +47,48 @@ cost is linear in the files plus the declared paths, not their product.
   condemn the whole tree;
 * a reap larger than the share of the tree the caller allows: an artefact log
   that covers only part of a gate condemns everything the rest of it built.
+
+## Eviction: the test units one runner built (`evict`, `run-tests`)
+
+A runner of many feature sets (`nondefault-tests-gate.sh`) links a test
+executable per test target and feature set, each the whole dependency tree, so
+it gives back what it linked once it has run it. It evicts a UNIT, never a
+file: `deps/<name>-<h>`, every `deps/<name>-<h>.<ext>` beside it and
+`.fingerprint/<pkg>-<h>/`, the hash being the unit id cargo writes in both
+names (`Metadata::unit_id`, which `pkg_dir` and `c_extra_filename` both
+return in cargo's `build_runner/compilation_files.rs`). And it evicts only
+the units its own build compiled: `run-tests` appends that build's messages
+to a file and `evict` reads the executables of the units it did not find
+current (`artifact_filenames.built_executables`). A unit another command
+made is that command's.
+
+## Every removal holds the directory's locks
+
+`remove_units` is the one way anything here leaves a profile directory, and it
+plans and removes under `exclusive`: cargo's three locks of the directory, in
+cargo's order, and the run lock. Cargo's own locks are not enough: cargo 1.97
+lets go of them before it runs a test binary (`BuildRunner::compile` consumes
+the layout that holds them, and cargo's `ops::run_tests` executes the binaries
+after it returns), so a cargo holds no lock between finding a unit current and
+executing it. `run-tests` holds the run lock shared from its build to its
+last test and a removal holds it exclusive, which is what keeps an eviction
+off a binary a runner is about to execute. A cargo outside `run-tests` that
+runs a test of the same unit is not covered; it is the residue.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import artifact_filenames
@@ -66,6 +97,15 @@ import artifact_filenames
 HASH_RE = re.compile(r"-([0-9a-f]{16})(?:\.|$)")
 #: The directories of a profile whose entries are named per unit.
 UNIT_DIRS = ("deps", "build", ".fingerprint", "examples")
+#: The lock files cargo takes in a profile directory, in the order `Layout::new` takes them
+#: (cargo's `core/compiler/layout.rs`, the cargo of the pinned 1.97.0): the build directory's,
+#: exclusive; the one an older cargo takes exclusive and this one shared; the artifact
+#: directory's, exclusive. Holding the three exclusive excludes every cargo building there.
+CARGO_LOCKS = (".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock")
+#: Held shared by `run-tests` from its build to its last test, exclusive by a removal.
+RUN_LOCK = ".wz-test-run-lock"
+#: The exit status of an eviction that found a lock held and removed nothing.
+EX_TEMPFAIL = 75
 
 
 def unit_hash(name: str) -> str | None:
@@ -141,8 +181,82 @@ class Refusal(Exception):
     """A reap this module will not plan, with the reason to print."""
 
 
-def plan(target: Path, declared: set[str]) -> list[Path]:
-    """The files and directories of `target` that belong to no declared unit."""
+class Busy(Exception):
+    """A lock a removal needs is held, and the caller asked not to wait."""
+
+
+def _lock_file(profile: Path, name: str) -> int:
+    return os.open(profile / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+
+
+@contextlib.contextmanager
+def exclusive(profile: Path, wait: bool, out=sys.stdout) -> Iterator[None]:
+    """Every lock of `profile` exclusive: no runner between its build and its last
+    test, and no cargo building there. The run lock goes first and cargo's follow in
+    cargo's order, so a holder of one never waits on a lock a removal holds."""
+    held: list[int] = []
+    try:
+        for name in (RUN_LOCK, *CARGO_LOCKS):
+            fd = _lock_file(profile, name)
+            held.append(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not wait:
+                    raise Busy(f"{profile / name} is held") from None
+                print(f"  waiting for {profile / name}", file=out)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        for fd in reversed(held):
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def run_hold(profile: Path) -> Iterator[None]:
+    """The run lock of `profile` shared, for as long as a runner may execute what
+    it built. The descriptor is not inherited, so a process a test leaves behind
+    holds nothing."""
+    profile.mkdir(parents=True, exist_ok=True)
+    fd = _lock_file(profile, RUN_LOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def remove_units(
+    profile: Path,
+    select: Callable[[], list[Path]],
+    wait: bool,
+    out=sys.stdout,
+) -> tuple[list[Path], int]:
+    """Remove from `profile` the unit entries `select` names, read under `exclusive`
+    so the directory cannot change between the choice and the removal. A unit's
+    fingerprint goes before its outputs: a removal cut short leaves outputs that
+    cargo builds again, never a fingerprint whose unit is gone. Returns the
+    entries and their KiB."""
+    with exclusive(profile, wait, out):
+        doomed = sorted(select(), key=lambda p: (p.parent.name != ".fingerprint", str(p)))
+        kb = sum(_size(p) for p in doomed) // 1024
+        for p in doomed:
+            _remove(p)
+    return doomed, kb
+
+
+def keep_hashes(target: Path, declared: set[str]) -> set[str]:
+    """The hashes of the units the declared paths belong to."""
     keep: set[str] = set()
     inodes: set[tuple[int, int]] = set()
     under = 0
@@ -166,8 +280,7 @@ def plan(target: Path, declared: set[str]) -> list[Path]:
             "delete every unit there. Collect with WZ_ARTIFACT_LOG during a FULL gate."
         )
 
-    profiles = profile_dirs(target)
-    for prof in profiles:
+    for prof in profile_dirs(target):
         for e in os.scandir(prof / "deps"):
             if e.is_file(follow_symlinks=False):
                 st = e.stat(follow_symlinks=False)
@@ -175,20 +288,65 @@ def plan(target: Path, declared: set[str]) -> list[Path]:
                     h = unit_hash(e.name)
                     if h:
                         keep.add(h)
+    return keep
 
+
+def doomed_in(prof: Path, keep: set[str]) -> list[Path]:
+    """The unit entries of the profile directory `prof` whose hash is not kept."""
     doomed: list[Path] = []
-    for prof in profiles:
-        for sub, want_dir in (("deps", False), ("build", True), (".fingerprint", True)):
-            d = prof / sub
-            if not d.is_dir():
+    for sub, want_dir in (("deps", False), ("build", True), (".fingerprint", True)):
+        d = prof / sub
+        if not d.is_dir():
+            continue
+        for e in os.scandir(d):
+            if e.is_dir(follow_symlinks=False) != want_dir:
                 continue
-            for e in os.scandir(d):
-                if e.is_dir(follow_symlinks=False) != want_dir:
-                    continue
-                h = unit_hash(e.name)
-                if h is not None and h not in keep:
-                    doomed.append(Path(e.path))
-    return sorted(doomed)
+            h = unit_hash(e.name)
+            if h is not None and h not in keep:
+                doomed.append(Path(e.path))
+    return doomed
+
+
+def plan(target: Path, declared: set[str]) -> list[Path]:
+    """The files and directories of `target` that belong to no declared unit."""
+    keep = keep_hashes(target, declared)
+    return sorted(p for prof in profile_dirs(target) for p in doomed_in(prof, keep))
+
+
+def evict_plan(profile: Path, executables: Iterable[str]) -> list[Path]:
+    """The entries of the units whose executables are named: `deps/<name>-<h>`,
+    every `deps/<name>-<h>.<ext>` beside it and `.fingerprint/<pkg>-<h>/`. An
+    executable already gone still names its fingerprint, which goes too. Refuses,
+    before choosing anything, a name that is no unit executable of `profile`."""
+    if not ((profile / "deps").is_dir() and (profile / ".fingerprint").is_dir()):
+        raise Refusal(f"{profile} is no cargo profile directory (no deps/ and .fingerprint/)")
+    real = profile.resolve()
+    names: dict[str, str] = {}
+    for exe in sorted(executables):
+        p = Path(exe)
+        h = unit_hash(p.name)
+        if (
+            h is None
+            or not p.name.endswith(f"-{h}")
+            or p.parent.name != "deps"
+            or p.parent.parent.resolve() != real
+        ):
+            raise Refusal(
+                f"{exe} is no `deps/<name>-<16 hex>` executable of {profile}: the run lock "
+                "held while it ran was not the lock of the directory it was built in"
+            )
+        names[h] = p.name
+    if not names:
+        return []
+    doomed: list[Path] = []
+    for e in os.scandir(profile / ".fingerprint"):
+        if e.is_dir(follow_symlinks=False) and e.name.rsplit("-", 1)[-1] in names:
+            doomed.append(Path(e.path))
+    stems = set(names.values())
+    for e in os.scandir(profile / "deps"):
+        if not e.is_dir(follow_symlinks=False) and e.name.split(".", 1)[0] in stems:
+            doomed.append(Path(e.path))
+    return doomed
 
 
 def _human(kb: int) -> str:
@@ -237,16 +395,76 @@ def reap(
     if not apply:
         print("  (dry run; pass --apply to remove)", file=out)
         return 0
-    for p in doomed:
-        if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p, ignore_errors=True)
-        else:
-            try:
-                p.unlink()
-            except FileNotFoundError:
-                pass
-    print(f"sweep-target: exact reap removed {len(doomed)} entr(ies), {_human(kb)}", file=out)
+    keep = keep_hashes(target, declared)
+    removed, removed_kb = 0, 0
+    for prof in profile_dirs(target):
+        gone, gone_kb = remove_units(prof, lambda prof=prof: doomed_in(prof, keep), True, out)
+        removed += len(gone)
+        removed_kb += gone_kb
+    print(
+        f"sweep-target: exact reap removed {removed} entr(ies), {_human(removed_kb)}",
+        file=out,
+    )
     return 0
+
+
+def evict(profile: Path, logs: list[Path], wait: bool, out=sys.stdout) -> int:
+    """Evict the units the builds whose messages are in `logs` compiled."""
+    built: set[str] = set()
+    for log in logs:
+        try:
+            with log.open(encoding="utf-8", errors="replace") as fh:
+                built |= artifact_filenames.built_executables(fh)
+        except OSError as exc:
+            print(f"artifact-reap: FAIL — cannot read the build messages {log}: {exc}", file=out)
+            return 1
+    if not built:
+        return 0
+    try:
+        gone, kb = remove_units(profile, lambda: evict_plan(profile, built), wait, out)
+    except Refusal as why:
+        print(f"artifact-reap: FAIL — {why}", file=out)
+        return 1
+    except Busy as why:
+        print(f"  eviction deferred: {why}", file=out)
+        return EX_TEMPFAIL
+    print(
+        f"  evicted {len(built)} test unit(s) this run built: {len(gone)} entr(ies), "
+        f"{_human(kb)}",
+        file=out,
+    )
+    return 0
+
+
+def _exit_status(code: int) -> int:
+    return 128 - code if code < 0 else code
+
+
+def run_tests(profile: Path, messages: Path, cargo_args: list[str]) -> int:
+    """`cargo <cargo_args>` (a `cargo test`) in two steps under `run_hold`: the
+    build alone, its messages appended to `messages` and its diagnostics rendered
+    as usual, then the command itself, which finds every unit current and runs."""
+    head = cargo_args[: cargo_args.index("--")] if "--" in cargo_args else list(cargo_args)
+    if not head or head[0] != "test" or any(
+        a == "--no-run" or a.startswith("--message-format") for a in head
+    ):
+        print(
+            "artifact-reap: run-tests takes a `cargo test` command without --no-run or "
+            "--message-format, which its build step adds",
+            file=sys.stderr,
+        )
+        return 2
+    build = ["cargo", *head, "--no-run", "--message-format=json-render-diagnostics"]
+    try:
+        with run_hold(profile):
+            with messages.open("a", encoding="utf-8") as log:
+                built = subprocess.run(build, stdout=log, check=False)
+            if built.returncode != 0:
+                return _exit_status(built.returncode)
+            return _exit_status(subprocess.run(["cargo", *cargo_args], check=False).returncode)
+    except FileNotFoundError as exc:
+        print(f"artifact-reap: cannot run cargo: {exc}", file=sys.stderr)
+        return 127
 
 
 def selftest() -> int:
@@ -384,6 +602,110 @@ def selftest() -> int:
         ]
         expect(all(p.exists() for p in kept), "an applied reap removed a declared unit")
 
+    # The eviction of one runner's test units, on a profile holding: a unit the
+    # run compiled (`p`), one it found current (`q`), one no message names (`r`),
+    # one compiled whose executable is already gone (`s`) and a library (`u`).
+    p, q, r, s, u = (ch * 16 for ch in "23456")
+    with tempfile.TemporaryDirectory() as tmp:
+        prof = Path(tmp) / "t" / "debug"
+
+        def put(path: Path) -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+            return path
+
+        units = {p: "it_p", q: "it_q", r: "other", s: "it_s"}
+        for h, name in units.items():
+            if h != s:
+                put(prof / "deps" / f"{name}-{h}")
+            put(prof / "deps" / f"{name}-{h}.d")
+            put(prof / ".fingerprint" / f"pkg-{h}" / f"test-integration-test-{name}")
+        put(prof / "deps" / f"libpkg-{u}.rlib")
+        put(prof / ".fingerprint" / f"pkg-{u}" / "lib-pkg")
+
+        def message(executable: Path | None, fresh: bool, filenames=()) -> str:
+            return json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "filenames": [str(f) for f in filenames],
+                    "executable": None if executable is None else str(executable),
+                    "fresh": fresh,
+                }
+            )
+
+        log = Path(tmp) / "leg.json"
+        log.write_text(
+            "\n".join(
+                [
+                    message(prof / "deps" / f"it_p-{p}", False),
+                    message(prof / "deps" / f"it_q-{q}", True),
+                    message(prof / "deps" / f"it_s-{s}", False),
+                    message(None, False, [prof / "deps" / f"libpkg-{u}.rlib"]),
+                ]
+            )
+            + "\n"
+        )
+
+        def entries() -> list[Path]:
+            return sorted([*(prof / "deps").rglob("*"), *(prof / ".fingerprint").rglob("*")])
+
+        everything = entries()
+
+        def unchanged(what: str) -> None:
+            expect(entries() == everything, f"{what} removed something")
+
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            with run_hold(prof):
+                expect(
+                    evict(prof, [log], wait=False, out=sink) == EX_TEMPFAIL,
+                    "an eviction did not defer while a runner held the run lock",
+                )
+            unchanged("an eviction under a runner's hold")
+            fd = _lock_file(prof, ".cargo-build-lock")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                expect(
+                    evict(prof, [log], wait=False, out=sink) == EX_TEMPFAIL,
+                    "an eviction did not defer while a cargo held the build lock",
+                )
+            finally:
+                os.close(fd)
+            unchanged("an eviction under a cargo's build lock")
+            stray = Path(tmp) / "stray.json"
+            stray.write_text(message(Path(tmp) / "x" / "debug" / "deps" / f"it_p-{p}", False))
+            expect(
+                evict(prof, [log, stray], wait=False, out=sink) == 1,
+                "an executable of another directory was not refused",
+            )
+            unchanged("a refused eviction")
+            expect(evict(prof, [log], wait=False, out=sink) == 0, "an eviction failed")
+
+        for h, name in units.items():
+            exe = (prof / "deps" / f"{name}-{h}").exists()
+            key = (prof / ".fingerprint" / f"pkg-{h}").exists()
+            expect(not (key and not exe), f"the executable of {name} went without its fingerprint")
+            expect(not (exe and not key), f"the fingerprint of {name} went without its executable")
+        expect(
+            not any((prof / "deps" / f"it_p-{p}{x}").exists() for x in ("", ".d")),
+            "a unit the run compiled kept a file",
+        )
+        expect(
+            not (prof / ".fingerprint" / f"pkg-{s}").exists(),
+            "a unit whose executable was gone kept its fingerprint",
+        )
+        for h, name in ((q, "it_q"), (r, "other")):
+            expect(
+                (prof / "deps" / f"{name}-{h}").exists()
+                and (prof / "deps" / f"{name}-{h}.d").exists()
+                and (prof / ".fingerprint" / f"pkg-{h}").exists(),
+                f"the unit of {name}, which the run did not compile, was evicted",
+            )
+        expect(
+            (prof / "deps" / f"libpkg-{u}.rlib").exists()
+            and (prof / ".fingerprint" / f"pkg-{u}").exists(),
+            "a library unit was evicted",
+        )
+
     if failures:
         return 1
     print("artifact-reap selftest: ok")
@@ -393,6 +715,32 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv[:1] == ["evict"]:
+        ev = argparse.ArgumentParser(
+            prog="artifact_reap.py evict",
+            description="evict the test units the builds of the message files compiled",
+        )
+        ev.add_argument("--profile", required=True, type=Path)
+        ev.add_argument("--wait", action="store_true", help="wait for the locks, not defer")
+        ev.add_argument("messages", nargs="+", type=Path)
+        eargs = ev.parse_args(argv[1:])
+        return evict(eargs.profile, eargs.messages, eargs.wait)
+    if argv[:1] == ["run-tests"]:
+        if "--" not in argv:
+            print(
+                "usage: artifact_reap.py run-tests --profile DIR --messages FILE -- test ...",
+                file=sys.stderr,
+            )
+            return 2
+        cut = argv.index("--")
+        rt = argparse.ArgumentParser(
+            prog="artifact_reap.py run-tests",
+            description="build and run a cargo test under the run lock, keeping its messages",
+        )
+        rt.add_argument("--profile", required=True, type=Path)
+        rt.add_argument("--messages", required=True, type=Path)
+        rargs = rt.parse_args(argv[1:cut])
+        return run_tests(rargs.profile, rargs.messages, argv[cut + 1 :])
     ap = argparse.ArgumentParser(description="the exact reap of sweep-target.sh")
     ap.add_argument("--target", required=True, type=Path)
     ap.add_argument("--log", required=True, type=Path)
