@@ -967,6 +967,66 @@ mod tests {
         assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
     }
 
+    /// Does nothing with what it is handed: the callback of a row whose calls this module never
+    /// makes.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    unsafe fn hears_nothing(
+        _context: *mut core::ffi::c_void,
+        _sample: &wz_session_core::sink::SampleRef<'_>,
+    ) {
+    }
+
+    /// A subscriber's row is read into the one declaration value every link's send writes, under
+    /// the id and kind its table names; the same handle named as a row of another table reads as
+    /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
+    /// it stands. Turned red by an arm of `declared_value` that reads another table's row, drops
+    /// the row's id or kind, or reads a row the tables hold no more.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[test]
+    fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        let mut tables = super::super::CoopTables::new();
+        // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+        let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+        let declared = tables
+            .declare_subscriber(
+                "demo/a",
+                Locality::Any,
+                KeyForm::default(),
+                super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+            )
+            .map_err(|refused| refused.why)
+            .expect("the subscriber is declared");
+        let row = DeclaredRow::of(declared.handle);
+        match declared_value(&tables, row) {
+            Some(Declared::Entity {
+                kind: DeclaredKind::Subscriber,
+                id,
+                complete: false,
+                ..
+            }) => assert_eq!(id, declared.id, "the row's own id is told"),
+            _ => panic!("CONTROL: a subscriber's row is read as a subscriber's declaration"),
+        }
+        let elsewhere = DeclaredRow {
+            table: DeclaredTable::Keyexprs,
+            row: row.row,
+        };
+        assert!(
+            declared_value(&tables, elsewhere).is_none(),
+            "a handle named as another table's row reads that table, which holds none"
+        );
+        let undeclared = tables.undeclare_subscriber(declared.handle);
+        assert!(undeclared.is_some(), "the subscriber stood");
+        drop(undeclared);
+        assert!(
+            declared_value(&tables, row).is_none(),
+            "a row the tables hold no more names no declaration"
+        );
+    }
+
     /// The cursor a turn of `burst` leaves when the link refuses its first send.
     fn refused_at_once(replay: &Replay, burst: usize) -> ReplayCursor {
         let mut cursor = replay.cursor;
