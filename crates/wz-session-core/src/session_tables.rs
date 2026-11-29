@@ -1749,6 +1749,29 @@ pub struct Declared<K> {
     pub key: RowKey,
 }
 
+impl<K: DeclaredKind> Declared<K> {
+    /// The same declaration, its row named by its table ([`DeclaredRow`]).
+    fn entity(self) -> DeclaredEntity {
+        DeclaredEntity {
+            row: DeclaredRow::of(self.handle),
+            id: self.id,
+            key: self.key,
+        }
+    }
+}
+
+/// An entity of any kind declared ([`SessionTables::declare_entity`]): its row, named by its
+/// table, and the id the wire names it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclaredEntity {
+    /// Its row.
+    pub row: DeclaredRow,
+    /// Its entity id.
+    pub id: EntityId,
+    /// Its key as the row keeps it, read where the row was put.
+    pub key: RowKey,
+}
+
 /// An entity's key as its row keeps it: where its text lies, and the declaration the row holds
 /// that the key is lent with, the one of the entity's own key or else the one the key is named by.
 /// Read off the row where it is put (`Declared::key`), so a declaration lends its key with no
@@ -1817,6 +1840,16 @@ pub struct Refused<C> {
     pub callback: C,
 }
 
+impl<C> Refused<C> {
+    /// The same refusal, with what the caller drops made into `U` by `into`.
+    fn taking<U>(self, into: impl FnOnce(C) -> U) -> Refused<U> {
+        Refused {
+            why: self.why,
+            callback: into(self.callback),
+        }
+    }
+}
+
 impl<C> fmt::Debug for Refused<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Refused").field("why", &self.why).finish()
@@ -1872,6 +1905,37 @@ pub enum TakenRow<F: RowCallbacks> {
     Token,
     /// A liveliness subscriber's callback.
     LivelinessSubscriber(F::LivelinessSubscriber),
+}
+
+/// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): its kind the
+/// variant, and what its row keeps beside its key the variant's fields, so a declaration of any
+/// kind is one call.
+pub enum EntityAsk<F: RowCallbacks> {
+    /// A subscriber taking what `origin` admits.
+    Subscriber {
+        /// The origin of the traffic it takes.
+        origin: Locality,
+        /// Its callback.
+        callback: F::Subscriber,
+    },
+    /// A queryable answering what `origin` admits, `complete` or not.
+    Queryable {
+        /// The origin of the queries it answers.
+        origin: Locality,
+        /// Whether it answers the whole of its key.
+        complete: bool,
+        /// Its callback.
+        callback: F::Queryable,
+    },
+    /// A liveliness token, which calls nothing.
+    Token,
+    /// A liveliness subscriber, asking for the tokens alive now with `history`.
+    LivelinessSubscriber {
+        /// Whether it is handed the tokens alive when it is declared.
+        history: bool,
+        /// Its callback.
+        callback: F::LivelinessSubscriber,
+    },
 }
 
 /// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
@@ -3081,6 +3145,43 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match self.admit_subscriber(key, origin, form) {
             Ok(place) => Ok(place.put(callback)),
             Err(why) => Err(Refused { why, callback }),
+        }
+    }
+
+    /// Declare the entity `ask` names on `key`, of whichever kind it is, as that kind's own
+    /// declaration does ([`Self::declare_subscriber`] and its kin): one answer for every kind, its
+    /// row named by its table. A refusal hands back what the caller drops ([`TakenRow`]).
+    pub fn declare_entity(
+        &mut self,
+        key: &str,
+        form: KeyForm,
+        ask: EntityAsk<F>,
+    ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
+        match ask {
+            EntityAsk::Subscriber { origin, callback } => self
+                .declare_subscriber(key, origin, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::Subscriber)),
+            EntityAsk::Queryable {
+                origin,
+                complete,
+                callback,
+            } => self
+                .declare_queryable(key, origin, complete, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::Queryable)),
+            EntityAsk::Token => {
+                self.declare_token(key, form)
+                    .map(Declared::entity)
+                    .map_err(|why| Refused {
+                        why,
+                        callback: TakenRow::Token,
+                    })
+            }
+            EntityAsk::LivelinessSubscriber { history, callback } => self
+                .declare_liveliness_subscriber(key, history, form, callback)
+                .map(Declared::entity)
+                .map_err(|refused| refused.taking(TakenRow::LivelinessSubscriber)),
         }
     }
 

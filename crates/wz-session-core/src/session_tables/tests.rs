@@ -6319,6 +6319,82 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
     );
 }
 
+/// One declaration serves every kind of entity, the kind read off the ask: each is put in its own
+/// table, numbered in turn, and named by a row of that table with the key it keeps; a refusal
+/// hands back what the caller drops, of the kind it asked.
+///
+/// # Control
+///
+/// An arm of `SessionTables::declare_entity` that declared another kind reds the `tables` line;
+/// one that wrapped a refused callback in another kind's variant reds a `matches!` line.
+#[test]
+fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
+    let mut tables = Tables::new();
+    let asks = [
+        EntityAsk::Subscriber {
+            origin: Locality::Any,
+            callback: 1,
+        },
+        EntityAsk::Queryable {
+            origin: Locality::Any,
+            complete: true,
+            callback: 2,
+        },
+        EntityAsk::Token,
+        EntityAsk::LivelinessSubscriber {
+            history: false,
+            callback: 3,
+        },
+    ];
+    let declared: Vec<DeclaredEntity> = asks
+        .into_iter()
+        .map(|ask| {
+            tables
+                .declare_entity("demo/e", KeyForm::default(), ask)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        declared.iter().map(|d| d.row.table).collect::<Vec<_>>(),
+        [
+            DeclaredTable::Subscribers,
+            DeclaredTable::Queryables,
+            DeclaredTable::Tokens,
+            DeclaredTable::LivelinessSubscribers
+        ],
+        "tables"
+    );
+    assert_eq!(
+        declared.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    for d in &declared {
+        assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
+        // SAFETY: the row the key was read off stands.
+        assert_eq!(unsafe { d.key.text() }, "demo/e");
+    }
+    let mut fixed = SessionTables::<Calls, Static>::new();
+    let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
+    let refused = fixed
+        .declare_entity(
+            &long,
+            KeyForm::default(),
+            EntityAsk::Queryable {
+                origin: Locality::Any,
+                complete: false,
+                callback: 5,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprTooLong);
+    assert!(matches!(refused.callback, TakenRow::Queryable(5)));
+    let refused = fixed
+        .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::KeyexprTooLong);
+    assert!(matches!(refused.callback, TakenRow::Token));
+}
+
 /// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
 /// until the last call ended and the row was let go: the one wait every kind's undeclaration
 /// reads.
