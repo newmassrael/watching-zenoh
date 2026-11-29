@@ -3279,11 +3279,6 @@ mod facts_lock {
         assert!(actions.fragmentation_markers_negotiated());
     }
 
-    /// The rule a fragment is staged under is written into the receive state when the Open is
-    /// admitted, from the level the facts hold then, in the admission's one hold: none before,
-    /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
-    /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
-    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
     /// The session keeps its peer as the one peer row a group keeps for each member: the ring its
     /// frames are judged on and the patch level its chains are read under are that row's, so a
     /// write to the row is what the session's receive reads. Turned red by a session that keeps
@@ -3311,6 +3306,11 @@ mod facts_lock {
         );
     }
 
+    /// The rule a fragment is staged under is written into the receive state when the Open is
+    /// admitted, from the level the facts hold then, in the admission's one hold: none before,
+    /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
+    /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
+    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
