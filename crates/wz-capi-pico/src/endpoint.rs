@@ -100,7 +100,7 @@ impl<'a> PicoEndpoint<'a> {
     /// pair of its own, the compiler writes the loop out once per key the longest link has and
     /// its first pair apart from the rest.
     #[inline(never)]
-    fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
+    pub(crate) fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
         put(self.locator);
         let mut before = separator;
         for (at, &key) in self.keys.iter().enumerate() {
@@ -116,20 +116,11 @@ impl<'a> PicoEndpoint<'a> {
     }
 
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
-    #[cfg(any(test, feature = "connectivity"))]
+    #[cfg(test)]
     pub(crate) fn text_len(&self, separator: &str) -> usize {
         let mut len = 0usize;
         self.write_text(separator, |piece| len = len.saturating_add(piece.len()));
         len
-    }
-
-    /// The text pico keeps of the endpoint ([`Self::write_text`]), made once at its length: the
-    /// one copy of it its holder keeps.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn text(&self, separator: &str) -> alloc::string::String {
-        let mut text = alloc::string::String::with_capacity(self.text_len(separator));
-        self.write_text(separator, |piece| text.push_str(piece));
-        text
     }
 }
 
