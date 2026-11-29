@@ -805,9 +805,22 @@ impl StreamAssembler {
 
     /// Let go of the segments held behind a gap that came in a packet numbered
     /// below `packet`. The gap stays open: the bytes those segments carried
-    /// are gone, and the patience the gap waits on counts as before.
-    pub(crate) fn release_held_before_packet(&mut self, packet: usize) {
-        self.pending.retain(|held| held.packet_index >= packet);
+    /// are gone, and the patience the gap waits on counts as before. The
+    /// receipt counts the segments and their payload bytes.
+    pub(crate) fn release_held_before_packet(
+        &mut self,
+        packet: usize,
+    ) -> crate::released::Released {
+        let (mut segments, mut bytes) = (0u64, 0u64);
+        self.pending.retain(|held| {
+            let stays = held.packet_index >= packet;
+            if !stays {
+                segments += 1;
+                bytes += held.payload.len() as u64;
+            }
+            stays
+        });
+        crate::released::Released::of_segments(segments, bytes)
     }
 
     /// One past the last byte of the run that holds stream offset `offset`: the
@@ -1574,11 +1587,22 @@ mod tests {
         );
         assert_eq!(s.end_of_packets_before(9), Some(6), "every run retained");
 
-        s.release_held_before_packet(4);
+        // Each release's receipt, folded into an account of its own, says how
+        // many segments went and the bytes they carried.
+        let released = |s: &mut StreamAssembler, packet: usize| {
+            let mut account = crate::ContainersReleased::default();
+            account.fold(s.release_held_before_packet(packet));
+            (account.segments, account.segment_bytes)
+        };
+        assert_eq!(released(&mut s, 4), (1, 3), "packet 3's segment");
         assert_eq!(s.held_segments(), 1, "packet 3's segment went");
-        s.release_held_before_packet(4);
+        assert_eq!(
+            released(&mut s, 4),
+            (0, 0),
+            "a second call takes nothing more"
+        );
         assert_eq!(s.held_segments(), 1, "a second call takes nothing more");
-        s.release_held_before_packet(6);
+        assert_eq!(released(&mut s, 6), (1, 3), "packet 5's segment");
         assert_eq!(s.held_segments(), 0);
         assert_eq!(stream(&s), b"AAABBB", "the delivered stream is untouched");
     }

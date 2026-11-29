@@ -4933,8 +4933,11 @@ int main(void) {
      * 6: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
      * nothing retires.
      * 7: `released_with_containers`, what went with the containers a handle
-     * was told are gone. A group arrives; nothing retires. */
-    revisioned[4].revision = 7;
+     * was told are gone. A group arrives; nothing retires.
+     * 8: that group gains `segments`, `segment_bytes`, `records`,
+     * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
+     * message. Keys arrive; nothing retires. */
+    revisioned[4].revision = 8;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;

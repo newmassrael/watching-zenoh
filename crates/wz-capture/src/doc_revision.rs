@@ -4471,6 +4471,25 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: &[],
     },
+    // Revision 8 ADDS five keys inside `released_with_containers` and retires
+    // nothing: what went with the released containers that is not a message.
+    // `segments` and `segment_bytes` are the segments a TCP stream held behind
+    // a gap and the bytes they carried, `records` the encrypted records a TCP
+    // flow kept for a decryptor, `stream_bytes` (a name `held` and
+    // `dropped_by_limits` already use, here under its own parent) the
+    // reassembled bytes the streams let go of, and `plaintext_bytes` what a
+    // decrypted or recovered stream kept to read its messages from. Every value
+    // is a cumulative count, zero on a handle never told of a release; no word
+    // moves. A consumer pinned to revision 7 loses nothing.
+    DocumentShape {
+        document: RETENTION,
+        revision: 8,
+        keys: RETENTION_R8_KEYS,
+        retiring: &[],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
     // What a live handle has lost or doubted, in the summary's own words.
     //
     // A document of its own because the summary is the only other place the
@@ -22864,6 +22883,45 @@ pub const RETENTION_R7_KEYS: &[&str] = &[
     "revision",
     "scout_askers",
     "scouting",
+    "serial_frames",
+    "skipped",
+    "skipped_packets",
+    "stream_bytes",
+    "stream_bytes_per_direction",
+    "stream_bytes_total",
+    "stream_flows",
+];
+
+/// The keys the `retention` document carries at revision 8: revision
+/// 7's PLUS `segments`, `segment_bytes`, `records` and `plaintext_bytes`,
+/// inside `released_with_containers`. The group's fifth new key,
+/// `stream_bytes`, was in the set.
+pub const RETENTION_R8_KEYS: &[&str] = &[
+    "caps",
+    "chain_bytes",
+    "containers",
+    "datagram_flows",
+    "document",
+    "dropped_by_limits",
+    "flows",
+    "frames",
+    "frames_per_flow",
+    "frames_total",
+    "fullest_window",
+    "held",
+    "max_flows_per_table",
+    "max_scout_askers",
+    "messages",
+    "name",
+    "oldest_ts_ns",
+    "plaintext_bytes",
+    "records",
+    "released_with_containers",
+    "revision",
+    "scout_askers",
+    "scouting",
+    "segment_bytes",
+    "segments",
     "serial_frames",
     "skipped",
     "skipped_packets",
@@ -57107,7 +57165,10 @@ mod tests {
             // To 6 when `dropped_by_limits.caps` gained `stream_bytes_total`.
             // To 7 when it gained `released_with_containers`: what went with the
             // containers the handle was told are gone.
-            (RETENTION, 7),
+            // To 8 when that group gained `segments`, `segment_bytes`,
+            // `records`, `stream_bytes` and `plaintext_bytes`: what went with
+            // them that is not a message.
+            (RETENTION, 8),
             // What a live handle has lost or doubted: the summary's `health`
             // object and the count of flows its stream counters are over.
             // To 2 when it gained `datagram_sequence`, the sequence group over

@@ -520,6 +520,14 @@ fn releasing_the_first_container_lets_go_of_its_messages_and_is_no_loss() {
     assert_eq!(in_group(&doc, "containers", "containers"), "1");
     assert_eq!(in_group(&doc, "containers", "messages"), "4");
     assert_eq!(in_group(&doc, "containers", "scouting"), "0");
+    // The handshake's four units are fifteen stream bytes each way, and they
+    // went with their messages; nothing was held behind a gap, no record was
+    // kept and no plaintext was read.
+    assert_eq!(in_group(&doc, "containers", "stream_bytes"), "30", "{doc}");
+    assert_eq!(in_group(&doc, "containers", "segments"), "0");
+    assert_eq!(in_group(&doc, "containers", "segment_bytes"), "0");
+    assert_eq!(in_group(&doc, "containers", "records"), "0");
+    assert_eq!(in_group(&doc, "containers", "plaintext_bytes"), "0");
     assert_eq!(in_group(&doc, "serial_frames", "frames"), "9", "{doc}");
     assert_eq!(
         in_group(&doc, "scout_askers", "frames"),
