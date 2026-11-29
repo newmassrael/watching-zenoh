@@ -1178,6 +1178,40 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// A timestamped publisher's token and one whose zid does not decode each ask one history get on
+/// the token's own key expression, the one such a publisher declares its cache queryable on, with
+/// the history's bounds. Turned red by `on_late_publisher_detected` asking either arm's get on
+/// another key than the token's, or with other bounds, or not at all.
+#[test]
+fn a_timestamped_or_unidentified_late_publisher_is_asked_on_its_tokens_key() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().max_samples(4).detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let sink = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let timestamped = format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex());
+    sink.call(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &timestamped,
+        token_id: 1,
+    });
+    let unidentified = "demo/data/@adv/pub/not-a-zid/7/_";
+    sink.call(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: unidentified,
+        token_id: 2,
+    });
+    let gets = script.gets.lock().unwrap();
+    assert_eq!(gets.len(), 3, "the startup get and one get for each token");
+    assert_eq!(gets[1].keyexpr, timestamped);
+    assert_eq!(gets[2].keyexpr, unidentified);
+    for get in &gets[1..] {
+        assert_eq!(get.parameters, "_max=4;_anyke", "the history's bounds");
+    }
+}
+
 /// The detection token is declared last, named with the subscriber's own identity, and the
 /// entities retract in the tokio runtime's order.
 #[test]

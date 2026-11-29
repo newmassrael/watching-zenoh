@@ -1524,48 +1524,6 @@ fn issue_history_query<E: EngineHolder>(
     );
 }
 
-/// Issue the history get of one detected late publisher `(zid, eid)`, whose row is `tag`.
-fn issue_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    zid: &[u8],
-    eid: u32,
-    tag: SourceTag,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let key = recovery_key(shared.base(), zid, eid);
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get_on(shared, &key, &opts, Finish::Sequenced(tag));
-}
-
-/// The timestamped twin: the target is the token's own key expression, which is the one the
-/// publisher declared its cache queryable on.
-fn issue_timestamped_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    token_keyexpr: &str,
-    tag: SourceTag,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get(shared, token_keyexpr, &opts, Finish::Timestamped(tag));
-}
-
-/// The get for a publisher whose token's zid does not decode: counted globally, since there is no
-/// source to count it against.
-fn issue_unidentified_late_publisher_query<E: EngineHolder>(
-    shared: &Strong<Shared<E>>,
-    token_keyexpr: &str,
-    depth: Option<usize>,
-    age: Option<core::time::Duration>,
-) {
-    let parameters = GetParameters::history(depth, age);
-    let opts = get_options(shared, &parameters);
-    issue_get(shared, token_keyexpr, &opts, Finish::History);
-}
-
 /// The late-publisher liveliness callback: on a `Put`, open a slot for the detected publisher and
 /// issue its history get (outside the lock); on a `Delete`, only mark it gone.
 fn on_late_publisher_detected<E: EngineHolder>(
@@ -1591,7 +1549,11 @@ fn on_late_publisher_detected<E: EngineHolder>(
         return;
     }
     let now = shared.now_ms();
-    match parse_heartbeat_source(token_keyexpr) {
+    // What each arm asks is one history get, bounded as the history config says: a sequenced
+    // source's of its own cache's key; a timestamped one's, whose target is the token's own key
+    // expression, the one the publisher declared its cache queryable on; and an unidentified
+    // one's on that key too, counted globally, since there is no source to count it against.
+    let (source_key, finish) = match parse_heartbeat_source(token_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
             let asked = {
                 let mut state = shared.lock();
@@ -1599,9 +1561,13 @@ fn on_late_publisher_detected<E: EngineHolder>(
                 mark_alive(&mut state, &zid, Some(eid));
                 asked
             };
-            if let Some(tag) = asked {
-                issue_late_publisher_query(shared, &zid, eid, tag, depth, age);
-            }
+            let Some(tag) = asked else {
+                return;
+            };
+            (
+                Some(recovery_key(shared.base(), &zid, eid)),
+                Finish::Sequenced(tag),
+            )
         }
         Some(AdvPublisherSource::Timestamped { zid }) => {
             let asked = {
@@ -1610,15 +1576,22 @@ fn on_late_publisher_detected<E: EngineHolder>(
                 mark_alive(&mut state, &zid, None);
                 asked
             };
-            if let Some(tag) = asked {
-                issue_timestamped_late_publisher_query(shared, token_keyexpr, tag, depth, age);
-            }
+            let Some(tag) = asked else {
+                return;
+            };
+            (None, Finish::Timestamped(tag))
         }
         Some(AdvPublisherSource::Unidentified) => {
             shared.lock().open_global_history_slot();
-            issue_unidentified_late_publisher_query(shared, token_keyexpr, depth, age);
+            (None, Finish::History)
         }
-        None => {}
+        None => return,
+    };
+    let parameters = GetParameters::history(depth, age);
+    let opts = get_options(shared, &parameters);
+    match source_key {
+        Some(key) => issue_get_on(shared, &key, &opts, finish),
+        None => issue_get(shared, token_keyexpr, &opts, finish),
     }
 }
 
