@@ -977,6 +977,54 @@ mod tests {
         assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
     }
 
+    /// A session's tables of the region policy, their rows and their key arena, laid out as a
+    /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    struct OneTables {
+        tables: super::super::CoopTables,
+        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
+        keys: wz_session_core::key_arena::KeyArena<4096>,
+    }
+
+    /// Run `test` on tables placed over a zeroed `OneTables` by their description, dropped in
+    /// place and given back after.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
+        use alloc::alloc::{alloc_zeroed, dealloc, Layout};
+        use core::ptr::{addr_of_mut, NonNull};
+        use wz_session_core::bounded::RegionLines;
+        use wz_session_core::session_tables::SESSION_TABLE_LINES;
+
+        const LINES: RegionLines<SESSION_TABLE_LINES> = super::super::CoopTables::places(
+            core::mem::offset_of!(OneTables, tables),
+            core::mem::offset_of!(OneTables, rows),
+        );
+        let layout = Layout::new::<OneTables>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { alloc_zeroed(layout) };
+        let region = NonNull::new(block).expect("the test allocator answers");
+        let at = block.cast::<OneTables>();
+        // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
+        // the key arena is reached by this one reference, made before any key exists and not used
+        // after `space`, and stays in the block until it is given back below.
+        let keys = unsafe {
+            (*addr_of_mut!((*at).keys))
+                .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
+        };
+        // SAFETY: the description is the block's own, its lines naming the tables' columns and
+        // handle in it and the rows beside them, which nothing else reaches.
+        unsafe { wz_session_core::key_arena::place_region(region, keys, &LINES) };
+        // SAFETY: the tables field alone; the rows and the key arena are reached only through the
+        // tables from here on.
+        test(unsafe { &mut *addr_of_mut!((*at).tables) });
+        // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
+        // still in the block; then the block goes back with its layout.
+        unsafe {
+            core::ptr::drop_in_place(addr_of_mut!((*at).tables));
+            dealloc(block, layout);
+        }
+    }
+
     /// Does nothing with what it is handed: the callback of a row whose calls this module never
     /// makes.
     #[cfg(not(any(wz_lent, wz_on_use)))]
@@ -998,43 +1046,44 @@ mod tests {
         use wz_session_core::locality::Locality;
         use wz_session_core::session_tables::KeyForm;
 
-        let mut tables = super::super::CoopTables::new();
-        // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
-        let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
-        let declared = tables
-            .declare_subscriber(
-                "demo/a",
-                Locality::Any,
-                KeyForm::default(),
-                super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
-            )
-            .map_err(|refused| refused.why)
-            .expect("the subscriber is declared");
-        let row = DeclaredRow::of(declared.handle);
-        match declared_value(&tables, row) {
-            Some(Declared::Entity {
-                kind: DeclaredKind::Subscriber,
-                id,
-                complete: false,
-                ..
-            }) => assert_eq!(id, declared.id, "the row's own id is told"),
-            _ => panic!("CONTROL: a subscriber's row is read as a subscriber's declaration"),
-        }
-        let elsewhere = DeclaredRow {
-            table: DeclaredTable::Keyexprs,
-            row: row.row,
-        };
-        assert!(
-            declared_value(&tables, elsewhere).is_none(),
-            "a handle named as another table's row reads that table, which holds none"
-        );
-        let undeclared = tables.undeclare_subscriber(declared.handle);
-        assert!(undeclared.is_some(), "the subscriber stood");
-        drop(undeclared);
-        assert!(
-            declared_value(&tables, row).is_none(),
-            "a row the tables hold no more names no declaration"
-        );
+        with_placed_tables(|tables| {
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+            let declared = tables
+                .declare_subscriber(
+                    "demo/a",
+                    Locality::Any,
+                    KeyForm::default(),
+                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the subscriber is declared");
+            let row = DeclaredRow::of(declared.handle);
+            match declared_value(tables, row) {
+                Some(Declared::Entity {
+                    kind: DeclaredKind::Subscriber,
+                    id,
+                    complete: false,
+                    ..
+                }) => assert_eq!(id, declared.id, "the row's own id is told"),
+                _ => panic!("CONTROL: a subscriber's row is read as a subscriber's declaration"),
+            }
+            let elsewhere = DeclaredRow {
+                table: DeclaredTable::Keyexprs,
+                row: row.row,
+            };
+            assert!(
+                declared_value(tables, elsewhere).is_none(),
+                "a handle named as another table's row reads that table, which holds none"
+            );
+            let undeclared = tables.undeclare_subscriber(declared.handle);
+            assert!(undeclared.is_some(), "the subscriber stood");
+            drop(undeclared);
+            assert!(
+                declared_value(tables, row).is_none(),
+                "a row the tables hold no more names no declaration"
+            );
+        });
     }
 
     /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
@@ -1059,65 +1108,66 @@ mod tests {
         use wz_session_core::locality::Locality;
         use wz_session_core::session_tables::KeyForm;
 
-        let mut tables = super::super::CoopTables::new();
-        // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
-        let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
-        let subscriber = tables
-            .declare_subscriber(
-                "demo/a",
-                Locality::Any,
-                KeyForm::default(),
-                super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
-            )
-            .map_err(|refused| refused.why)
-            .expect("the subscriber is declared");
-        // SAFETY: `hears_no_token` reads nothing, and no context or drop is given.
-        let sink = unsafe { LivelinessSink::raw(hears_no_token, core::ptr::null_mut(), None) };
-        let live = tables
-            .declare_liveliness_subscriber(
-                "demo/l",
-                true,
-                KeyForm::default(),
-                super::super::LivelinessRow::new(WireKey::literal().into_anchor(), sink),
-            )
-            .map_err(|refused| refused.why)
-            .expect("the liveliness subscriber is declared");
-        let bits = DeclaredRow::of(live.handle).row;
-        for table in [
-            DeclaredTable::LivelinessSubscribers,
-            DeclaredTable::Subscribers,
-        ] {
-            match declared_value(&tables, DeclaredRow { table, row: bits }) {
-                Some(Declared::Ask { id, history, .. }) => {
-                    assert_eq!(id, live.id, "the row's own id is told");
-                    assert!(history, "with the history it asked for");
+        with_placed_tables(|tables| {
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+            let subscriber = tables
+                .declare_subscriber(
+                    "demo/a",
+                    Locality::Any,
+                    KeyForm::default(),
+                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the subscriber is declared");
+            // SAFETY: `hears_no_token` reads nothing, and no context or drop is given.
+            let sink = unsafe { LivelinessSink::raw(hears_no_token, core::ptr::null_mut(), None) };
+            let live = tables
+                .declare_liveliness_subscriber(
+                    "demo/l",
+                    true,
+                    KeyForm::default(),
+                    super::super::LivelinessRow::new(WireKey::literal().into_anchor(), sink),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the liveliness subscriber is declared");
+            let bits = DeclaredRow::of(live.handle).row;
+            for table in [
+                DeclaredTable::LivelinessSubscribers,
+                DeclaredTable::Subscribers,
+            ] {
+                match declared_value(tables, DeclaredRow { table, row: bits }) {
+                    Some(Declared::Ask { id, history, .. }) => {
+                        assert_eq!(id, live.id, "the row's own id is told");
+                        assert!(history, "with the history it asked for");
+                    }
+                    _ => panic!("a liveliness subscriber's row is told as its Interest"),
                 }
-                _ => panic!("a liveliness subscriber's row is told as its Interest"),
             }
-        }
-        assert_eq!(
-            declared_at(&tables, 0),
-            Some(DeclaredRow::of(subscriber.handle)),
-            "CONTROL: the subscriber holds the first place"
-        );
-        assert_eq!(
-            declared_at(&tables, 1),
-            Some(DeclaredRow {
-                table: DeclaredTable::Subscribers,
-                row: bits,
-            }),
-            "the liveliness subscriber is the next row of the same lap"
-        );
-        assert_eq!(
-            held_before(&tables, None),
-            2,
-            "each row holds one place: no table's slots are walked twice"
-        );
-        assert_eq!(
-            held_before(&tables, Some(lap_of(DeclaredTable::LivelinessSubscribers))),
-            0,
-            "a liveliness subscriber's place is counted from the subscribers' lap"
-        );
+            assert_eq!(
+                declared_at(tables, 0),
+                Some(DeclaredRow::of(subscriber.handle)),
+                "CONTROL: the subscriber holds the first place"
+            );
+            assert_eq!(
+                declared_at(tables, 1),
+                Some(DeclaredRow {
+                    table: DeclaredTable::Subscribers,
+                    row: bits,
+                }),
+                "the liveliness subscriber is the next row of the same lap"
+            );
+            assert_eq!(
+                held_before(tables, None),
+                2,
+                "each row holds one place: no table's slots are walked twice"
+            );
+            assert_eq!(
+                held_before(tables, Some(lap_of(DeclaredTable::LivelinessSubscribers))),
+                0,
+                "a liveliness subscriber's place is counted from the subscribers' lap"
+            );
+        });
     }
 
     /// The cursor a turn of `burst` leaves when the link refuses its first send.

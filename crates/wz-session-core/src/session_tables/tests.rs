@@ -2570,8 +2570,10 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
 
 #[test]
 fn lent_tables_past_a_build_bound_are_refused() {
+    // The one table of entities is bound by the rows of every kind it holds together; each kind's
+    // own bound is held as a row of it is declared (`subscriber_kind_has_room`).
     let rows = TableRows {
-        subscribers: caps::MAX_SUBSCRIPTIONS + 1,
+        subscribers: SUBSCRIBER_ROWS + 1,
         ..small_rows()
     };
     let mut arena = arena(1 << 16);
@@ -2748,7 +2750,7 @@ fn a_build_without_snapshots_holds_no_snapshot() {
 fn a_refused_table_leaves_the_tables_after_it_unlent() {
     let within = small_rows();
     let past = TableRows {
-        subscribers: caps::MAX_SUBSCRIPTIONS + 1,
+        subscribers: SUBSCRIBER_ROWS + 1,
         ..small_rows()
     };
     let before = <Keyexprs<Lent>>::arena_bytes(past.keyexprs).unwrap();
@@ -5636,7 +5638,9 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     let tables = unsafe { &mut *core::ptr::addr_of_mut!((*session).tables) };
     assert!(tables.subscribers().is_empty());
     assert_eq!(tables.next_entity_id(), Some(1));
-    assert_eq!(tables.subscribers().capacity(), caps::MAX_SUBSCRIPTIONS);
+    // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
+    // rows are held to their own bound in it, which the declaration past them meets.
+    assert_eq!(tables.subscribers().capacity(), SUBSCRIBER_ROWS);
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();

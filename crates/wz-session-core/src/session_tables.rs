@@ -1018,7 +1018,7 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
     }
 }
 
-impl<Key, S, L> SubscriberRow<Key, Listener<S, L>> {
+impl<Key, S, L, T> SubscriberRow<Key, Listener<S, L, T>> {
     /// The row read as a liveliness subscriber's; `None` for a subscriber's.
     pub fn liveliness(&self) -> Option<LivelinessSubscriberRow<'_, Key, L>> {
         let callback = self.callback.tokens()?;
@@ -5466,8 +5466,8 @@ const fn row_may_lie_in<Cb: RowCallback, P: Storage>() -> bool {
 // The walks of the samples pass a liveliness subscriber's row by: a sample reaches subscribers
 // alone. Whether a row is handed shared is the row's, so a row of either kind whose calls read it
 // in place is never reached by an exclusive reference.
-impl<Key: KeyBacking, S: RowCallback, L: RowCallback, P: Storage> SubscriberRows
-    for SlotMap<kind::Subscriber, SubscriberRow<Key, Listener<S, L>>, SUBSCRIBER_ROWS, P>
+impl<Key: KeyBacking, S: RowCallback, L: RowCallback, T: RowCallback, P: Storage> SubscriberRows
+    for SlotMap<kind::Subscriber, SubscriberRow<Key, Listener<S, L, T>>, SUBSCRIBER_ROWS, P>
 {
     type Sink = S;
     type RowId = SubscriberHandle;
@@ -5476,7 +5476,7 @@ impl<Key: KeyBacking, S: RowCallback, L: RowCallback, P: Storage> SubscriberRows
         &mut self,
         mut f: F,
     ) {
-        if <Listener<S, L> as RowCallback>::READS_ROW_IN_PLACE {
+        if <Listener<S, L, T> as RowCallback>::READS_ROW_IN_PLACE {
             for (place, handle, row) in self.live_handles() {
                 if let Some(callback) = row.callback.samples() {
                     let found = RowRef {
@@ -5514,7 +5514,7 @@ impl<Key: KeyBacking, S: RowCallback, L: RowCallback, P: Storage> SubscriberRows
     }
 
     fn sink_at(&mut self, position: usize) -> Option<(SubscriberHandle, RowAccess<'_, S>)> {
-        if <Listener<S, L> as RowCallback>::READS_ROW_IN_PLACE {
+        if <Listener<S, L, T> as RowCallback>::READS_ROW_IN_PLACE {
             let (handle, row) = self.live_handle_at(position)?;
             Some((handle, RowAccess::InPlace(row.callback.samples()?)))
         } else {
@@ -5737,9 +5737,9 @@ enum FanReach {
 
 /// Whether `fan` reaches `row`: a row of the fan's kind, matched by the rule every walk of that
 /// kind keeps (`row_reaches` for a message, `token_reaches` for a peer token).
-fn fan_reaches<Key: KeyBacking, S, L>(
+fn fan_reaches<Key: KeyBacking, S, L, T>(
     fan: &PinnedFanOut<'_>,
-    row: &SubscriberRow<Key, Listener<S, L>>,
+    row: &SubscriberRow<Key, Listener<S, L, T>>,
 ) -> bool {
     match fan.reach {
         FanReach::Samples { remote } => {

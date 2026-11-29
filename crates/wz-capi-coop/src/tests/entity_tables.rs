@@ -888,11 +888,12 @@ fn a_liveliness_subscriber_past_its_table_is_refused_and_asks_nothing() {
     });
 }
 
-/// A subscriber and a liveliness subscriber hold the first row of their own tables, whose handles'
-/// bits are the same (the CONTROL); each one's row names its own table alone. A queryable's
-/// undeclaration given either row lets nothing go; the liveliness subscriber, undeclared as a
-/// subscriber, lets its own sink go and leaves the subscriber standing. Turned red by a row that
-/// leaves out its table, or an undeclaration that reads a row of another table as its own.
+/// A subscriber and a liveliness subscriber are rows of the one table of entities, each in a slot
+/// of its own (the CONTROL), each one's row named by its own kind. A queryable's undeclaration
+/// given either row lets nothing go; the liveliness subscriber, undeclared as a subscriber, lets
+/// its own sink go and leaves the subscriber standing. Turned red by two kinds kept apart in
+/// tables of their own, a row that leaves out its kind, or an undeclaration that reads a row of
+/// another kind as its own.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
@@ -905,10 +906,10 @@ fn a_liveliness_subscribers_row_reaches_its_own_table_alone() {
         let subscriber = declare_subscriber(&engine, "demo/r/s", &plain).expect("a row is free");
         let liveliness =
             declare_liveliness_subscriber(&engine, "demo/r/l", &live).expect("a row is free");
-        assert_eq!(
+        assert_ne!(
             subscriber.bits() as u32,
             liveliness.bits() as u32,
-            "CONTROL: the two tables' first rows hold the same handle's bits"
+            "CONTROL: the two kinds are rows of one table, each in a slot of its own"
         );
         assert_ne!(subscriber, liveliness, "the rows name their tables");
         let dropped = || (plain.load(Ordering::SeqCst), live.load(Ordering::SeqCst));

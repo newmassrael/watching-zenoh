@@ -48,7 +48,7 @@ use crate::prelude::*;
 
 use wz_capi_port::os::{self, ThreadId};
 use wz_capi_port::sync::Lock;
-use wz_capi_port::{HeldQueryId, QblId, QueryHolder, QueryableSink, Refusal};
+use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
