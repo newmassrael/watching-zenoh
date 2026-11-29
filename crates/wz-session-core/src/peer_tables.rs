@@ -583,15 +583,15 @@ impl PeerSpaces {
             #[cfg(feature = "alloc")]
             sub_repeats: self.sub_repeats.counts(),
             #[cfg(not(feature = "alloc"))]
-            sub_repeats: crate::row_pool::RowCounts::default(),
+            sub_repeats: crate::slot_map::ChainCounts::default(),
             #[cfg(feature = "alloc")]
             queryable_repeats: self.queryable_repeats.counts(),
             #[cfg(not(feature = "alloc"))]
-            queryable_repeats: crate::row_pool::RowCounts::default(),
+            queryable_repeats: crate::slot_map::ChainCounts::default(),
             #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             interests: self.interests.counts(),
             #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-            interests: crate::row_pool::RowCounts::default(),
+            interests: crate::slot_map::ChainCounts::default(),
         }
     }
 }
@@ -600,19 +600,19 @@ impl PeerSpaces {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PeerPoolCounts {
     /// The peers' aliases.
-    pub aliases: crate::row_pool::RowCounts,
+    pub aliases: crate::slot_map::ChainCounts,
     /// The peers' subscribers.
-    pub subscribers: crate::row_pool::RowCounts,
+    pub subscribers: crate::slot_map::ChainCounts,
     /// The peers' queryables.
-    pub queryables: crate::row_pool::RowCounts,
+    pub queryables: crate::slot_map::ChainCounts,
     /// The peers' tokens.
-    pub tokens: crate::row_pool::RowCounts,
+    pub tokens: crate::slot_map::ChainCounts,
     /// The repeats of the peers' subscribers; nothing without `alloc`.
-    pub sub_repeats: crate::row_pool::RowCounts,
+    pub sub_repeats: crate::slot_map::ChainCounts,
     /// The repeats of the peers' queryables; nothing without `alloc`.
-    pub queryable_repeats: crate::row_pool::RowCounts,
+    pub queryable_repeats: crate::slot_map::ChainCounts,
     /// The peers' subscriber interests; nothing without `interest-future`.
-    pub interests: crate::row_pool::RowCounts,
+    pub interests: crate::slot_map::ChainCounts,
 }
 
 /// Lend the pools `rows` states from `arena`, in the order [`PeerPoolRows::arena_bytes`] counts

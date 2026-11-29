@@ -4136,7 +4136,7 @@ impl InterestSpace {
     }
 
     /// What the pool holds now.
-    pub(crate) fn counts(&self) -> crate::row_pool::RowCounts {
+    pub(crate) fn counts(&self) -> crate::slot_map::ChainCounts {
         self.0.counts()
     }
 

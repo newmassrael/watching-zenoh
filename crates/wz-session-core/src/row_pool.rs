@@ -29,17 +29,18 @@
 //!
 //! # A row
 //!
-//! A row is the item's fields and then its link: the next row of the table, or of the free list,
-//! that holds it, and a generation, two `u16`s, in what the item's alignment would leave as padding
-//! where there is any. A row is taken from the free list, or else from the rows no table has touched
-//! yet, and given back to the free list; its generation moves when it is taken and when it is given
-//! back, odd while it is held. A pool names its rows by `u16`, so it holds at most
-//! [`MAX_POOL_ROWS`], which a session's open holds its limits to.
+//! A pool is a slot table of the one slot core every table of the session is
+//! ([`crate::slot_map::ChainSlots`]): its free list, its generations and its bound are that core's,
+//! and a row is a slot's row, the item's fields alone. A live slot's link, which a free slot spends
+//! on the free list, names the next row of the table that holds it. A row is taken from the free
+//! list, or else from the slots no table has touched yet, and given back to the free list. A pool
+//! names its rows by `u16`, so it holds at most [`MAX_POOL_ROWS`], which a session's open holds its
+//! limits to.
 //!
 //! # A table
 //!
 //! A [`PooledRows`] is one table: the rows it holds in a pool, in the order they were pushed,
-//! linked through the rows. It is a head of two `u16`s, its first row and its count, and no
+//! linked through their slots. It is a head of two `u16`s, its first row and its count, and no
 //! pointer: it names its rows by index in a pool its owner reaches once and lends it for each
 //! operation ([`PooledRows::lend`]), the arena and index of a textbook arena. A head of all zero
 //! bytes is a table of no rows, which takes rows of whatever pool it is lent: no table is attached
@@ -52,13 +53,13 @@
 //! pool, is refused as a full inline table refuses it, the value handed back. A table counts what
 //! it refused exactly as its inline twin does: a keyed table as [`crate::id_map::FixedIdMap`] does
 //! ([`crate::id_map::PooledIdMap`]), a sequence not at all, as a [`BoundedVec`] counts nothing. A
-//! pool counts what it refused ([`RowCounts::refused`]).
+//! pool counts what it refused ([`ChainCounts::refused`]).
 //!
 //! # Memory, one thread, and the lifetime
 //!
 //! Every row lies in memory an [`Arena`] lent at a session's open; nothing is allocated after it. As
-//! the key arena's ([`crate::key_arena`]): a pool's state is kept in cells, so a [`RowPool`] and every
-//! table that holds rows of one are neither `Send` nor `Sync`, and every pool a table is lent lives
+//! the key arena's ([`crate::key_arena`]): a pool is reached through a pointer by one thread at a
+//! time, so a [`RowPool`] and every table that holds rows of one are neither `Send` nor `Sync`, and every pool a table is lent lives
 //! until the memory the arena was made over is given back ([`Arena::over`]'s contract, which every
 //! pointer here rests on).
 //!
@@ -71,19 +72,19 @@
 //! [`MAX_POOL_ROWS`]: crate::row_pool::MAX_POOL_ROWS
 //! [`PooledRows::lend`]: crate::row_pool::PooledRows::lend
 //! [`BoundedVec`]: crate::bounded::BoundedVec
-//! [`RowCounts::refused`]: crate::row_pool::RowCounts::refused
+//! [`ChainCounts::refused`]: crate::slot_map::ChainCounts::refused
 //! [`Arena`]: crate::bounded::Arena
 //! [`Arena::over`]: crate::bounded::Arena::over
 
-use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
-use core::mem::{align_of, needs_drop, offset_of, size_of};
+use core::mem::{align_of, needs_drop, size_of};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 #[cfg(feature = "alloc")]
 use crate::bounded::SeqBacking;
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, Storage, ARENA_ALIGN};
+use crate::slot_map::{ChainCounts, ChainSlots};
 
 /// No row: the end of a list and of the free list.
 const NIL: u16 = u16::MAX;
@@ -93,32 +94,21 @@ const NIL: u16 = u16::MAX;
 /// (`RawRows::first_row`).
 const NO_ROW: u16 = 0;
 
-/// The most rows a pool holds: a row is named by a `u16`, its index plus one is a table's first,
-/// and the largest words are no row.
-pub const MAX_POOL_ROWS: usize = 0x7FFE;
-
-/// What a row carries besides its item: the next row of the table, or of the free list, that holds
-/// it, and its generation.
-#[derive(Clone, Copy)]
-struct Link {
-    next: u16,
-    generation: u16,
-}
+/// The most rows a pool holds: a pool is a slot table, whose rows are named by a `u16`, a table's
+/// first by its index plus one ([`crate::slot_map::MAX_CHAIN_SLOTS`]).
+pub const MAX_POOL_ROWS: usize = crate::slot_map::MAX_CHAIN_SLOTS;
 
 /// How a kind of row is laid out, as values: all the core knows of a kind ([`RowKind::SHAPE`]).
 ///
 /// Made by this module's kinds alone, as a constant of each, whose fields are checked when it is
-/// made: a row starts on at most an arena's alignment, and its link lies inside it, aligned for it,
-/// past the item's fields.
+/// made: a row starts on at most an arena's alignment.
 pub struct RowShape {
-    /// The bytes of a row: the item's fields and the link, a multiple of the row's alignment, which
-    /// is at most [`ARENA_ALIGN`].
+    /// The bytes of a row: the item's fields, a multiple of the row's alignment, which is at most
+    /// [`ARENA_ALIGN`]. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
     /// The row's alignment, which a space read as another kind's must share (`RowSpace::as_kind`).
     #[cfg(feature = "peer-row-pools")]
     align: usize,
-    /// Where a row keeps its link, past the item's fields.
-    link_at: usize,
     /// Whether a row starts with its id, a `u64` ([`Keyed`]).
     keyed: bool,
     /// Drops the item at a row in place; `None` when the item needs no drop.
@@ -126,44 +116,28 @@ pub struct RowShape {
 }
 
 impl RowShape {
-    /// The shape of rows that are a `Slot`, whose link lies at `link_at`.
-    const fn of<Slot>(link_at: usize, keyed: bool, drop: Option<unsafe fn(NonNull<u8>)>) -> Self {
+    /// The shape of rows that are a `Row`.
+    const fn of<Row>(keyed: bool, drop: Option<unsafe fn(NonNull<u8>)>) -> Self {
         assert!(
-            align_of::<Slot>() <= ARENA_ALIGN,
+            align_of::<Row>() <= ARENA_ALIGN,
             "a row asks for more alignment than an arena's spans start on"
         );
-        let link_end = match link_at.checked_add(size_of::<Link>()) {
-            Some(end) => end,
-            None => usize::MAX,
-        };
-        assert!(
-            matches!(link_at.checked_rem(align_of::<Link>()), Some(0))
-                && link_end <= size_of::<Slot>(),
-            "a row keeps its link inside it, aligned for it"
-        );
         Self {
-            slot_bytes: size_of::<Slot>(),
+            slot_bytes: size_of::<Row>(),
             #[cfg(feature = "peer-row-pools")]
-            align: align_of::<Slot>(),
-            link_at,
+            align: align_of::<Row>(),
             keyed,
             drop,
         }
     }
 
-    /// The bytes a pool of `rows` rows takes in an arena: its state, one span, then its rows.
-    /// `None` past [`MAX_POOL_ROWS`] or the address space.
+    /// The bytes a pool of `rows` rows takes in an arena: its slot table's head, its column of
+    /// metadata, then its rows. `None` past [`MAX_POOL_ROWS`] or the address space.
     const fn pool_bytes(&self, rows: usize) -> Option<usize> {
         if rows > MAX_POOL_ROWS {
             return None;
         }
-        match rows.checked_mul(self.slot_bytes) {
-            Some(slots) => match Arena::span(slots) {
-                Some(slots) => slots.checked_add(STATE_BYTES),
-                None => None,
-            },
-            None => None,
-        }
+        ChainSlots::bytes(rows, self.slot_bytes)
     }
 }
 
@@ -179,197 +153,18 @@ unsafe fn drop_item(shape: &RowShape, row: NonNull<u8>) {
     }
 }
 
-/// The state of a pool, kept at the start of the span it was lent, its rows following it at
-/// [`STATE_BYTES`]. Its counters are `u16`s, as the pool names its rows by them.
-struct PoolState {
-    /// How many rows there are.
-    rows: u16,
-    /// The rows below this have been written a link; none at or past it has.
-    top: Cell<u16>,
-    /// The first free row below `top`, or [`NIL`].
-    free: Cell<u16>,
-    /// The rows held.
-    used: Cell<u16>,
-    /// The most `used` has been.
-    peak: Cell<u16>,
-    /// The rows refused for want of one, saturating.
-    refused: Cell<u16>,
+/// A pool, as the core reaches it: a slot table of the session's whose rows many tables hold in
+/// chains ([`ChainSlots`]), laid out for one shape, the one every caller of a pool passes.
+type Pool = ChainSlots;
+
+/// The row after the one at `at` in its table, or [`NIL`].
+fn next_of(pool: Pool, at: u16) -> u16 {
+    pool.next(at).unwrap_or(NIL)
 }
 
-/// The bytes a pool's state takes at the start of its span: a whole span of an arena, so its rows
-/// start on an arena's alignment.
-const STATE_BYTES: usize = match Arena::span(size_of::<PoolState>()) {
-    Some(bytes) => bytes,
-    // Never taken: the assertion below stops the build that would take it.
-    None => usize::MAX,
-};
-
-// A pool's state fits the address space, or the build does not compile.
-const _: () = assert!(
-    Arena::span(size_of::<PoolState>()).is_some(),
-    "a pool's state fits the address space"
-);
-
-/// A pool, as the core reaches it: the start of the span it was lent (`Pool::lent`).
-///
-/// Invariant: `base` is the start of a span an arena lent, aligned to [`ARENA_ALIGN`] and at least
-/// the pool's bytes long ([`RowShape::pool_bytes`]), its state written at its start, valid for as
-/// long as any handle or table that names it lives (`Arena::over`'s contract), and laid out for one
-/// shape, the one every caller of a pool passes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Pool {
-    base: NonNull<u8>,
-}
-
-impl Pool {
-    /// A pool of `rows` rows of `shape`, lent from `arena`, none of them held. Refused, taking
-    /// nothing, past what is left or past [`MAX_POOL_ROWS`].
-    #[inline(never)]
-    fn lent(arena: &mut Arena, shape: &RowShape, rows: usize) -> Result<Self, LendRefused> {
-        let base = arena.lend_span(shape.pool_bytes(rows))?;
-        // SAFETY: the span is the arena's next, aligned to `ARENA_ALIGN` (at least the state's
-        // alignment), `pool_bytes` long and lent to nothing before; `pool_bytes` answered, so `rows`
-        // is at most `MAX_POOL_ROWS` and fits the state's counter.
-        unsafe {
-            base.cast::<PoolState>().as_ptr().write(PoolState {
-                rows: rows as u16,
-                top: Cell::new(0),
-                free: Cell::new(NIL),
-                used: Cell::new(0),
-                peak: Cell::new(0),
-                refused: Cell::new(0),
-            });
-        }
-        Ok(Self { base })
-    }
-
-    /// The pool's state.
-    fn state(&self) -> &PoolState {
-        // SAFETY: the invariant: the span starts with the state, written when it was lent, aligned
-        // for it, and alive; it is reached through shared references alone, its counters cells.
-        unsafe { self.base.cast::<PoolState>().as_ref() }
-    }
-
-    /// The row at `at`, one a link has been written to.
-    fn slot(&self, shape: &RowShape, at: u16) -> NonNull<u8> {
-        debug_assert!(at < self.state().top.get(), "a row past those written");
-        // SAFETY: `at` is below `top`, at most the pool's rows, so the row lies inside the span:
-        // its rows start one state's span from its start, each `slot_bytes` long. The offset is
-        // below the pool's bytes, which `RowShape::pool_bytes` summed checked when it was laid,
-        // so neither step wraps.
-        unsafe {
-            self.base.add(
-                usize::from(at)
-                    .wrapping_mul(shape.slot_bytes)
-                    .wrapping_add(STATE_BYTES),
-            )
-        }
-    }
-
-    /// The link of the row at `at`.
-    fn link(&self, shape: &RowShape, at: u16) -> Link {
-        // SAFETY: the row lies inside the pool (`slot`) and starts on its alignment, which the
-        // shape's link offset keeps for a link; the link was written when the row was first taken,
-        // before any read, and only the core writes links, by value, apart from the item's fields.
-        unsafe {
-            self.slot(shape, at)
-                .add(shape.link_at)
-                .cast::<Link>()
-                .read()
-        }
-    }
-
-    /// Write the link of the row at `at`.
-    fn set_link(&self, shape: &RowShape, at: u16, link: Link) {
-        // SAFETY: as `link`: the link lies inside the row, apart from the item's fields.
-        unsafe {
-            self.slot(shape, at)
-                .add(shape.link_at)
-                .cast::<Link>()
-                .write(link)
-        }
-    }
-
-    /// The row after the one at `at`, in the list or the free list that holds it.
-    fn next(&self, shape: &RowShape, at: u16) -> u16 {
-        self.link(shape, at).next
-    }
-
-    /// Make `next` follow the row at `at`.
-    fn set_next(&self, shape: &RowShape, at: u16, next: u16) {
-        let mut link = self.link(shape, at);
-        link.next = next;
-        self.set_link(shape, at, link);
-    }
-
-    /// A row off the free list, or else one no table has touched, held from now on with nothing
-    /// after it, and the generation it is held at; `None`, counted, when every row is held. The row
-    /// holds no item.
-    #[inline(never)]
-    fn take(&self, shape: &RowShape) -> Option<(u16, u16)> {
-        let state = self.state();
-        let at = match state.free.get() {
-            NIL => {
-                let top = state.top.get();
-                if top == state.rows {
-                    state.refused.set(state.refused.get().saturating_add(1));
-                    return None;
-                }
-                // Below `rows`, so one more is a row of the pool.
-                state.top.set(top.saturating_add(1));
-                self.set_link(
-                    shape,
-                    top,
-                    Link {
-                        next: NIL,
-                        generation: 0,
-                    },
-                );
-                top
-            }
-            at => {
-                state.free.set(self.next(shape, at));
-                at
-            }
-        };
-        let mut link = self.link(shape, at);
-        // From even to odd: the row is held. `u16::MAX` is odd, so the parity holds as it wraps.
-        link.generation = link.generation.wrapping_add(1);
-        link.next = NIL;
-        self.set_link(shape, at, link);
-        let used = state.used.get().saturating_add(1);
-        state.used.set(used);
-        state.peak.set(state.peak.get().max(used));
-        Some((at, link.generation))
-    }
-
-    /// Put the held row at `at` on the free list.
-    ///
-    /// # Safety
-    /// The row is held, it holds no item (it was moved out or dropped), and no table links to it.
-    #[inline(never)]
-    unsafe fn release(&self, shape: &RowShape, at: u16) {
-        let state = self.state();
-        let mut link = self.link(shape, at);
-        debug_assert_eq!(link.generation & 1, 1, "a row given back twice");
-        link.generation = link.generation.wrapping_add(1);
-        link.next = state.free.get();
-        self.set_link(shape, at, link);
-        state.free.set(at);
-        state.used.set(state.used.get().saturating_sub(1));
-    }
-
-    /// What the pool holds now.
-    fn counts(&self) -> RowCounts {
-        let state = self.state();
-        RowCounts {
-            rows: usize::from(state.rows),
-            used: usize::from(state.used.get()),
-            peak: usize::from(state.peak.get()),
-            untouched: usize::from(state.rows.saturating_sub(state.top.get())),
-            refused: u32::from(state.refused.get()),
-        }
-    }
+/// Make `next` follow the row at `at` in its table, [`NIL`] ending it there.
+fn set_next_of(pool: Pool, at: u16, next: u16) {
+    pool.set_next(at, (next != NIL).then_some(next));
 }
 
 /// Where the tables of one kind keep their rows, untyped: a pool, or none.
@@ -382,7 +177,7 @@ impl RawSpace {
 
     /// How many rows there are.
     fn rows(&self) -> usize {
-        self.0.map_or(0, |pool| usize::from(pool.state().rows))
+        self.0.map_or(0, Pool::rows)
     }
 }
 
@@ -461,11 +256,11 @@ impl RawRows {
             return None;
         }
         let pool = space.0?;
-        let (at, _) = pool.take(shape)?;
+        let at = pool.take()?;
         self.append(pool, shape, at);
         // Below the bound, at most `MAX_POOL_ROWS`.
         self.len = self.len.saturating_add(1);
-        Some(pool.slot(shape, at))
+        Some(pool.row(at, shape.slot_bytes))
     }
 
     /// Link the row at `at`, just taken from `pool`, after the table's last.
@@ -478,13 +273,13 @@ impl RawRows {
         // No tail is kept: the walk to the last row is over the table's own rows, at most its
         // bound, as a lookup is.
         loop {
-            let next = pool.next(shape, last);
+            let next = next_of(pool, last);
             if next == NIL {
                 break;
             }
             last = next;
         }
-        pool.set_next(shape, last, at);
+        set_next_of(pool, last, at);
     }
 
     /// Where a walk over the rows in `space` starts.
@@ -509,12 +304,12 @@ impl RawRows {
     ) -> Option<(Place, NonNull<u8>)> {
         let place = (*at)?;
         let pool = space.0?;
-        let next = pool.next(shape, place.at);
+        let next = next_of(pool, place.at);
         *at = (next != NIL).then_some(Place {
             at: next,
             prev: place.at,
         });
-        Some((place, pool.slot(shape, place.at)))
+        Some((place, pool.row(place.at, shape.slot_bytes)))
     }
 
     /// The first row `which` accepts and where it lies, each row handed to it once, holding its
@@ -558,13 +353,13 @@ impl RawRows {
         let pool = space.0?;
         let (mut at, mut prev) = (self.first_row(), NIL);
         loop {
-            let row = pool.slot(shape, at);
+            let row = pool.row(at, shape.slot_bytes);
             // SAFETY: the caller's contract; a row the table holds holds an item and starts on its
             // alignment, at least an id's.
             if unsafe { row.cast::<u64>().read() } == id {
                 return Some((Place { at, prev }, row));
             }
-            let next = pool.next(shape, at);
+            let next = next_of(pool, at);
             if next == NIL {
                 return None;
             }
@@ -588,20 +383,20 @@ impl RawRows {
         drop: bool,
     ) -> Option<Place> {
         let pool = space.0?;
-        let next = pool.next(shape, place.at);
+        let next = next_of(pool, place.at);
         if place.prev == NIL {
             self.set_first_row(next);
         } else {
-            pool.set_next(shape, place.prev, next);
+            set_next_of(pool, place.prev, next);
         }
         self.len = self.len.saturating_sub(1);
         if drop {
             // SAFETY: the row holds an item, dropped once; no table links to it any more, and it
             // goes back after, so a drop that panics leaks the row.
-            unsafe { drop_item(shape, pool.slot(shape, place.at)) };
+            unsafe { drop_item(shape, pool.row(place.at, shape.slot_bytes)) };
         }
         // SAFETY: the row is held, holds no item now, and no table links to it.
-        unsafe { pool.release(shape, place.at) };
+        unsafe { pool.release(place.at) };
         (next != NIL).then_some(Place {
             at: next,
             prev: place.prev,
@@ -647,11 +442,10 @@ impl RawRows {
 ///
 /// # Safety
 ///
-/// [`Self::SHAPE`] states the kind's rows as they are: a row is `slot_bytes` long, with its link
-/// at `link_at`; a keyed kind's rows start with their id, a `u64`; and `drop` drops an item where
-/// it lies. The item's fields lie below the link, and the methods below touch those fields alone,
-/// so a pool may keep the link of a row whose item is not there. A kind is made by this module
-/// alone: [`RowShape`] has no constructor outside it.
+/// [`Self::SHAPE`] states the kind's rows as they are: a row is `slot_bytes` long; a keyed kind's
+/// rows start with their id, a `u64`; and `drop` drops an item where it lies. A row's link lies in
+/// its slot's metadata, apart from the row. A kind is made by this module alone: [`RowShape`] has no
+/// constructor outside it.
 pub unsafe trait RowKind {
     /// What a table puts in and takes out.
     type Item;
@@ -710,15 +504,7 @@ pub struct Seq<T> {
     _item: PhantomData<T>,
 }
 
-/// A row of [`Seq`]: the value, then its link.
-#[repr(C)]
-struct SeqSlot<T> {
-    item: T,
-    link: Link,
-}
-
-// SAFETY: a row is the value from its start (`SeqSlot` is `repr(C)` with the value first), the
-// link past it; the methods reach the value alone.
+// SAFETY: a row is the value; the methods reach the value alone.
 unsafe impl<T> RowKind for Seq<T> {
     type Item = T;
     type Ref<'a>
@@ -730,8 +516,7 @@ unsafe impl<T> RowKind for Seq<T> {
     where
         Self: 'a;
 
-    const SHAPE: &'static RowShape = &RowShape::of::<SeqSlot<T>>(
-        offset_of!(SeqSlot<T>, link),
+    const SHAPE: &'static RowShape = &RowShape::of::<T>(
         false,
         if needs_drop::<T>() {
             Some(drop_as::<T> as unsafe fn(NonNull<u8>))
@@ -776,14 +561,11 @@ pub struct Keyed<V> {
     _value: PhantomData<V>,
 }
 
-/// A row of [`Keyed`]: the id, the value, then the link, which takes the room the id and the value
-/// leave where they leave any (a value of four-byte alignment after an eight-byte id, on a 32-bit
-/// core).
+/// A row of [`Keyed`]: the id, then the value.
 #[repr(C)]
 struct KeyedSlot<V> {
     id: u64,
     value: V,
-    link: Link,
 }
 
 /// Drop the value of the keyed row at `row` in place.
@@ -795,8 +577,8 @@ unsafe fn drop_value<V>(row: NonNull<u8>) {
     unsafe { ptr::drop_in_place(addr_of_mut!((*row.cast::<KeyedSlot<V>>().as_ptr()).value)) }
 }
 
-// SAFETY: a row is `repr(C)` and starts with the id and the value, the id first; the link follows
-// them. The methods reach the two fields alone, never the link.
+// SAFETY: a row is `repr(C)`, the id first and the value after it; the methods reach the two
+// fields alone.
 unsafe impl<V> RowKind for Keyed<V> {
     type Item = (u64, V);
     type Ref<'a>
@@ -809,7 +591,6 @@ unsafe impl<V> RowKind for Keyed<V> {
         Self: 'a;
 
     const SHAPE: &'static RowShape = &RowShape::of::<KeyedSlot<V>>(
-        offset_of!(KeyedSlot<V>, link),
         true,
         if needs_drop::<V>() {
             Some(drop_value::<V> as unsafe fn(NonNull<u8>))
@@ -856,21 +637,6 @@ unsafe impl<V> RowKind for Keyed<V> {
     }
 }
 
-/// What a pool holds, as [`RowPool::counts`] reads it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RowCounts {
-    /// The rows the pool was lent.
-    pub rows: usize,
-    /// The rows held now.
-    pub used: usize,
-    /// The most rows held at once.
-    pub peak: usize,
-    /// The rows no table has touched since the pool was lent.
-    pub untouched: usize,
-    /// The rows refused for want of one: the pool was full. Saturates at `u16::MAX`.
-    pub refused: u32,
-}
-
 /// A pool of rows of one kind the tables of a session's faces share, lent from its arena
 /// ([`Arena::lend_pool`]). A handle: copies name the same rows, and every table takes rows of it
 /// through its space ([`Self::space`]).
@@ -901,7 +667,7 @@ impl<K: RowKind> RowPool<K> {
     #[inline]
     pub(crate) fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
         Ok(Self {
-            pool: Pool::lent(arena, K::SHAPE, rows)?,
+            pool: Pool::lent(arena, rows, K::SHAPE.slot_bytes)?,
             _kind: PhantomData,
         })
     }
@@ -914,11 +680,11 @@ impl<K: RowKind> RowPool<K> {
 
     /// How many rows there are.
     pub fn rows(&self) -> usize {
-        usize::from(self.pool.state().rows)
+        self.pool.rows()
     }
 
     /// What the pool holds now.
-    pub fn counts(&self) -> RowCounts {
+    pub fn counts(&self) -> ChainCounts {
         self.pool.counts()
     }
 }
@@ -947,7 +713,6 @@ impl<K: RowKind> RowSpace<K> {
         let (a, b) = (K::SHAPE, J::SHAPE);
         let same = a.slot_bytes == b.slot_bytes
             && a.align == b.align
-            && a.link_at == b.link_at
             && a.keyed == b.keyed
             && a.drop.is_some() == b.drop.is_some();
         if same {
@@ -991,7 +756,7 @@ impl<K: RowKind> RowSpace<K> {
     }
 
     /// What the pool holds now; nothing for no space.
-    pub fn counts(&self) -> RowCounts {
+    pub fn counts(&self) -> ChainCounts {
         self.raw.0.map(|pool| pool.counts()).unwrap_or_default()
     }
 }
@@ -2053,59 +1818,45 @@ mod tests {
         unsafe { made.clear(space, shape) };
     }
 
-    /// A kind reaches the core as values alone: its rows' bytes, where a row keeps its link,
-    /// whether it is keyed and whether its item is dropped. A link is two `u16`s, and where the
-    /// item's fields leave room the link takes it: an id and a value of four-byte alignment (a key's
-    /// place on a 32-bit core) take the link into the padding the pair leaves. A pool's state is
-    /// six `u16`s, one span of an arena.
+    /// A kind reaches the core as values alone: its rows' bytes, whether it is keyed and whether its
+    /// item is dropped. A row is its item's fields alone: its link lies in its slot's metadata, so a
+    /// pool's row is no longer than an inline table's.
     #[test]
     fn a_kind_reaches_the_core_as_its_shape_alone() {
-        assert_eq!(size_of::<Link>(), 4);
         let seq = <Seq<u32> as RowKind>::SHAPE;
-        assert_eq!(
-            (seq.slot_bytes, seq.link_at),
-            (8, 4),
-            "a four-byte value, then its link"
-        );
+        assert_eq!(seq.slot_bytes, 4, "a four-byte value and nothing more");
         assert!(!seq.keyed && seq.drop.is_none());
         assert!(
             <Seq<Rc<()>> as RowKind>::SHAPE.drop.is_some(),
             "an item that needs a drop"
         );
         let keyed = <Keyed<[u32; 3]> as RowKind>::SHAPE;
-        assert_eq!(
-            keyed.slot_bytes,
-            (offset_of!(KeyedSlot<[u32; 3]>, value) + size_of::<[u32; 3]>() + size_of::<Link>())
-                .next_multiple_of(align_of::<KeyedSlot<[u32; 3]>>()),
-            "the link follows the value's last byte, in what the row's padding leaves"
-        );
+        assert_eq!(keyed.slot_bytes, size_of::<KeyedSlot<[u32; 3]>>());
         assert!(keyed.keyed && keyed.drop.is_none());
-        assert!(
-            <Keyed<crate::key_arena::KeyRef> as RowKind>::SHAPE.slot_bytes
-                <= (size_of::<(u64, crate::key_arena::KeyRef)>() + size_of::<Link>())
-                    .next_multiple_of(align_of::<(u64, crate::key_arena::KeyRef)>()),
-            "a link costs a key's row at most one step of its alignment"
+        assert_eq!(
+            <Keyed<crate::key_arena::KeyRef> as RowKind>::SHAPE.slot_bytes,
+            size_of::<(u64, crate::key_arena::KeyRef)>(),
+            "a key's row is the inline table's"
         );
-        assert_eq!((size_of::<PoolState>(), STATE_BYTES), (12, ARENA_ALIGN));
         assert!(RowSpace::<Seq<u8>>::pool_bytes(MAX_POOL_ROWS).is_some());
         assert_eq!(RowSpace::<Seq<u8>>::pool_bytes(MAX_POOL_ROWS + 1), None);
     }
 
-    /// The core's free list hands back the row given back last, its generation moved on each take
-    /// and each return, odd while held; a row no table touched is taken only once the free list is
-    /// empty, and the pool counts what it refused.
+    /// A pool is a slot table: its free list hands back the slot given back last, a slot no table
+    /// touched is taken only once the free list is empty, and the pool counts what it refused. Turned
+    /// red by a take that writes a slot past the ones it needs (\`untouched\`), or a release that
+    /// leaves its slot off the free list.
     #[test]
-    fn the_core_reuses_the_last_row_given_back_and_moves_its_generation() {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
+    fn a_pool_reuses_the_last_slot_given_back_before_an_untouched_one() {
         let pool = pool_of::<Seq<u32>>(3).pool;
-        assert_eq!(pool.take(shape), Some((0, 1)));
-        assert_eq!(pool.take(shape), Some((1, 1)));
-        // SAFETY: row 0 is held, holds no item (none was written), and no table links it.
-        unsafe { pool.release(shape, 0) };
+        assert_eq!(pool.take(), Some(0));
+        assert_eq!(pool.take(), Some(1));
+        // SAFETY: slot 0 is held, its row holds no item (none was written), and no chain links it.
+        unsafe { pool.release(0) };
         assert_eq!(pool.counts().untouched, 1);
-        assert_eq!(pool.take(shape), Some((0, 3)), "the row given back, again");
-        assert_eq!(pool.take(shape), Some((2, 1)), "then the untouched one");
-        assert_eq!(pool.take(shape), None);
+        assert_eq!(pool.take(), Some(0), "the slot given back, again");
+        assert_eq!(pool.take(), Some(2), "then the untouched one");
+        assert_eq!(pool.take(), None);
         let counts = pool.counts();
         assert_eq!(
             (counts.used, counts.peak, counts.untouched, counts.refused),
