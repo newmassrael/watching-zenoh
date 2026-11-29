@@ -48,6 +48,8 @@ use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
     IdleWait, LinkEnd, LinkSupervisor, TaskEnd, Wire,
 };
+#[cfg(feature = "group")]
+use crate::group_transport::GroupTransport;
 use crate::link_cells::{CellRc, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -228,6 +230,9 @@ impl TransportRouter for () {
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+/// The transport of a group the network of `T` joins (`SessionLinks::Group`).
+#[cfg(feature = "group")]
+pub type GroupOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Group;
 /// What the drive loop pumps for a link over the network of `T`.
 type PumpOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Pump;
 /// A link over the network of `T` that opened, as its session is made of it.
@@ -577,7 +582,7 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "group")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, Refusal> {
+    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupOf<T>>, Refusal> {
         let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
         let mut transport = self
             .links

@@ -94,6 +94,9 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump, wz_capi_coop::LinkCount>;
 
+    // The fed links join no group.
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
     // The fed link names no handle a thread outside it could wait on.
     type Waits = wz_runtime_coop::session_drive::NoWaits;
 

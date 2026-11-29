@@ -143,6 +143,7 @@ struct NoLinks;
 impl SessionLinks for NoLinks {
     type Pump = HeapLink;
     type Dial = Dialled<HeapLink>;
+    type Group = crate::group_transport::NoGroup;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
@@ -165,6 +166,7 @@ struct CelledLinks;
 impl SessionLinks for CelledLinks {
     type Pump = HeapLink;
     type Dial = Dialled<HeapLink>;
+    type Group = crate::group_transport::NoGroup;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {

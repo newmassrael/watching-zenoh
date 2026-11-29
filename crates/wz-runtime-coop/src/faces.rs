@@ -3633,6 +3633,7 @@ mod tests {
     impl SessionLinks for Net {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3664,6 +3665,7 @@ mod tests {
     impl SessionLinks for Ports {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -3800,6 +3802,7 @@ mod tests {
     impl SessionLinks for Hosts {
         type Pump = Rc<Quiet>;
         type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
         type Waits = crate::session_drive::NoWaits;
 
         const RESOLVES: bool = true;

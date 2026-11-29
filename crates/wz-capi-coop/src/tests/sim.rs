@@ -878,6 +878,8 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
 
     type Dial = Dialled<Self::Pump, crate::LinkCount>;
 
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
@@ -1187,6 +1189,8 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     type Pump = SimPump;
 
     type Dial = PlannedDial;
+
+    type Group = wz_runtime_coop::group_transport::NoGroup;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;

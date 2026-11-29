@@ -16,7 +16,7 @@ use alloc::boxed::Box;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
 
-use crate::group_transport::GroupTransport;
+use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRc, CountKind};
 use crate::session_drive::{
     Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
@@ -261,6 +261,9 @@ impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for E
 
     type Dial = EitherDial<A::Dial, B::Dial, Dialled<Self::Pump, N>>;
 
+    // A group the chosen stack joined, as that stack's own transport.
+    type Group = EitherGroup<A::Group, B::Group>;
+
     // A constant of the type and not of the value: a reader of IPv6 text is linked when either
     // stack may open to an IPv6 end, and the chosen stack refuses a family it does not carry.
     const IPV6: bool = A::IPV6 || B::IPV6;
@@ -352,8 +355,11 @@ impl<N: CountKind, A: SessionLinks<N>, B: SessionLinks<N>> SessionLinks<N> for E
         &self,
         endpoint: &str,
         group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
-        on_side!(EitherLinks, self, links => links.open_group(endpoint, group))
+    ) -> Result<Self::Group, LinkOpenError> {
+        match self {
+            Self::Left(links) => links.open_group(endpoint, group).map(EitherGroup::Left),
+            Self::Right(links) => links.open_group(endpoint, group).map(EitherGroup::Right),
+        }
     }
 }
 
@@ -448,6 +454,7 @@ mod tests {
     impl SessionLinks for Shared {
         type Pump = SharedPump;
         type Dial = Dialled<SharedPump>;
+        type Group = crate::group_transport::NoGroup;
         const IPV6: bool = false;
         type Waits = Room<true>;
         fn waits(&self) -> Room<true> {
@@ -478,6 +485,7 @@ mod tests {
     impl<const V6: bool> SessionLinks for Owned<V6> {
         type Pump = Tagged;
         type Dial = Dialled<Tagged>;
+        type Group = crate::group_transport::NoGroup;
         const IPV6: bool = V6;
         const RESOLVES: bool = true;
         type Waits = Room<false>;

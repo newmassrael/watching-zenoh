@@ -1263,6 +1263,11 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// whose dials do not wait.
     type Dial: PendingDial<Self::Pump, N> + From<OpenedLink<Self::Pump, N>> + 'static;
 
+    /// The transport of a group this stack joins ([`Self::open_group`]): one type for every group
+    /// it joins, which the group's session holds by value and calls with no table between.
+    /// [`NoGroup`](crate::group_transport::NoGroup) for a stack that joins none.
+    type Group: crate::group_transport::GroupTransport + 'static;
+
     /// Whether the stack opens links to an IPv6 end. `false` for a stack built without IPv6:
     /// what reads an endpoint for it refuses a bracketed address as one it never dials and reads
     /// IPv4 text alone, so an image of such a stack carries no reader of IPv6 text. A constant,
@@ -1401,10 +1406,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
-    /// The multicast group `group` names, joined: the
-    /// [`GroupTransport`](crate::group_transport::GroupTransport) a group session runs over,
-    /// opened as the session's link when the session takes it. `group` is the endpoint as
-    /// `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
+    /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
+    /// runs over, opened as the session's link when the session takes it. `group` is the endpoint
+    /// as `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
@@ -1413,7 +1417,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
-    ) -> Result<Box<dyn crate::group_transport::GroupTransport>, LinkOpenError> {
+    ) -> Result<Self::Group, LinkOpenError> {
         let _ = (endpoint, group);
         Err(LinkOpenError::Unsupported)
     }

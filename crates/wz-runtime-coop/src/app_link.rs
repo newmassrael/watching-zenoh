@@ -1533,6 +1533,9 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
 
     type Dial = AppDial<N>;
 
+    // A group the program joins over its transport, held as this engine's own type.
+    type Group = AppGroupTransport;
+
     type Waits = AppWaits;
 
     fn waits(&self) -> AppWaits {
@@ -1677,7 +1680,7 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
         &self,
         endpoint: &str,
         group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    ) -> Result<AppGroupTransport, LinkOpenError> {
         if group.udp().and_then(UdpGroup::iface).is_none() {
             return Err(LinkOpenError::Unsupported);
         }
@@ -1685,13 +1688,13 @@ impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
         let rx = self.group_rx.buffer()?;
-        Ok(Box::new(AppGroupTransport::join_bounded(
+        AppGroupTransport::join_bounded(
             &self.transport,
             &self.waits,
             endpoint,
             self.open_bound.as_ref(),
             rx,
-        )?))
+        )
     }
 }
 
@@ -2703,7 +2706,7 @@ mod tests {
             (AppLinkKind::Group, "udp/239.7.7.7:7447#iface=lan7"),
             "the program is asked to join the group the endpoint names"
         );
-        // The boxed transport is the group's: taken as the session's link, sent to, read by
+        // The transport is the group's: taken as the session's link, sent to, read by
         // member, left.
         assert!(group.open());
         assert!(group.carrier_up());

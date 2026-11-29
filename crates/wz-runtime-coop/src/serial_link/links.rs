@@ -44,7 +44,6 @@ use wz_session_core::serial_link::{
 };
 
 use super::{SerialDevice, SerialOpen};
-use crate::group_transport::GroupTransport;
 use crate::ip_stack::HeapLink;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
@@ -996,6 +995,9 @@ where
 
     type Dial = SerialLinksDial<S::Dial, O, N>;
 
+    // The groups of the stack these links wrap, which joins every group they are asked for.
+    type Group = S::Group;
+
     const IPV6: bool = S::IPV6;
 
     // A name is resolved by the network the stack's IP links are opened on.
@@ -1096,11 +1098,7 @@ where
         Ok(Box::new(listener))
     }
 
-    fn open_group(
-        &self,
-        endpoint: &str,
-        group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
     }
 }
@@ -1238,6 +1236,7 @@ mod tests {
     impl SessionLinks for NoLinks {
         type Pump = HeapLink;
         type Dial = Dialled<HeapLink>;
+        type Group = crate::group_transport::NoGroup;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {

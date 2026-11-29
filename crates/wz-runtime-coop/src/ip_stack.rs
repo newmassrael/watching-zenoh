@@ -41,7 +41,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::session_slot::SlotDriver;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupSource, GroupTransport, NoGroups};
+use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{ClosedSet, IpLink, LinkSet, OpenSet};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -894,6 +894,10 @@ where
     #[cfg(feature = "dial-in-flight")]
     type Dial = IpDial<U, D::Stream, L::Stream, N, W, F>;
 
+    // The transport of the host's joiner the links were given, held by the group's session as
+    // its own type.
+    type Group = G::Transport;
+
     // Every link of these is made in the call that begins its dial, a stream's connect waited for
     // there as zenoh-pico's open waits for it, so a dial is its made link.
     #[cfg(not(feature = "dial-in-flight"))]
@@ -1083,7 +1087,7 @@ where
         &self,
         _endpoint: &str,
         group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    ) -> Result<G::Transport, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
         self.groups.join(group, rx)
     }
@@ -1755,6 +1759,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    use crate::group_transport::GroupTransport;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use crate::link_storage::LinkTables;
     use crate::stream_link::StreamEnds;
@@ -2453,17 +2459,19 @@ mod tests {
             lent: RefCell<Vec<bool>>,
         }
         impl GroupJoiner for Joiner {
+            type Transport = Held;
+
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 rx: crate::group_transport::GroupBuffer,
-            ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+            ) -> Result<Held, LinkOpenError> {
                 let lent = match rx {
                     crate::group_transport::GroupBuffer::Lent(buf) => Some(buf),
                     _ => None,
                 };
                 self.lent.borrow_mut().push(lent.is_some());
-                Ok(Box::new(Held(lent)))
+                Ok(Held(lent))
             }
         }
         let joiner = || Joiner {
@@ -2564,17 +2572,19 @@ mod tests {
             seen: RefCell<Vec<Option<usize>>>,
         }
         impl GroupJoiner for Sizes {
+            type Transport = Quiet;
+
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
                 rx: GroupBuffer,
-            ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+            ) -> Result<Quiet, LinkOpenError> {
                 let sized = match rx {
                     GroupBuffer::Sized(bytes) => Some(bytes),
                     _ => None,
                 };
                 self.seen.borrow_mut().push(sized);
-                Ok(Box::new(Quiet))
+                Ok(Quiet)
             }
         }
 
@@ -2627,11 +2637,13 @@ mod tests {
             asked: RefCell<Vec<SocketAddr>>,
         }
         impl GroupJoiner for Joiner {
+            type Transport = Quiet;
+
             fn join(
                 &self,
                 group: &GroupLocator,
                 rx: crate::group_transport::GroupBuffer,
-            ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+            ) -> Result<Quiet, LinkOpenError> {
                 assert!(
                     matches!(rx, crate::group_transport::GroupBuffer::Unsized),
                     "links given no group buffers"
@@ -2639,7 +2651,7 @@ mod tests {
                 let at = group.udp().expect("a udp group").group();
                 self.asked.borrow_mut().push(at);
                 if at.ip() == Ipv4Addr::new(239, 1, 2, 3) {
-                    Ok(Box::new(Quiet))
+                    Ok(Quiet)
                 } else {
                     Err(LinkOpenError::Refused)
                 }

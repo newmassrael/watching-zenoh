@@ -118,6 +118,8 @@ impl SessionLinks<LinkCount> for Refusals {
 
     type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
 
+    type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+
     type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
 
     fn waits(&self) -> Self::Waits {

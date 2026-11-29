@@ -23,7 +23,7 @@ use wz_session_core::response_sink::ResponseSink;
 use crate::executor::SpawnRefusal;
 use crate::faces::{DialEndpoint, EndpointRole, FaceId, FaceSession, HandshakeEnd};
 #[cfg(feature = "group")]
-use crate::group_transport::{GroupReceive, GroupTransport};
+use crate::group_transport::GroupReceive;
 use crate::link_cells::{CellRc, CountKind};
 use crate::locator_text::DialRefused;
 use crate::session_drive::{DynLink, LinkOpenError, LinkWait, SessionDatagramLink};
@@ -409,9 +409,9 @@ pub trait GroupRecord {
 // Here and not beside the state that opens it: the module that names it is where its path is, so
 // the one feature that gates it is the one that gates the path.
 #[cfg(feature = "group")]
-pub struct GroupHalves {
-    /// The half that sends: the transport its receive was taken out of.
-    pub transport: Box<dyn GroupTransport>,
+pub struct GroupHalves<G> {
+    /// The half that sends: the transport its receive was taken out of, the stack's own type.
+    pub transport: G,
     /// The half that receives.
     pub receive: Box<dyn GroupReceive>,
 }

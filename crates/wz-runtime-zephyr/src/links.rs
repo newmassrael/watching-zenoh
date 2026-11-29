@@ -99,6 +99,9 @@ impl SessionLinks for ZephyrLinks {
 
     type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
 
+    // Its groups are the group drive's, over a transport of its own, and not these links'.
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
     // Its links are the datagram socket's, which opens IPv6 only on an image whose stack has it.
     const IPV6: bool = <ZephyrUdpSocket as wz_runtime_coop::udp_link::DatagramSocket>::IPV6;
 

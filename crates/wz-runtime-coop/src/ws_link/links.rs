@@ -28,7 +28,6 @@ use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource, WS_MTU};
-use crate::group_transport::GroupTransport;
 use crate::ip_stack::{heap_link, HeapLink};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
@@ -517,6 +516,9 @@ where
 
     type Dial = WsLinksDial<S::Dial, O, N>;
 
+    // The groups of the stack these links wrap, which joins every group they are asked for.
+    type Group = S::Group;
+
     const IPV6: bool = S::IPV6;
 
     // A name is resolved by the network the stack's IP links are opened on.
@@ -613,11 +615,7 @@ where
         }))
     }
 
-    fn open_group(
-        &self,
-        endpoint: &str,
-        group: &GroupLocator,
-    ) -> Result<Box<dyn GroupTransport>, LinkOpenError> {
+    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
     }
 }
