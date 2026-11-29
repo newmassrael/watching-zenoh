@@ -395,6 +395,24 @@ B2's owner, or after B2 has landed.
   (red if a body's site is missing from `ChainAdmission::carrier_at`); the Request's refusal count
   reads 1 without `request-put-del` (the Put's and the Del's chains are not judged there).
 
+- **F2 again, on the arm's entry (SCE codec ADR 0171, decisions 1 and 2).** `ResponseWriter`
+  describes a reply as the codec's envelope parts (`ResponseEnvelopeParts`) and its arm
+  (`ArmParts`: a Reply over its Put or Del, or an Err), and `write_layout` hands them to that
+  arm's entry, `ResponseWire::encode_codec_zenoh_reply` or `encode_codec_zenoh_err`, into
+  `Layout`. The hand layout (`BodyView`, `BodyExtras`, `write_encoding`, `direct_bounds`) is
+  gone, as in the reverted F2; what differs is that no whole-message writer is called, so a build
+  without `query-reply-err` calls no Err entry and holds no Err writer, and the default arm's
+  writer is compiled nowhere. `Layout` writes a generated writer's VLE by its one loop
+  (`write_vle_inner`), and `zbuf_entry` goes with its last caller. Expected: twin -500 to
+  +300 against the hand layout (the generated envelope, Reply, Put, Del writers over one sink,
+  which write the arms the hand layout skipped: consolidation, the Reply's own chain, a Put's
+  shared-memory arm); client 0 (it sends no reply). Tests: `lent_response::tests` hold the
+  entry's bytes against the owned path (`a_reply_is_written_as_the_owned_path_writes_it`,
+  `an_err_is_written_as_the_owned_path_writes_it`) and against the whole-message writer over
+  another sink (`encode_generic`, red if `write_layout` hands an arm the envelope of another, or
+  `with_envelope` drops the chain); `lent_layout::tests::a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it`
+  (red if `write_vle_inner` lays out another value than it is handed).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.

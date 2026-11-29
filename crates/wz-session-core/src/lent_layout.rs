@@ -17,9 +17,6 @@ use wz_codecs::vle::zint_len as vle_len;
 
 use crate::tx_buf::{TxBuf, TxSink};
 
-#[cfg(feature = "codec-response")]
-use crate::ext_header::EXT_FLAG_Z;
-
 /// A message's bytes laid out front to back: into a window ([`Layout::window`]), into a sink in
 /// turn ([`Layout::in_turn`]), or counted ([`Layout::count`]).
 pub(crate) struct Layout<'w> {
@@ -131,20 +128,6 @@ impl<'w> Layout<'w> {
         self.byte(rest as u8);
     }
 
-    /// A ZBuf extension entry: `header` with the chain flag when `more` entries follow it, then
-    /// `value`'s length and bytes. A reply's entries are these; a get's are laid out by the get's
-    /// own walk of its body, whose bodies are not all one slice.
-    #[cfg(feature = "codec-response")]
-    pub(crate) fn zbuf_entry(&mut self, header: u8, more: bool, value: &[u8]) {
-        self.byte(if more {
-            header | EXT_FLAG_Z
-        } else {
-            header & !EXT_FLAG_Z
-        });
-        self.vle(value.len() as u64);
-        self.bytes(value);
-    }
-
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
     /// counted, and written to the sink in turn when the layout has one and it has refused nothing
     /// yet.
@@ -221,6 +204,17 @@ impl SceSink for Layout<'_> {
 
     fn write_u8(&mut self, b: u8) -> Result<(), core::convert::Infallible> {
         self.byte(b);
+        Ok(())
+    }
+
+    /// The layout's one VLE ([`Layout::vle`]): a value of `max_bits` or fewer runs out of bits
+    /// before the ninth byte at every width under 64, so the 64-bit form writes every width's bytes.
+    fn write_vle_inner(
+        &mut self,
+        value: u64,
+        _max_bits: u32,
+    ) -> Result<(), core::convert::Infallible> {
+        self.vle(value);
         Ok(())
     }
 
@@ -315,22 +309,6 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 9);
-    }
-
-    /// An entry is its header, with the chain flag only when another follows, then its value's
-    /// length and bytes, alike in each place. Turned red by an entry that keeps the flag of the
-    /// header it was handed on the last entry, or leaves it off one that is followed.
-    #[cfg(feature = "codec-response")]
-    #[test]
-    fn an_entry_is_laid_out_with_its_chain_flag_and_its_length() {
-        let (written, counted) = each_way(|out| {
-            out.zbuf_entry(0x41, true, b"ab");
-            out.zbuf_entry(0x41 | EXT_FLAG_Z, false, &[7u8; 130]);
-        });
-        assert_eq!(counted, 4 + 1 + 2 + 130);
-        assert_eq!(written[..4], [0x41 | EXT_FLAG_Z, 2, b'a', b'b']);
-        assert_eq!(written[4..7], [0x41, 0x82, 0x01]);
-        assert!(written[7..counted].iter().all(|b| *b == 7));
     }
 
     /// A sink that refuses is answered with its first refusal and is written nothing after it,
@@ -511,6 +489,47 @@ mod tests {
             Err(CodecError::BufferOverflow)
         );
         assert_eq!(refused.len(), 0, "a build that writes no windowless buffer");
+    }
+
+    /// A generated writer's VLE of each width is laid out as the codec's own sink writes it, so a
+    /// message written over the layout is the codec's bytes. Turned red by a `write_vle_inner` that
+    /// lays out a value other than the one handed, or stops short of its length.
+    #[test]
+    fn a_vle_of_each_width_is_laid_out_as_the_codecs_sink_writes_it() {
+        let mut compared = 0usize;
+        for value in [
+            0u64,
+            0x7F,
+            0x80,
+            0x3FFF,
+            0x4000,
+            0xFFFF,
+            u64::from(u32::MAX),
+        ] {
+            let mut expected = [0u8; 32];
+            let mut sink = SliceSink::new(&mut expected);
+            if let Ok(narrow) = u16::try_from(value) {
+                sink.write_vle_u16(narrow).expect("room");
+            }
+            if let Ok(word) = u32::try_from(value) {
+                sink.write_vle_u32(word).expect("room");
+            }
+            sink.write_vle_u64(value).expect("room");
+            let len = sink.position();
+            let (written, counted) = each_way(|out| {
+                if let Ok(narrow) = u16::try_from(value) {
+                    let Ok(()) = out.write_vle_u16(narrow);
+                }
+                if let Ok(word) = u32::try_from(value) {
+                    let Ok(()) = out.write_vle_u32(word);
+                }
+                let Ok(()) = out.write_vle_u64(value);
+            });
+            assert_eq!(counted, len, "{value:#x}: the codec's length");
+            assert_eq!(written[..len], expected[..len], "{value:#x}");
+            compared += 1;
+        }
+        assert_eq!(compared, 7);
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.
