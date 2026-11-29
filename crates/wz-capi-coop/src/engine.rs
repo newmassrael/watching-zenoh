@@ -13254,8 +13254,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    // Out of line: each door that declares a subscriber calls this one order's making.
-    #[inline(never)]
+    // Left to inline into its door: the order is then made in the door's frame, and the one body
+    // it calls is the out-of-line one.
     fn declare_subscriber_on_wire(
         &self,
         keyexpr: &str,
@@ -13446,8 +13446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         }
     }
 
-    // Out of line: each publisher's and querier's door calls this one order's making.
-    #[inline(never)]
+    // Left to inline into its door, as `declare_subscriber_on_wire` is.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
