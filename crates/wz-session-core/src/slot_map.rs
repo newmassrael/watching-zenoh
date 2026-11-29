@@ -1888,33 +1888,41 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// The next row at or after `cursor` whose slot is in `state`, the cursor moved past it.
-    /// Where both columns are lent tables the one body of every such table steps the walk
-    /// ([`next_lent_row`]); elsewhere the columns are read here for [`next_row`].
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &T)> {
-        if let (Some(meta), Some(rows)) = (self.meta.as_lent_ref(), self.rows.lent_seq()) {
-            // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
-            // stride is `STRIDE`, and `meta` is its metadata column.
-            while let Some((handle, row)) =
-                unsafe { next_lent_row(meta, rows, Self::STRIDE, cursor, state) }
-            {
-                // SAFETY: the place of a row of this table's column, read while the table is
-                // borrowed.
-                if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
-                    return Some((handle.tag(), row));
-                }
-            }
-            return None;
-        }
-        while let Some((at, generation, row)) =
-            next_row(&self.meta, self.rows.rows_at(), Self::STRIDE, cursor, state)
-        {
+        loop {
+            let (handle, row) =
+                self.next_place(cursor, state, self.rows.lent_seq(), self.rows.rows_at())?;
             // SAFETY: the place of a row of this table's column, read while the table is borrowed.
-            let row = unsafe { row.cast::<Option<T>>().as_ref() };
-            if let (Some(handle), Some(row)) = (Handle::at(at, generation), row.as_ref()) {
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
                 return Some((handle, row));
             }
         }
-        None
+    }
+
+    /// The handle and the place of the next row at or after `cursor` whose slot is in `state`, the
+    /// cursor moved past it, the rows' column at `rows` (and, where it is a lent table, at
+    /// `lent`), read as the caller borrowed it. One call of the walk every table shares
+    /// ([`next_lent_row`] where both columns are lent tables, [`next_row`] elsewhere), so a walk
+    /// inlined in its caller is the call and the check of the row.
+    fn next_place(
+        &self,
+        cursor: &mut usize,
+        state: State,
+        lent: Option<NonNull<LentSeq<u8>>>,
+        rows: RowsAt,
+    ) -> Option<(Handle<K>, NonNull<u8>)> {
+        if let (Some(meta), Some(lent)) = (self.meta.as_lent_ref(), lent) {
+            // SAFETY: `lent` is this table's rows column, a lent table of `Option<T>`, whose
+            // stride is `STRIDE`, and `meta` is its metadata column.
+            return unsafe { next_lent_row(meta, lent, Self::STRIDE, cursor, state) }
+                .map(|(handle, row)| (handle.tag(), row));
+        }
+        loop {
+            let (at, generation, row) = next_row(&self.meta, rows, Self::STRIDE, cursor, state)?;
+            if let Some(handle) = Handle::at(at, generation) {
+                return Some((handle, row));
+            }
+        }
     }
 
     /// The live row at `place`, whatever its generation, with its handle, to change: what a
@@ -1951,38 +1959,33 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     pub(crate) fn live_handles_mut(
         &mut self,
     ) -> impl Iterator<Item = (usize, Handle<K>, &mut T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter_mut())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((at, Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        self.iter_mut()
+            .map(|(handle, row)| (handle.place(), handle, row))
     }
 
-    /// Every live row, in slot order.
+    /// Every live row, in slot order: the walk every table shares, a call for each row
+    /// ([`Self::next_from`]).
     pub fn iter(&self) -> impl Iterator<Item = (Handle<K>, &T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_from(&mut cursor))
     }
 
-    /// Every live row, in slot order, to change.
+    /// Every live row, in slot order, to change: the walk every table shares, over the rows'
+    /// column as this borrow reaches it.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (Handle<K>, &mut T)> + '_ {
-        self.meta
-            .iter()
-            .zip(self.rows.iter_mut())
-            .enumerate()
-            .filter_map(|(at, (slot, row))| match (slot.state, row) {
-                (State::Live, Some(row)) => Some((Handle::at(at, slot.generation)?, row)),
-                _ => None,
-            })
+        let lent = self.rows.lent_rows();
+        let rows = self.rows.rows_at_mut();
+        let table: &Self = self;
+        let mut cursor = 0;
+        core::iter::from_fn(move || loop {
+            let (handle, row) = table.next_place(&mut cursor, State::Live, lent, rows)?;
+            // SAFETY: the place of a live row of this table's column, reached through the column
+            // as the table's mutable borrow lent it, which the walk holds for as long as the rows it
+            // hands out; the walk hands each row out once, as it moves past each slot once.
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_mut() }.as_mut() {
+                return Some((handle, row));
+            }
+        })
     }
 }
 
