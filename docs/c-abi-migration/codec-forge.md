@@ -312,6 +312,21 @@ B2's owner, or after B2 has landed.
   `a_close_with_a_byte_string_extension_is_stepped_over_as_its_decode_reads_it` (red if
   `.map(|(_, used)| used)` gives another extent than the owned decode's).
 
+- **W2: a declaration's envelope as its one entry.** `DeclarationOf`, the form every
+  `LentDeclaration` arm composes and `DeclareWire::encode_source` writes, holds the envelope's
+  one `ext_qos` entry as `[ExtEntry; 1]`, walked by `BoundedIter::new` over that slice, where it
+  held a list of the codec's capacity (`Bounded<HeaplessVec<ExtEntry, 8>>`) that each of the
+  thirteen arms built by `Bounded::one` and moved with the declaration. The walk yields the same
+  item type (`&ExtEntryIn<Lent>`), so the one `write_envelope` instance is the same; the bytes are
+  the same. Expected: twin -300 to -800 (`LentDeclaration::write_wire`: 2,772 B of composer lines
+  and 418 B of `sce_forge_runtime::bounded` lines, the list's building inlined in each arm), client
+  -200 to -600 (its `write_wire` 2,294 B); each declaration's frame smaller by seven entries.
+  Receive Ir 0; a declaration's send a little lower. Test:
+  `lent_control::tests::a_declarations_envelope_is_its_one_qos_entry_and_not_a_list` (new; red if
+  the envelope is held as a list again, by its size against a body and the list, or if the entry
+  written is not the lent `Declare`'s envelope, with and without an interest id); the module's
+  writer-against-builder tests hold every kind's bytes as before.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -341,6 +356,10 @@ Listed per step with the commit, in section 5.
   (8 tests: the reader's family), and `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`
   (6 tests: the view's family, no `session-unicast`); clippy of `wz-session-core` with each of
   those feature sets `--all-targets`, and the API twin image (`wz-capi-coop`, its group).
+- W2: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-declare,declare-final,codec-response-final lent_control::tests::`
+  (the module's tests, one more than before), and the same with `declare-subscriber,declare-queryable,liveliness-token,tx-lend-only`
+  added; clippy of `wz-session-core` with each `--all-targets`, and the pico client and API twin
+  images (`wz-capi-coop`), whose declarations are all written by `LentDeclaration`.
 
 ## 7. The codec area re-priced by body (twin, main's bodies file of 2026-11-29)
 

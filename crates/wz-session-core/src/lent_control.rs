@@ -326,7 +326,9 @@ impl<'a> DeclarationBody<'a> for UndeclToken<'a> {
 pub struct DeclarationOf<'a, B> {
     header: u8,
     interest_id: Option<u64>,
-    extensions: Option<EnvelopeChain<'a>>,
+    /// The envelope's one extension, the `ext_qos` of [`QOS_DECLARE`], held as that entry: a list
+    /// of the codec's capacity here was built, and moved with the declaration, in every composer.
+    qos: [ExtEntry<'a>; 1],
     body: B,
 }
 
@@ -337,7 +339,7 @@ impl<'a, B: DeclarationBody<'a>> DeclarationOf<'a, B> {
         Self {
             header: envelope_header(interest_id),
             interest_id,
-            extensions: Some(envelope_chain()),
+            qos: [qos_entry(QOS_DECLARE)],
             body,
         }
     }
@@ -362,7 +364,7 @@ impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
             1,
         >,
     > {
-        self.extensions.as_ref().map(|chain| chain.list_iter())
+        sce_forge_runtime::codec::BoundedIter::<_, { usize::MAX }, 1>::new(self.qos.iter())
     }
     fn body(
         &self,
@@ -1905,6 +1907,27 @@ mod tests {
         let len = DeclareWire::write_window(declaration, &mut window).expect("it fits");
         assert_eq!(DeclareWire::measure(declaration).len(), len, "the measure");
         (window[..len].to_vec(), DeclareWire::tag_of(declaration))
+    }
+
+    /// A declaration holds its envelope's one `ext_qos` entry and not a list of the codec's
+    /// capacity, which every composer would build and move, and writes it as the lent `Declare`
+    /// writes its envelope, with and without the interest it answers. Turned red by an envelope
+    /// held as a list again, or by an entry other than the declare QoS.
+    #[test]
+    fn a_declarations_envelope_is_its_one_qos_entry_and_not_a_list() {
+        assert!(
+            core::mem::size_of::<DeclarationOf<'static, DeclFinal<'static>>>()
+                < core::mem::size_of::<DeclFinal<'static>>()
+                    + core::mem::size_of::<EnvelopeChain<'static>>()
+        );
+        for interest_id in [None, Some(0), Some(1 << 40)] {
+            let (written, _) = one_kind(&DeclarationOf::new(interest_id, final_body()));
+            let lent = envelope(
+                interest_id,
+                DeclareVariant::CodecZenohDeclFinal(final_body()),
+            );
+            assert_eq!(written, lent.encode_to_vec(), "{interest_id:?}");
+        }
     }
 
     /// A declaration of one kind is the lent `Declare` of that kind, byte for byte, and
