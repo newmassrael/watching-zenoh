@@ -124,12 +124,15 @@ impl MatchingVoter {
 }
 
 /// The voters whose peers match a watch. One peer is the common case and takes no allocation;
-/// `more` is empty whenever `first` is `None`.
+/// `more` is empty whenever `first` is `None`. Kept only where a half is shared by several faces:
+/// a half one face uses has one peer, whose last judgement is the verdict.
+#[cfg(feature = "shared-application-half")]
 struct Voters {
     first: Option<MatchingVoter>,
     more: Vec<MatchingVoter>,
 }
 
+#[cfg(feature = "shared-application-half")]
 impl Voters {
     const fn none() -> Self {
         Self {
@@ -168,6 +171,7 @@ struct MatchingWatch<C, K> {
     id: u64,
     criterion: K,
     last: bool,
+    #[cfg(feature = "shared-application-half")]
     voters: Voters,
     sink: C,
 }
@@ -262,11 +266,16 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
         let id = self.next_id;
         // A u64 counted up by one a registration does not come back round in any session's life.
         self.next_id = self.next_id.wrapping_add(1);
+        #[cfg(feature = "shared-application-half")]
         let mut voters = Voters::none();
+        #[cfg(feature = "shared-application-half")]
         if let Some(voter) = matching_peer {
             voters.set(voter, true);
         }
+        #[cfg(feature = "shared-application-half")]
         let initial = !voters.is_empty() || local;
+        #[cfg(not(feature = "shared-application-half"))]
+        let initial = matching_peer.is_some() || local;
         let mut sink = sink;
         if initial {
             sink.on_matching_changed(true);
@@ -275,6 +284,7 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
             id,
             criterion,
             last: initial,
+            #[cfg(feature = "shared-application-half")]
             voters,
             sink,
         };
@@ -338,9 +348,16 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
         let Some(watches) = self.watches.as_mut() else {
             return 0;
         };
+        #[cfg(not(feature = "shared-application-half"))]
+        let _ = voter;
         for watch in watches.iter_mut() {
-            watch.voters.set(voter, remote(&watch.criterion));
-            let now = !watch.voters.is_empty() || local(&watch.criterion);
+            #[cfg(feature = "shared-application-half")]
+            let now = {
+                watch.voters.set(voter, remote(&watch.criterion));
+                !watch.voters.is_empty() || local(&watch.criterion)
+            };
+            #[cfg(not(feature = "shared-application-half"))]
+            let now = remote(&watch.criterion) || local(&watch.criterion);
             if now != watch.last {
                 watch.last = now;
                 watch.sink.on_matching_changed(now);
@@ -475,6 +492,7 @@ mod tests {
     /// one's withdrawal flip nothing, and the last withdrawal flips it to `false`. Red on a watch
     /// that keeps one verdict, which the first peer's withdrawal would flip while the second
     /// peer still matches.
+    #[cfg(feature = "shared-application-half")]
     #[test]
     fn a_watch_matches_while_any_peer_votes_for_it() {
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -497,6 +515,7 @@ mod tests {
     /// The session's own entities hold a watch no peer votes for, and a peer's vote seeded at
     /// registration is withdrawn by that peer alone. Red on a registration that seeds the verdict
     /// and records no vote, which another peer's sweep would flip to `false`.
+    #[cfg(feature = "shared-application-half")]
     #[test]
     fn a_vote_seeded_at_registration_is_the_matching_peers() {
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -515,6 +534,23 @@ mod tests {
             "held by the session's own"
         );
         assert_eq!(list.reevaluate(other, |_| false, |_| false), 1);
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
+    }
+
+    /// Where no half is shared a watch keeps no vote: its verdict is the peer re-evaluated last
+    /// or the session's own entities, as a half one face uses needs, so a withdrawal flips it
+    /// whatever another voter judged before. Red on a build that keeps votes without the
+    /// feature, whose second voter would still hold the watch `true`.
+    #[cfg(not(feature = "shared-application-half"))]
+    #[test]
+    fn without_a_shared_half_a_watch_is_judged_by_the_peer_re_evaluated_last() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut list: MatchingWatchList<BoxedMatchingSink, String> = MatchingWatchList::new();
+        list.register("home/temp".into(), None, false, recording_sink(&log));
+        let (first, second) = (MatchingVoter::next(), MatchingVoter::next());
+        assert_eq!(list.reevaluate(first, |_| true, |_| false), 1);
+        assert_eq!(list.reevaluate(second, |_| true, |_| false), 0);
+        assert_eq!(list.reevaluate(first, |_| false, |_| false), 1);
         assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 

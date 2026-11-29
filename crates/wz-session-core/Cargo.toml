@@ -110,6 +110,7 @@ default = [
     "ext-body-rules",
     "outbound-key-canon",
     "key-matching-listener",
+    "shared-application-half",
 ]
 
 # `log`: the session core's diagnostics (`diag`), the warnings an operator reads when a peer sends
@@ -182,6 +183,18 @@ outbound-key-canon = []
 # undeclaration of its filter is linked. On by default; the cooperative engine names it through its
 # own `key-matching-listener`, which the pico C ABI leaves off.
 key-matching-listener = []
+
+# `shared-application-half`: an application half that several faces share, each face with its own
+# peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
+# declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
+# peer's liveliness token on a key is told once while any face holds one: its `Put` at the first
+# holder and its `Delete` at the last, as zenoh's token on a key is present while any face holds
+# it. Without it a watch is judged by the peer re-evaluated last and each peer's token is told as
+# it comes, which is all a half one face uses needs, and neither a peer half nor a watch keeps a
+# vote. On by default, for the tokio engine whose C sessions share a half across their faces; the
+# cooperative engine and the pico C ABI take this crate without its defaults and leave it off, so
+# their peer halves and watches keep no vote.
+shared-application-half = ["alloc"]
 
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
