@@ -327,6 +327,24 @@ B2's owner, or after B2 has landed.
   written is not the lent `Declare`'s envelope, with and without an interest id); the module's
   writer-against-builder tests hold every kind's bytes as before.
 
+- **RD7: a refused JOIN or OAM read once.** `inbound::refuse_join` and `refuse_oam` (the
+  participant's in-place read and its read into the receive's slot), the OAM arm of
+  `control_extent` (now `refuse_oam` itself, of which it was a copy) and the heap arm of
+  `judge_stepped_chain` walked the chain a second time after the view's read, lending each entry
+  (`ext_chain::check_ext_chain`). That walk refuses nothing: an entry the view read is lent whole
+  (`an_entry_the_view_reads_is_lent_whole`) and the owned decode stores it on the heap, which
+  refuses no body. The walk and `check_ext_chain`, `check_walk` and `lend_entry` are gone; no
+  hook replaces them, since a message refused whatever it says has no verdict to read and no
+  entry to keep, and a hook would add a call per entry for neither. Expected: client -100 to -250
+  (`check_walk` 88 and the entries' second read through `ExtEntryView::read_with::<()>` in
+  `refuse_oam`), twin -100 to -300 (`check_walk` 70, the Join's and the OAM's second walks).
+  Receive Ir: a refused JOIN or OAM lower (one read of its chain); data path 0. Test:
+  `inbound::control_read_tests::the_in_place_reader_agrees_with_the_decoder_on_every_wire_and_prefix`
+  over two new wires, an OAM and a JOIN whose chain holds every entry shape (`every_entry_shape`:
+  a unit, a z64, ZBufs of 0 and 300 bytes, an encoding no extension names), held on every prefix
+  to the owned decode, which keeps every entry (red if the slot or in-place read refuses, or
+  reaches, other than that decode).
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -360,6 +378,11 @@ Listed per step with the commit, in section 5.
   (the module's tests, one more than before), and the same with `declare-subscriber,declare-queryable,liveliness-token,tx-lend-only`
   added; clippy of `wz-session-core` with each `--all-targets`, and the pico client and API twin
   images (`wz-capi-coop`), whose declarations are all written by `LentDeclaration`.
+- RD7: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-frame,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-join control_read_tests::`
+  (the module's tests, as many as before, over two more wires), the same with `session-slot` added,
+  and `... --features session-multicast,codec-join,codec-frame,codec-close,codec-keep-alive,storage-profile control_extent_tests::`;
+  clippy of `wz-session-core` with each `--all-targets`, and `--no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,storage-profile --all-targets`
+  (`judge_stepped_chain`'s heap arm); both images.
 
 ## 7. The codec area re-priced by body (twin, main's bodies file of 2026-11-29)
 
