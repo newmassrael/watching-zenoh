@@ -580,8 +580,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// of this engine is held on the heap. Refused with why; the caller, which knows which of the
     /// config's groups it handed, names it.
     #[cfg(feature = "group")]
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
+    // Out of line: the reading of the endpoint and the opening of the stack's sockets are the
+    // stack's, one body however the session's join that asks for them is built.
+    #[inline(never)]
     pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, Refusal> {
         let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
         let mut transport = self
