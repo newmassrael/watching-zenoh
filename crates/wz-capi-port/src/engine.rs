@@ -436,7 +436,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     fn declare_entity(
         &self,
         request: DeclareRequest<'_>,
-    ) -> Result<Declared<EntityId>, DeclareRefusal> {
+    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         crate::declare_request::declare(self, request)
     }
 

@@ -19,8 +19,8 @@ use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::wire_id::EntityId;
 
 use crate::{
-    Declared, FilterId, FilterPlane, KeyHold, KeyView, LivelinessSink, QueryableSink, Refusal,
-    SessionEngine, SubscriberSink, WireKey,
+    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, LivelinessSink, QueryableSink,
+    Refusal, SessionEngine, SubscriberSink, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -310,7 +310,7 @@ impl OwnDeclaration {
 pub(crate) fn declare<E: SessionEngine + ?Sized>(
     engine: &E,
     request: DeclareRequest<'_>,
-) -> Result<Declared<EntityId>, DeclareRefusal> {
+) -> Result<Declared<EntityRow>, DeclareRefusal> {
     let DeclareRequest {
         keyexpr,
         own,
