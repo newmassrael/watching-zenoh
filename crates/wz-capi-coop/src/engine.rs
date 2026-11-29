@@ -8157,7 +8157,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The faces' links keep the places the registry lends their tables at: one table of them.
+        #[cfg(not(all(
+            any(feature = "listen", feature = "group"),
+            not(wz_round),
+            not(wz_on_use)
+        )))]
         let places = lent.registry.face_places();
+        // Each face's record lies in the read's row of the face, one table of the faces.
+        // SAFETY: the rows were lent from the session's arena for its life, are made whole, and
+        // stay where they lie, moved into the engine as a handle; the face table alone reaches
+        // their records' places.
+        #[cfg(all(
+            any(feature = "listen", feature = "group"),
+            not(wz_round),
+            not(wz_on_use)
+        ))]
+        let places = unsafe { direct::RowPlaces::over(&taken, lent.registry.face_places()) };
         // The waits a read makes at once, reserved here while the links hold nothing of what was
         // lent: none grows after.
         let room =

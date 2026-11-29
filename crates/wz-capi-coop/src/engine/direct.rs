@@ -1094,6 +1094,73 @@ pub(super) struct RowWord(LinkWord);
 #[cfg(any(feature = "listen", feature = "group"))]
 unsafe impl Sync for RowWord {}
 
+/// The face table's place of a row's face (`DirectFace::record`).
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+pub(super) struct RecordColumn<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    core::cell::UnsafeCell<wz_runtime_coop::faces::TablePlace<Face<C, L>, L::Dial>>,
+);
+
+// SAFETY: the place is reached through the face table alone (`RowPlaces`), which the session's
+// state holds behind its lock, so one thread at a time reaches it, as the session's state is
+// (`Confined`); what it holds moves with that state from thread to thread.
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Send for RecordColumn<L, C> {}
+// SAFETY: as `Send`: a shared row hands no reach of the place but through the face table.
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> Sync for RecordColumn<L, C> {}
+
+/// The places of the face table in the read's rows (`DirectFace::record`), lent to the table at
+/// the open (`wz_runtime_coop::faces::LentRows`): the rows lie in the session's arena for its life.
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+pub(super) struct RowPlaces<L: CoopLinks + 'static, C: ClockSource + 'static> {
+    first: NonNull<DirectFace<L, C>>,
+    rows: usize,
+}
+
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowPlaces<L, C> {
+    /// The places of the first `places` of `rows`, the rows the open lent
+    /// (`DirectFaces::lent_in`): as many as the session keeps faces at, each in its row.
+    ///
+    /// # Safety
+    /// The rows stay where they lie, each made, for as long as the face table over the places is
+    /// used, and nothing but that table reaches their places.
+    pub(super) unsafe fn over(rows: &FaceSlots<L, C>, places: usize) -> Self {
+        Self {
+            first: NonNull::new(rows.as_ptr().cast_mut()).unwrap_or(NonNull::dangling()),
+            rows: rows.len().min(places),
+        }
+    }
+}
+
+// SAFETY: each place lies in a row of the lent table, which stays where it lies and made for the
+// session's life, longer than the face table over it (`RowPlaces::over`); a row's place is
+// reached by nothing but that table, and is made free with its row (`DirectFace::init_at`).
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static> wz_runtime_coop::faces::LentPlaces
+    for RowPlaces<L, C>
+{
+    type Face = Face<C, L>;
+    type Dial = L::Dial;
+
+    fn rows(&self) -> usize {
+        self.rows
+    }
+
+    fn place(
+        &self,
+        at: usize,
+    ) -> Option<NonNull<wz_runtime_coop::faces::TablePlace<Face<C, L>, L::Dial>>> {
+        if at >= self.rows {
+            return None;
+        }
+        // SAFETY: `at` is short of the rows, so the row lies in the lent table, and the place is
+        // a field of it.
+        let place = unsafe { core::ptr::addr_of!((*self.first.as_ptr().add(at)).record.0) };
+        NonNull::new(core::cell::UnsafeCell::raw_get(place))
+    }
+}
+
 /// Whether a row's due word is read with nothing held (an atomic) or under the session's lock
 /// alone (a cell, the confined form's).
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1969,6 +2036,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// ends no wait.
     #[cfg(any(feature = "listen", feature = "group"))]
     due_word: RowWord,
+    /// The face table's place of the row's face: the session's record of the face and the row of
+    /// its dial, written and read under the session's lock alone, through the face table
+    /// (`RowPlaces`, `wz_runtime_coop::faces::LentRows`). The faces are one table, the read's
+    /// columns and the session's, each under the lock that writes it; the record goes with the row.
+    #[cfg(not(wz_on_use))]
+    #[cfg(any(feature = "listen", feature = "group"))]
+    record: RecordColumn<L, C>,
     /// Whether the face table's row of the face holds a face, so a read turns it: set as the row
     /// is given to a link taken off a port or a dial attached beside the dial role's, and cleared
     /// as that face goes with its link. A read of many rows turns those alone, so a row no face
@@ -2067,6 +2141,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 addr_of_mut!((*at).due_us).write(AtomicU64::new(u64::MAX));
+                #[cfg(not(wz_on_use))]
+                addr_of_mut!((*at).record).write(RecordColumn(core::cell::UnsafeCell::new(
+                    wz_runtime_coop::faces::TablePlace::free(),
+                )));
                 addr_of_mut!((*at).due_word).write(RowWord(
                     <LinkWord as wz_session_core::runtime_cell::WordCell>::new(
                         wz_session_core::due_word::NO_DUE,
@@ -5047,6 +5125,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .map(|face| wz_session_core::due_word::wait_due_ms(&face.due_word.0))
             .collect();
         words
+    }
+
+    /// How many records the face table holds, and whether each lies in its face's row of the
+    /// read's table (`DirectFace::record`).
+    #[cfg(all(test, feature = "std", feature = "listen", not(wz_on_use)))]
+    pub(crate) fn records_in_rows(&self) -> (usize, bool) {
+        let core = self.core.lock();
+        let mut records = 0;
+        let all = core.0.transport.links.placed().all(|(at, record)| {
+            records += 1;
+            self.direct.face_at(at).is_some_and(|row| {
+                let start = core::ptr::from_ref(row) as usize;
+                let addr = core::ptr::from_ref(record) as usize;
+                addr >= start && addr < start + core::mem::size_of::<DirectFace<L, C>>()
+            })
+        });
+        (records, all)
     }
 
     /// The due word of every row the reads walk, as a wait reads it.

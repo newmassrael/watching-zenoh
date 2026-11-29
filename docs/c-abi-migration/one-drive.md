@@ -466,3 +466,17 @@ row's slot takes the word back as it lets the link go (`DirectSlot::drop_pump`),
 go of, whatever still holds its halves (the session's record of it, a close sent later), writes
 its old row's word no more. Tests: `due_word::tests::a_link_let_go_writes_its_rows_word_no_more`,
 `tests::listen::a_rows_due_word_holds_no_due_once_its_link_is_let_go`.
+
+## 19. T3b as built: the face table's records lie in the read's rows
+
+Where the read steps each face itself and the rows are lent from the session's arena at the open
+(`listen` or `group`, not `tables-on-use`), the session's record of each face (its link, life,
+replay and facts, with the row of its dial) is a column of that face's row (`DirectFace::record`,
+under the session's lock), and the face table's places are those columns (`RowPlaces` over
+`wz_runtime_coop::faces::LentRows`): the faces are one table, and the table's places reserved on
+the heap at the open (`ReservedRows`) are gone in that build. A record goes with its row: the
+read's rows are dropped before the session's state (`CoopEngine`'s `direct` before `core`), and
+the table over them drops nothing. Where the tables take their memory on use, a row is made at its
+place's first face after the face table gave the place (`accept_links`), so that build keeps
+`ReservedRows` until the row is made before the place is given. Test:
+`tests::listen::each_faces_record_lies_in_its_row`.
