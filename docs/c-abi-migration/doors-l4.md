@@ -183,5 +183,63 @@ change `get.rs` too: L4-2 moves the bodies they diet into one, so their next ste
 | L4-2 | `2fff82f4af` `refactor(capi-pico): Ask every get through one door body` | `get::tests::a_get_from_a_querier_and_from_a_session_adopt_alike` |
 | L4-3 | `42eaec9189` `refactor(capi-pico): Write an endpoint's text through one body` | none new: `endpoint::tests` read `text_len` and the kept text through the sink's two arms |
 
-Nothing of the three was built or run by this lane; main compiles each SHA. Each is a coherent
-measurement point.
+| L4-4 | `bd49b4ac64` `refactor(capi-pico): Declare publishers and queriers as door rows` | `querier::declare_row_tests`: `a_refused_publisher_takes_its_moved_encoding_and_leaves_its_block_null`, `a_refused_querier_takes_its_moved_encoding_and_leaves_its_block_null`; `door::tests` updated (a refused door leaves its block null) |
+| L4-5 | `5abf1d1cc3` `refactor(capi-pico): Copy a loaned element through one body` | `abi::tests::an_element_copy_nulls_its_block_then_holds_the_copy` |
+| L4-6 | `4a0aa3a9af` `refactor(capi-pico): Emit every closure's doors over one body each` | `abi::tests::one_body_makes_and_one_calls_every_closure` |
+| L4-7 | `295fcb4038` `refactor(capi-pico): Read a get's session and key through one body` | `liveliness::tests::a_liveliness_get_on_no_session_drops_its_closure_once` |
+
+## 9. The families after L4-3, and what the lane cannot reach
+
+### 9.1 Steps L4-4 to L4-7
+
+| step | family | one body | deleted | expected (twin; client) |
+|---|---|---|---|---|
+| L4-4 | publisher and querier declarations | `door::declare`, a row stating what a refusal consumes (`refused`: the closure, the options' moved encoding, or nothing); the owned block nulled before the session is read, as zenoh-pico nulls it (`vendor/zenoh-pico/src/api/api.c` @ `querier->_val = _z_querier_null();`) | the bodies of `z_declare_publisher` and `z_declare_querier` (their prologue, out checks and handle writes) | doors -150 to -350; client -40 to -100 (the publisher door is in the client) |
+| L4-5 | copies of a loaned element (`take_from_loaned`, `clone` of a sample, a reply, a reply error, a query) | `abi::element_copy_into` over the type's facts and its `keep_copy` | `clone_reply_into`, the copy arms inlined in `z_sample_clone`, `z_query_clone` and the four `take_from_loaned` of `impl_boxed_element!` | doors -300 to -550; client -60 to -120 (the sample's two) |
+| L4-6 | closures (sample, query, reply, hello, zid, matching status, the four connectivity events) | `abi::closure_make`, `abi::closure_call` beside the existing check, drop, null and move; `impl_closure_doors!` writes the constructor, call, null, check, loan and move rows | ten hand-written constructors and calls, the connectivity family's own drop, take, check and null bodies | doors -400 to -700; client -60 to -120 |
+| L4-7 | the session reads of a get (a query, a liveliness snapshot) | `get::asked_on_session` | the copy of the open session, count and key reads in `z_liveliness_get` | doors -100 to -250 (liveliness-get step); client 0 |
+
+Receive Ir: 0 for each (no body of the receive walk changes; a closure's call from the receive
+walk goes through the row's sink, not through `z_closure_*_call`).
+
+### 9.2 Families read and not stepped, and why
+
+- Options defaults (fourteen bodies, 468 B against zenoh-pico's 566 B): each is a few stores of
+  constants; a static image per type costs its bytes in read-only data and a copy at each door,
+  which reads larger than the stores for structs of 8 to 80 bytes. Not stepped: already under
+  zenoh-pico's, and no row form reads smaller.
+- Ownership of the handle and value types: already one body each over `TypeFacts` (88 bodies,
+  2,805 B against zenoh-pico's 289 bodies, 6,876 B). The hand-written families (the liveliness
+  token, the matching listener, the reply error, the connectivity listeners) call the same
+  bodies; writing them through the macro moves no byte. The system types (mutex, condvar, task)
+  keep their own take, whose source is not nulled, as zenoh-pico's system family leaves it.
+- Entity ids (`z_*_id`): already one body (`entity_id_of`).
+- Config doors: `zp_config_insert`'s bytes are the config table's insert inlined, which is the
+  config's storage and not a door.
+- The connectivity listener declarations and `z_info_links`, `z_info_transports`: under
+  zenoh-pico's in the doors area (359 and 267 against 1,465 and 1,268; 579 and 624 against 799
+  and 311 for the info doors, one over).
+
+### 9.3 The doors area against its target
+
+After L4-1 to L4-7 the lane's families total -3,450 to -7,000 B est. in the twin (sections 5
+and 9.1), from 136,959 B to about 130,000 to 133,500 B. The target of about 92,000 B (section 6)
+is not reachable by door families: what is left over zenoh-pico in the doors area is work held
+below the doors, each part owned by the structure that replaces it:
+
+| part | doors bytes over zenoh-pico (est.) | structure | lane |
+|---|---:|---|---|
+| the advanced feature | about 16,000 | advanced on the session's rows (B7, B8) | twin-advanced |
+| `z_open` and `open_request` | about 6,000 | the open's region plan, the config read once | open-next, client-l2 |
+| the scout, the window and the hello | about 3,500 | the scout window in the session core (B12) | twin-edge, twin-doors-data |
+| the query object (`clone_query_marshal`, `QueryMarshal::reply`, `flush_one`) | about 2,900 | the query object a row handle (B12 with B6) | twin-query |
+| the get's fan and legs (`issue_get`, `leg_callback::call`, `fan_get`, `ReplyMarshal::deep_copy`) | about 2,500 | the get a row of the table set (B6) | get-querier, twin-tables |
+| the per-kind key and declaration calls inside the door kinds | about 2,200 | one declare of the session with the kind as data (E2, E3) | entity machine |
+| `keyexpr` and `bytes` bodies | about 11,000 | ledger attribution (`twin-budget.md` section 2.4) | ledger rule |
+
+Each door kind's function (section 4) is the one place a lane's structure plugs in: when E2/E3
+make a declaration one session call with the kind as data, each row's `declare` is that call and
+its place's fill, and no door body changes.
+
+Nothing of L4-1 to L4-7 was built or run by this lane; main compiles each SHA, and each is a
+coherent measurement point.
