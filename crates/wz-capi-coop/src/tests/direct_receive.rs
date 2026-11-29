@@ -191,6 +191,113 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     });
 }
 
+/// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
+/// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
+/// the query to the queryable, the token to the liveliness subscriber, none to another's plane.
+/// The CONTROL is each count before the records. Turned red by an arm of `CoopEngine::hand_lent`
+/// that hands a kind to another kind's plane, or reads one as nothing.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    not(wz_round)
+))]
+#[test]
+fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
+    use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::reply_sink::ReplyView;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        super::get::settle(&sim, &router, &engine, Command::Answer("demo/k/**", b"r"));
+        let replies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let queries = Arc::new(AtomicUsize::new(0));
+        let tokens: Arc<Mutex<Vec<String>>> = Arc::default();
+        let asked = queries.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(move |query, out, _holder| {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        out.reply_keyed(query.keyexpr(), b"q")
+                            .expect("a reply on the query's own key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        let told = tokens.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history: false,
+                    sink: LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        told.lock().unwrap().push(sample.keyexpr.to_owned());
+                    }),
+                },
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see both declarations", || {
+            router.seen(|s| s.declares >= 1 && s.interests >= 1)
+        });
+        let into = replies.clone();
+        let issued = engine.get_on_wire(
+            "demo/k/a",
+            &WireKey::literal(),
+            &super::get::remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+            None,
+            ReplyCallback::shared(move |view: &dyn ReplyView| {
+                into.lock().unwrap().push(view.payload().to_vec());
+            }),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        assert_eq!(
+            (
+                engine.replies_handed_by_the_read(),
+                engine.queries_handed_by_the_read()
+            ),
+            (0, 0),
+            "CONTROL: nothing is handed before the records"
+        );
+        router.send(Command::Query(3, "demo/q/a"));
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        sim.reads_until(&engine, "each record to reach its plane", || {
+            !replies.lock().unwrap().is_empty()
+                && queries.load(Ordering::Relaxed) == 1
+                && !tokens.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *replies.lock().unwrap(),
+            [b"r".to_vec()],
+            "the reply reached its get alone"
+        );
+        assert_eq!(
+            *tokens.lock().unwrap(),
+            ["demo/t/a"],
+            "the token reached the subscriber alone"
+        );
+        assert_eq!(
+            (
+                engine.replies_handed_by_the_read(),
+                engine.queries_handed_by_the_read()
+            ),
+            (1, 1),
+            "the reply and the query were each handed by the read"
+        );
+    });
+}
+
 /// Each sample of one frame is handed to its callback with the session's state free: a callback
 /// that takes the session (a put, a declaration) never waits on the read that called it. Turned
 /// red by a read that hands a record out while it holds the session.

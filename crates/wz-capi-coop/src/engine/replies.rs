@@ -18,45 +18,10 @@
 
 use super::*;
 
-use super::registry::{Lent, RecordRoom};
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
-use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::reply::{InboundReply, LentReply};
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// Hand the reply of the Response `record` of face `face` lends to the get it answers, with
-    /// the session let go of: the reply over the frame, or, for a Response the lent form does not
-    /// represent, its owned projection. A reply the get's consolidation holds, or that reaches no
-    /// get, is handed to none here. A closed session hands nothing.
-    pub(super) fn hand_lent_reply(&self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
-        let mut room = RecordRoom::default();
-        let lent: LentReply<'_, '_>;
-        let owned: InboundReply;
-        let Some(mut held) = self.live() else {
-            return;
-        };
-        let read = held.0.session.registry.lend_record(face, record, &mut room);
-        let reply: &dyn ReplyView = match read {
-            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
-            // the pump the read holds through it, `room` stays in this frame, and the face's peer
-            // is neither written nor let go of while it runs (see the module's docs).
-            Lent::Reply(reply) => {
-                lent = unsafe { reply_past_the_read(reply, record) };
-                &lent
-            }
-            Lent::Owed => match held.0.session.registry.project_reply(face, record) {
-                Some(projected) => {
-                    owned = projected;
-                    &owned
-                }
-                None => return,
-            },
-            _ => return,
-        };
-        self.hand_reply(held, face, reply);
-    }
-
     /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
     /// get's row under the lock, and handed to its callback by the call that admission began once
     /// the lock is let go of.

@@ -33,7 +33,6 @@ use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 
 use super::direct::{RecordActions, RecordsLent};
 use super::query::QueryableCall;
-use super::registry::{Lent, RecordRoom};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation, and the calls that answer through the face's kind (a link's
@@ -88,50 +87,11 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// Hand the query of the Request `record`, the record `event` of the face `records` reads,
-    /// to each queryable it reaches, one call at a time with the session let go of, then owe its
-    /// Final; a Request the lent form does not represent by its owned projection. A Request no
-    /// queryable is handed (no Query, its key unresolved, past the bounds or the Finals the face
-    /// holds) sends what its dispatch owes. A closed session hands nothing.
-    pub(super) fn hand_lent_query(
-        &self,
-        records: &dyn QueryFace,
-        record: &InPlaceRecord<'_, '_>,
-        event: &IterationEvent<'_, '_>,
-    ) {
-        let mut room = RecordRoom::default();
-        let Some(mut held) = self.live() else {
-            return;
-        };
-        records.keep_query_keys(event);
-        let pinned = held
-            .0
-            .session
-            .registry
-            .lend_record(records.face(), record, &mut room);
-        let mut query = match pinned {
-            // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-            // call: the frame is lent by the pump the read holds through it, `room` stays in this
-            // frame, and the face's peer and its buffer are neither written nor let go of while it
-            // runs (see the module's docs).
-            Lent::Query(query) => unsafe { past_the_lock(query, record) },
-            Lent::Owed => {
-                self.hand_projected_query(held, records, record);
-                return;
-            }
-            _ => {
-                records.owe_staged_finals(&mut held.0.session.registry);
-                return;
-            }
-        };
-        self.hand_query(held, records, &mut query);
-    }
-
-    /// [`Self::hand_lent_query`] for a Request the lent form does not represent: its owned
-    /// projection, read under `held`, handed as one the copying receive decoded. Out of line, so
-    /// the lent walk's frame does not hold the projection's.
+    /// The hand-off of a lent Request (`CoopEngine::hand_lent`) for one the lent form does not
+    /// represent: its owned projection, read under `held`, handed as one the copying receive
+    /// decoded. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
-    fn hand_projected_query(
+    pub(super) fn hand_projected_query(
         &self,
         held: LiveCore<'_, L, C>,
         records: &dyn QueryFace,
@@ -178,7 +138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// callback's replies are held in the face's open frame and its hold on the Final is let go of
     /// after it (`run_queryable`). Then the query owes its Final, sent at once unless a callback
     /// keeps the query, and what was held leaves with it.
-    fn hand_query(
+    pub(super) fn hand_query(
         &self,
         held: LiveCore<'_, L, C>,
         records: &dyn QueryFace,
@@ -275,7 +235,10 @@ type PinnedQueryables = BoundedVec<QueryableCall, { caps::MAX_QUERYABLES }, Stat
 /// # Safety
 ///
 /// Nothing the query borrows is written or let go of while the result is held.
-unsafe fn past_the_lock<'r, R: ?Sized>(query: PinnedQuery<'_>, _record: &'r R) -> PinnedQuery<'r> {
+pub(super) unsafe fn past_the_lock<'r, R: ?Sized>(
+    query: PinnedQuery<'_>,
+    _record: &'r R,
+) -> PinnedQuery<'r> {
     // SAFETY: the two types differ in their lifetime alone, so they are laid out alike; what the
     // result borrows is the caller's to keep where it lies.
     unsafe { core::mem::transmute::<PinnedQuery<'_>, PinnedQuery<'r>>(query) }
