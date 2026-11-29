@@ -19711,3 +19711,109 @@ async fn a_stable_declarations_wait_on_program_time_ends_only_when_that_time_pas
         "the owed answer does not come within the program's 50 ms"
     );
 }
+
+/// What a get's callbacks were handed by the sweep that ended it: each reply as its kind and
+/// payload, and how many finals.
+#[cfg(any(
+    all(feature = "query-get", feature = "query-timeout"),
+    feature = "liveliness-get"
+))]
+type DeadlineSeen = (
+    Arc<std::sync::Mutex<Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>>>,
+    Arc<AtomicUsize>,
+);
+
+/// The replies a get told as `told` is handed for its deadline.
+#[cfg(any(
+    all(feature = "query-get", feature = "query-timeout"),
+    feature = "liveliness-get"
+))]
+fn deadline_replies(
+    told: wz_session_core::reply_sink::DeadlineTold,
+) -> Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)> {
+    match told {
+        wz_session_core::reply_sink::DeadlineTold::Reply => {
+            vec![(
+                wz_session_core::reply_sink::ReplyKind::Err,
+                b"Timeout".to_vec(),
+            )]
+        }
+        wz_session_core::reply_sink::DeadlineTold::Silent => Vec::new(),
+    }
+}
+
+/// A query tells its deadline as its options say: zenoh's timeout reply and then its final, or its
+/// final alone, the way a zenoh-pico get ends at its deadline. Turned red by the query's deferred
+/// sink made without the options' `DeadlineTold`, or by `BoxedReplySink::on_timeout` not reading
+/// it.
+#[cfg(all(feature = "query-get", feature = "query-timeout"))]
+#[test]
+fn a_query_tells_its_deadline_as_its_options_say() {
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
+        let (session, _driver) = build_session();
+        let (replies, finals): DeadlineSeen = (
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let seen = Arc::clone(&replies);
+        let ended = Arc::clone(&finals);
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_timeout_ms(1)
+                    .with_deadline_told(told),
+                move |reply: &dyn ReplyView| {
+                    let reply = (reply.kind(), reply.payload().to_vec());
+                    seen.lock().unwrap().push(reply);
+                },
+                move |_| {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("query-get feature is ON in this test build");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(session.sweep_expired_queries(), 1, "{told:?}");
+        assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
+        assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
+    }
+}
+
+/// A liveliness get tells its deadline as its options say, as a query does. Turned red by the
+/// snapshot's deferred sink made without the options' `deadline_told`.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
+        let (session, _driver) = build_session();
+        mark_session_established(&session);
+        let (replies, finals): DeadlineSeen = (
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let seen = Arc::clone(&replies);
+        let ended = Arc::clone(&finals);
+        session
+            .liveliness_get(
+                "live/**",
+                LivelinessGetOptions::default()
+                    .with_timeout_ms(1)
+                    .with_deadline_told(told),
+                move |reply: &dyn ReplyView| {
+                    let reply = (reply.kind(), reply.payload().to_vec());
+                    seen.lock().unwrap().push(reply);
+                },
+                move |_| {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("an established session registers the get");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(session.sweep_expired_liveliness_gets(), 1, "{told:?}");
+        assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
+        assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
+    }
+}
