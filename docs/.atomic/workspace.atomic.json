@@ -10057,6 +10057,27 @@
         "A hosted CI run of main has been queued without jobs since 05:11Z and holds the CI concurrency group, so later runs stay pending; cancelling it needs the owner.",
         "A store atom's reason cites the multicast JOIN test under its old design; a correction entry is owed."
       ]
+    },
+    "Round 4771": {
+      "decision_summary": "Main's Layer C1bz (rustdoc of every analyzer crate under each declared doc feature set, budget 0) had been red since the heap and fixed doc sets were added on 11-26: 425 broken links in wz-session-core and a few in seven other crates. The links an always-built doc made to alloc- or feature-only items are code spans now, by the repository's convention. Module docs written both above a mod declaration and in the module's file were merged by rustdoc and resolved in the parent's scope; 331 such modules keep their doc in their own file, each link is written from the module's own scope, and a new gate (doc_merge_gate.py, pre-push and run-ci) refuses the merged form. The tick-rate macro of wz-runtime-zephyr lets rustdoc type-check a crate that uses it, while a build without the rate still stops with the same sentence. Two shellcheck findings of pico-compare.sh are cleared. C1bz passes for the whole workspace.",
+      "changes_bullets": [
+        "doc-only edits across 26 parent files and 331 modules; links rewritten from module scope or as code spans.",
+        "scripts/lib/doc_merge_gate.py with a selftest, wired into .githooks/pre-push and scripts/run-ci.sh.",
+        "wz-runtime-zephyr: tick_hz_from_build reads option_env, DOC_TICK_HZ under the caller's rustdoc only.",
+        "scripts/pico-compare.sh: a quoted literal and a stated shellcheck directive."
+      ],
+      "verification_bullets": [
+        "Layer C1bz passes for the whole workspace (it failed on main with 425 links in wz-session-core).",
+        "wz-capi-pico zephyr set: rustdoc passes; cargo check without WZ_TICKS_PER_SEC fails with the sentence; with it, passes.",
+        "The pre-push static gate bundle: 197 gates, none failed; doc_merge_gate selftest and check pass.",
+        "shellcheck on pico-compare.sh passes; the Layer 0 rerun and C1bzr waited on the fleet and gave no verdict."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Read Layer 0 and the reduced-configuration docs (C1bzr) of this head on hosted; the reduced-docs ledger was not re-measured here."
+      ]
     }
   },
   "inventory_entries": {
