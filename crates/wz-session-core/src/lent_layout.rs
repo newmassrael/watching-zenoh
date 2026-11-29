@@ -9,8 +9,8 @@
 //! A writer that lays its message out once over [`Layout`] is one compiled body for its count, its
 //! window and its sink. Laid out over an output generic in its type, the writer is a copy for each
 //! output; counted field by field, the count is a second statement of the layout that has to be
-//! kept equal to it. A store that finds its room in the window is a copy and nothing more; every
-//! other store (past the window, into the sink, or counted) is one call out of line.
+//! kept equal to it. Every store is one call out of line: a generated writer stores at every field
+//! of every arm it can write, and a store inlined there cost more at each place than the call.
 
 use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::vle::zint_len as vle_len;
@@ -99,6 +99,7 @@ impl<'w> Layout<'w> {
     }
 
     /// `value` next.
+    #[inline(never)]
     pub(crate) fn byte(&mut self, value: u8) {
         match core::mem::take(&mut self.rest).split_first_mut() {
             Some((slot, rest)) => {
@@ -112,6 +113,7 @@ impl<'w> Layout<'w> {
 
     /// `value`'s bytes next. A store that does not fit what is left of the window writes nothing
     /// of it there, and the window takes no store after it.
+    #[inline(never)]
     pub(crate) fn bytes(&mut self, value: &[u8]) {
         let room = self.rest.len();
         match core::mem::take(&mut self.rest).split_at_mut_checked(value.len()) {

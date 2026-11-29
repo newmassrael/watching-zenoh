@@ -302,6 +302,39 @@ B2's owner, or after B2 has landed.
   final's over `TxSink` and `CountSink`, against one copy each over `Layout`), the client alike
   where it asks an Interest; receive Ir unchanged.
 
+- **Measured (main, against the base 182,670 client / 658,075 API twin).** F1 `5691748f3d`:
+  client 0, twin -3,907 (kept). F2 with F3 (`a676156928`): client +1,820, twin +2,794 on F1.
+  F5 (`59f1beb635`): client +3,051, twin +1,183. RD1 `601e153d19`: client 0, twin +469. RD2
+  `7f4ec4f9ed`: client +469, twin -299. The rule is that no case grows.
+- **The readers, reverted.** RD1 and RD2 read a final and an Oam as views with a chain hook. A
+  hook is a type parameter of every read under the view (`ExtEntryView::read_with`, the unit,
+  z64 and ZBuf entry reads, `walk_chain` per chain), so the first reader with a new hook type
+  adds that whole tree beside the unhooked one every build keeps: RD1 paid it in the twin (+469),
+  RD2 in the client (+469), and RD2's twin -299 is what a reader saves once the tree is there.
+  RD5 (`f0e3e4034e`, never measured) added a second hook type, and the transport views it read
+  keep their unhooked reads (`parse_init`, `decode_keep_alive`, `control_extent`), so it would
+  copy those as well. All three are reverted (`2be4d57db5`, `614cff2b61`, `6e483cadc1`); the
+  readers plan (4.1) waits for a hook that does not multiply the readers (one hook type for the
+  crate, or the generator's R4), and RD3 is not started.
+- **The writers, attributed.** Each generated writer these steps use is instantiated once per
+  build, over `Layout` (`ResponseWire::write_source` in `lent_response`, `PushWire` in
+  `lent_push`, `DeclareWire` in `LayDeclaration`, `InterestOf`, `ResponseFinalOf`); the
+  count pass is the same body run into `Layout::count` (`store_tx` takes the layout as
+  `&dyn Fn`), so neither a second sink type nor the count copies a writer. What grew: (a)
+  `Layout::byte` and `Layout::bytes` were inlined at every store of every generated writer,
+  where the declaration and push writers they replace stored through `TxSink`, one call per
+  store; (b) a generated writer stores at every field of every arm its message has, where the
+  hand writer stored what the build sends; (c) F5 brought `Layout`, `store_tx` and the parts
+  helpers into the client, which had none. W1 takes (a) out; (b) is the generator's (printing the
+  arms a build uses), and if W1 does not bring F2, F3 and F5 under the hand writers, those steps
+  are reverted (`d43dca23e4`, `b1cc48e344` with `59f1beb635`, `7694f95022`,
+  `f705ccf74a` with `a676156928`), F1 kept.
+- **W1.** `Layout::byte` and `Layout::bytes` out of line: every store of a laid-out message is
+  one call. Expected: twin -1,500 to -4,000 B, client -800 to -2,500 B (about 15 to 35 B a store
+  site, over the generated writers' sites and F1's reply); send Ir up by a call a store (a Put
+  stores 6 to 12 times, a reply once at each of its fields). Behaviour is unchanged, so no test
+  is new: `lent_layout::tests` (each place a layout stores into) and every writer's tests hold it.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -343,3 +376,7 @@ Listed per step with the commit, in section 5.
   layout with the Interest writer alone), `--features declare-interest,tx-lend-only,transport-tx-lend --all-targets`
   and `--features codec-push,codec-response-final --all-targets`; the group's: `wz-capi-coop`
   with `--features group,app-transport --all-targets`.
+- W1: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
+  (7 tests) and `... --features codec-push,pubsub-qos lent_push::`; clippy of `wz-session-core`
+  with `--features codec-response --all-targets` and `--no-default-features --features storage-profile --all-targets`;
+  main measures the client and the API twin at this SHA against `59f1beb635`.
