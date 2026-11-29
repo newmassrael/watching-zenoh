@@ -979,7 +979,11 @@ impl ApplicationLayerObserver {
         event: IterationEvent<'_, '_>,
         then: impl FnOnce(&mut PeerTables) -> Rt,
     ) -> Rt {
-        #[cfg(all(feature = "shared-application-half", feature = "interest-future"))]
+        #[cfg(all(
+            feature = "shared-application-half",
+            feature = "interest-future",
+            feature = "declare-subscriber"
+        ))]
         let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
         let out = self.app.with(|app| {
@@ -987,7 +991,11 @@ impl ApplicationLayerObserver {
             // looked owe its peer the FUTURE half of its interests: a registration stages them
             // for the registering face's peer alone. A half of one face is reconciled as it is
             // registered in.
-            #[cfg(all(feature = "shared-application-half", feature = "interest-future"))]
+            #[cfg(all(
+                feature = "shared-application-half",
+                feature = "interest-future",
+                feature = "declare-subscriber"
+            ))]
             if shared {
                 peers.subscribers.reconcile(&app.tables.subscribers);
             }
