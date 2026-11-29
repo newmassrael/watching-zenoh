@@ -2574,6 +2574,44 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     assert!(!tables.queryables().holds_slot(qbl.handle));
 }
 
+/// Every kind's row of the one table of entities is admitted and written by one body, which keeps
+/// each kind's facts and moves the epoch a sample's match cache is read under for a subscriber
+/// alone: a queryable keeps its origin and completeness, a liveliness subscriber its history, and
+/// neither, nor a token, moves the epoch. The CONTROL is the subscriber, which moves it by one.
+/// Turned red by `put_listener` moving the epoch for a row no sample reaches, or dropping a field
+/// of `RowFacts` it was handed.
+#[test]
+fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
+    use crate::pubsub::LocalSubscribers;
+    let mut tables = Tables::new();
+    let start = tables.epoch();
+    let qbl = tables
+        .declare_queryable("e/q", Locality::Remote, true, KeyForm::default(), 1)
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("e/l", true, KeyForm::default(), 2)
+        .unwrap();
+    tables.declare_token("e/t", KeyForm::default()).unwrap();
+    assert_eq!(tables.epoch(), start, "no row a sample reaches was written");
+    let row = tables
+        .queryables()
+        .get(qbl.handle)
+        .expect("the queryable's row");
+    assert_eq!(row.origin(), Locality::Remote);
+    assert!(row.complete());
+    assert!(tables
+        .liveliness_subscribers()
+        .get(live.handle)
+        .expect("the liveliness subscriber's row")
+        .history());
+    subscribe(&mut tables, "e/s", Locality::Any, 3);
+    assert_eq!(
+        tables.epoch(),
+        start.wrapping_add(1),
+        "CONTROL: a subscriber's row moves it"
+    );
+}
+
 #[test]
 fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     let rows = small_rows();

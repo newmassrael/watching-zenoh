@@ -1961,6 +1961,18 @@ pub struct Declared<K> {
     pub key: RowKey,
 }
 
+impl<K> Declared<K> {
+    /// The same declaration, its row named as a row of the kind `J`: a row of the one table of
+    /// entities named by the handle of its own kind.
+    fn retag<J>(self) -> Declared<J> {
+        Declared {
+            handle: self.handle.tag(),
+            id: self.id,
+            key: self.key,
+        }
+    }
+}
+
 impl<K: DeclaredKind> Declared<K> {
     /// The same declaration, its row named by its table ([`DeclaredRow`]).
     fn entity(self) -> DeclaredEntity {
@@ -2879,11 +2891,33 @@ impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     }
 }
 
-/// A subscriber admitted to the subscribers' table ([`SessionTables::admit_subscriber`]): its row
-/// is written, calling its callback, by [`Self::put`]. Dropped unput, nothing was declared.
+/// What a row of the one table of entities keeps beside its key and its callback, each field read
+/// by the kind it is of: the origins a subscriber hears or a queryable answers, whether a
+/// queryable answers for its whole key, whether a liveliness subscriber asked for the tokens alive.
+#[derive(Clone, Copy)]
+struct RowFacts {
+    origin: Locality,
+    complete: bool,
+    history: bool,
+}
+
+impl RowFacts {
+    /// A row that reads none of them but its origin.
+    const fn of_origin(origin: Locality) -> Self {
+        Self {
+            origin,
+            complete: false,
+            history: false,
+        }
+    }
+}
+
+/// An entity admitted to the one table of entities ([`SessionTables::admit_subscriber`] and its
+/// kin): its row is written, holding its callback, by [`Self::put`]. Dropped unput, nothing was
+/// declared.
 pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, SUBSCRIBER_ROWS, P>,
-    origin: Locality,
+    facts: RowFacts,
     epoch: &'a mut u64,
 }
 
@@ -2891,18 +2925,33 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// Write the subscriber's row, calling `callback`, in the slot it was admitted to: it hears
     /// from here on. What it is declared as.
     pub fn put(self, callback: F::Subscriber) -> Declared<kind::Subscriber> {
-        let origin = self.origin;
+        self.put_listener(Listener::Samples(callback))
+    }
+
+    /// Write the row of whichever kind `callback` is in the slot it was admitted to: the one write
+    /// of every kind's row, its kind the callback's variant, so the table's insert is one body.
+    /// A subscriber's moves the epoch a sample's match cache is read under; no other kind's row is
+    /// reached by a sample.
+    fn put_listener(self, callback: SubscriberCallback<F>) -> Declared<kind::Subscriber> {
+        let samples = callback.kind() == ListenerKind::Samples;
+        let RowFacts {
+            origin,
+            complete,
+            history,
+        } = self.facts;
         let declared = self.place.put(|id, key| SubscriberRow {
             facts: KeyFacts::of(key.as_str()),
             id,
             key,
             origin,
-            complete: false,
-            history: false,
+            complete,
+            history,
             history_complete: Cell::new(false),
-            callback: Listener::Samples(callback),
+            callback,
         });
-        *self.epoch = self.epoch.wrapping_add(1);
+        if samples {
+            *self.epoch = self.epoch.wrapping_add(1);
+        }
         declared
     }
 }
@@ -3365,15 +3414,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its key kept and its id minted, or the first refusal met, with nothing kept and nothing of
     /// the caller's moved. Its row is written by [`SubscriberPlace::put`], which takes its
     /// callback, so a caller keeps the callback in its own place until the row is sure.
-    // Out of line: measured smaller apart from the engine's caller, as the declaration was.
-    #[inline(never)]
     pub fn admit_subscriber(
         &mut self,
         key: &str,
         origin: Locality,
         form: KeyForm,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(ListenerKind::Samples);
+        self.admit_listener(
+            ListenerKind::Samples,
+            key,
+            form,
+            RowFacts::of_origin(origin),
+        )
+    }
+
+    /// Admit an entity of `kind` on `key` to the one table of entities, as `form` asks, under
+    /// its kind's own bound: the one admission of every kind, its row then written by
+    /// [`SubscriberPlace::put_listener`] with `facts`.
+    // Out of line: measured smaller apart from the engine's caller, as the declaration was, and
+    // every kind's declaration is this one call.
+    #[inline(never)]
+    fn admit_listener(
+        &mut self,
+        kind: ListenerKind,
+        key: &str,
+        form: KeyForm,
+        facts: RowFacts,
+    ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
+        let room = self.subscriber_kind_has_room(kind);
         let place = Declaring {
             keys: &self.keys,
             keyexprs: &mut self.keyexprs,
@@ -3382,7 +3450,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         .admit_if(room, &mut self.subscribers, key, form)?;
         Ok(SubscriberPlace {
             place,
-            origin,
+            facts,
             epoch: &mut self.subscriber_epoch,
         })
     }
@@ -3494,32 +3562,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::Queryable,
     ) -> Result<Declared<kind::Queryable>, Refused<F::Queryable>> {
         // Tables that keep no queryable have no room for one.
-        let room = self.subscriber_kind_has_room(ListenerKind::Queries);
-        let admitted = Declaring {
-            keys: &self.keys,
-            keyexprs: &mut self.keyexprs,
-            next_entity: Some(&mut self.next_entity),
-        }
-        .admit_if(room, &mut self.subscribers, key, form);
-        let place = match admitted {
-            Ok(place) => place,
-            Err(why) => return Err(Refused { why, callback }),
-        };
-        let declared = place.put(|id, key| SubscriberRow {
-            facts: KeyFacts::of(key.as_str()),
-            id,
-            key,
+        let facts = RowFacts {
             origin,
             complete,
             history: false,
-            history_complete: Cell::new(false),
-            callback: Listener::Queries(callback),
-        });
-        Ok(Declared {
-            handle: declared.handle.tag(),
-            id: declared.id,
-            key: declared.key,
-        })
+        };
+        match self.admit_listener(ListenerKind::Queries, key, form, facts) {
+            Ok(place) => Ok(place.put_listener(Listener::Queries(callback)).retag()),
+            Err(why) => Err(Refused { why, callback }),
+        }
     }
 
     /// Undeclare the queryable `handle` names, its callback handed back, as a subscriber is
@@ -3550,28 +3601,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Tables that keep no token have no room for one.
         let uncalled =
             <F::LivelinessPresence as Presence>::uncalled().ok_or(RegisterError::TableFull)?;
-        let room = self.subscriber_kind_has_room(ListenerKind::Token);
-        let place = Declaring {
-            keys: &self.keys,
-            keyexprs: &mut self.keyexprs,
-            next_entity: Some(&mut self.next_entity),
-        }
-        .admit_if(room, &mut self.subscribers, key, form)?;
-        let declared = place.put(|id, key| SubscriberRow {
-            facts: KeyFacts::of(key.as_str()),
-            id,
+        let place = self.admit_listener(
+            ListenerKind::Token,
             key,
-            origin: Locality::Any,
-            complete: false,
-            history: false,
-            history_complete: Cell::new(false),
-            callback: Listener::Token(uncalled),
-        });
-        Ok(Declared {
-            handle: declared.handle.tag(),
-            id: declared.id,
-            key: declared.key,
-        })
+            form,
+            RowFacts::of_origin(Locality::Any),
+        )?;
+        Ok(place.put_listener(Listener::Token(uncalled)).retag())
     }
 
     /// Undeclare the liveliness token `handle` names, as a subscriber is
@@ -3596,31 +3632,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::LivelinessSubscriber,
     ) -> Result<Declared<kind::LivelinessSubscriber>, Refused<F::LivelinessSubscriber>> {
         // Tables that keep no liveliness subscriber have no room for one.
-        let room = self.subscriber_kind_has_room(ListenerKind::Tokens);
-        let admitted = Declaring {
-            keys: &self.keys,
-            keyexprs: &mut self.keyexprs,
-            next_entity: Some(&mut self.next_entity),
-        }
-        .admit_if(room, &mut self.subscribers, key, form);
-        match admitted {
-            Ok(place) => {
-                let declared = place.put(|id, key| SubscriberRow {
-                    facts: KeyFacts::of(key.as_str()),
-                    id,
-                    key,
-                    origin: Locality::Any,
-                    complete: false,
-                    history,
-                    history_complete: Cell::new(false),
-                    callback: Listener::Tokens(callback),
-                });
-                Ok(Declared {
-                    handle: declared.handle.tag(),
-                    id: declared.id,
-                    key: declared.key,
-                })
-            }
+        let facts = RowFacts {
+            origin: Locality::Any,
+            complete: false,
+            history,
+        };
+        match self.admit_listener(ListenerKind::Tokens, key, form, facts) {
+            Ok(place) => Ok(place.put_listener(Listener::Tokens(callback)).retag()),
             Err(why) => Err(Refused { why, callback }),
         }
     }
