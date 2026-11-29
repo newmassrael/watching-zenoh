@@ -142,7 +142,7 @@ moves; no case may grow, and a code step that does not shrink a case or the roun
 | R1 | the answer a callback puts leaves within the read that handed it the sample | `crates/wz-capi-coop/src/tests/direct_receive.rs` `the_answer_to_a_sample_leaves_within_the_read_that_handed_it` | landed (d5be685d84) |
 | R2 | the run's drain takes the session's lock only where a declaration owed the face a settle since its last (a reply a callback makes leaves in its own call, so a run of Pushes stages nothing for the face's peer) | `direct_receive.rs` `a_run_of_pushes_that_owes_nothing_settles_no_face`, `a_declaration_owes_the_next_run_of_pushes_one_settle` | landed (8fc251cbe2) |
 | C1 | each side's work for one steady round trip counted and pinned: per side and message one wait (on the kept set), one wake, one read, one write, one try of the face's read slot, no whole turn, no wait run to its bound, three takes of the session's lock, none after the callback returns | `crates/wz-capi-coop/src/tests/listen_host.rs` `a_round_trip_costs_each_side_one_wait_one_read_and_one_write` | landed (d1565db446) |
-| R3 | the pass reads the session's own dues with no take of the lock: a word every hold writes as it lets go; takes per side and message 3 to 2 | `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`, and C1's `ONE_TRIP.takes` 3 to 2 | requested of the driver lane (section 7.1), patch ready |
+| R3 | the pass reads the session's own due with no take of the lock: a word every hold of the lock writes as it lets go (`SessionDue`); takes per side and message 3 to 2 | `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`, and C1's `ONE_TRIP.takes` 2 | landed by the driver lane (1fe1099c8c, e825338f80) |
 | R4 | the kept set names the session's wake only while a waker can fire | none yet | withdrawn as first written (section 7.2); waits for the perfstat reading |
 
 R2 and R3 take D2, D3 and D4; D1's wake entry waits for a measurement (section 7.2). The port stays in the wait set: a connection that
@@ -171,33 +171,10 @@ are the host's to count: `PICO_CMP_RTT_TOOL=perfstat` of `scripts/pico-compare.s
 The driver lane owns the read and wait bodies of `crates/wz-capi-coop/src/engine/direct.rs`; these
 are the changes this lane needs there.
 
-### 7.1 R3: the session's dues as a word every hold writes
+### 7.1 R3
 
-The whole change, both sides, is one patch kept outside the tree, checked to apply on twin-query-1128
-at e1cab2b3bc (driver-1129 at 0e20f1e398 merged): `rtt-coder/r3-session-due-word.patch` in the
-coordinator's scratchpad. It lands as one commit: the engine side alone leaves the reader unused.
-
-- `engine.rs`: `CoreLock` holds beside its lock an `Unheld { due_us: AtomicU64, clock: C, due_of }`
-  (cfg `all(not(wz_round), feature = "threads", any(feature = "listen", feature = "group"))`), made in
-  `CoreLock::init_lock_at` with the open's clock cloned and `Core::quiet_due_us` bound. Every
-  `CoreGuard` writes `due_of(&core)` into `due_us` (Release) in its drop, before the lock is let go
-  of; the drop is out of line in that cfg. `Core::quiet_due_us` is `quiet_dues`'s owing read once:
-  0 while the ledger is owed, a count moved, a port is to be asked, a retraction is owed or a moved
-  clock has no wake; else the earlier of `Ledger::next_due_us` and the next job's due.
-  `CoopEngine::quiet_now_us` loads the word (Acquire), reads the clock, and answers the reading
-  while it is before the word. `Ledger::owed` is added.
-- `direct.rs`, `CoopEngine::pass_on_kept` only: where `<LinkWord as RowWordRead>::UNLOCKED`, the
-  pass's `self.live()` and `quiet_dues` become `self.quiet_now_us()`, `now_ms` read as
-  `now_us.saturating_sub(self.direct.epoch_us) / 1000` (equal to `CoopTime::ms_at`: the rows'
-  epoch is `session_time.us_at_ms(0)`); the cell word's form keeps the take. `quiet_pass` (the
-  gathered pass, which holds the lock for `waited` anyway) is unchanged.
-- Why every hold writes: a word only the writers of each due wrote would need each of ledger, counts,
-  ports, retractions and jobs to publish; written by every hold, the word is what the last hold left,
-  and a read of it is the read a take of the lock at that instant would make. A hold made after the
-  read is read by the next pass, as with the take.
-- Tests in the patch: `listen_host.rs` `each_hold_leaves_the_sessions_next_due_for_the_read_task`
-  (red: a drop that leaves the word as it stood; its CONTROL red: a word no hold writes) and C1's
-  `ONE_TRIP.takes` 3 to 2 (red: a pass that takes the lock for its dues).
+Landed by the driver lane as 1fe1099c8c (with e825338f80): `SessionDue` in `engine/direct.rs`,
+written by every hold as it lets go and read by `CoopEngine::quiet_now_us`; C1 pins two takes.
 
 ### 7.2 R4: the session's wake in the kept set (withdrawn as first written)
 
@@ -208,3 +185,35 @@ at a program's clock word. In a build with `threads` another thread can ask a ge
 kept set without the wake would leave that get's deadline to the wait's bound: R4 as section 5 first
 wrote it does not hold. What is left of D1 is the wake's one entry per wait (the port's stays, see
 section 5). No request is made until the perfstat reading says the entry's share of the wait.
+
+## 8. The path after R2 and R3, read again
+
+Per message on each side the read task now makes, in order: one `poll` on its kept set, a load of
+the session's due word and a reading of the clock (vDSO, no syscall), one try of the face's read
+slot, one `recv`, one take of the session's lock for the dispatch, the callback with nothing held,
+and, where the callback puts, one take for the put's decision, the face's send place and one
+`send`. After the callback it takes no lock until its next wait. zenoh-pico's read task makes the
+same syscalls (`select`, `recv`, `send`) and two takes of its session's mutexes. C1 pins this.
+
+What the reading no longer finds:
+- A handoff between threads on either side. On the asking side the program's next put takes the
+  session's lock and the face's send place; the read task holds neither once its callback ran (its
+  dispatch's take ends before the callback), and the read slot it holds is no put's. So the futex
+  wait and wake of section 2.2 has no window left: D3 is closed.
+- A wake on the reply path. A put wakes nobody (no `wake_by_ref` on the publish path; the session's
+  wake is written only by `Ledger::owe_leg_due` and a program's clock word), and the reply is read by
+  the asking side's read task in the one wake its `poll` makes, as zenoh-pico's is in its `select`.
+  C1's `wakes: 1` and `kept: 1` would turn red on a second wake or a look.
+
+What is left between the two, and how it is to be found:
+- D1: two more `poll` entries on the listening side (the port and the session's wake), one more
+  on the dialling side (the wake). Both are kept for behaviour (section 5, section 7.2).
+- The user-space work of the hops, which the counts above do not tell apart from zenoh-pico's. R3
+  moved one take of the lock into a write of the due word at every release
+  (`Core::quiet_due_us` through `SessionDue::due_of`), two writes a message on the answering side:
+  the receive's and the put's Ir have to be read again against the ratchet before anything else is
+  built on it.
+- The order of the next steps is taken from three readings main runs: the rtt cell at this tip,
+  `PICO_CMP_RTT_TOOL=perfstat` per side (syscalls, futex, context switches: expected equal to
+  zenoh-pico's but for `poll`'s entries), and a `perf record` of the answering side's read task with
+  the hops of this section as the frames to attribute.
