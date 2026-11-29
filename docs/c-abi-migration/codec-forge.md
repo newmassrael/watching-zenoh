@@ -198,6 +198,37 @@ generated one and each second copy per output, not the message's bytes.
   `write_source::<_, TxSink>` of a declaration kind, and `write_source::<_, Layout>` once per
   kind the build declares, in both cases; if one is still there, its caller is the finding.
 
+- **F5, the push.** A Put or a Del from its parts is laid out by the codec's generated
+  `PushWire::write_source` over the codec's `PushParts` (`lent_push::lay_push`, out of line),
+  into `Layout`, and stored by `store_tx` (in turn for a buffer with no window):
+  `write_plain_put` and `write_publication` take the transmit sink (`&mut TxSink<'_>`, their
+  callers' one sink) and are no longer generic. The hand writer (`write_push`, the `Head`
+  staging list and its `SceSink`, `BodyParts::refused`) is gone: a field past its bound is
+  refused by the parts' construction (`codec_owned::sent`), nothing laid out. `PutHead::new`
+  lays out the Put with no payload and keeps all but its last byte (the zero length), so the
+  head is the same writer's. The identity body (`IdentityBody`), the chain compaction
+  (`filled`) and the unused entry (`UNUSED_ENTRY`) move from `lent_response` to
+  `lent_layout`, shared by the reply and the push; `lent_layout` is compiled for
+  `codec-push` with `alloc`. Kept: `plain_put_len` / `publication_len` (the arithmetic length
+  of a plain Put, the send's size hint on the publish path, held equal to the stored bytes by
+  the tests), and `PutHead::write` (a copy of the head, no codec writer). A publication that
+  starts a timestamp stack (`pubsub-ts-stack`) encodes the stack's body into a vector to hand it
+  as the extension's bytes, as the owned builder does, until SCE R1. Tests:
+  `lent_push::tests` as before against the owned builders (`a_publication_written_from_its_parts_is_the_owned_builders_bytes`,
+  red if `lay_push` drops a field, orders the chain otherwise, or names the attachment's id of
+  the other arm; `the_direct_writer_is_the_codecs_bytes`, red if the key's arm or the QoS entry
+  differs; `a_put_written_from_its_head_is_the_direct_writers_bytes`, red if `PutHead::new`
+  keeps a byte more or less than the head); new
+  `a_plain_publication_is_stored_whole_into_a_slot_or_not_at_all` (red if `store_push` keeps the
+  room of a slot past the Put or the part of one that does not fit) and
+  `lent_layout::tests::an_identity_body_is_its_nibble_its_zid_and_its_numbers` (expected bytes);
+  the two tests of `Head` are gone with it. Expected: codec -700 to -1,200 B in the twin and the
+  client where they publish (`write_push::<TxSink>` 1,767 B and `Head`'s writes against one
+  generated Push writer over `Layout`); receive Ir unchanged. To be read: the publish's send Ir
+  in a heap build whose buffer is a vector (no lending), where a Put is now counted by the
+  layout and then stored into a window, where `write_push` appended once; and `Layout::count`'s
+  per-byte cold call (`past`), which a count reaches for every byte.
+
 ## 6. Verification (the main session's)
 
 Listed per step with the commit, in section 5.
@@ -224,3 +255,12 @@ Listed per step with the commit, in section 5.
   and of `wz-capi-coop` with `--features group,app-transport --all-targets` (the two builds that
   refused `zbuf_entry`); `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-response lent_layout::`
   (7 tests).
+- F5 push: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --features codec-push,pubsub-qos lent_push::`,
+  `... --features codec-push,pubsub-qos,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment,transport-tx-lend lent_push::`,
+  `... --features codec-push,pubsub-ts-stack lent_push::` and `... --features codec-push,pubsub-source-info lent_layout::`;
+  `... --features codec-response,transport-fragmentation lent_response::` (the moved identity
+  body); clippy of `wz-session-core` with `--features codec-push --all-targets`,
+  `--features codec-push,pubsub-source-info,pubsub-ts-stack --all-targets`,
+  `--no-default-features --features alloc,codec-push --all-targets` and
+  `--features codec-response --all-targets`; the senders: `wz-capi-coop` with
+  `--features group,app-transport` (`multicast_tx_publication`).

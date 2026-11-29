@@ -1551,6 +1551,7 @@ pub mod lent_response;
     any(
         feature = "codec-response",
         feature = "codec-request",
+        all(feature = "codec-push", feature = "alloc"),
         all(
             feature = "codec-declare",
             any(
