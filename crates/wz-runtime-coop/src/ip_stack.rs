@@ -3257,6 +3257,47 @@ mod tests {
         );
     }
 
+    /// A closed link answers what it is asked of its stores as the variant it holds does, one body
+    /// for both kinds: the place and length of a slot it lent, whether the slot may stay held, and
+    /// whether its store has the memory for another. Turned red by a whole link that reads another
+    /// store than its variant's (`IpLink::stores`), or a stream link whose stores are not the ones
+    /// its own sends lend from.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_closed_link_answers_its_stores_as_its_variant() {
+        use crate::ip_link::NoLink;
+        use wz_session_core::link::BoxedLinkDriver;
+
+        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink>();
+        for at in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
+            let opened = links.open_initiator(at).expect("a link");
+            let whole = opened.pump.cell();
+            let grant = whole
+                .tx_slot_acquire(0, Priority::DEFAULT)
+                .expect("a slot the link lends");
+            let variant: &dyn BoxedLinkDriver = match &**whole {
+                IpLink::Udp(driver) => driver,
+                IpLink::Tcp(driver) => driver,
+                _ => panic!("a udp/ or tcp/ dial is the stack's own link"),
+            };
+            assert_eq!(
+                whole.tx_slot_storage(grant.slot),
+                variant.tx_slot_storage(grant.slot),
+                "the slot's place and length, as the variant lent it"
+            );
+            #[cfg(feature = "session-unicast-accept")]
+            {
+                assert_eq!(whole.tx_slot_spare(), variant.tx_slot_spare());
+                assert_eq!(whole.tx_slot_claimable(), variant.tx_slot_claimable());
+                assert!(
+                    !SessionDatagramLink::waits_for_buffer(&**whole),
+                    "a buffer of the link's own is never waited for"
+                );
+            }
+            whole.tx_slot_abort(grant.slot);
+        }
+    }
+
     /// A link a closed set adds beside the stack's is held as the stack's one type, in a cell of
     /// its own: the whole link is the type the stack's links are sent through, its tag the added
     /// variant's and its field where the variant's layout puts it, the typed handle on that field

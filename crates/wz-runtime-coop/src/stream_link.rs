@@ -320,6 +320,14 @@ pub trait StreamLink<S, B, X>: BoxedLinkDriver + SessionDatagramLink + Sized {
     fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
         sent
     }
+
+    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
+    /// (`crate::ip_link::IpLink`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore;
 }
 
 /// Whether a stream link over `stream` names both its ends in the rows of the build
@@ -507,6 +515,15 @@ impl StreamSocket for NoStream {
 impl<B, X> StreamLink<NoStream, B, X> for NoStream {
     fn over(socket: NoStream, _rx: B, _tx: X) -> Self {
         socket
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore,
+    {
+        match *self {}
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1047,6 +1064,16 @@ mod tx_half {
         /// Whether there is storage to lend: a fact of the store, which no hold changes.
         pub(super) fn lends(&self) -> bool {
             self.lender.lends()
+        }
+
+        /// The stores of the link whose receive buffer is `rx`, as what asks of them without
+        /// sending reads them: none of their answers is one a hold changes.
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        pub(super) fn stores<'a, B: crate::link_storage::RxStore>(
+            &'a self,
+            rx: &'a core::cell::RefCell<B>,
+        ) -> crate::link_storage::LinkStores<'a, B, T> {
+            crate::link_storage::LinkStores::of(rx, &self.lender)
         }
 
         /// The length of every slot.
@@ -2094,6 +2121,15 @@ where
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn wait_by_owner(&mut self) {
         StreamDriver::wait_by_owner(self);
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore,
+    {
+        self.tx.stores(&self.rx.buf)
     }
 }
 
