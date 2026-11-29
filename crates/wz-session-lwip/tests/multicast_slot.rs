@@ -96,8 +96,8 @@ fn final_for(request_id: RequestId) -> OwnedSend {
 }
 
 fn id_of(item: OwnedSend) -> RequestId {
-    match item.message {
-        NetworkMessage::ResponseFinal(response_final) => response_final.request_id,
+    match item.into_message() {
+        Some(NetworkMessage::ResponseFinal(response_final)) => response_final.request_id,
         other => panic!("only finals were queued, got {other:?}"),
     }
 }

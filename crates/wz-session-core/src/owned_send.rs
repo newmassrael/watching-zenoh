@@ -27,38 +27,107 @@ use crate::transport_tx::{size_hint, OutboundMessage};
 /// the link's owned send reads it (`SessionLinkActions::send_network_message_qos`).
 #[derive(Debug)]
 pub struct OwnedSend {
-    /// The message.
-    pub message: NetworkMessage,
+    /// What is sent: read through [`Self::message`], so that a relayed Push's bytes are no
+    /// message a reader can take for one.
+    payload: Payload,
     /// Whether it rides the reliable channel.
     pub reliable: bool,
     /// The band a publication rides; read of no other kind.
     pub priority: Priority,
 }
 
-impl OwnedSend {
-    /// `message` on the reliable channel, as a query, a reply, a declaration and an interest
-    /// ride: a message lost on the way would leave its peer waiting for what never comes.
-    pub fn reliable(message: NetworkMessage) -> Self {
-        Self {
-            message,
-            reliable: true,
-            priority: Priority::DEFAULT,
-        }
-    }
-
-    /// The publication `push` on the band `priority` and the channel `reliable`.
+/// What an owned send carries: a message, or the bytes of a Push a router relays, encoded once for
+/// every face and group of its fan-out ([`crate::encoded_push::EncodedPush`]), which every
+/// transport frames as they are.
+#[derive(Debug)]
+enum Payload {
+    Message(NetworkMessage),
     #[cfg(feature = "codec-push")]
-    pub fn publication(push: crate::wire::PushOwned, reliable: bool, priority: Priority) -> Self {
+    Relayed(alloc::boxed::Box<crate::encoded_push::EncodedPush>),
+}
+
+impl OwnedSend {
+    /// `message` on the channel `reliable` and, for a publication, the band `priority`.
+    pub fn new(message: NetworkMessage, reliable: bool, priority: Priority) -> Self {
         Self {
-            message: NetworkMessage::Push(alloc::boxed::Box::new(push)),
+            payload: Payload::Message(message),
             reliable,
             priority,
         }
     }
 
-    /// Whether the message answers what a peer asked ([`NetworkMessage::is_reply`]).
+    /// `message` on the reliable channel, as a query, a reply, a declaration and an interest
+    /// ride: a message lost on the way would leave its peer waiting for what never comes.
+    pub fn reliable(message: NetworkMessage) -> Self {
+        Self::new(message, true, Priority::DEFAULT)
+    }
+
+    /// The publication `push` on the band `priority` and the channel `reliable`.
+    #[cfg(feature = "codec-push")]
+    pub fn publication(push: crate::wire::PushOwned, reliable: bool, priority: Priority) -> Self {
+        Self::new(
+            NetworkMessage::Push(alloc::boxed::Box::new(push)),
+            reliable,
+            priority,
+        )
+    }
+
+    /// The Push a router relays as `push`, its bytes encoded once for its fan-out, on the band
+    /// `priority` and the channel `reliable`: framed as they are ([`relayed`]).
+    #[cfg(feature = "codec-push")]
+    pub fn relayed(
+        push: crate::encoded_push::EncodedPush,
+        reliable: bool,
+        priority: Priority,
+    ) -> Self {
+        Self {
+            payload: Payload::Relayed(alloc::boxed::Box::new(push)),
+            reliable,
+            priority,
+        }
+    }
+
+    /// The message sent, `None` for a relayed Push, which is bytes.
+    pub fn message(&self) -> Option<&NetworkMessage> {
+        match &self.payload {
+            Payload::Message(message) => Some(message),
+            #[cfg(feature = "codec-push")]
+            Payload::Relayed(_) => None,
+        }
+    }
+
+    /// The message sent, taken out of the send, `None` for a relayed Push.
+    pub fn into_message(self) -> Option<NetworkMessage> {
+        match self.payload {
+            Payload::Message(message) => Some(message),
+            #[cfg(feature = "codec-push")]
+            Payload::Relayed(_) => None,
+        }
+    }
+
+    /// The message sent, to be rewritten (a group's egress namespace): a relayed Push is read back
+    /// as the owned message first, and is sent as that message from then on. The codec's refusal
+    /// of bytes that do not read back.
+    pub fn message_mut(
+        &mut self,
+    ) -> Result<&mut NetworkMessage, sce_forge_runtime::codec::CodecError> {
+        #[cfg(feature = "codec-push")]
+        if let Payload::Relayed(push) = &self.payload {
+            let owned = push.to_push()?;
+            self.payload = Payload::Message(NetworkMessage::Push(alloc::boxed::Box::new(owned)));
+        }
+        match &mut self.payload {
+            Payload::Message(message) => Ok(message),
+            // Read back above: no relayed Push is left to be answered for.
+            #[cfg(feature = "codec-push")]
+            Payload::Relayed(_) => Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
+        }
+    }
+
+    /// Whether the message answers what a peer asked ([`NetworkMessage::is_reply`]); a relayed
+    /// Push answers nothing.
     pub fn is_reply(&self) -> bool {
-        self.message.is_reply()
+        self.message().is_some_and(NetworkMessage::is_reply)
     }
 }
 
@@ -81,6 +150,34 @@ pub fn push<R>(
         reliable,
         crate::declare_ext_qos::read_push_qos(push),
         size_hint(|| crate::frame_encode::push_capacity_hint(push)),
+        class,
+        &body,
+    ))
+}
+
+/// `f` handed the Push a router relays as `push`, its bytes as they were encoded once for its
+/// fan-out, on the band `priority` and the channel `reliable`: written as they are, bounded by
+/// their length, and of the class, the congestion control and the QoS read off the Push when it was
+/// encoded, as [`push`] reads them off an owned one.
+#[cfg(feature = "codec-push")]
+pub fn relayed<R>(
+    push: &crate::encoded_push::EncodedPush,
+    priority: Priority,
+    reliable: bool,
+    f: impl FnOnce(OutboundMessage<'_>) -> R,
+) -> R {
+    let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
+        sce_forge_runtime::codec::SceSink::write_bytes(sink, push.as_bytes())
+    };
+    #[cfg(feature = "transport-stats")]
+    let class = push.stats_class();
+    #[cfg(not(feature = "transport-stats"))]
+    let class = crate::stats::NetworkStatsClass::unread();
+    f(OutboundMessage::publication(
+        priority,
+        reliable,
+        push.qos(),
+        size_hint(|| push.as_bytes().len()),
         class,
         &body,
     ))
@@ -263,7 +360,12 @@ pub fn oam<R>(
 pub fn with_send<R>(send: &OwnedSend, f: impl FnOnce(OutboundMessage<'_>) -> R) -> Option<R> {
     #[cfg(not(feature = "codec-push"))]
     let _ = send.priority;
-    match &send.message {
+    let message = match &send.payload {
+        Payload::Message(message) => message,
+        #[cfg(feature = "codec-push")]
+        Payload::Relayed(push) => return Some(relayed(push, send.priority, send.reliable, f)),
+    };
+    match message {
         #[cfg(feature = "codec-push")]
         NetworkMessage::Push(message) => {
             #[cfg(feature = "transport-stats")]

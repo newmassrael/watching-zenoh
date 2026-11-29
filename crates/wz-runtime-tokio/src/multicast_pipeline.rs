@@ -761,7 +761,10 @@ impl Link {
         // decorating here re-namespaces nothing forwarded.
         #[cfg(feature = "routing-namespace")]
         if let Some(ns) = self.namespace.as_ref() {
-            if wz_session_core::namespace::apply_egress(ns, &mut item.message).is_err() {
+            let applied = item.message_mut().map_err(|_| ()).and_then(|message| {
+                wz_session_core::namespace::apply_egress(ns, message).map_err(|_| ())
+            });
+            if applied.is_err() {
                 return Err(MulticastTxRefused::Namespace);
             }
         }

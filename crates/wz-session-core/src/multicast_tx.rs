@@ -1048,12 +1048,70 @@ mod push_tests {
         }
     }
 
+    /// A Push a router relays as its bytes, encoded once for its fan-out, is handed to a transport
+    /// as the owned Push of the same message is: on the same conduit and channel, with the same QoS
+    /// and bound, written as the same bytes. Turned red by a relayed send whose bytes are written
+    /// other than as they are, or framed on another band, channel or QoS.
+    #[test]
+    fn a_relayed_push_is_handed_on_as_the_push_it_encodes() {
+        for reliable in [true, false] {
+            let owned = put(reliable, b"value");
+            let Some(NetworkMessage::Push(push)) = owned.message() else {
+                unreachable!("a put is a Push");
+            };
+            let encoded = crate::encoded_push::RelayPush::leaf(push, "k")
+                .expect("a literal key")
+                .encode();
+            let relayed = OwnedSend::relayed(encoded, reliable, Priority::RealTime);
+            let owned = OwnedSend::new(
+                owned.into_message().expect("an owned message"),
+                reliable,
+                Priority::RealTime,
+            );
+            assert!(relayed.message().is_none(), "a relayed Push is bytes");
+            assert!(!relayed.is_reply());
+            assert_eq!(
+                with_send(&relayed, |m| m.outbound),
+                with_send(&owned, |m| m.outbound),
+                "reliable {reliable}"
+            );
+            assert_eq!(
+                with_send(&relayed, |m| written(m.body)),
+                with_send(&owned, |m| written(m.body)),
+                "reliable {reliable}"
+            );
+        }
+    }
+
+    /// A relayed Push a rewriter asks for is read back as the owned message, and is that message
+    /// from then on. Turned red by a rewrite that reaches no message, or one read back other than
+    /// as the bytes say.
+    #[test]
+    fn a_relayed_push_is_read_back_for_a_rewrite() {
+        let owned = put(true, b"value");
+        let Some(NetworkMessage::Push(push)) = owned.message() else {
+            unreachable!("a put is a Push");
+        };
+        let encoded = crate::encoded_push::RelayPush::leaf(push, "k")
+            .expect("a literal key")
+            .encode();
+        let mut relayed = OwnedSend::relayed(encoded, true, Priority::DEFAULT);
+        let Ok(NetworkMessage::Push(read_back)) = relayed.message_mut() else {
+            panic!("the bytes read back as a Push");
+        };
+        assert_eq!(**read_back, **push);
+        let Some(NetworkMessage::Push(kept)) = relayed.message() else {
+            panic!("a message from then on");
+        };
+        assert_eq!(**kept, **push);
+    }
+
     /// The writer an owned message is handed with writes the bytes its own codec writes: a Put,
     /// and a final where the build has one. Turned red by an arm that writes another message.
     #[test]
     fn an_owned_messages_writer_writes_its_own_bytes() {
         let send = put(true, b"value");
-        let NetworkMessage::Push(push) = &send.message else {
+        let Some(NetworkMessage::Push(push)) = send.message() else {
             unreachable!("a put is a Push");
         };
         let mut own: Vec<u8> = Vec::new();

@@ -3850,11 +3850,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         match self
             .transport
             .tx
-            .try_reserve(wz_session_core::owned_send::OwnedSend {
-                message: msg,
-                reliable,
-                priority,
-            }) {
+            .try_reserve(wz_session_core::owned_send::OwnedSend::new(
+                msg, reliable, priority,
+            )) {
             Ok(Some(held)) => Ok(GroupRoom::Granted(GroupReservation { held: Some(held) })),
             Ok(None) => Ok(GroupRoom::NoRoom),
             Err(_) => Err(PublishError::TransportUnavailable),
