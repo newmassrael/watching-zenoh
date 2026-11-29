@@ -2825,7 +2825,7 @@ where
     )
 ))]
 pub type ReplyEgressGate =
-    alloc::boxed::Box<dyn Fn(crate::network_message::MessageRef<'_>) -> bool + Send + Sync>;
+    alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
 
 /// What a send tells its dispatch of the bytes its message encodes to: a heap frame is reserved
 /// by it, and a link that sizes its slot by the ask is asked for it. A lend-only build has neither:
@@ -13703,7 +13703,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self
             .egress_reply_gate_set
             .load(core::sync::atomic::Ordering::Acquire)
-            && !self.reply_gate_admits(crate::network_message::MessageRef::Declare(&declare))
+            && !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true))
         {
             return;
         }
@@ -13752,7 +13752,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let Some(declare) = owned() else {
                 return;
             };
-            if !self.reply_gate_admits(crate::network_message::MessageRef::Declare(&declare)) {
+            if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true)) {
                 return;
             }
         }
@@ -15305,7 +15305,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 return Some(response);
             }
-            if !self.reply_gate_admits(crate::network_message::MessageRef::Response(&response)) {
+            if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_response(&response, true)) {
                 return None;
             }
             Some(response)
@@ -15365,7 +15365,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "declare-subscriber"
         )
     ))]
-    fn reply_gate_admits(&self, reply: crate::network_message::MessageRef<'_>) -> bool {
+    fn reply_gate_admits(&self, reply: &crate::judged::JudgedFacts<'_>) -> bool {
         R::with_mutex_mut(&self.egress_reply_gate, |slot| {
             slot.as_ref().is_none_or(|gate| gate(reply))
         })

@@ -24,9 +24,12 @@
 //!
 //! Unlike the pure policy ENGINE ([`wz_access_control`], zenoh's
 //! `authorization.rs`), this seam and the [`access_control`] enforcer adapter
-//! reference the codec [`MessageRef`] types, so they stay in the runtime
-//! crate — exactly as zenoh keeps `access_control.rs` (which matches on
-//! `NetworkBodyMut`) separate from the message-type-free `authorization.rs`.
+//! read a message, so they stay in the runtime crate — exactly as zenoh keeps
+//! `access_control.rs` (which matches on `NetworkBodyMut`) separate from the
+//! message-type-free `authorization.rs`. What they read of it is its
+//! [`JudgedFacts`] and nothing else: the same facts of a record the receive
+//! lent where its frame lies and of a message held whole, so one chain judges
+//! both.
 //!
 //! # Where the chain is consulted
 //!
@@ -76,8 +79,8 @@ pub use wz_access_control::{
 // The subject a rule names and `InterceptorContext::subject` returns, public for the reason the
 // engine's types above are: a caller describing a subject to the policy has to name it.
 pub use wz_routing_graph::Zid;
+pub use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkSubject;
-use wz_session_core::network_message::MessageRef;
 
 #[cfg(feature = "access-acl")]
 use self::access_control::AclInterceptor;
@@ -116,7 +119,7 @@ pub trait InterceptorContext {
     /// keyexpr resolution. `None` when the message carries no keyexpr, or an
     /// aliased id the peer never declared on this face (the message would drop
     /// in routing anyway), in which case an enforcer admits.
-    fn full_keyexpr(&self, msg: MessageRef<'_>) -> Option<String>;
+    fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String>;
 
     /// R311y453 — the LINK-derived subject of the face this message arrived on:
     /// its protocol and the NICs it sits on, for the `link_protocols` /
@@ -226,14 +229,14 @@ impl<'a> GroupContext<'a> {
         }
     }
 
-    /// A context for `msg`, whose key is read as the literal it carries. A group has no alias
-    /// table at the point it is judged (the dispatcher has already turned a member's declared
-    /// aliases into literals, and a session sends literals), so a key that does not resolve is
-    /// `None`, which the chain denies for a governed message, as everywhere in it.
-    pub(crate) fn of_message(link: &'a LinkSubject, msg: MessageRef<'_>) -> Self {
+    /// A context for the message of `facts`, whose key is read as the literal it carries. A group
+    /// has no alias table at the point it is judged (the dispatcher has already turned a member's
+    /// declared aliases into literals, and a session sends literals), so a key that does not
+    /// resolve is `None`, which the chain denies for a governed message, as everywhere in it.
+    pub(crate) fn of_facts(link: &'a LinkSubject, facts: &JudgedFacts<'_>) -> Self {
         let no_aliases = hashbrown::HashMap::new();
         let keyexpr = keyexpr::resolve_governed_keyexpr_in(
-            msg,
+            facts,
             wz_session_core::wireexpr_resolve::MappingSpaces::peer_only(&no_aliases),
         );
         Self { link, keyexpr }
@@ -257,7 +260,7 @@ impl InterceptorContext for GroupContext<'_> {
     }
 
     // Resolved at construction; one message per context, so the argument is ignored.
-    fn full_keyexpr(&self, _msg: MessageRef<'_>) -> Option<String> {
+    fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
     }
 }
@@ -354,8 +357,8 @@ pub trait Interceptor: Send + Sync {
     /// go wrong the first time a build elides one interceptor's feature. R2371.
     fn kind(&self) -> InterceptorKind;
 
-    /// Whether to admit `msg`, given the per-message `ctx`.
-    fn intercept(&self, ctx: &dyn InterceptorContext, msg: MessageRef<'_>) -> bool;
+    /// Whether to admit the message of `facts`, given the per-message `ctx`.
+    fn intercept(&self, ctx: &dyn InterceptorContext, facts: &JudgedFacts<'_>) -> bool;
 
     /// R311y508 (`routing-interceptor-hotreload`) — precompute whatever this
     /// interceptor can derive from a keyexpr ALONE for the given `subject`, so
@@ -409,10 +412,10 @@ pub trait Interceptor: Send + Sync {
     fn intercept_cached(
         &self,
         ctx: &dyn InterceptorContext,
-        msg: MessageRef<'_>,
+        facts: &JudgedFacts<'_>,
         _cache: Option<&(dyn Any + Send + Sync)>,
     ) -> bool {
-        self.intercept(ctx, msg)
+        self.intercept(ctx, facts)
     }
 
     /// Whether this interceptor rewrites the QoS of the messages it is shown. The chain reads it
@@ -424,24 +427,21 @@ pub trait Interceptor: Send + Sync {
         false
     }
 
-    /// The QoS `msg` should leave this interceptor with, given the QoS it has reached it with.
+    /// The QoS the message of `facts` should leave this interceptor with, given the QoS it has
+    /// reached it with.
     ///
     /// The one place an interceptor changes a message instead of judging it (zenoh's
-    /// `InterceptorTrait::intercept` takes the message mutably; wz's takes it by reference, so
-    /// the change is returned and the forwarder that owns the message writes it, which keeps a
-    /// borrowed ingress message from being copied until a rule has changed it). `qos` is passed in
-    /// rather than read off `msg` so that interceptors on one chain compose: each is handed what
-    /// the earlier ones produced. The default changes nothing.
-    ///
-    /// `reliable` is the reliability of the frame the message rides, which a message does not
-    /// carry itself (upstream reads it off the message it was decoded into).
+    /// `InterceptorTrait::intercept` takes the message mutably; wz's reads its facts, so the
+    /// change is returned and whoever holds the message carries it: the QoS a record is delivered
+    /// with, or the header of a message about to be sent). `qos` is passed in rather than read
+    /// off `facts` so that interceptors on one chain compose: each is handed what the earlier ones
+    /// produced. The default changes nothing.
     #[cfg(feature = "access-qos-overwrite")]
     fn overwrite_qos(
         &self,
         _ctx: &dyn InterceptorContext,
-        _msg: MessageRef<'_>,
+        _facts: &JudgedFacts<'_>,
         qos: wz_session_core::sample::QosLevel,
-        _reliable: bool,
     ) -> wz_session_core::sample::QosLevel {
         qos
     }
@@ -546,7 +546,7 @@ impl InterceptorChain {
     pub fn admit_cached(
         &self,
         ctx: &dyn InterceptorContext,
-        msg: MessageRef<'_>,
+        facts: &JudgedFacts<'_>,
         cache: Option<&InterceptorKeyexprCache>,
     ) -> InterceptorVerdict {
         let slots = cache.filter(|c| {
@@ -555,13 +555,13 @@ impl InterceptorChain {
         match slots {
             Some(c) => {
                 for (i, slot) in self.interceptors.iter().zip(c.per_interceptor.iter()) {
-                    if !i.intercept_cached(ctx, msg, slot.as_deref()) {
+                    if !i.intercept_cached(ctx, facts, slot.as_deref()) {
                         return InterceptorVerdict::Drop(i.kind());
                     }
                 }
                 InterceptorVerdict::Admit
             }
-            None => self.admit(ctx, msg),
+            None => self.admit(ctx, facts),
         }
     }
 
@@ -587,26 +587,25 @@ impl InterceptorChain {
         self.rewrites_qos
     }
 
-    /// The QoS `msg` leaves the chain with, or `None` when it leaves with the QoS it had (or
-    /// carries none a rule may set). Each interceptor is handed what the earlier ones produced, in
-    /// the chain's order. The caller writes the answer into the message it owns
-    /// ([`qos_overwrite::apply_qos`]); the chain only decides.
+    /// The QoS the message of `facts` leaves the chain with, or `None` when it leaves with the QoS
+    /// it had (or carries none a rule may set). Each interceptor is handed what the earlier ones
+    /// produced, in the chain's order. The caller carries the answer on the message it holds
+    /// ([`qos_overwrite::apply_qos`] for one about to be sent); the chain only decides.
     #[cfg(feature = "access-qos-overwrite")]
     pub fn overwritten_qos(
         &self,
         ctx: &dyn InterceptorContext,
-        msg: MessageRef<'_>,
-        reliable: bool,
+        facts: &JudgedFacts<'_>,
     ) -> Option<wz_session_core::sample::QosLevel> {
         if !self.rewrites_qos {
             return None;
         }
-        let before = self::qos_overwrite::message_qos(msg)?;
+        let before = facts.qos()?;
         let after = self
             .interceptors
             .iter()
             .filter(|i| i.rewrites_qos())
-            .fold(before, |qos, i| i.overwrite_qos(ctx, msg, qos, reliable));
+            .fold(before, |qos, i| i.overwrite_qos(ctx, facts, qos));
         (after != before).then_some(after)
     }
 
@@ -619,9 +618,13 @@ impl InterceptorChain {
     /// that the answer says which one, which is what lets `transport-stats`
     /// charge upstream's separate downsampler / low-pass drop counters instead
     /// of one collapsed total.
-    pub fn admit(&self, ctx: &dyn InterceptorContext, msg: MessageRef<'_>) -> InterceptorVerdict {
+    pub fn admit(
+        &self,
+        ctx: &dyn InterceptorContext,
+        facts: &JudgedFacts<'_>,
+    ) -> InterceptorVerdict {
         for i in &self.interceptors {
-            if !i.intercept(ctx, msg) {
+            if !i.intercept(ctx, facts) {
                 return InterceptorVerdict::Drop(i.kind());
             }
         }

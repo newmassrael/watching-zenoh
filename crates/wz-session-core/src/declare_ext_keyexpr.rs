@@ -184,7 +184,32 @@ pub fn keyexpr_ext_walked<'f>(
 fn parse_ext_keyexpr_entry<E: ExtEntryView>(
     exts: Option<&[E]>,
 ) -> Option<(u8, crate::wire_id::ExprId, &[u8])> {
-    let body = crate::ext_view::last_by_eid(exts?, KEYEXPR_EXT_HEADER)?.plain_zbuf()?;
+    parse_ext_keyexpr_body(ext_keyexpr_body(exts)?)
+}
+
+/// The `ZBuf` body of the `ext_keyexpr` entry of a chain, the entry every reader takes (the last
+/// of its identity), or `None` for a chain without one or an entry that is not a plain `ZBuf`.
+pub fn ext_keyexpr_body<E: ExtEntryView>(exts: Option<&[E]>) -> Option<&[u8]> {
+    crate::ext_view::last_by_eid(exts?, KEYEXPR_EXT_HEADER)?.plain_zbuf()
+}
+
+/// The key an `ext_keyexpr` body names, as its parts: the id its sender declared it under (0 for
+/// a literal) and its suffix (empty for none), or `None` for a body that does not parse or a
+/// suffix that is not text. What [`resolve_ext_keyexpr`] reads, for a reader that keeps the parts
+/// and resolves them later ([`crate::wireexpr_resolve::resolve_ext_parts_in`]).
+pub fn ext_keyexpr_parts(body: &[u8]) -> Option<(crate::wire_id::ExprId, &str)> {
+    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_body(body)?;
+    let suffix = if inner_header & INNER_HAS_SUFFIX != 0 {
+        core::str::from_utf8(suffix_bytes).ok()?
+    } else {
+        ""
+    };
+    Some((id, suffix))
+}
+
+/// `[inner header | VLE(id) | suffix]` read into its three parts, the id narrowed as upstream
+/// narrows it.
+fn parse_ext_keyexpr_body(body: &[u8]) -> Option<(u8, crate::wire_id::ExprId, &[u8])> {
     let (&inner_header, rest) = body.split_first()?;
     let (id, consumed) = read_vle_u64(rest)?;
     let suffix_bytes = rest.get(consumed..)?;
@@ -277,19 +302,9 @@ pub fn resolve_ext_keyexpr<'a, PS: crate::bounded::Storage, OS: crate::bounded::
     exts: Option<&Vec<ExtEntryOwned>>,
     table: impl Into<MappingSpaces<'a, PS, OS>>,
 ) -> Option<String> {
-    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_entry(exts.map(Vec::as_slice))?;
-    let suffix = if inner_header & INNER_HAS_SUFFIX != 0 {
-        core::str::from_utf8(suffix_bytes).ok()?
-    } else {
-        ""
-    };
-    Some(if id == 0 {
-        String::from(suffix)
-    } else {
-        let mut out = String::from(table.into().peer_literal(id)?);
-        out.push_str(suffix);
-        out
-    })
+    let (id, suffix) = ext_keyexpr_parts(ext_keyexpr_body(exts.map(Vec::as_slice))?)?;
+    let spaces: MappingSpaces<'a, PS, OS> = table.into();
+    crate::wireexpr_resolve::resolve_ext_parts_in(id, suffix, spaces)
 }
 
 /// [`resolve_ext_keyexpr`] without a `String`: the answer is lent from the

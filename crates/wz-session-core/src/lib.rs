@@ -1203,6 +1203,11 @@ pub mod serde_codec;
 #[cfg(feature = "storage-profile")]
 pub mod network_message;
 
+/// The facts of one message an interceptor chain judges, read off a record the receive lent or
+/// off a message held whole: the one input of a policy, whichever side of the session asks it.
+#[cfg(feature = "alloc")]
+pub mod judged;
+
 /// R3011 (open-debt item 850) — the data-plane owned wire types
 /// (`PushOwned`, `RequestOwned`, `ResponseOwned` and their bodies) spelled at
 /// the storage profile a receive path hands up, under the short names the

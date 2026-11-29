@@ -76,19 +76,8 @@
 //!   wz witnesses drops with the flow-agnostic
 //!   `RouterForwarder::interceptor_dropped` counter.
 
-use wz_codecs::push::PushOwnedVariant;
-use wz_codecs::query_ext_entry::{QueryExtEntryOwned, QueryExtEntryStorage};
-use wz_codecs::reply::ReplyOwnedVariant;
-use wz_codecs::request::RequestOwnedVariant;
-use wz_codecs::response::ResponseOwnedVariant;
-use wz_session_core::attachment::{
-    decode_attachment_ext, ATTACHMENT_EXT_ID_DEL, ATTACHMENT_EXT_ID_PUSH, ATTACHMENT_EXT_ID_QUERY,
-};
-use wz_session_core::ext_view::{query_value_payload_len, ExtEntryView};
-use wz_session_core::held_list::HeldList;
+use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind, ReplyArm, RequestArm};
 use wz_session_core::keyexpr_match::keyexpr_includes;
-use wz_session_core::network_message::MessageRef;
-use wz_session_core::put_payload::payload_len as put_payload_len;
 
 use wz_session_core::link::{InterceptorLink, LinkSubject};
 
@@ -271,48 +260,17 @@ impl LowPassInterceptor {
     }
 }
 
-/// The attachment byte count on an ext chain for `ext_id`, or 0 when the message
-/// carries none — zenoh's `ext_attachment.map(|att| att.buffer.len())
-/// .unwrap_or(0)`. wz carries the attachment on the generic ext chain rather
-/// than in a named field, so the size comes from the
-/// [`decode_attachment_ext`](wz_session_core::attachment::decode_attachment_ext)
-/// SSOT (Push body id `0x03`, Query id `0x05`) instead of a struct read.
+/// Classify the message of `facts` into `(kind, payload bytes, attachment bytes)`, or `None` for
+/// a kind low-pass does not size (which is then admitted) — the wz mirror of zenoh's match over
+/// `NetworkBodyMut` (`low_pass.rs:259-350`). `ResponseFinal`, `Interest`, `Declare` and `OAM`
+/// return early in zenoh (`:346-349`) and map to `None` here, as does a body whose tag no arm
+/// names.
 ///
-/// Generic over the kind of entry, because a Query's chain holds its own
-/// (R3044) and every other message's holds the generic one. A Put's chain is
-/// read through `put_payload::chain`, which holds it in the arm of its payload's
-/// layout.
-fn attachment_len<E: ExtEntryView>(extensions: &[E], ext_id: u8) -> usize {
-    decode_attachment_ext(extensions, ext_id).map_or(0, <[u8]>::len)
-}
-
-/// The entries of a chain held as an optional list, none for a message without one.
-fn entries<E>(extensions: &impl HeldList<E>) -> &[E] {
-    extensions.entries().unwrap_or_default()
-}
-
-/// The query-body payload byte count — zenoh's
-/// `query.ext_body.map(|body| body.payload.len()).unwrap_or(0)`
-/// (`low_pass.rs:265-269`). wz carries the query VALUE as the `0x03` ENC_ZBUF
-/// ext whose body is `encoding || payload`, so the PAYLOAD half comes from
-/// [`query_value_payload_len`] — the encoding bytes are not part of zenoh's
-/// budget and are not counted here either. A value that arrived as a list of
-/// slices after a shared-memory marker is counted by the buffers the slices
-/// name, as a sliced Put's payload is, so a large value in shared memory is not
-/// under the limit for want of bytes on the wire (R3045).
-fn query_value_len<S: QueryExtEntryStorage>(
-    extensions: &impl HeldList<QueryExtEntryOwned<S>>,
-) -> usize {
-    extensions
-        .entries()
-        .map_or(0, |exts| query_value_payload_len(exts))
-}
-
-/// Classify `msg` into `(kind, payload bytes, attachment bytes)`, or `None` for
-/// a kind low-pass does not size (which is then admitted) — the wz mirror of
-/// zenoh's match over `NetworkBodyMut` (`low_pass.rs:259-350`). `ResponseFinal`,
-/// `Interest`, `Declare` and `OAM` return early in zenoh (`:346-349`) and map to
-/// `None` here.
+/// The sizes are the facts' own ([`JudgedFacts::payload_len`], [`JudgedFacts::attachment_len`]):
+/// zenoh's `put.payload.len()` (the buffers the slices of a value in shared memory name, so a
+/// large value there is not under the limit for want of bytes on the wire, R3045), the query
+/// value's payload without its encoding (`low_pass.rs:265-269`), an Err's payload with no
+/// attachment (`:337-344`), and the attachment at the id of the body that carries it.
 ///
 /// DELIBERATE SUPERSET, and the reason: zenoh's `RequestBody` has only a `Query`
 /// arm, so upstream cannot represent a Put / Del routed as a Request and has no
@@ -321,71 +279,21 @@ fn query_value_len<S: QueryExtEntryStorage>(
 /// ([`acl_action`](super::access_control)). Sizing them here keeps the two §5.16
 /// adapters symmetric on the same wire form and is strictly conservative (it can
 /// only drop more); leaving them unsized would be an asymmetry, not fidelity.
-fn message_size(msg: MessageRef<'_>) -> Option<(LowPassMessage, usize, usize)> {
-    match msg {
-        MessageRef::Push(p) => match &p.body {
-            PushOwnedVariant::CodecZenohMsgPut(put) => Some((
-                LowPassMessage::Put,
-                put_payload_len(put),
-                attachment_len(
-                    wz_session_core::put_payload::chain(put),
-                    ATTACHMENT_EXT_ID_PUSH,
-                ),
-            )),
-            PushOwnedVariant::CodecZenohMsgDel(del) => Some((
-                LowPassMessage::Delete,
-                0,
-                attachment_len(entries(&del.extensions), ATTACHMENT_EXT_ID_DEL),
-            )),
-            _ => None,
-        },
-        MessageRef::Request(r) => match &r.body {
-            RequestOwnedVariant::CodecZenohQuery(query) => Some((
-                LowPassMessage::Query,
-                query_value_len(&query.extensions),
-                attachment_len(entries(&query.extensions), ATTACHMENT_EXT_ID_QUERY),
-            )),
-            RequestOwnedVariant::CodecZenohMsgPut(put) => Some((
-                LowPassMessage::Put,
-                put_payload_len(put),
-                attachment_len(
-                    wz_session_core::put_payload::chain(put),
-                    ATTACHMENT_EXT_ID_PUSH,
-                ),
-            )),
-            RequestOwnedVariant::CodecZenohMsgDel(del) => Some((
-                LowPassMessage::Delete,
-                0,
-                attachment_len(entries(&del.extensions), ATTACHMENT_EXT_ID_DEL),
-            )),
-            _ => None,
-        },
-        MessageRef::Response(r) => match &r.body {
-            ResponseOwnedVariant::CodecZenohReply(reply) => match &reply.body {
-                ReplyOwnedVariant::CodecZenohMsgPut(put) => Some((
-                    LowPassMessage::Reply,
-                    put_payload_len(put),
-                    attachment_len(
-                        wz_session_core::put_payload::chain(put),
-                        ATTACHMENT_EXT_ID_PUSH,
-                    ),
-                )),
-                ReplyOwnedVariant::CodecZenohMsgDel(del) => Some((
-                    LowPassMessage::Reply,
-                    0,
-                    attachment_len(entries(&del.extensions), ATTACHMENT_EXT_ID_DEL),
-                )),
-                _ => None,
-            },
-            // zenoh sizes an Err by its payload alone — the wire form carries no
-            // attachment ext (`low_pass.rs:337-344` sets `attachment_size = 0`).
-            ResponseOwnedVariant::CodecZenohErr(err) => {
-                Some((LowPassMessage::Reply, err.payload.as_slice().len(), 0))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
+fn message_size(facts: &JudgedFacts<'_>) -> Option<(LowPassMessage, usize, usize)> {
+    let kind = match facts.kind() {
+        JudgedKind::Push(DataArm::Put) | JudgedKind::Request(RequestArm::Put) => {
+            LowPassMessage::Put
+        }
+        JudgedKind::Push(DataArm::Delete) | JudgedKind::Request(RequestArm::Delete) => {
+            LowPassMessage::Delete
+        }
+        JudgedKind::Request(RequestArm::Query) => LowPassMessage::Query,
+        JudgedKind::Response(ReplyArm::Put | ReplyArm::Delete | ReplyArm::Err) => {
+            LowPassMessage::Reply
+        }
+        _ => return None,
+    };
+    Some((kind, facts.payload_len(), facts.attachment_len()))
 }
 
 impl Interceptor for LowPassInterceptor {
@@ -393,12 +301,12 @@ impl Interceptor for LowPassInterceptor {
         super::InterceptorKind::LowPass
     }
 
-    fn intercept(&self, ctx: &dyn InterceptorContext, msg: MessageRef<'_>) -> bool {
+    fn intercept(&self, ctx: &dyn InterceptorContext, facts: &JudgedFacts<'_>) -> bool {
         // A kind low-pass does not size is admitted (zenoh's early-return arms).
-        let Some((message, payload, attachment)) = message_size(msg) else {
+        let Some((message, payload, attachment)) = message_size(facts) else {
             return true;
         };
-        let Some(keyexpr) = ctx.full_keyexpr(msg) else {
+        let Some(keyexpr) = ctx.full_keyexpr(facts) else {
             return true;
         };
         // Measure the ACTUAL buffer bytes (zenoh reads `put.payload.len()`), not
@@ -410,6 +318,8 @@ impl Interceptor for LowPassInterceptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_codecs::push::PushOwnedVariant;
+    use wz_session_core::attachment::ATTACHMENT_EXT_ID_PUSH;
     use wz_session_core::network_message::NetworkMessage;
 
     /// A rule governing every kind on both flows — what the deploy knob builds.
@@ -575,13 +485,16 @@ mod tests {
         let put = NetworkMessage::Push(Box::new(
             build_push_literal("demo/x", b"1234").expect("build put"),
         ));
-        assert_eq!(message_size(put.view()), Some((LowPassMessage::Put, 4, 0)));
+        assert_eq!(
+            message_size(&JudgedFacts::of_message(&put, true)),
+            Some((LowPassMessage::Put, 4, 0))
+        );
 
         let del = NetworkMessage::Push(Box::new(
             build_push_del_literal("demo/x").expect("build del"),
         ));
         assert_eq!(
-            message_size(del.view()),
+            message_size(&JudgedFacts::of_message(&del, true)),
             Some((LowPassMessage::Delete, 0, 0))
         );
 
@@ -593,7 +506,7 @@ mod tests {
             .expect("build query"),
         ));
         assert_eq!(
-            message_size(query.view()),
+            message_size(&JudgedFacts::of_message(&query, true)),
             Some((LowPassMessage::Query, 0, 0))
         );
 
@@ -606,7 +519,7 @@ mod tests {
             .expect("build reply"),
         ));
         assert_eq!(
-            message_size(reply.view()),
+            message_size(&JudgedFacts::of_message(&reply, true)),
             Some((LowPassMessage::Reply, 3, 0))
         );
 
@@ -617,7 +530,7 @@ mod tests {
             wz_session_core::declare_build::build_declare_queryable(0, 0, Some("demo/q"))
                 .expect("build decl queryable"),
         ));
-        assert_eq!(message_size(declare.view()), None);
+        assert_eq!(message_size(&JudgedFacts::of_message(&declare, true)), None);
     }
 
     /// R3045 -- a Query whose value is in shared memory is sized by the buffer
@@ -641,7 +554,7 @@ mod tests {
         let message = messages.pop().expect("one message");
         assert!(messages.is_empty(), "the frame holds one message");
         assert_eq!(
-            message_size(message.view()),
+            message_size(&JudgedFacts::of_message(&message, true)),
             Some((LowPassMessage::Query, 1024, 0)),
             "the size is the logical length of the buffer the descriptor names"
         );
@@ -681,7 +594,8 @@ mod tests {
         .expect("one entry is within the chain's bound");
 
         let msg = NetworkMessage::Push(Box::new(push));
-        let (kind, payload, measured) = message_size(msg.view()).expect("a Put is sized");
+        let (kind, payload, measured) =
+            message_size(&JudgedFacts::of_message(&msg, true)).expect("a Put is sized");
         assert_eq!(kind, LowPassMessage::Put);
         assert_eq!(payload, 4, "the payload half");
         assert_eq!(
@@ -722,7 +636,8 @@ mod tests {
         del.header |= 0x80; // the Z chain bit
 
         let msg = NetworkMessage::Push(Box::new(push));
-        let (kind, payload, measured) = message_size(msg.view()).expect("a Del is sized");
+        let (kind, payload, measured) =
+            message_size(&JudgedFacts::of_message(&msg, true)).expect("a Del is sized");
         assert_eq!(kind, LowPassMessage::Delete);
         assert_eq!(payload, 0, "a Del carries no payload");
         assert_eq!(

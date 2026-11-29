@@ -48,19 +48,13 @@
 
 use sce_forge_runtime::codec::CodecError;
 use wz_routing_graph::Zid;
-use wz_session_core::declare_ext_qos::{
-    read_push_qos, read_request_qos, set_push_qos, set_request_qos,
-};
-use wz_session_core::ext_view::query_value_payload_len;
+use wz_session_core::declare_ext_qos::{set_push_qos, set_request_qos};
+use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind, RequestArm};
 use wz_session_core::keyexpr_match::keyexpr_includes;
 use wz_session_core::link::{InterceptorLink, LinkSubject};
-use wz_session_core::network_message::{MessageRef, NetworkMessage};
-use wz_session_core::put_payload::payload_len as put_payload_len;
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
-
-use wz_codecs::push::PushOwnedVariant;
-use wz_codecs::request::RequestOwnedVariant;
 
 use super::{Interceptor, InterceptorContext, InterceptorFlow, InterceptorKind};
 
@@ -254,38 +248,20 @@ impl QosOverwriteInterceptor {
     }
 }
 
-/// The kind of `msg` as a rule sees it, and the size of the payload a `payload_size` range is
-/// tested against; `None` for a message no rule can govern.
-fn classify(msg: MessageRef<'_>) -> Option<(QosOverwriteMessage, u64)> {
-    match msg {
-        MessageRef::Push(push) => match &push.body {
-            PushOwnedVariant::CodecZenohMsgPut(put) => {
-                Some((QosOverwriteMessage::Put, put_payload_len(put) as u64))
-            }
-            PushOwnedVariant::CodecZenohMsgDel(_) => Some((QosOverwriteMessage::Delete, 0)),
-            _ => None,
-        },
+/// The kind of the message of `facts` as a rule sees it, and the size of the payload a
+/// `payload_size` range is tested against; `None` for a message no rule can govern.
+fn classify(facts: &JudgedFacts<'_>) -> Option<(QosOverwriteMessage, u64)> {
+    match facts.kind() {
+        JudgedKind::Push(DataArm::Put) => {
+            Some((QosOverwriteMessage::Put, facts.payload_len() as u64))
+        }
+        JudgedKind::Push(DataArm::Delete) => Some((QosOverwriteMessage::Delete, 0)),
         // Every Request is a query to upstream (its `RequestBody` has the one arm); one that
         // carries a value is measured by it.
-        MessageRef::Request(request) => {
-            let size = match &request.body {
-                RequestOwnedVariant::CodecZenohQuery(query) => query
-                    .extensions
-                    .as_ref()
-                    .map_or(0, |exts| query_value_payload_len(exts)),
-                _ => 0,
-            };
-            Some((QosOverwriteMessage::Query, size as u64))
+        JudgedKind::Request(RequestArm::Query) => {
+            Some((QosOverwriteMessage::Query, facts.payload_len() as u64))
         }
-        _ => None,
-    }
-}
-
-/// The QoS `msg` carries, or `None` for a message that carries none a rule may set.
-pub fn message_qos(msg: MessageRef<'_>) -> Option<QosLevel> {
-    match msg {
-        MessageRef::Push(push) => Some(read_push_qos(push)),
-        MessageRef::Request(request) => Some(read_request_qos(request)),
+        JudgedKind::Request(_) => Some((QosOverwriteMessage::Query, 0)),
         _ => None,
     }
 }
@@ -319,7 +295,7 @@ impl Interceptor for QosOverwriteInterceptor {
     }
 
     // This interceptor never drops: it admits everything and rewrites through `overwrite_qos`.
-    fn intercept(&self, _ctx: &dyn InterceptorContext, _msg: MessageRef<'_>) -> bool {
+    fn intercept(&self, _ctx: &dyn InterceptorContext, _facts: &JudgedFacts<'_>) -> bool {
         true
     }
 
@@ -330,11 +306,10 @@ impl Interceptor for QosOverwriteInterceptor {
     fn overwrite_qos(
         &self,
         ctx: &dyn InterceptorContext,
-        msg: MessageRef<'_>,
+        facts: &JudgedFacts<'_>,
         qos: QosLevel,
-        reliable: bool,
     ) -> QosLevel {
-        let Some((kind, size)) = classify(msg) else {
+        let Some((kind, size)) = classify(facts) else {
             return qos;
         };
         // Resolved at most once, and only for a rule that names keys.
@@ -345,7 +320,7 @@ impl Interceptor for QosOverwriteInterceptor {
                 continue;
             }
             if !rule.key_exprs.is_empty() {
-                let key = keyexpr.get_or_insert_with(|| ctx.full_keyexpr(msg));
+                let key = keyexpr.get_or_insert_with(|| ctx.full_keyexpr(facts));
                 let Some(key) = key.as_deref() else {
                     continue;
                 };
@@ -353,7 +328,7 @@ impl Interceptor for QosOverwriteInterceptor {
                     continue;
                 }
             }
-            if !rule.filter.matches(qos, reliable) {
+            if !rule.filter.matches(qos, facts.reliable()) {
                 continue;
             }
             if rule.payload_size.is_some_and(|range| !range.contains(size)) {
@@ -394,7 +369,7 @@ mod tests {
         fn subject(&self) -> Option<Zid> {
             self.zid
         }
-        fn full_keyexpr(&self, _msg: MessageRef<'_>) -> Option<String> {
+        fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
             self.key.clone()
         }
         fn link_subject(&self) -> Option<&LinkSubject> {
@@ -445,12 +420,8 @@ mod tests {
     ) -> QosLevel {
         let chain = QosOverwriteInterceptor::for_flow(&rules, InterceptorFlow::Ingress)
             .expect("the rules apply to ingress");
-        chain.overwrite_qos(
-            face,
-            msg.view(),
-            message_qos(msg.view()).expect("a Push carries qos"),
-            reliable,
-        )
+        let facts = JudgedFacts::of_message(msg, reliable);
+        chain.overwrite_qos(face, &facts, facts.qos().expect("a Push carries qos"))
     }
 
     #[test]
@@ -522,7 +493,7 @@ mod tests {
         assert_eq!(qos.priority(), Priority::RealTime);
         apply_qos(&mut query, qos).expect("within the bound");
         assert_eq!(
-            message_qos(query.view()),
+            JudgedFacts::of_message(&query, true).qos(),
             Some(qos),
             "the Request carries the rewritten QoS"
         );
@@ -721,7 +692,7 @@ mod tests {
             wz_session_core::declare_build::build_declare_queryable(0, 0, Some("a/q"))
                 .expect("build declare"),
         ));
-        assert!(message_qos(declare.view()).is_none());
+        assert!(JudgedFacts::of_message(&declare, true).qos().is_none());
         assert!(clone_for_rewrite(&declare).is_none());
         assert!(clone_for_rewrite(&put("a/x", b"x")).is_some());
     }
@@ -757,7 +728,7 @@ mod tests {
         assert_eq!(apply_qos(&mut msg, qos), Ok(()));
         assert_eq!(chain_len(&msg), Some(9), "the eight entries and the QoS");
         assert_eq!(
-            message_qos(msg.view()),
+            JudgedFacts::of_message(&msg, true).qos(),
             Some(qos),
             "and the QoS is the rule's"
         );
@@ -775,13 +746,16 @@ mod tests {
         assert_eq!(chain_len(&msg), Some(8), "the chain holds eight entries");
         assert_eq!(apply_qos(&mut msg, second), Ok(()));
         assert_eq!(chain_len(&msg), Some(8));
-        assert_eq!(message_qos(msg.view()), Some(second));
+        assert_eq!(JudgedFacts::of_message(&msg, true).qos(), Some(second));
     }
 
     #[test]
     fn it_admits_everything() {
         let rules = vec![rule(&["**"], &[QosOverwriteMessage::Put], real_time())];
         let chain = QosOverwriteInterceptor::for_flow(&rules, InterceptorFlow::Ingress).unwrap();
-        assert!(chain.intercept(&Face::keyed("a/x"), put("a/x", b"x").view()));
+        assert!(chain.intercept(
+            &Face::keyed("a/x"),
+            &JudgedFacts::of_message(&put("a/x", b"x"), true)
+        ));
     }
 }

@@ -1690,7 +1690,7 @@ fn leave_aggregated_subscriber(
 fn acl_admits_reply_egress<R: SessionRuntime, T: TimeSource>(
     chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
     actions: &Arc<wz_session_core::session_actions::SessionLinkActions<R, T>>,
-    msg: wz_session_core::network_message::MessageRef<'_>,
+    facts: &crate::interceptor::JudgedFacts<'_>,
 ) -> bool {
     if R::with_mutex_mut(chain_slot, |chain| chain.is_empty()) {
         return true;
@@ -1702,13 +1702,13 @@ fn acl_admits_reply_egress<R: SessionRuntime, T: TimeSource>(
     let keyexpr = actions
         .with_held_keyexprs(|ours| {
             crate::interceptor::keyexpr::resolve_governed_keyexpr_in(
-                msg,
+                facts,
                 wz_session_core::wireexpr_resolve::MappingSpaces::as_sent(ours, &no_peer),
             )
         })
         .flatten();
     let ctx = SessionAclContext { actions, keyexpr };
-    R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, msg).is_admitted())
+    R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
 }
 
 /// The §5.16 verdict on one message of a GROUP, in either direction: the one body the egress
@@ -1724,13 +1724,30 @@ fn acl_admits_reply_egress<R: SessionRuntime, T: TimeSource>(
 fn acl_admits_group<R: SessionRuntime>(
     chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
     link: &wz_session_core::link::LinkSubject,
-    msg: wz_session_core::network_message::MessageRef<'_>,
+    msg: &wz_session_core::network_message::NetworkMessage,
 ) -> bool {
     if R::with_mutex_mut(chain_slot, |chain| chain.is_empty()) {
         return true;
     }
-    let ctx = crate::interceptor::GroupContext::of_message(link, msg);
-    R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, msg).is_admitted())
+    // A group's chain holds no QoS overwrite (upstream installs none on a multicast transport),
+    // the one interceptor that reads the frame's reliability, so the gates that hand no frame
+    // state none.
+    acl_judges_group::<R>(
+        chain_slot,
+        link,
+        &crate::interceptor::JudgedFacts::of_message(msg, true),
+    )
+}
+
+/// [`acl_admits_group`] for the facts of a message already read, past its empty-chain check.
+#[cfg(feature = "access-acl-multicast")]
+fn acl_judges_group<R: SessionRuntime>(
+    chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
+    link: &wz_session_core::link::LinkSubject,
+    facts: &crate::interceptor::JudgedFacts<'_>,
+) -> bool {
+    let ctx = crate::interceptor::GroupContext::of_facts(link, facts);
+    R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
 }
 
 #[cfg(feature = "access-acl")]
@@ -1757,15 +1774,12 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
         crate::peer_identity::peer_acl_username(self.actions)
     }
 
-    // Already resolved, under a lock this context no longer holds. The `msg` is
+    // Already resolved, under a lock this context no longer holds. The facts are
     // ignored because there is exactly ONE message per context by construction —
     // `acl_admits_egress` builds a fresh one for each — and answering from a
     // stored value for a DIFFERENT message would be a silent lie, which is why
     // the field is not a cache and this context is not reused.
-    fn full_keyexpr(
-        &self,
-        _msg: wz_session_core::network_message::MessageRef<'_>,
-    ) -> Option<String> {
+    fn full_keyexpr(&self, _facts: &crate::interceptor::JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
     }
 }
@@ -1842,11 +1856,13 @@ where
                 let chain = self.interceptors_egress.clone();
                 let bundle = Arc::downgrade(actions);
                 // A bundle that is gone has no reply left to send; deny is the safe answer.
-                Some(Box::new(move |reply| {
-                    bundle
-                        .upgrade()
-                        .is_some_and(|actions| acl_admits_reply_egress(&chain, &actions, reply))
-                }))
+                Some(Box::new(
+                    move |reply: &crate::interceptor::JudgedFacts<'_>| {
+                        bundle
+                            .upgrade()
+                            .is_some_and(|actions| acl_admits_reply_egress(&chain, &actions, reply))
+                    },
+                ))
             } else {
                 None
             };
@@ -2294,7 +2310,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // and the peer sees nothing, which is what upstream's egress interceptor does at the
         // `Mux`.
         #[cfg(feature = "access-acl")]
-        if !self.acl_admits_egress(msg.view()) {
+        if !self.acl_admits_egress(&msg, reliable) {
             self.end_refused_ask(&msg);
             return Ok(());
         }
@@ -2428,7 +2444,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // reported an `Err` here would be the one place in this tree where a
         // denial is distinguishable from a delivery the network dropped.
         #[cfg(feature = "access-acl")]
-        if !self.acl_admits_egress(msg.view()) {
+        if !self.acl_admits_egress(&msg, reliable) {
             self.end_refused_ask(&msg);
             return Ok(None);
         }
@@ -2508,14 +2524,21 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         !self.egress_policy_active() && !Tp::rewrites_originated_keys(&self.transport)
     }
 
-    /// R2702 — whether the §5.16 egress chain admits `msg` from THIS session.
-    /// The verdict body is shared with the ingress twin; see
-    /// [`Self::acl_admits_on`].
+    /// R2702 — whether the §5.16 egress chain admits `msg`, sent on a frame of the given
+    /// reliability, from THIS session. The verdict body is shared with the ingress twin; see
+    /// [`Self::acl_admits_on`]. A session with no egress policy reads nothing of the message.
     #[cfg(feature = "access-acl")]
-    fn acl_admits_egress(&self, msg: wz_session_core::network_message::MessageRef<'_>) -> bool {
+    fn acl_admits_egress(
+        &self,
+        msg: &wz_session_core::network_message::NetworkMessage,
+        reliable: bool,
+    ) -> bool {
+        if !self.egress_policy_active() {
+            return true;
+        }
         self.acl_admits_on(
             &self.interceptors_egress,
-            msg,
+            &crate::interceptor::JudgedFacts::of_message(msg, reliable),
             crate::interceptor::InterceptorFlow::Egress,
         )
     }
@@ -2553,7 +2576,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             messages.retain(|msg| {
                 self.acl_admits_on(
                     &self.interceptors_ingress,
-                    msg.view(),
+                    &crate::interceptor::JudgedFacts::of_message(msg, *reliable),
                     crate::interceptor::InterceptorFlow::Ingress,
                 )
             });
@@ -2562,12 +2585,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             // room for the QoS leaves the batch: the edit has taken its chain out of it.
             #[cfg(feature = "access-qos-overwrite")]
             messages.retain_mut(|msg| {
-                let Some(qos) = self.overwritten_qos_on(
+                let overwritten = self.overwritten_qos_on(
                     &self.interceptors_ingress,
-                    msg.view(),
-                    *reliable,
+                    &crate::interceptor::JudgedFacts::of_message(msg, *reliable),
                     crate::interceptor::InterceptorFlow::Ingress,
-                ) else {
+                );
+                let Some(qos) = overwritten else {
                     return true;
                 };
                 match crate::interceptor::qos_overwrite::apply_qos(msg, qos) {
@@ -2606,7 +2629,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn acl_admits_on(
         &self,
         chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
-        msg: wz_session_core::network_message::MessageRef<'_>,
+        facts: &crate::interceptor::JudgedFacts<'_>,
         flow: crate::interceptor::InterceptorFlow,
     ) -> bool {
         let empty = R::with_mutex_mut(chain_slot, |chain| chain.is_empty());
@@ -2621,19 +2644,19 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         let Some(actions) = Tp::acl_subject_source(&self.transport) else {
             #[cfg(feature = "access-acl-multicast")]
             if let Some(link) = Tp::acl_group_link(&self.transport) {
-                return acl_admits_group::<R>(chain_slot, link, msg);
+                return acl_judges_group::<R>(chain_slot, link, facts);
             }
             return true;
         };
         // FIRST lock: the alias tables, for the governed keyexpr. Released here.
-        let keyexpr = self.governed_keyexpr(actions, msg, flow);
+        let keyexpr = self.governed_keyexpr(actions, facts, flow);
         let ctx = SessionAclContext { actions, keyexpr };
         // SECOND lock: the chain. The context holds no lock of its own.
-        R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, msg).is_admitted())
+        R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
     }
 
-    /// The literal key `msg` names on this session's link, in the direction `flow`, or `None`
-    /// when it names none the session can resolve.
+    /// The literal key the message of `facts` names on this session's link, in the direction
+    /// `flow`, or `None` when it names none the session can resolve.
     ///
     /// Which table answers which mapping bit depends on who SENT the message. An inbound
     /// message was sent by the peer: its `M=1` is the peer's table and its `M=0` is ours. An
@@ -2649,7 +2672,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn governed_keyexpr(
         &self,
         actions: &Arc<wz_session_core::session_actions::SessionLinkActions<R, T>>,
-        msg: wz_session_core::network_message::MessageRef<'_>,
+        facts: &crate::interceptor::JudgedFacts<'_>,
         flow: crate::interceptor::InterceptorFlow,
     ) -> Option<String> {
         R::with_mutex_mut(&self.observer, |obs| {
@@ -2658,14 +2681,14 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             match flow {
                 crate::interceptor::InterceptorFlow::Ingress => {
                     crate::interceptor::keyexpr::resolve_governed_keyexpr_in(
-                        msg,
+                        facts,
                         spaces.with_own_space(&**actions),
                     )
                 }
                 crate::interceptor::InterceptorFlow::Egress => actions
                     .with_held_keyexprs(|ours| {
                         crate::interceptor::keyexpr::resolve_governed_keyexpr_in(
-                            msg,
+                            facts,
                             wz_session_core::wireexpr_resolve::MappingSpaces::as_sent(ours, &peer),
                         )
                     })
@@ -2674,8 +2697,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         })
     }
 
-    /// The QoS `msg` should leave this session's chain `chain_slot` with, or `None` when no rule
-    /// changes it. The twin of [`Self::acl_admits_on`] for the interceptor that rewrites: the same
+    /// The QoS the message of `facts` should leave this session's chain `chain_slot` with, or
+    /// `None` when no rule changes it. The twin of [`Self::acl_admits_on`] for the interceptor
+    /// that rewrites: the same
     /// fast path (a chain with no rewriter takes no lock past the first), the same two sequential
     /// locks, the same context. A multicast transport answers none, as upstream installs no QoS
     /// overwrite on a group.
@@ -2683,19 +2707,16 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn overwritten_qos_on(
         &self,
         chain_slot: &Arc<<R as Runtime>::Mutex<crate::interceptor::InterceptorChain>>,
-        msg: wz_session_core::network_message::MessageRef<'_>,
-        reliable: bool,
+        facts: &crate::interceptor::JudgedFacts<'_>,
         flow: crate::interceptor::InterceptorFlow,
     ) -> Option<wz_session_core::sample::QosLevel> {
         if !R::with_mutex_mut(chain_slot, |chain| chain.overwrites_qos()) {
             return None;
         }
         let actions = Tp::acl_subject_source(&self.transport)?;
-        let keyexpr = self.governed_keyexpr(actions, msg, flow);
+        let keyexpr = self.governed_keyexpr(actions, facts, flow);
         let ctx = SessionAclContext { actions, keyexpr };
-        R::with_mutex_mut(chain_slot, |chain| {
-            chain.overwritten_qos(&ctx, msg, reliable)
-        })
+        R::with_mutex_mut(chain_slot, |chain| chain.overwritten_qos(&ctx, facts))
     }
 
     /// `msg` as this session sends it: the message with the QoS its egress chain gives it, and the
@@ -2716,12 +2737,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         ),
         wz_session_core::send_wire_error::SendWireError,
     > {
-        match self.overwritten_qos_on(
+        let overwritten = self.overwritten_qos_on(
             &self.interceptors_egress,
-            msg.view(),
-            reliable,
+            &crate::interceptor::JudgedFacts::of_message(&msg, reliable),
             crate::interceptor::InterceptorFlow::Egress,
-        ) {
+        );
+        match overwritten {
             Some(qos) => {
                 crate::interceptor::qos_overwrite::apply_qos(&mut msg, qos)
                     .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
@@ -3529,7 +3550,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let link = group_link.clone();
             Arc::new(move |msg| {
                 let link = link.get().unwrap_or(&transport::GROUP_LINK_UNKNOWN);
-                acl_admits_group::<R>(&chain, link, msg.view())
+                acl_admits_group::<R>(&chain, link, msg)
             })
         };
         // Open-debt item 913 — a member's interest is answered after a JOIN, as zenoh-pico
@@ -4068,7 +4089,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         let link = self.transport.link.clone();
         Box::new(move |msg| {
             let link = link.get().unwrap_or(&transport::GROUP_LINK_UNKNOWN);
-            acl_admits_group::<R>(&chain, link, msg.view())
+            acl_admits_group::<R>(&chain, link, msg)
         })
     }
 

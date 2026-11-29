@@ -382,7 +382,7 @@ use wz_session_core::linkstate_oam::{
 };
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::multicast_tx::MulticastTxItem;
-use wz_session_core::network_message::{MessageRef, NetworkMessage};
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::push_build::reliteralize_push;
 use wz_session_core::push_routing_context::read_push_source;
@@ -407,6 +407,7 @@ use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::interceptor::InterceptorKeyexprCache;
 use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
+    JudgedFacts,
 };
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
@@ -6358,12 +6359,14 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// message's key alone: it has no peer, so a rule scoped by a user, a certificate or a zid
     /// never applies. A denial moves [`interceptor_dropped`](Self::interceptor_dropped).
     ///
-    /// `keyexpr` is the literal the caller already resolved, or `None` to read it off `msg`.
+    /// `keyexpr` is the literal the caller already resolved, or `None` to read it off `msg`, which
+    /// rides a frame of the given reliability.
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     fn mcast_admits(
         &self,
         flow: InterceptorFlow,
         msg: &NetworkMessage,
+        reliable: bool,
         keyexpr: Option<&str>,
     ) -> bool {
         if !self.mcast_governed.get() {
@@ -6377,11 +6380,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             return true;
         }
         let link = self.mcast_link.read();
+        let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
             Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr),
-            None => crate::interceptor::GroupContext::of_message(&link, msg.view()),
+            None => crate::interceptor::GroupContext::of_facts(&link, &facts),
         };
-        let verdict = chain.admit(&ctx, msg.view());
+        let verdict = chain.admit(&ctx, &facts);
         if !verdict.is_admitted() {
             self.interceptor_dropped.bump();
         }
@@ -6394,15 +6398,21 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         self.interceptor_dropped.get()
     }
 
-    /// Whether the INGRESS chain admits this inbound `msg` arriving on face `id` —
-    /// the INGRESS interceptor gate.
+    /// Whether the INGRESS chain admits this inbound `msg` arriving on face `id` on a frame of the
+    /// given reliability — the INGRESS interceptor gate.
     /// Consulted at the top of [`forward`](FaceForwarder::forward) ahead of the
     /// kind-dispatch. Empty chain (no ACL) admits without touching the face table.
-    fn admit_inbound(&self, id: FaceId, msg: &NetworkMessage) -> InterceptorVerdict {
+    fn admit_inbound(
+        &self,
+        id: FaceId,
+        msg: &NetworkMessage,
+        reliable: bool,
+    ) -> InterceptorVerdict {
         let chain = self.ingress_interceptors.read();
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
+        let facts = JudgedFacts::of_message(msg, reliable);
         let faces = &self.tables.faces;
         let Some(face) = faces.get(&id) else {
             // an unknown face has no relay path anyway
@@ -6416,7 +6426,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // takes the direct path, which is also the whole path with the feature
         // off.
         #[cfg(feature = "routing-interceptor-hotreload")]
-        if let Some(keyexpr) = resolve_governed_keyexpr(msg.view(), &face.keyexpr_table) {
+        if let Some(keyexpr) = resolve_governed_keyexpr(&facts, &face.keyexpr_table) {
             let mut cache = self.ingress_keyexpr_cache.guard();
             let recomputes = &self.interceptor_cache_recomputes;
             let mut compute = || {
@@ -6429,12 +6439,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if slot.version() != chain.version() {
                 *slot = compute();
             }
-            return chain.admit_cached(&ctx, msg.view(), Some(slot));
+            return chain.admit_cached(&ctx, &facts, Some(slot));
         }
-        chain.admit(&ctx, msg.view())
+        chain.admit(&ctx, &facts)
     }
 
-    /// Whether the EGRESS chain admits sending `msg` to the face `ctx` describes, face `id`.
+    /// Whether the EGRESS chain admits sending `msg` on a frame of the given reliability to the face
+    /// `ctx` describes, face `id`.
     /// Takes the caller's context rather than a `FaceId` because the egress seams already hold
     /// what the context reads: the face's routing facts in a fan-out over the table, or the face a
     /// route holds ([`HeldFaceContext`]). Empty chain admits without asking the context anything.
@@ -6443,6 +6454,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         id: FaceId,
         ctx: &dyn InterceptorContext,
         msg: &NetworkMessage,
+        reliable: bool,
     ) -> InterceptorVerdict {
         // `id` is the EGRESS cache key and has no other use, so with the cache
         // feature off it is genuinely unused. Discarded explicitly rather than
@@ -6454,6 +6466,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
+        let facts = JudgedFacts::of_message(msg, reliable);
         // R2348 — the EGRESS half, and the router's most-consulted seam: this
         // runs once per message PER DESTINATION FACE across `fan_out_tier`, so an
         // uncached chain is re-evaluated fan-out-width times for one publish.
@@ -6461,7 +6474,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // already holds it. The key is the one the context gives the chain, so a face reached
         // through a held route is keyed without its aliases being read.
         #[cfg(feature = "routing-interceptor-hotreload")]
-        if let Some(keyexpr) = ctx.full_keyexpr(msg.view()) {
+        if let Some(keyexpr) = ctx.full_keyexpr(&facts) {
             let mut cache = self.egress_keyexpr_cache.guard();
             let recomputes = &self.egress_interceptor_cache_recomputes;
             let mut compute = || {
@@ -6474,9 +6487,9 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if slot.version() != chain.version() {
                 *slot = compute();
             }
-            return chain.admit_cached(ctx, msg.view(), Some(slot));
+            return chain.admit_cached(ctx, &facts, Some(slot));
         }
-        chain.admit(ctx, msg.view())
+        chain.admit(ctx, &facts)
     }
 
     /// The QoS overwrite of the INGRESS chain, applied to a message that arrived on face `id`:
@@ -6505,7 +6518,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             return Some((None, band));
         };
         let ctx = RouterFaceContext { face, known: None };
-        let Some(qos) = chain.overwritten_qos(&ctx, message.view(), reliable) else {
+        let overwritten = chain.overwritten_qos(&ctx, &JudgedFacts::of_message(message, reliable));
+        let Some(qos) = overwritten else {
             return Some((None, band));
         };
         let Some(mut owned) = crate::interceptor::qos_overwrite::clone_for_rewrite(message) else {
@@ -6538,7 +6552,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         if !chain.overwrites_qos() {
             return Some((msg, express, priority));
         }
-        let Some(qos) = chain.overwritten_qos(ctx, msg.view(), reliable) else {
+        let overwritten = chain.overwritten_qos(ctx, &JudgedFacts::of_message(&msg, reliable));
+        let Some(qos) = overwritten else {
             return Some((msg, express, priority));
         };
         // The pending table is not taken with the chain held.
@@ -7136,7 +7151,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             ),
             _ => {}
         }
-        let verdict = self.admit_outbound(id, context, &msg);
+        let verdict = self.admit_outbound(id, context, &msg, reliable);
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
             // Charge the drop to the DESTINATION face's own
@@ -9474,6 +9489,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             && !self.mcast_admits(
                 InterceptorFlow::Egress,
                 &NetworkMessage::Push(Box::new(carrier.clone())),
+                reliable,
                 Some(keyexpr),
             )
         {
@@ -14409,8 +14425,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// face `id`, ahead of the kind-dispatch — a denied message is dropped (not counted as
     /// received Push/Query, not routed) and witnessed. The empty-chain fast path (no ACL) is
     /// a single predicate read.
-    fn admits_ingress(&self, id: FaceId, message: &NetworkMessage) -> bool {
-        let verdict = self.admit_inbound(id, message);
+    fn admits_ingress(&self, id: FaceId, message: &NetworkMessage, reliable: bool) -> bool {
+        let verdict = self.admit_inbound(id, message, reliable);
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
             if let Some(face) = self.tables.faces.get(&id) {
@@ -15053,6 +15069,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             && !self.mcast_admits(
                 InterceptorFlow::Ingress,
                 &NetworkMessage::Push(Box::new(push.clone())),
+                reliable,
                 None,
             )
         {
@@ -15110,6 +15127,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             && !self.mcast_admits(
                 InterceptorFlow::Ingress,
                 &NetworkMessage::Request(Box::new(request.clone())),
+                reliable,
                 None,
             )
         {
@@ -15332,7 +15350,7 @@ impl RouterForwarder {
             if writes {
                 let on = writing.get_or_insert_with(|| self.on_tables_mut());
                 writes_held += 1;
-                if !on.admits_ingress(id, message) {
+                if !on.admits_ingress(id, message, *reliable) {
                     continue;
                 }
                 match message {
@@ -15405,7 +15423,7 @@ impl RouterForwarder {
                 let run = reading.get_or_insert_with(|| ReadRun::begin(self));
                 run.held += 1;
                 let (on, deliveries) = (&run.on, &run.deliveries);
-                if !on.admits_ingress(id, message) {
+                if !on.admits_ingress(id, message, *reliable) {
                     continue;
                 }
                 // The QoS overwrite of the ingress chain: what is routed from here on is the
@@ -15690,10 +15708,10 @@ impl InterceptorContext for RouterFaceContext<'_> {
         peer_acl_username(&self.face.runtime.actions)
     }
 
-    fn full_keyexpr(&self, msg: MessageRef<'_>) -> Option<String> {
+    fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
         // Delegates to the shared SSOT, alias-resolved against THIS face's
         // table — one governed-kind match for every interceptor context.
-        resolve_governed_keyexpr(msg, &self.face.keyexpr_table)
+        resolve_governed_keyexpr(facts, &self.face.keyexpr_table)
             .or_else(|| self.known.map(str::to_owned))
     }
 }

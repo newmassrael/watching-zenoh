@@ -295,62 +295,6 @@ pub enum NetworkMessage {
     Unknown { mid: u8, body: Vec<u8> },
 }
 
-/// A [`NetworkMessage`] borrowed: each variant's record by reference. What a reader that only
-/// reads a message takes (an interceptor, the egress gate), so a message its sender holds by
-/// value, or as its record alone, is read where it is and never boxed to be asked of.
-#[cfg(feature = "alloc")]
-#[derive(Debug, Clone, Copy)]
-pub enum MessageRef<'a> {
-    /// A `Request`.
-    #[cfg(feature = "codec-request")]
-    Request(&'a RequestOwned<WireStorage>),
-    /// A `Push`.
-    #[cfg(feature = "codec-push")]
-    Push(&'a PushOwned<WireStorage>),
-    /// A `ResponseFinal`.
-    #[cfg(feature = "codec-response-final")]
-    ResponseFinal(&'a ResponseFinalOwned),
-    /// An `Oam`.
-    Oam(&'a OamOwned),
-    /// An `Interest`.
-    Interest(&'a InterestOwned),
-    /// A `Response`.
-    #[cfg(feature = "codec-response")]
-    Response(&'a ResponseOwned<WireStorage>),
-    /// A `Declare`.
-    #[cfg(feature = "codec-declare")]
-    Declare(&'a DeclareOwned),
-    /// A message of an id with no decoder, as [`NetworkMessage::Unknown`] holds it.
-    Unknown {
-        /// Its id.
-        mid: u8,
-        /// Its bytes.
-        body: &'a [u8],
-    },
-}
-
-#[cfg(feature = "alloc")]
-impl NetworkMessage {
-    /// The message borrowed ([`MessageRef`]).
-    pub fn view(&self) -> MessageRef<'_> {
-        match self {
-            #[cfg(feature = "codec-request")]
-            Self::Request(request) => MessageRef::Request(request),
-            #[cfg(feature = "codec-push")]
-            Self::Push(push) => MessageRef::Push(push),
-            #[cfg(feature = "codec-response-final")]
-            Self::ResponseFinal(response_final) => MessageRef::ResponseFinal(response_final),
-            Self::Oam(oam) => MessageRef::Oam(oam),
-            Self::Interest(interest) => MessageRef::Interest(interest),
-            #[cfg(feature = "codec-response")]
-            Self::Response(response) => MessageRef::Response(response),
-            #[cfg(feature = "codec-declare")]
-            Self::Declare(declare) => MessageRef::Declare(declare),
-            Self::Unknown { mid, body } => MessageRef::Unknown { mid: *mid, body },
-        }
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl NetworkMessage {
     /// The word the documents print for this message: the dissection's
@@ -4712,18 +4656,11 @@ fn put_view_class(
     space: crate::stats::StatSpace,
     put: &wz_codecs::msg_put::MsgPutView<'_>,
 ) -> crate::stats::NetworkStatsClass {
-    use wz_codecs::msg_put::MsgPutExtensionsHas0x12 as Layout;
-    let (payload, sliced) = match &put.extensions_has_0x12 {
-        Layout::NotHas0x12 { payload, .. } => (payload.into_inner().len(), false),
-        Layout::Has0x12 { slices, .. } => (
-            slices
-                .inner()
-                .iter()
-                .map(|slice| crate::put_payload::slice_len(&slice))
-                .sum(),
-            true,
-        ),
-    };
+    let payload = crate::put_payload::view_payload_len(put);
+    let sliced = matches!(
+        put.extensions_has_0x12,
+        wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 { .. }
+    );
     let entries = || {
         crate::put_payload::view_chain(put)
             .map(|(rest, _)| sce_forge_runtime::codec::Entries::entries(rest))
@@ -4921,25 +4858,8 @@ fn query_view_class(
     query: &wz_codecs::query::QueryView<'_>,
 ) -> crate::stats::NetworkStatsClass {
     use crate::stats::{MessageLabel, StatMessage};
-    use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
-    use wz_codecs::query_value_zbuf::QueryValueZbufAfterShm;
     let entries = || crate::ext_view::walked(query.extensions.as_deref());
-    let value =
-        crate::ext_view::last_by_eid_in(entries(), crate::ext_header::body_eid::QUERY_VALUE)
-            .map_or(0, |ext| match &ext.body {
-                QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(zbuf) => match &zbuf.after_shm {
-                    QueryValueZbufAfterShm::NotAfterShm { value } => {
-                        crate::encoding::split_value_body(value.into_inner())
-                            .map_or(0, |(_, payload)| payload.len())
-                    }
-                    QueryValueZbufAfterShm::AfterShm { slices, .. } => slices
-                        .inner()
-                        .iter()
-                        .map(|slice| crate::put_payload::slice_len(&slice))
-                        .sum(),
-                },
-                _ => 0,
-            });
+    let value = crate::ext_view::query_view_value_len(query);
     stats_class_marked_in(
         MessageLabel::Query,
         StatMessage::Query,

@@ -815,10 +815,21 @@ pub fn resolve_wireexpr_in<S: WireexprStorage, P: Storage, O: Storage>(
     // codec's `WireexprLocal` is `M=1` (the SENDER's space — the peer's, on an
     // inbound message) and `WireexprNonlocal` is `M=0` (the RECEIVER's = ours).
     let (id, suffix_opt) = id_and_suffix(body);
-    let arm = match body {
-        WireexprOwnedVariant::WireexprLocal(_) => Space::Peer,
-        WireexprOwnedVariant::WireexprNonlocal(_) => Space::Own,
-    };
+    let senders = matches!(body, WireexprOwnedVariant::WireexprLocal(_));
+    resolve_parts_in(senders, id, suffix_opt, spaces)
+}
+
+/// [`resolve_wireexpr_in`] over the parts a wireexpr carries, read off it before: its id, its
+/// suffix, and whether the id names the sender's space (`M=1`). What a reader that keeps the
+/// parts of a key and resolves them later (the judged facts of a message) asks, by the one rule.
+#[cfg(feature = "alloc")]
+pub fn resolve_parts_in<P: Storage, O: Storage>(
+    senders: bool,
+    id: crate::wire_id::ExprId,
+    suffix_opt: Option<&str>,
+    spaces: MappingSpaces<'_, P, O>,
+) -> Option<String> {
+    let arm = if senders { Space::Peer } else { Space::Own };
     if id == 0 {
         // id 0 names no mapping at all — the suffix IS the keyexpr, so it
         // resolves identically on either arm and consults no table. This is
@@ -846,6 +857,24 @@ pub fn resolve_wireexpr_in<S: WireexprStorage, P: Storage, O: Storage>(
         }
         None => base,
     })
+}
+
+/// The key a retraction's `ext_keyexpr` names, from its parts (`declare_ext_keyexpr`): an id of
+/// 0 is the suffix whatever it is, the empty one included, and any other id is the PEER's literal
+/// with the suffix after it, since the extension carries no mapping bit. The rule
+/// [`crate::declare_ext_keyexpr::resolve_ext_keyexpr`] reads the extension by.
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+pub fn resolve_ext_parts_in<P: Storage, O: Storage>(
+    id: crate::wire_id::ExprId,
+    suffix: &str,
+    spaces: MappingSpaces<'_, P, O>,
+) -> Option<String> {
+    if id == 0 {
+        return Some(String::from(suffix));
+    }
+    let mut out = String::from(spaces.peer_literal(id)?);
+    out.push_str(suffix);
+    Some(out)
 }
 
 /// Where a keyexpr is composed when it cannot be lent: a mapping's literal with
@@ -1089,12 +1118,8 @@ pub fn resolve_wireexpr_view_held_over<
 
 /// The `(id, suffix)` a wireexpr read as its view (`WireexprView`) carries, as
 /// [`id_and_suffix_view`] reads them, and whether its id names the sender's space (`M=1`, the
-/// codec's `WireexprLocal` arm): what a Request lent by the in-place receive is kept by.
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
+/// codec's `WireexprLocal` arm): what a Request lent by the in-place receive is kept by, and
+/// what the judged facts of any record read where its frame lies hold its key as.
 pub fn id_suffix_and_space_viewed<'f>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
 ) -> (crate::wire_id::ExprId, Option<&'f str>, bool) {

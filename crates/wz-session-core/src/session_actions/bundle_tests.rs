@@ -759,7 +759,7 @@ mod reply_egress_gate {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{bundle, established_bundle};
-    use crate::network_message::MessageRef;
+    use crate::judged::{JudgedFacts, JudgedKind};
     use crate::response_build::build_response_reply;
     use crate::session_actions::ReplyEgressGate;
     use crate::wire::ResponseOwned;
@@ -783,9 +783,9 @@ mod reply_egress_gate {
         fn installed(&self) -> ReplyEgressGate {
             let asked = Arc::clone(&self.asked);
             let admits = Arc::clone(&self.admits);
-            Box::new(move |reply: MessageRef<'_>| {
+            Box::new(move |reply: &JudgedFacts<'_>| {
                 asked.fetch_add(1, Ordering::SeqCst);
-                matches!(reply, MessageRef::Response(_)) && admits.load(Ordering::SeqCst)
+                matches!(reply.kind(), JudgedKind::Response(_)) && admits.load(Ordering::SeqCst)
             })
         }
 

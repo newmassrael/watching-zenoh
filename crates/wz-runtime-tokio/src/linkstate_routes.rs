@@ -305,7 +305,7 @@ pub(crate) fn charge_interceptor_drop(
 ) {
 }
 
-/// R2702 — the governed-keyexpr resolver and the three `Declare` keyexpr
+/// R2702 — the governed-keyexpr resolver and the `Declare` keyexpr
 /// readers MOVED to [`crate::interceptor::keyexpr`], and this re-export is how
 /// every caller keeps its unqualified name. They were the only thing tying the
 /// §5.16 seam to a routing build: nothing else under `interceptor/` names a
