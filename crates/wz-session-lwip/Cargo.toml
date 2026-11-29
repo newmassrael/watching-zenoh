@@ -48,7 +48,7 @@ path = "src/lib.rs"
 
 # The configurations this crate has, which Layers C1bf and C1bz build in place of `--all-features`
 # (`scripts/lib/doc_feature_sets.py`). `session-slot`, `static-link-storage`, `tx-lend-only`,
-# `rx-in-place` and `buffer-pool-session-rx-slim` are selectors an MCU image turns on, and each
+# `rx-hold`, `reassembly-slots` and `buffer-pool-session-rx-slim` are selectors an MCU image turns on, and each
 # replaces a form of the heap profile with a fixed one (the heap link constructors, the send built
 # on the heap, the reassembly chains grown on the heap, the full-size receive pool), so a build of
 # every feature compiles none of those forms or the tests written for them. Each profile is a set
@@ -60,7 +60,8 @@ feature-sets = [
         "session-slot",
         "static-link-storage",
         "tx-lend-only",
-        "rx-in-place",
+        "rx-hold",
+        "reassembly-slots",
         "buffer-pool-session-rx-slim",
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
@@ -98,13 +99,14 @@ tx-lend-only = ["transport-tx-lend", "wz-session-core/tx-lend-only"]
 # Fixed-memory step S5 — the per-session slot: a session's link driver (with its
 # socket, by value), its entropy source and the bundle that drives it live in one
 # slot of a `static` table (`wz-session-core`'s `session-slot`), and nothing the
-# session holds is behind a pointer to the heap. It implies the lend-only send and
-# the in-place receive, the other two halves of the heap-free session, and
-# `wz-session-mcu`'s form of the shell (which has no admin node under it yet). An
-# image turns it on; a library crate never does.
+# session holds is behind a pointer to the heap. It implies the lend-only send, the
+# held receive and the reassembly slots, the other halves of the heap-free session,
+# and `wz-session-mcu`'s form of the shell (which has no admin node under it yet).
+# An image turns it on; a library crate never does.
 session-slot = [
     "tx-lend-only",
-    "rx-in-place",
+    "rx-hold",
+    "reassembly-slots",
     "wz-runtime-coop/session-slot",
     "wz-session-core/session-slot",
     "wz-session-mcu/session-slot",
@@ -119,9 +121,11 @@ pool-monitor = [
 # The session socket holds a frame its MAC lent in place as the pbuf it arrived
 # in (`wz-link-lwip`'s `rx-hold`), so on a MAC that lends, the datagram the
 # loop dispatches where the socket holds it is the received frame where the
-# controller wrote it; and a session that reassembles stages its fragments into
-# a slot table of its own (`wz-runtime-coop`'s `rx-in-place`).
-rx-in-place = ["wz-runtime-coop/rx-in-place", "wz-link-lwip/rx-hold"]
+# controller wrote it.
+rx-hold = ["wz-link-lwip/rx-hold"]
+# A session that reassembles stages its fragments into a slot table of its own
+# (`wz-runtime-coop`'s `reassembly-slots`).
+reassembly-slots = ["wz-runtime-coop/reassembly-slots"]
 # Transport reassembly (Tier B) on the MCU session loop. Forwards to the
 # wz-runtime-coop reassembly seam (the CoopReassembly dispatcher +
 # mcu_reassembly() over the SCE buffer-pool SSOT) AND the wz-session-core
@@ -450,7 +454,6 @@ required-features = [
     "transport-keepalive",
     "codec-close",
     "tx-lend-only",
-    "rx-in-place",
 ]
 
 # Fixed-memory step S6 -- the pump and the runtime under it, counted: the same
@@ -468,7 +471,6 @@ required-features = [
     "transport-keepalive",
     "codec-close",
     "tx-lend-only",
-    "rx-in-place",
 ]
 
 # Fixed-memory step S6 (exhaustion case R1) -- the node's session pool filled to the

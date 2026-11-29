@@ -1036,7 +1036,7 @@ fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
 /// `slot_index_of_ptr` confirms the slot), which is the witness that nothing
 /// copied the message out of its slot on the way. What the subscriber is handed
 /// is what the shared batch decoder reads out of the same message, in order.
-#[cfg(all(feature = "rx-in-place", feature = "transport-fragmentation"))]
+#[cfg(all(feature = "reassembly-slots", feature = "transport-fragmentation"))]
 mod fragments {
     use super::*;
 

@@ -91,13 +91,6 @@ heap-storage = ["fixed-client", "wz-runtime-zephyr/kernel-heap"]
 # The network stack the board's Kconfig chose (`CONFIG_WZ_NET_BACKEND_*`);
 # deploy/zephyr-admin-node/CMakeLists.txt turns exactly one on.
 net-zephyr-sockets = []
-# The session reads each datagram where the link holds it and dispatches its records one at a
-# time (`wz-runtime-coop`'s `rx-in-place`): a Request is lent to the queryable registry as a
-# borrowed query and nothing of it is built on the heap. The Zephyr sockets link already lends
-# its receive buffer (`ZephyrUdpDriver::recv_with`) and the observer already takes the lent
-# record, so the only thing missing was this selection (`CONFIG_WZ_RX_IN_PLACE`). The crate is
-# named directly only to turn the selector on; the facade's `runtime-coop` links the same one.
-rx-in-place = ["dep:wz-runtime-coop", "wz-runtime-coop/rx-in-place"]
 # The runtime's critical sections take no interrupt lock (`wz-runtime-coop`'s `single-context`,
 # `CONFIG_WZ_SINGLE_CONTEXT`): for an image whose node thread is the only code that calls into the
 # runtime or a session. The crate is named directly only to turn the selector on.
@@ -135,15 +128,15 @@ tx-pool = ["mac-cyt4bf", "dep:wz-link-lwip", "wz-link-lwip/tx-pool"]
 # the non-cacheable section, a received frame is lent to lwIP in its slot, and the
 # session loop dispatches a lent datagram where the controller wrote it
 # (`CONFIG_WZ_CYT4BF_RX_POOL`, ARCHITECTURE section 9.2): the pool is the lwIP link
-# crate's `mac-rx-pool`, and the in-place receive is the lwIP session crate's
-# `rx-in-place`, which also has its socket hold lent frames. Both crates are named
-# directly only to turn those features on; the facade's `session-lwip` links them.
+# crate's `mac-rx-pool`, and the lwIP session crate's `rx-hold` has its socket hold
+# lent frames. Both crates are named directly only to turn those features on; the
+# facade's `session-lwip` links them.
 rx-pool = [
     "mac-cyt4bf",
     "dep:wz-link-lwip",
     "wz-link-lwip/mac-rx-pool",
     "dep:wz-session-lwip",
-    "wz-session-lwip/rx-in-place",
+    "wz-session-lwip/rx-hold",
 ]
 # Read the TC6 identity registers over the SCB master on the kit's MikroBUS socket
 # at boot and log them (`CONFIG_WZ_T2G_SPI_PROBE`): what a lab runs to learn which
@@ -315,8 +308,8 @@ wz-eth-mac-cyt4bf = { path = "../../../crates/wz-eth-mac-cyt4bf", optional = tru
 # The transmit pool (`tx-pool`): the same crate the facade's `session-lwip` links,
 # with the pool turned on.
 wz-link-lwip = { path = "../../../crates/wz-link-lwip", optional = true }
-# The in-place receive (`rx-pool`): the same crate the facade's `session-lwip`
-# links, with `rx-in-place` turned on, and no default features, as the facade has.
+# The held receive (`rx-pool`): the same crate the facade's `session-lwip`
+# links, with `rx-hold` turned on, and no default features, as the facade has.
 wz-session-lwip = { path = "../../../crates/wz-session-lwip", optional = true, default-features = false }
 wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", optional = true, default-features = false }
 wz-runtime-zephyr = { path = "../../../crates/wz-runtime-zephyr", optional = true, default-features = false }

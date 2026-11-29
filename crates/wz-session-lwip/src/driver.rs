@@ -168,7 +168,7 @@ impl LwipUdpDriver {
     /// initiator's, which dialled it, or one a listener admitted for that
     /// peer's `InitSyn`.
     ///
-    /// Under `rx-in-place` the socket is asked to hold the frames its MAC lends
+    /// Under `rx-hold` the socket is asked to hold the frames its MAC lends
     /// in place ([`recv_with`](Self::recv_with) reads them where they lie).
     ///
     /// Returned by value, with its outbound slot in it: for a host that keeps the
@@ -218,7 +218,7 @@ impl LwipUdpDriver {
         socket: SharedSessionSocket,
         binding: PeerBinding<(u32, u16)>,
     ) -> &mut Self {
-        #[cfg(feature = "rx-in-place")]
+        #[cfg(feature = "rx-hold")]
         socket.borrow_mut().hold_lent_rx(true);
         // A field added to the driver and not written below would be read uninitialised.
         // This names every field with no `..`, so adding one without naming it here (and
@@ -342,7 +342,7 @@ impl LwipUdpDriver {
     /// receive from inside `f` would need the exclusive borrow and panics,
     /// which is the loud answer to a re-entrant receive.
     ///
-    /// Under `rx-in-place` the socket also holds a frame its MAC lent in place
+    /// Under `rx-hold` the socket also holds a frame its MAC lent in place
     /// (`wz_link_lwip`'s `rx-hold`, turned on by [`Self::new`]), so for such a
     /// frame the bytes `f` reads are the frame's own, where the controller wrote
     /// them, and removing it gives the MAC its buffer back.
@@ -744,22 +744,22 @@ mod tests {
         driver.tx_slot_abort(again.slot);
     }
 
-    // ---- `rx-in-place`: the datagram the loop dispatches is the lent frame ----
+    // ---- `rx-hold`: the datagram the loop dispatches is the lent frame ----
 
     /// The buffers a lending MAC double has lent and not had back, by cookie.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(feature = "rx-hold")]
     type LentBuffers = Rc<RefCell<Vec<(u32, Vec<u8>)>>>;
 
     /// A MAC that lends each received frame out of a buffer of its own and records
     /// which come back.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(feature = "rx-hold")]
     struct Lending {
         inbox: Rc<RefCell<alloc::collections::VecDeque<Vec<u8>>>>,
         lent: LentBuffers,
         returned: Rc<RefCell<Vec<u32>>>,
     }
 
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(feature = "rx-hold")]
     impl wz_link_lwip::ethernet::EthernetMac for Lending {
         fn mac_address(&self) -> [u8; 6] {
             [0x02, 0, 0, 0, 0, 0x2a]
@@ -788,7 +788,7 @@ mod tests {
 
     /// A UDP datagram on the wire to `10.9.2.1:dst` from `10.9.2.2:7601`, with no
     /// UDP checksum (zero, which IPv4 allows).
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(feature = "rx-hold")]
     fn udp_frame(dst: u16, payload: &[u8]) -> Vec<u8> {
         let mut ip = Vec::new();
         ip.extend_from_slice(&[0x45, 0x00]);
@@ -813,11 +813,11 @@ mod tests {
         f
     }
 
-    /// The receive the `rx-in-place` loop makes reads a datagram a MAC lent WHERE
+    /// The receive of a socket that holds lent frames reads a datagram a MAC lent WHERE
     /// THE MAC WROTE IT: the driver's socket holds the lent frame, the bytes handed
     /// to the dispatch lie inside the MAC's own buffer, and the buffer goes back to
     /// the MAC when the datagram is removed, not before.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(feature = "rx-hold")]
     #[test]
     fn the_in_place_receive_reads_a_lent_frame_in_the_macs_buffer() {
         use wz_link_lwip::ethernet::Ipv4Config;

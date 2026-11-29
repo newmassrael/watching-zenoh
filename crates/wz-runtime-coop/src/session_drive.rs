@@ -68,9 +68,9 @@ use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 // The units a pump dispatched in place, by the path they took: the session receive's count.
 pub use wz_session_core::unicast_rx::RxPathCounts;
 
-#[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
 use crate::reassembly_rx::{in_place_reassembly, InPlaceReassembly, PoolStorage, ReassemblyArena};
-#[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+#[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
 use crate::reassembly_rx::{mcu_reassembly, CoopReassembly};
 
 use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
@@ -1683,14 +1683,14 @@ where
 }
 
 /// The reassembly Router a pump builds for itself when its maker hands it none (`SessionPump::try_new`):
-/// the generated pool's Router of growable chains, or with `rx-in-place` the session's own Router
+/// the generated pool's Router of growable chains, or with `reassembly-slots` the session's own Router
 /// staging into the slots of a `reassembly_pool_mcu` table it owns (`ReassemblyArena`), where a
 /// fragment is read where the link holds it and copied once, into its slot.
-#[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+#[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
 pub type DefaultRouter = CoopReassembly;
 
 /// See the form of growable chains.
-#[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+#[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
 pub type DefaultRouter = InPlaceReassembly;
 
 /// Without `reassembly` a pump rejoins no fragment and holds no Router.
@@ -1811,7 +1811,7 @@ impl<
     /// overlay a dead temporary. Out of line, the temporary is this function's
     /// and is gone when it returns.
     ///
-    /// `rx-in-place` with `reassembly`: the session stages its fragments into a
+    /// `reassembly-slots` with `reassembly`: the session stages its fragments into a
     /// reassembly table of its OWN, allocated here once (`PoolStorage::try_owned` of
     /// `reassembly_rx`, with both features), and the pump is `None` when the heap has no
     /// room for it; every other build always makes one. [`Self::with_reassembly_arena`] takes one
@@ -1834,9 +1834,9 @@ impl<
         config: SessionDriveConfig,
     ) -> Option<Self> {
         // The reassembly is the session's, so it is built from the session's own snapshot.
-        #[cfg(all(feature = "reassembly", not(feature = "rx-in-place")))]
+        #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
         let reasm = mcu_reassembly(&actions.params.policy);
-        #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+        #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
         let reasm = in_place_reassembly(
             ReassemblyArena::new(PoolStorage::try_owned()?),
             &actions.params.policy,
@@ -1858,7 +1858,7 @@ impl<
     /// `Self::new` over a reassembly arena the caller built: the image hands
     /// the session the table it placed ([`PoolStorage::Static`]), one per
     /// session, so two sessions in one program each stage into their own.
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     #[inline(never)]
     pub fn with_reassembly_arena(
         runtime: CoopRuntime<C, D, K>,
@@ -1873,10 +1873,10 @@ impl<
         Self::build(runtime, link, actions, entropy, clock, config, reasm)
     }
 
-    /// `rx-in-place` with `reassembly` — the session's reassembly Router, and
+    /// `reassembly-slots` with `reassembly` — the session's reassembly Router, and
     /// through it the arena and its table (slot accounting, the address
     /// witness of a delivered payload).
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     pub fn reassembly(&self) -> &InPlaceReassembly {
         self.transport.rx().router()
     }
@@ -3443,7 +3443,7 @@ mod wake_budget_tests {
     /// to run answers `Refused` without reading its link; with room, the same session runs.
     /// Turned red by `try_new` making the table with `handle_alloc_error`, or by `run_session`
     /// not answering a pump it could not make.
-    #[cfg(all(feature = "reassembly", feature = "rx-in-place"))]
+    #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
     #[test]
     fn a_session_whose_pump_the_heap_has_no_room_for_is_refused() {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");

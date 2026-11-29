@@ -317,7 +317,7 @@ pub fn lent_reassembly_in<'a>(
     LentReassembly::init_in(place, mcu_reassembly_config(policy), chains)
 }
 
-#[cfg(feature = "rx-in-place")]
+#[cfg(feature = "reassembly-slots")]
 pub use in_place::{
     in_place_reassembly, ArenaChain, InPlaceReassembly, PoolStorage, ReassemblyArena,
 };
@@ -348,7 +348,7 @@ pub use in_place::{
 /// slot goes home as the delivery call returns, so nothing decoded out of it
 /// may be kept (a consumer that keeps something copies it, as the subscriber
 /// sample does). The MCU profile has no shared-bytes storage to lend it as.
-#[cfg(feature = "rx-in-place")]
+#[cfg(feature = "reassembly-slots")]
 mod in_place {
     #[cfg(not(feature = "session-slot"))]
     use alloc::boxed::Box;
@@ -627,7 +627,7 @@ mod in_place {
 /// the same fragments: identical outcomes, identical bytes delivered, and the
 /// generated pool's own slot accounting agreeing with the Router's at every
 /// quiescent point.
-#[cfg(all(test, feature = "rx-in-place", not(feature = "session-slot")))]
+#[cfg(all(test, feature = "reassembly-slots", not(feature = "session-slot")))]
 mod in_place_tests {
     use super::*;
     use alloc::vec::Vec;

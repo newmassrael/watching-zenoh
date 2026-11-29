@@ -14774,24 +14774,28 @@ layer_c1m_session_lwip() {
     # Fixed-memory step S2 — the inbound frame path under a counting allocator
     # (`tests/rx_frame_allocations.rs`, which cargo builds only with both
     # handshake halves and the Put arm, so no leg above runs it). Once on the
-    # copying loop, where the count must SEE the per-frame copies (the
-    # instrument's control), once on `rx-in-place`, where the per-frame part
-    # must be zero. 2 = the file's two tests, the number each command PRINTED.
+    # heap profile and once with the held receive and the reassembly slots
+    # (`rx-hold`, `reassembly-slots`); the receive is in place on both, so
+    # the per-frame part must be zero on both. 2 = the file's two tests, the
+    # number each command PRINTED.
     # B3 (runtime-zero-copy) moved every leg of this file up one: a Frame with
     # its own extension chain owns it only for an owned record
     # (`a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it`,
-    # ungated; on the copying loop it is the control). 3 = what this PRINTED.
+    # ungated). 3 = what this PRINTED.
     # A batch of two Frames in one datagram
     # (`what_follows_a_second_frame_header_in_a_batch_is_dispatched`, ungated)
     # moved every leg of this file up one again: 4 = what this PRINTED.
+    # 4 -> 5 once the heap profile read in place too, counted from the source: the
+    # Fragment on a session that does not reassemble
+    # (`a_fragment_takes_the_copying_path_and_is_counted`) runs on this leg as well.
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx frame copying" 4 \
+    _runci_guarded_test "C1m rx frame heap" 5 \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # Fixed-memory step S3 moved the in-place leg 2 -> 3: a Fragment taking the
     # copying path, counted (`a_fragment_takes_the_copying_path_and_is_counted`,
-    # gated on `rx-in-place`). The same file runs again on the FIXED bounded
+    # gated on not `reassembly`). The same file runs again on the FIXED bounded
     # backing (`bounded-heapless`, the MCU profile's), the one leg where a Put
     # delivered in place must cost the heap NOTHING; on the growable backing
     # above it cost the matcher's scratch until the matcher read the key's text
@@ -14801,17 +14805,17 @@ layer_c1m_session_lwip() {
     wz_test_args wz-session-lwip rx_frame_allocations
     _runci_guarded_test "C1m rx frame in place" 5 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-session-lwip rx_frame_allocations
     _runci_guarded_test "C1m rx frame in place fixed" 5 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,wz-session-core/bounded-heapless \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,wz-session-core/bounded-heapless \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # B3 — a session that reassembles reads a Fragment in place too: its
     # payload staged into its slot of the session's own reassembly table
     # straight from the socket, the completed message read in that slot
-    # (`mod fragments`, gated on `rx-in-place` + `transport-fragmentation`).
+    # (`mod fragments`, gated on `reassembly-slots` + `transport-fragmentation`).
     # The copying-path fragment test gives way to the three fragment tests, on
     # both backings. 6 = what each PRINTED.
     # 7 -> 8 on both, counted from the source: a restarted message is one dropped chain and is
@@ -14820,34 +14824,34 @@ layer_c1m_session_lwip() {
     # 8 -> 9, printed on 20ee0c0a1.
     _runci_guarded_test "C1m rx fragment in place" 9 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,transport-fragmentation \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-session-lwip rx_frame_allocations
     # 8 -> 9, printed on 20ee0c0a1.
     _runci_guarded_test "C1m rx fragment in place fixed" 9 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,transport-fragmentation,wz-session-core/bounded-heapless \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation,wz-session-core/bounded-heapless \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # B3 — the query and reply planes read in place (`mod query_and_reply`,
     # gated on `query-queryable`): a Response costs the heap nothing, a Request
-    # only the queryable matcher's growable scratch; the copying leg is the
-    # instrument's control. 6, 6 and 5 = what each command PRINTED.
+    # only the queryable matcher's growable scratch. 6, 6 and 5 = what each
+    # command PRINTED. The heap leg 6 -> 7 with the Fragment test above, counted.
     wz_test_args wz-session-lwip rx_frame_allocations
     _runci_guarded_test "C1m rx query in place" 7 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,query-queryable \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-session-lwip rx_frame_allocations
     _runci_guarded_test "C1m rx query in place fixed" 7 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,query-queryable,wz-session-core/bounded-heapless \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable,wz-session-core/bounded-heapless \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-session-lwip rx_frame_allocations
-    _runci_guarded_test "C1m rx query copying" 6 \
+    _runci_guarded_test "C1m rx query heap" 7 \
         cargo test -p wz-session-lwip \
         --features session-unicast-open,session-unicast-accept,pubsub-put,query-queryable \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    # Clause (4) of runtime-zero-copy -- the library's own tests on `rx-in-place`,
+    # Clause (4) of runtime-zero-copy -- the library's own tests on `rx-hold`,
     # which hold a lent frame in the session socket: one of them reads the
     # datagram the dispatch is handed in the MAC's own buffer, and no leg above
     # builds the library with this feature. 10 = what the command PRINTED.
@@ -14855,7 +14859,7 @@ layer_c1m_session_lwip() {
     # 12 -> 15, printed on 20ee0c0a1: the same three driver tests.
     _runci_guarded_test "C1m lib in place" 15 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
         --lib --quiet || return 1
     # Round 3277 (fixed-memory step S7) -- where the link's state lives, counted
     # (`wz-link-lwip`'s `link_storage_allocations` and this crate's
@@ -14908,19 +14912,19 @@ layer_c1m_session_lwip() {
             --quiet -- -D warnings) || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-coop --all-targets \
-            --features alloc,wz-session-core/alloc,rx-in-place,reassembly \
+            --features alloc,wz-session-core/alloc,reassembly-slots,reassembly \
             --quiet -- -D warnings \
         && cargo clippy -p wz-session-lwip --all-targets \
             --features session-unicast-open,session-unicast-accept,pubsub-put \
             --quiet -- -D warnings \
         && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place \
+            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots \
             --quiet -- -D warnings \
         && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,transport-fragmentation \
+            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,transport-fragmentation \
             --quiet -- -D warnings \
         && cargo clippy -p wz-session-lwip --all-targets \
-            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-in-place,query-queryable \
+            --features session-unicast-open,session-unicast-accept,pubsub-put,rx-hold,reassembly-slots,query-queryable \
             --quiet -- -D warnings) || return 1
     # ARCHITECTURE section 9.1 — the keep-alive cadence with both handshake
     # halves, the combination an MCU node that keeps a session up is built with,
@@ -14993,7 +14997,7 @@ layer_c1m_session_lwip() {
     wz_test_args wz-session-lwip session_slot_allocations
     _runci_guarded_test "C1m session slot alloc heap control" 1 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-in-place \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-hold,reassembly-slots \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # S9a -- the tables a peer writes live in the session slot: two sessions have
     # two sets, a flood through one is refused and counted there and not in the
@@ -15118,7 +15122,7 @@ layer_c1m_session_lwip() {
     wz_test_args wz-session-lwip session_pump_allocations
     _runci_guarded_test "C1m session pump alloc heap control" 1 \
         cargo test -p wz-session-lwip \
-        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-in-place \
+        --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only,rx-hold,reassembly-slots \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # 19 -> 20, printed on 20ee0c0a1.
     _runci_guarded_test "C1m coop static runtime" 20 \

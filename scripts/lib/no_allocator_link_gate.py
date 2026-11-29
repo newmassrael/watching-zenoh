@@ -585,7 +585,7 @@ IMAGES: dict[str, Image] = {
             Build(
                 V7EMHF,
                 None,
-                ("fixed-admin", "rx-in-place", "mac-cyt4bf", "zeth-driver"),
+                ("fixed-admin", "mac-cyt4bf", "zeth-driver"),
                 env=ZEPHYR_BUILD_VALUES,
                 label="cyt4bf-sockets-admin-fixed",
                 no_default_features=True,
@@ -608,7 +608,7 @@ IMAGES: dict[str, Image] = {
             Build(
                 V7EMHF,
                 None,
-                ("fixed-client", "rx-in-place", "mac-cyt4bf", "zeth-driver"),
+                ("fixed-client", "mac-cyt4bf", "zeth-driver"),
                 env=ZEPHYR_BUILD_VALUES
                 + FIXED_CLIENT_ANSWERS
                 + (("WZ_CLIENT_ENDPOINT", "udp/192.0.2.1:7447"),),
@@ -621,7 +621,7 @@ IMAGES: dict[str, Image] = {
             Build(
                 V7EMHF,
                 None,
-                ("fixed-client", "rx-in-place", "mac-cyt4bf", "zeth-driver", "subscribe"),
+                ("fixed-client", "mac-cyt4bf", "zeth-driver", "subscribe"),
                 env=ZEPHYR_BUILD_VALUES
                 + FIXED_CLIENT_LIMITS
                 + (("WZ_CLIENT_ENDPOINT", "udp/192.0.2.1:7447"),),
@@ -634,7 +634,7 @@ IMAGES: dict[str, Image] = {
             Build(
                 V7EMHF,
                 None,
-                ("fixed-client", "rx-in-place", "mac-cyt4bf", "zeth-driver", "batching"),
+                ("fixed-client", "mac-cyt4bf", "zeth-driver", "batching"),
                 env=ZEPHYR_BUILD_VALUES
                 + FIXED_CLIENT_ANSWERS
                 + (
@@ -650,7 +650,7 @@ IMAGES: dict[str, Image] = {
             Build(
                 V7EMHF,
                 None,
-                ("fixed-client", "rx-in-place", "mac-cyt4bf", "zeth-driver", "batching", "get"),
+                ("fixed-client", "mac-cyt4bf", "zeth-driver", "batching", "get"),
                 env=ZEPHYR_BUILD_VALUES
                 + FIXED_CLIENT_ASKS
                 + (

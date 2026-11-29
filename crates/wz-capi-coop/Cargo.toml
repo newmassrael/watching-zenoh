@@ -98,13 +98,11 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `host-lock` comes with `std` below: on a host the runtime's critical sections are a lock of the
 # process and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU
 # image links its own.
-# The receive is in place (`rx-in-place`): each inbound datagram is read where the link's buffer
-# holds it, its records handed to the session's tables lent and one at a time, so a link keeps a
-# datagram its session stopped in and none is copied to wait (the delivery lane's gate). The one
-# receive of the C ABI's engine.
+# A session that reassembles stages its fragments into a slot table of its own
+# (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
     "alloc",
-    "rx-in-place",
+    "reassembly-slots",
     "transport-batching",
 ] }
 # The engine's 64-bit counters (entity ids, link generations): native where the target has a
