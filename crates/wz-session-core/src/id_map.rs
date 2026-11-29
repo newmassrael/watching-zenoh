@@ -1217,13 +1217,9 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 pub type PeerAliases<P = Profile> =
     <P as Storage>::Ids<KeyText<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
 
-/// The keyexprs the peer declared a token on: `id -> keyexpr`, at most
-/// [`caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
-pub type DeclaredKeys<P = Profile> = <P as Storage>::Ids<KeyText<P>, { caps::MAX_REMOTE_DECLS }>;
-
-/// What a peer's declaration of a subscriber or a queryable is remembered as, in a table that
-/// holds one per id: the keyexpr it names and whether the entity answers for it completely,
-/// which only a queryable states and a subscriber's row leaves `false`.
+/// What a peer's declaration of a subscriber, a queryable or a liveliness token is remembered as,
+/// in a table that holds one per id: the keyexpr it names and whether the entity answers for it
+/// completely, which only a queryable states and a subscriber's or a token's row leaves `false`.
 pub struct PeerDeclaration<P: Storage = Profile> {
     /// The keyexpr the peer declared the entity on, resolved.
     pub keyexpr: KeyText<P>,
@@ -1231,8 +1227,8 @@ pub struct PeerDeclaration<P: Storage = Profile> {
     pub complete: bool,
 }
 
-/// The subscribers, or the queryables, the peer declared: `id -> (keyexpr, complete)`, at most
-/// [`caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
+/// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,
+/// complete)`, at most [`caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
 pub type PeerDeclarations<P = Profile> =
     <P as Storage>::Ids<PeerDeclaration<P>, { caps::MAX_REMOTE_DECLS }>;
 

@@ -476,7 +476,7 @@ pub struct PeerPoolRows {
 #[cfg(feature = "peer-row-pools")]
 type KeyKind = Keyed<crate::key_arena::KeyRef>;
 
-/// The kind of row of the peer's subscribers and of its queryables.
+/// The kind of row of the peer's subscribers, of its queryables and of its tokens.
 #[cfg(feature = "peer-row-pools")]
 type DeclarationKind = Keyed<crate::id_map::PeerDeclaration<Lent>>;
 
@@ -525,7 +525,7 @@ impl PeerPoolRows {
             sum_spans(&[
                 RowSpace::<DeclarationKind>::pool_bytes(rows),
                 RowSpace::<DeclarationKind>::pool_bytes(rows),
-                RowSpace::<KeyKind>::pool_bytes(rows),
+                RowSpace::<DeclarationKind>::pool_bytes(rows),
                 repeats,
             ])
         }
@@ -601,7 +601,7 @@ const fn span_of(bytes: Option<usize>) -> Option<usize> {
 /// the address space.
 #[cfg(feature = "peer-row-pools")]
 const fn decl_end(rows: usize) -> Option<usize> {
-    let tokens = OwnSpans::after::<KeyKind>(
+    let tokens = OwnSpans::after::<DeclarationKind>(
         OwnSpans::after::<DeclarationKind>(OwnSpans::after::<DeclarationKind>(Some(0), rows), rows),
         rows,
     );
@@ -628,7 +628,7 @@ pub(crate) struct PeerSpaces {
     aliases: RowSpace<KeyKind>,
     subscribers: RowSpace<DeclarationKind>,
     queryables: RowSpace<DeclarationKind>,
-    tokens: RowSpace<KeyKind>,
+    tokens: RowSpace<DeclarationKind>,
     #[cfg(feature = "alloc")]
     sub_repeats: RowSpace<RepeatKind>,
     #[cfg(feature = "alloc")]
@@ -688,7 +688,7 @@ pub struct PeerPools {
     #[cfg(feature = "peer-row-pools")]
     queryables: RowSource<DeclarationKind>,
     #[cfg(feature = "peer-row-pools")]
-    tokens: RowSource<KeyKind>,
+    tokens: RowSource<DeclarationKind>,
     #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
     sub_repeats: RowSource<RepeatKind>,
     #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
@@ -2313,17 +2313,16 @@ mod lent_tests {
             (8, 4),
             "a keyed head and a sequence's, with no pointer"
         );
+        // The subscribers', the queryables' and the tokens' tables are one row kind.
         let heads = size_of::<PooledIdMap<KeyRef, A>>()
-            + size_of::<PooledIdMap<KeyRef, D>>()
-            + 2 * size_of::<PooledIdMap<PeerDeclaration<Lent>, D>>()
+            + 3 * size_of::<PooledIdMap<PeerDeclaration<Lent>, D>>()
             + 2 * size_of::<PooledRows<Seq<(u64, u64)>, D>>()
             + size_of::<PooledRows<Seq<u64>, I>>();
         let laid = RowSpace::<KeyKind>::own_bytes(A).expect("fits")
             + decl_end(D).expect("fits")
             + interest_rows;
         let inline = size_of::<FixedIdMap<KeyRef, A>>()
-            + size_of::<FixedIdMap<KeyRef, D>>()
-            + 2 * size_of::<FixedIdMap<PeerDeclaration<Lent>, D>>()
+            + 3 * size_of::<FixedIdMap<PeerDeclaration<Lent>, D>>()
             + 2 * size_of::<crate::bounded::BoundedVec<(u64, u64), D, Static>>()
             + size_of::<crate::bounded::BoundedVec<u8, 1, Lent>>()
             + span_of(Some(interest_rows)).expect("fits");

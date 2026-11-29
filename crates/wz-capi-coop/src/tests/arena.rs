@@ -1278,7 +1278,7 @@ fn the_plan_lays_out_the_key_arena_the_limits_state() {
 #[test]
 fn the_plans_keyed_rows_keep_a_keys_place_and_not_its_text() {
     use wz_session_core::bounded::Static;
-    use wz_session_core::id_map::{DeclaredKeys, PeerAliases};
+    use wz_session_core::id_map::{PeerAliases, PeerDeclarations};
     use wz_session_core::key_arena::KeyRef;
     use wz_session_core::pubsub::SubscriberTable;
     use wz_session_core::sink::BoxedSink;
@@ -1306,8 +1306,8 @@ fn the_plans_keyed_rows_keep_a_keys_place_and_not_its_text() {
             core::mem::size_of::<PeerAliases<Lent>>() < core::mem::size_of::<PeerAliases<Static>>()
         );
         assert!(
-            core::mem::size_of::<DeclaredKeys<Lent>>()
-                < core::mem::size_of::<DeclaredKeys<Static>>()
+            core::mem::size_of::<PeerDeclarations<Lent>>()
+                < core::mem::size_of::<PeerDeclarations<Static>>()
         );
     }
 }
