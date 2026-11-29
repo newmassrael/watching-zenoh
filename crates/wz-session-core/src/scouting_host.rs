@@ -581,7 +581,7 @@ impl HelloRow {
     #[inline(never)]
     pub fn locator_views<'a>(&'a self, out: &mut [&'a str]) -> usize {
         let mut start = 0;
-        let mut written = 0;
+        let mut written: usize = 0;
         for (&end, view) in self.ends.iter().take(self.kept).zip(out.iter_mut()) {
             let Some(text) = self.text.get(start..end).and_then(kept_text) else {
                 break;
