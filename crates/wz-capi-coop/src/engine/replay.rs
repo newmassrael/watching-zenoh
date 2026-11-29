@@ -77,7 +77,12 @@ use wz_session_core::wire_id::{EntityId, ExprId};
 use super::{Core, Face};
 
 /// The order the session's tables of declarations are told in. A declaration names what it depends
-/// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it.
+/// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it:
+/// the key expressions, then the entities and the Interests, of which none names another. zenoh-pico
+/// keeps no order of kinds at all: a reopened session sends its one list of declarations again in
+/// the order they were first sent (`vendor/zenoh-pico/src/net/session.c` @
+/// `_z_network_message_t *n_msg = _z_network_message_slist_value(iter);`), so an entity may follow
+/// an Interest or precede it, and the peer holds the same declarations either way.
 const ORDER: &[DeclaredTable] = &[
     DeclaredTable::Keyexprs,
     DeclaredTable::Subscribers,
