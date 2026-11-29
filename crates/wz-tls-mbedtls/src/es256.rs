@@ -13,15 +13,26 @@
 //! states them for the build `vendored` makes; an image that builds Mbed TLS itself states them in
 //! its own configuration), and one key slot for the length of a call.
 //!
-//! Both calls need the library started ([`crate::channel::start`]); before it a signature
-//! verifies nothing and no echo is drawn.
+//! A node seals its replies to the sealed commands it verified with the key of its zid (decision
+//! D21): [`PsaSigner`] signs with the key of the node's [`Identity`], the one its secure channel
+//! proves, through `psa_sign_message` (`wz_tls_identity_es256_sign`). A generated identity signs
+//! with its own PSA key; a parsed one with a volatile copy of its key whose policy is ES256 alone,
+//! made for the call and destroyed before it returns, so it takes one key slot for the length of a
+//! call, as a verification does.
+//!
+//! Every call needs the library started ([`crate::channel::start`]); before it a signature
+//! verifies nothing, no echo is drawn and nothing is signed.
 
 use core::ffi::c_int;
 
-use wz_command_seal::{Echo, Es256, ECHO_LEN, POINT_LEN, SIGNATURE_LEN};
+use wz_command_seal::{Echo, Es256, Es256Signer, ECHO_LEN, POINT_LEN, SIGNATURE_LEN};
+
+use crate::channel::Identity;
 
 mod raw {
     use core::ffi::c_int;
+
+    use crate::ffi::Identity;
 
     extern "C" {
         pub fn wz_tls_es256_verify(
@@ -31,6 +42,13 @@ mod raw {
             signature: *const u8,
         ) -> c_int;
         pub fn wz_tls_random(out: *mut u8, len: usize) -> c_int;
+        pub fn wz_tls_identity_es256_point(id: *const Identity, point: *mut u8) -> c_int;
+        pub fn wz_tls_identity_es256_sign(
+            id: *const Identity,
+            message: *const u8,
+            len: usize,
+            signature: *mut u8,
+        ) -> c_int;
     }
 }
 
@@ -68,4 +86,51 @@ pub fn random_echo() -> Option<Echo> {
     // SAFETY: `out` is `ECHO_LEN` writable bytes, which is all the C side writes.
     let rc: c_int = crate::lock::locked(|| unsafe { raw::wz_tls_random(out, ECHO_LEN) });
     (rc == 0).then_some(echo)
+}
+
+/// ES256 by the library's PSA Crypto under the key of an [`Identity`]: [`Es256Signer`] for
+/// `wz_command_seal`, what a fixed-memory node seals its replies to sealed commands with (decision
+/// D21). The point is read once, when the signer is made.
+#[derive(Clone, Copy)]
+pub struct PsaSigner<'id> {
+    identity: &'id Identity,
+    point: [u8; POINT_LEN],
+}
+
+// SAFETY: the signer only reads the identity's key, and only through the crate's lock: a program
+// that runs the library from more than one thread turns on `host-lock`, under which the calls are
+// made one at a time, and one that does not runs it on one thread (`csrc/wz_tls.h`). The borrow
+// keeps the identity alive for as long as the signer.
+unsafe impl Send for PsaSigner<'_> {}
+
+impl<'id> PsaSigner<'id> {
+    /// The signer over the key of `identity`. `None` for a key that is not a P-256 key (a host's
+    /// RSA chain, `rsa`), which signs no ES256, and before the library started.
+    pub fn new(identity: &'id Identity) -> Option<Self> {
+        let mut point = [0u8; POINT_LEN];
+        let (id, out) = (identity.as_ptr(), point.as_mut_ptr());
+        // SAFETY: a live identity, and `out` is `POINT_LEN` writable bytes, which is all the C
+        // side writes.
+        let rc: c_int =
+            crate::lock::locked(|| unsafe { raw::wz_tls_identity_es256_point(id, out) });
+        (rc == 0).then_some(Self { identity, point })
+    }
+}
+
+impl Es256Signer for PsaSigner<'_> {
+    fn point(&self) -> [u8; POINT_LEN] {
+        self.point
+    }
+
+    fn sign(&self, message: &[u8]) -> Option<[u8; SIGNATURE_LEN]> {
+        let mut signature = [0u8; SIGNATURE_LEN];
+        let (id, out) = (self.identity.as_ptr(), signature.as_mut_ptr());
+        // SAFETY: a live identity the borrow holds, the message read for `message.len()` bytes and
+        // `out` `SIGNATURE_LEN` writable bytes, which is all the C side writes; nothing is kept
+        // past the call.
+        let rc: c_int = crate::lock::locked(|| unsafe {
+            raw::wz_tls_identity_es256_sign(id, message.as_ptr(), message.len(), out)
+        });
+        (rc == 0).then_some(signature)
+    }
 }

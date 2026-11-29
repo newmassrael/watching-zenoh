@@ -5117,7 +5117,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The link is this binding's own, as `send_wire_this_link`'s is and
     /// `send_wire`'s is for a session that does not aggregate links, which the
     /// lend-only profile is (`transport-multilink` is not covered by it). The
-    /// lend is the one a lean frame or a fragment takes (`TxRoute::send_lent_on`),
+    /// lend is the one a lean frame takes (`TxRoute::send_lent_on`),
     /// asked for `want` bytes.
     #[cfg(all(
         feature = "tx-lend-only",
@@ -15104,7 +15104,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos,
             size,
             class,
-            as_encoder(&|sink| writer.encode(sink)),
+            as_encoder(&|sink| writer.encode_tx(sink)),
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {

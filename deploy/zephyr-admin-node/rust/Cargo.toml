@@ -247,7 +247,10 @@ secure-channel = ["dep:wz-tls-mbedtls"]
 # listener over Zephyr's TCP and whose admin queryable binds the four lifecycle verbs, each
 # commanded by the zids the build lists for it (decision D12 of docs/session-lifecycle-intent.md).
 # It takes a session only over `tls/`: a zid is proven only by a secure channel, and the stack has
-# no datagram listener of the slot profile. No allocator, as the fixed client has none.
+# no datagram listener of the slot profile. No allocator, as the fixed client has none. Every build
+# of it holds the channel, so every build verifies a verb sealed by a listed commander's key
+# (decisions D17 and D25): the in-band verbs read each attachment with `admin_fixed::FixedSeal`,
+# over the channel library's ES256 (`wz-tls-mbedtls`'s `es256`), and link no other signature code.
 fixed-admin = [
     "net-zephyr-sockets",
     "secure-channel",
@@ -265,6 +268,8 @@ fixed-admin = [
     "wz-session-mcu/lifecycle-close",
     "wz-session-mcu/lifecycle-reset",
     "wz-session-mcu/lifecycle-status",
+    "wz-session-mcu/sealed-commands",
+    "wz-tls-mbedtls/es256",
     "wz-session-core/session-slot",
 ]
 # The messages of one send window leave as one datagram (`CONFIG_WZ_TX_BATCHING`): a reply and the

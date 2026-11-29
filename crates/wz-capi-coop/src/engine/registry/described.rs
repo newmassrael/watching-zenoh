@@ -186,10 +186,10 @@ impl FaceTables {
     ) -> Result<(), LendRefused> {
         let mut lend = TableLender::new(arena);
         // SAFETY: the description is this type's (`Self::places`): each line names a table of the
-        // set, which holds no value (a set of no rows, `FaceTables::rowless_in`), and states the
-        // bytes of its rows, and each key line a table's handle to the key arena, which holds no
-        // key; the set is reached by nothing else during the call, and `keys` is the session's,
-        // which outlives it.
+        // set, which holds no value (a set of no rows, `FaceTables::rowless_over_zero`), and
+        // states the bytes of its rows, and each key line a table's handle to the key arena, which
+        // holds no key; the set is reached by nothing else during the call, and `keys` is the
+        // session's, which outlives it.
         unsafe {
             lend_region(
                 NonNull::from(&mut *self).cast::<u8>(),

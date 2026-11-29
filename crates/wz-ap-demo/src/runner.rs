@@ -4205,6 +4205,39 @@ struct LoopLifecycle<I, M, P> {
     opener: P,
 }
 
+/// The key this node seals its replies to sealed commands with (decision D21): the key of its TLS
+/// identity (`--tls-key`), whose zid the node's must be. `None`, said once, for a node that has no
+/// such key or whose key cannot be read: it verifies no sealed command.
+#[cfg(feature = "session-close-ingress")]
+fn lifecycle_node_key(
+    whatami: &str,
+    tls_key: Option<&str>,
+) -> Option<wz::runtime_tokio::lifecycle_seal::NodeKey> {
+    #[cfg(feature = "tls")]
+    if let Some(path) = tls_key {
+        let read = wz::runtime_tokio::tls_config::read_pem_file(path)
+            .map_err(|e| e.to_string())
+            .and_then(|pem| {
+                wz::runtime_tokio::lifecycle_seal::node_key_from_pem(&pem)
+                    .map_err(|e| e.to_string())
+            });
+        return match read {
+            Ok(key) => Some(key),
+            Err(e) => {
+                log::warn!("wz-ap-demo {whatami}: {e}; every sealed command is refused");
+                None
+            }
+        };
+    }
+    #[cfg(not(feature = "tls"))]
+    let _ = tls_key;
+    log::info!(
+        "wz-ap-demo {whatami}: no key of this node's zid (--tls-key), so every sealed command is \
+         refused"
+    );
+    None
+}
+
 /// Say once to whom the session lifecycle verbs this host serves are granted.
 #[cfg(feature = "session-close-ingress")]
 fn log_lifecycle_verbs(whatami: &str, grants: &wz::runtime_tokio::lifecycle_query::HeapGrants) {
@@ -4231,12 +4264,14 @@ fn log_lifecycle_verbs(whatami: &str, grants: &wz::runtime_tokio::lifecycle_quer
 /// host that has one, `NoIntent` on one that dials nobody again. `machines` is what the status
 /// query reads them from: the board the face loop publishes its machines to, or `NoMachines`.
 /// `opener` is what an open asks to hold a peer: the link-state opener of a host whose loop
-/// holds its peers by machines, or `NoOpener`, which serves no open query.
+/// holds its peers by machines, or `NoOpener`, which serves no open query. `node_key` is the key
+/// of this node's zid ([`lifecycle_node_key`]), without which the node verifies no sealed command.
 #[cfg(feature = "session-close-ingress")]
 fn host_session_lifecycle<D, I, M, P, E>(
     zid_hex: &str,
     whatami: &str,
     grants: wz::runtime_tokio::lifecycle_query::HeapGrants,
+    node_key: Option<wz::runtime_tokio::lifecycle_seal::NodeKey>,
     directory: D,
     loop_side: LoopLifecycle<I, M, P>,
     mut register: impl FnMut(
@@ -4270,28 +4305,35 @@ fn host_session_lifecycle<D, I, M, P, E>(
         }
     };
     // A verb may come as a command sealed by its commander's key (decision D17), judged for that
-    // commander whatever link carried it. The verifier holds a counter for every commander the
-    // declaration grants and an echo drawn now, so a command sealed before this start is not taken;
-    // a host that cannot hold it serves no lifecycle query rather than judge a sealed command as
-    // the link's.
-    let seal =
-        match wz::runtime_tokio::lifecycle_seal::lifecycle_seal_from_os_entropy(zid_hex, &grants) {
-            Ok(seal) => seal,
-            Err(e) => {
-                log::warn!(
-                    "wz-ap-demo {whatami}: {e}; the session lifecycle queries are not hosted"
-                );
-                return;
-            }
-        };
+    // commander whatever link carried it, and every reply to one whose signature verified is sealed
+    // with the key of this node's zid (decision D21). The verifier holds a counter for every
+    // commander the declaration grants and an echo drawn now, so a command sealed before this start
+    // is not taken; a host that cannot draw the echo serves no lifecycle query rather than judge a
+    // sealed command as the link's. A node without the key of its zid verifies no sealed command:
+    // every query that carries one is refused by name.
+    use wz::runtime_tokio::lifecycle_seal::{lifecycle_seal_from_os_entropy, LifecycleSealError};
+    let seal = match node_key.map(|key| lifecycle_seal_from_os_entropy(zid_hex, &grants, key)) {
+        Some(Ok(seal)) => Some(seal),
+        Some(Err(e @ LifecycleSealError::Entropy(_))) => {
+            log::warn!("wz-ap-demo {whatami}: {e}; the session lifecycle queries are not hosted");
+            return;
+        }
+        Some(Err(e)) => {
+            log::warn!("wz-ap-demo {whatami}: {e}; every sealed command is refused");
+            None
+        }
+        None => None,
+    };
     log_lifecycle_verbs(whatami, &grants);
-    let queries = Arc::new(wz::runtime_tokio::sync::PlainMutex::new(
-        LifecycleQueries::new(zid_hex, whatami, grants, directory, reset_seed)
-            .with_intent(loop_side.intent)
-            .with_machines(loop_side.machines)
-            .with_opener(loop_side.opener)
-            .with_seal(seal),
-    ));
+    let queries = LifecycleQueries::new(zid_hex, whatami, grants, directory, reset_seed)
+        .with_intent(loop_side.intent)
+        .with_machines(loop_side.machines)
+        .with_opener(loop_side.opener);
+    let queries = match seal {
+        Some(seal) => queries.with_seal(seal),
+        None => queries,
+    };
+    let queries = Arc::new(wz::runtime_tokio::sync::PlainMutex::new(queries));
     let patterns = queries.guard().patterns();
     for pattern in patterns {
         let answerer = Arc::clone(&queries);
@@ -5328,6 +5370,7 @@ async fn run_peer_until(
             &wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&params.zid),
             params.whatami.to_str(),
             grants,
+            lifecycle_node_key(params.whatami.to_str(), opts.tls_key.as_deref()),
             forwarder.lifecycle_directory(),
             // The peer's loop holds no intent it is told of at run time: it dials
             // its static connect list and the peers gossip names, by no machine,
@@ -7518,6 +7561,7 @@ async fn run_router_hat_until(
             &wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&params.zid),
             params.whatami.to_str(),
             grants,
+            lifecycle_node_key(params.whatami.to_str(), cert_paths.tls_key.as_deref()),
             forwarder.lifecycle_directory(),
             LoopLifecycle {
                 intent,

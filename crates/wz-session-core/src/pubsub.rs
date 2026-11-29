@@ -3179,15 +3179,15 @@ unsafe impl crate::bounded::ZeroEmpty for SubscriberPeerRows {}
 /// two handles to the key arena, its aliases' and its interests'.
 pub const SUBSCRIBER_PEER_LINES: usize = 2;
 
-// SAFETY: of the region policy, at all zero bytes: the aliases are a `FixedIdMap` and the interests
-// a static sequence (`ZeroEmpty`), the staging a `LentSeq` of no rows, each key arena handle a
-// `LentKeys` of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), the staging
+// its sequence of no rows, each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`);
 // the memory of the keys' subscribers keeps no answer (`MatchEntry` with `kept` false);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
-// `ComposeInline` (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
-unsafe impl crate::bounded::ZeroEmpty for SubscriberPeer<crate::bounded::Region> {}
+// its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
 
 impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
     /// The description of a side at `at` and, in a region, its [`SubscriberPeerRows`] at `rows`:

@@ -25,6 +25,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupRx, GroupSend, GroupTransport};
 use wz_runtime_coop::udp_link::{unspecified_like, UDP_RX_CAPACITY};
+use wz_session_core::address_text::{read_ip_addr, read_ipv4_addr, read_ipv6_addr};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
@@ -251,10 +252,10 @@ fn unresolved(iface: &str) {
 /// The `#iface=` of an IPv4 group: an address literal is the selector itself; a name is its
 /// interface's first IPv4 address, once the interface is shown to be there, up and running.
 fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
-    if let Ok(address) = iface.parse::<Ipv4Addr>() {
+    if let Some(address) = read_ipv4_addr(iface.as_bytes()) {
         return Ok(Some(address));
     }
-    if iface.parse::<Ipv6Addr>().is_ok() {
+    if read_ipv6_addr(iface.as_bytes()).is_some() {
         return Err(PlanError::IfaceFamily);
     }
     match interfaces::unicast_addresses_of_interface(iface) {
@@ -278,10 +279,10 @@ fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
 /// is the index of the one interface that holds it; a name is that interface's own index, once
 /// the interface is shown to be there, up, running and holding an IPv6 address.
 fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
-    if iface.parse::<Ipv4Addr>().is_ok() {
+    if read_ipv4_addr(iface.as_bytes()).is_some() {
         return Err(PlanError::IfaceFamily);
     }
-    if let Ok(address) = iface.parse::<Ipv6Addr>() {
+    if let Some(address) = read_ipv6_addr(iface.as_bytes()) {
         return match interfaces::interface_indices_of_address(IpAddr::V6(address)) {
             Ok(holders) => match holders.as_slice() {
                 [index] => Ok(Some(*index)),
@@ -501,9 +502,9 @@ impl Plan {
                 },
                 _,
             ) => Some(IpAddr::V4(*ip)),
-            (Self::V6 { iface: Some(_), .. }, Some(name)) => match name.parse::<IpAddr>() {
-                Ok(ip) => Some(ip).filter(of_family),
-                Err(_) => interfaces::unicast_addresses_of_interface(name)
+            (Self::V6 { iface: Some(_), .. }, Some(name)) => match read_ip_addr(name.as_bytes()) {
+                Some(ip) => Some(ip).filter(of_family),
+                None => interfaces::unicast_addresses_of_interface(name)
                     .ok()
                     .and_then(|ips| ips.into_iter().find(of_family)),
             },

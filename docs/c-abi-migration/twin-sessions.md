@@ -1,0 +1,455 @@
+# The API twin's multicast transport, whole: a group as a face of the one session (twin-sessions)
+
+Status: the reading of the feature `multicast-transport` of `pico-api-coop-nostd` on integration m
+(`cd4e64b41a`), its cause read in the code, the structure that leaves the feature the group's link
+and its JOIN, and the steps, of which MC1, MC2, MC2b, MC5a and MC5d have landed (section 7). Lane
+`twin-sessions-1128`, re-scoped by main on 2026-11-28 from the twin's sessions area to this feature
+in every area. Nothing here was built, run or measured by this lane: every current figure is
+**read** from a report or a library named in section 1, every expected figure is an **estimate**
+that says its basis. It extends `feat-mcast.md`, `mcast-tx1.md` and `peer-rows.md` R5 (whose
+steps F1 to F9, T1 to T3d and R5a to R5c are in this base) and changes none of them.
+
+## 1. Readings
+
+| reading | source | what it gives |
+|---|---|---|
+| the per-feature report of integration m | `size_ledger_gate.py --per-feature pico-api-coop-nostd` on `cd4e64b41a` (2026-11-28, zenoh-pico `6a881c21dad1`, GNU ld 2.42) | section 2: what the step `multicast-transport` adds, by area |
+| the two libraries of that step | `shipped/pico-client-coop-nostd+4-142a56def538` (os-host, link-udp, scout, peer) and `+5-3c44f02c5c95` (and multicast-transport) under the gate's target directory: `nm --defined-only -S -C`, one address one body at its largest size, the names with every generic argument list below the first taken off, the two diffed by name | section 3: the step's bodies, 108,926 bytes to the byte (the report's total) |
+| the twin's library with its line tables | `capability-cost/pico-api-coop-nostd/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so` of the same build, `objdump -d -l -C --inlines --no-show-raw-insn` | section 3.1: the feature's bodies in the whole twin, by inlined frame |
+| zenoh-pico's side | `feat-mcast.md` section 2's rows A to G, read on the same pin; `vendor/zenoh-pico` | the 11,244 bytes zenoh-pico's two switches add |
+
+## 2. What the feature adds, by area
+
+| area | wz adds | zenoh-pico adds | excess |
+|---|---:|---:|---:|
+| sessions | 44,685 | 264 | 44,421 |
+| driver | 23,816 | 4,637 | 19,179 |
+| codec | 14,450 | 24 | 14,426 |
+| transport | 13,656 | 5,930 | 7,726 |
+| language | 11,285 | 396 | 10,889 |
+| doors | 950 | 0 | 950 |
+| keyexpr | 84 | -7 | 91 |
+| **total** | **108,926** | **11,244** | **97,682** |
+
+On 2026-11-27 the same step read 164,568 against 11,244 (`feat-mcast.md` section 1): the steps
+landed since took 55,642 out of it.
+
+## 3. What the feature adds, by part
+
+Each body of the step's diff is put in the part whose work it is; the parts sum to 108,926 (a part
+can hold a negative line: a body the step outlined or took out of the base). zenoh-pico's column is
+`feat-mcast.md`'s rows on the same pin.
+
+| part | wz | zenoh-pico | the largest bodies (wz) | kind |
+|---|---:|---:|---|---|
+| P1 the open of a group | 24,822 | 1,731 (D, with its read task) | `Core::join_group` 17,056 (by line, `api-size.md` 5.3: the host stack's join 8,888, the locator's read 3,067, `GroupFace::join` 4,113, the rest about 1,800), `GroupPlace::build` 3,971 (the dispatcher and its 32 member rows written in place, `PeerSlot::init_in` 2,024 of it), the open's doors and arena about 2,000 | the stack's join and the locator are the link's (P8); the rest is a second session made beside the links' |
+| P2 the receive walk | 18,646 | 3,466 (B2) | `GroupRun::step`'s walk 12,541 (`reassembling_tail` 4,629, `dispatch_multicast_message` 4,169, a message's extent 764, a frame in place 729), `inbound::read_control` 2,956 (outlined: it was `drive::read_control_in_place`'s, -3,753 there), the sweep 1,742, `find_by_src` 1,652, the control views 1,393, `walk_lent_payload` 807 | a second walk: a member's Frame, Fragment, KeepAlive and Close read by the group's own walk over the group's own member rows, where a link's are read by the links' walk over the link's receive state |
+| P3 the records to the engine | 9,726 | (in B2) | `MemberRecords::record` 4,987 (the member scope, D3), `hand_lent_push` 2,289 (outlined: two callers), `GroupEvents::event` 2,201, the group's `FaceRecords::dispatch` 1,027 | D3 (kept by the owner's ruling); the rest a second sink beside the links' `DirectSink` |
+| P4 the shell: the wait, the step, the leave | 12,287 | (in D) | `link_wait` 3,501 (where `wait_on_faces` 2,157 went), `open_links` 2,220 more, `GroupPlace::step` 1,917, `step_group_row` 1,487, `poll_groups` 1,203, `GroupPlace::leave` 1,131, `read_awaited` 701 | contract in a second form: a group row is waited on, stepped and let go of by bodies of its own beside the faces' |
+| P5 declarations and asks on the group | 10,830 | 72 (in D) | `TellGroups` 1,794, `InterestSide::stage_concrete_chain` 906, `drain_declare_replies` over the group's sink 747 (and the links' instance, outlined, 818), `GroupFace::publish` 802, the group legs of the engine's operations (`declare_write_filter` 931, `acquire_keyexpr` 757, `next_group_member` 682, `put_on_links` 565, `Core::announce_subscriber_to_groups` 488, `retract_keyexpr` 466, `undeclare_write_filter` 441) | a second telling: each operation's group leg beside its faces' walk |
+| P6 transmit | 7,860 | 0 (E) | a second instance of the transmit walk (`TxRoute::write_n_msg` 1,127 more, `emit_fragment_chain` 715 more, `write_fragment` 617, `send_fragment` and the flushes about 500), `GroupTx::send_within` 734, the group's driver 720, the stage about 1,500, the lent writers only the group reaches (`InterestWire` 715, `ExtEntryWire::write_parts_in` 484, `DeclKexprWire` 288) | T3b's one walk compiled a second time; the stage keeps D2 (off in the preset) |
+| P7 the beacon and the lease | 3,047 | 1,808 (C) | `encode_join_into_slice` 1,021, `zp_send_join` 705, `session_duties` 528, the stage's `join_at_once` and `write_join` 623 | contract: zenoh-pico's own work, in about its size |
+| P8 the link | 9,191 | 4,239 (A) | `HostGroupReceive` 2,062, `Plan::fill_unspecified` 983, the interface table 2,241, the address parsers 1,822 (`SocketAddr::from_str`, `IpAddr::from_str`, `read_ipv6_addr`, `CharSearcher`, `memchr`), `drop_sent_by` 647, the socket's open and options 860, less the scouting locator's inlined parser (-820) | contract in a larger form (the link lane's, T-LINK); with P1's stack join and locator read, 21,146 against 4,239 |
+| P9 language | 3,506 | 396 | `RawVec` growth 1,541, `Rc::drop_slow` 627, `Vec::clone` 451, the drop glue of `GroupPump`, `GroupFace` and an `Option` 893 | heap containers on the group's path where the session's rows are bounded |
+| P10 the owned writers of a build without liveliness | 9,773 | 0 | the trait default of `enqueue_declaration_reply` 3,493, `DeclareWire::write_source` over `DeclareIn<Heap>` 2,694, `MsgPutWire` 1,260, `PushWire` 517, `ItemBody::write_wire` 525, their drop glue 1,284 | not in the twin: a gating fact in two crates (3.2) |
+| rest | -762 | 0 | the links' lent interest writer's closure outlined (-757) | |
+
+### 3.1 The twin read whole
+
+In the twin's own library (every feature on), 54,831 bytes have their innermost source line in a
+file only the feature compiles, and 79,904 lie in a body whose inline chain holds one:
+`engine/group.rs` 13,806, `multicast_dispatch.rs` 9,813, `wz_runtime_posix::multicast` 8,535, the
+group's stage 4,011, the interface table 3,231, `multicast_tx.rs` 2,359, `multicast_rx.rs` 2,098, the
+locator 1,875, `host_group.rs` 1,686, the group's reply sink 1,513, the member scope 1,446. The
+engine's group face keeps a member table of its own (`crates/wz-capi-coop/src/engine/group.rs` @
+`struct MemberRows {`: `take_untold` 495, `holds_untold` 445, `keep_untold_of` 290, `first_untold`
+286, `rows_held` 204, the member row's readers about 700) beside the session core's
+(`crates/wz-session-core/src/multicast_dispatch.rs` @ `pub struct MulticastDispatcher<`).
+
+### 3.2 P10: why the step holds owned writers the twin does not
+
+The group's reply trait states each reply method under the session core's features and gives it an
+owned default (`crates/wz-session-core/src/multicast_reply_sink.rs` @
+`fn enqueue_declaration_reply(&self, reply: DeclarationReply<'_>) {`: the owned `Declare`, enqueued
+as an owned item). The group's stage overrides it under `wz-session-mcu`'s own features
+(`crates/wz-session-mcu/src/group_drive/stage.rs` @
+`#[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]`). The engine's `group`
+names `wz-session-mcu/transport-multicast` and `codec-push` (`crates/wz-capi-coop/Cargo.toml` @
+`"wz-session-mcu/transport-multicast",`) and the core's `declare-subscriber` through features of its
+own, never `wz-session-mcu/client-subscriber`, while `liveliness` names `wz-session-mcu/liveliness-token`.
+So a group build without `liveliness` takes the default: the owned `Declare`, the owned item's one
+writer (`ItemBody`) and every owned encoder it reaches, 9,773 bytes in the step, and the step
+`liveliness` then reads codec -4,026 where the override takes them out again. This is
+`mcast-tx1.md` 20.18's open item, read on the report: a trait surface gated by one crate's features
+and overridden under another's. No zenoh-pico preset case links a group without liveliness, so the
+twin is unchanged by it; the feature's row is not.
+
+## 4. The cause: a second session beside the first
+
+zenoh-pico has one session over transports of two kinds. A multicast transport's member is a peer
+whose common part is a unicast peer's (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
+@ `} _z_transport_peer_common_t;`); its receive finds the peer by address
+(`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `_z_find_peer_entry(ztm->_peers, addr)`) and
+hands each network message to the handler a unicast receive hands it to, with the peer
+(`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+`_z_handle_network_message(&ztm->_common, &curr_nmsg, &entry->common)`); its send is the one
+transmit function of every transport (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`_z_transport_tx_send_n_msg_inner`). Its session (`src/net`, `src/session`) does not know a group
+exists: sessions +264.
+
+wz holds a group's facts in layers of their own, beside the links':
+
+| fact | a link's | a group's | part |
+|---|---|---|---|
+| a peer's receive state (the conduits' numbers, a chain being reassembled, the patch) | the link's session and its Router | a member row of the dispatcher (`PeerSlot`: an SCE machine, `MulticastRxConduits`, the lease), its chains in the group's Router keyed by the row | P2 |
+| the walk of a datagram | `drive::walk_records_in_place` | `multicast_rx`'s walk (`dispatch_multicast_message`, `reassembling_tail`) | P2 |
+| the records to the engine | `DirectSink` | `MemberRecords`, `GroupEvents`, the group's `FaceRecords` | P3 |
+| who the peers are, for watchers | the face table's rows | the engine's `MemberRows` beside the dispatcher's rows | 3.1 |
+| a peer's departure | the face's going | three bodies: a Close, a JOIN whose terms changed, a lease that ran out | P2, MC1 |
+| the wait and the step | the faces' wait (`wait_on_faces`) and read | `link_wait` over faces and groups, `step_group_row`, `poll_groups`, `read_awaited` | P4 |
+| telling a declaration | the faces' walk under the held faces | `TellGroups` and each operation's group leg | P5 |
+| replies to an ask | the link's drain (`SessionLinkActions`) | the group's drain over `MulticastReplySink` | P5 |
+| the transmit walk | `TxRoute` over the link's route | `TxRoute` again, under `GroupTx` | P6 |
+
+Each row is a second body of the same work, so the feature pays the session's work again: the
+excess of sections 2 and 3 beside zenoh-pico's 11,244.
+
+## 5. The structure: the group is a face, its members are its peers
+
+The target is zenoh-pico's form in wz's layers (`docs/c-abi-architecture.md` section 3, one fact in
+one layer): a group is a row of the face table whose link is a datagram link with membership, and
+whose peers are its members.
+
+1. **One peer row.** A member is a peer of the group's face with the receive state a link's peer
+   has: one type for the conduits' numbers, the chain slot and the patch, held by a link's row for
+   its one peer and by a group's row for each member. What only a member has (its address, its
+   lease, its zid as its JOIN states it, its D3 scope) is the member's columns. The engine's
+   `MemberRows` and the dispatcher's `PeerSlot` are one row: the mark a watcher reads (told, untold)
+   is a column of it.
+2. **One walk.** A member's Frame and Fragment are read by the links' walk, entered at the member's
+   peer row the group's walk found by address. The group's own walk keeps what a link has no
+   message for (the JOIN, the member's admission, its Close, its lease) and hands the rest on; the
+   records reach the engine through the links' sink, with the member's tag D3's scope reads.
+3. **One departure.** A member leaves by one body whatever its reason, the body a face's going runs
+   for its peer: its chains aborted, what it declared retracted, its row freed and told.
+4. **One send.** The group's `TransportTx` is the link's walk compiled once: the group's driver
+   answers the walk as a link's does (`mcast-tx1.md` section 9.2), and no second instance is linked.
+5. **One telling and one drain.** A declaration's legs walk the face table and reach a group row
+   through its send place (`peer-rows.md` 7.12, R5's rest); an ask's replies are drained by the
+   face's drain into the face's sink. `TellGroups` and the group legs of each operation go.
+6. **One wait and one read.** A group row is waited on as a link's row is (its receive socket a
+   link's wait) and stepped where the read's walk reaches it (R5c landed that walk); `link_wait`'s
+   group arm, `poll_groups` and `read_awaited` fold into the faces'.
+7. **The open in place.** The join builds the group's row where it lies, as a link's session is
+   placed (`place_link_session`); the host stack's join and the locator's read are the link's form
+   (the link lane, T-LINK).
+
+What the feature keeps of its own then: the link (two sockets, membership, `iface` and `join`),
+the JOIN (its encode, decode and judge, the beacon), a member's admission and lease, D3's scope
+(the owner's, kept), D2's hold (off in the preset). Expected end state, by part: P8 and the link's
+part of P1 at the link lane's form, 6,000 to 9,000; P7 3,000; the members' rows, admission and
+lease 2,000 to 3,000; D3's scope 3,000 to 5,000; the demultiplex by address 500 to 1,000: **about
+15,000 to 21,000 against 11,244**, from 108,926.
+
+## 6. Steps
+
+Each step keeps every byte the group puts on the wire and every record it hands up; none touches
+the client cases (`pico-client-coop-nostd` compiles no group: its bytes and the pico-compare
+subprofile's receive Ir do not move). "Twin" is `pico-api-coop-nostd`, "step" the per-feature row.
+Main measures each against `cd4e64b41a`.
+
+| step | change | twin, expected | step row | receive Ir | basis | after |
+|---|---|---:|---:|---|---|---|
+| **MC1 (landed, section 7)** | a member's departure in one body (`MulticastDispatcher::depart`): the Close, the JOIN whose terms changed and the lease's sweep call it, and the member slot's eviction answers the departure it owes instead of calling an observer | -400 to -800 | the same | none: a departure is never a sample | read: `retire_member` 726 in two bodies, `PeerSlot::evict` 407 in three, `sweep_with`'s inlined take 396; one body of about 450 and three calls | none |
+| **MC2 (landed, section 7)** | P10: the engine's `group` names the stage's plane of subscribers (`wz-session-mcu/client-subscriber`) beside the core's, which every engine build declares, so the stage's lent override is the one taken | 0 | -8,000 to -9,000, and the step `liveliness` codec about +4,000 back (the owned writers no longer leave there) | none | read: P10 9,773 less the lent override's body inlined in the drain, 700 to 1,000 | none |
+| **MC2b (landed, section 7)** | the trait's form of the same fact: one lent method with no default, `enqueue_reply(MulticastReply)`, whose kinds are the core's features read in the core; a backing states once whether it queues the owned item (`MulticastReply::to_item`) or writes the reply where it lies (`MulticastReply::encoded`), so no crate that backs the trait mirrors a feature of the core's, and MC2's line in the engine's `group` goes | 0 | 0 against MC2 | none | the stage's five lent bodies are one dispatch inlined at each of the sink's methods, each keeping its one kind, as a method a kind did | MC2 |
+| MC3 (re-planned, 6.1) | one member row (5.1's second half): the columns of the engine's `MemberRows` in the dispatcher's row. The engine's rows outlive the session and are read where the dispatcher is not; done by MC5's peer row, which places the member rows in the group's cells across joins | in MC5 | in MC5 | none | read: `MemberRows` and its readers about 3,000 (3.1) | MC5 |
+| MC4 (landed as MC4a to MC4c, 6.4) | one transmit instance (5.4): `TxRoute` is compiled over the links' typed sink and again over the group's driver object; one instance is the group's socket a link of the typed set | -2,900 to -4,000 | the same | none on the read; a group's put the link's one walk | read: the group's instance 2,921 and `GroupTx::send_within` 1,069 (6.1) | T-LINK |
+| MC5 (MC5a and MC5d landed; MC5b re-planned, 6.2; MC5c next, 6.3) | one peer row and one walk (5.1, 5.2): the member's receive state the link's peer's, the group's walk handing a Frame and a Fragment to the links' walk | -8,000 to -14,000 | the same | a group's datagram: the links' walk; a link's: none | read: P2 18,646 and P3's sinks about 4,700, against zenoh-pico's 3,466 | none (MC3 folded in) |
+| MC6 | one telling and one drain (5.5) | -3,000 to -6,000 | the same | none | read: P5 10,830 | R5's rest (the group row's send place) |
+| MC7 | one wait and one read (5.6) | -4,000 to -7,000 | the same | none on a link's read | read: P4 12,287 | MC5 |
+| MC8 | the open in place (5.7), and the link at the link lane's form | -8,000 to -14,000 | the same | none | read: P1 24,822 and P8 9,191 against 5,970 | MC5, T-LINK |
+
+MC1 and MC2 each change one seam of one layer and are read to the line without a build; MC3 to MC8
+change the row a group's member is, and each is written with the line reading of its bodies in hand
+and the compile loop of a lane that builds, one step a commit.
+
+### 6.1 What the code showed of MC3, MC4 and MC5
+
+**MC3 is MC5's.** The engine's member table (`crates/wz-capi-coop/src/engine/group.rs` @
+`struct MemberRows {`) lies in the join's `FaceCells`, which the face reads with no session at
+hand (the connectivity rows, `member_zid_from`, the count of members a get waits on), and it
+outlives the session: `GroupFace::take_outcome` keeps the rows of members gone whose change is
+untold, and `GroupFace::keep_untold_of` hands them to the next join, whose admission counts them
+through `RowsHeld`. The dispatcher's rows are built with each session in the group's place
+(`GroupPlace::build`) and dropped by its `leave`, and the place is held by the read slot's
+`GroupPump` (the direct form) or inside the session's task (`wz_round`), neither of which the face
+reaches. So the engine's columns cannot move into the dispatcher's row while that row is the
+session's. The one row is the other way round: the dispatcher's member rows placed in the group's
+cells, one table for every join of the group, read there by the face and by the walk, with the
+untold mark a column of it; that is MC5's peer row, and `RowsHeld`, by which the two tables agree
+now, goes with the second table.
+
+**MC4 waits on the link.** The twin's library holds `TxRoute` twice (`nm -C`): over
+`CoopRuntime<PosixClock, IpLink<..>, ..>`, the links' typed sink set, and over
+`CoopRuntime<PosixClock, dyn BoxedLinkDriver, ..>`, the group's (`GroupStage`: a group is no link
+of the stack's typed set). The group's instance is `write_n_msg` 1,386, `emit_fragment_chain` 782,
+`flush_conduit` 200, `send_lent_on` 186, `emit_fragments_encoded` 152, `send_fragment` 147 and
+`drain_conduits` 68, 2,921 bytes, beside `GroupTx::send_within` 1,069 of its own. The walk is
+generic over the runtime, whose sink is the link's type, so one instance needs the group's
+datagram socket in the links' typed set, a kind of `IpLink`: the link lane's form (T-LINK). A walk
+that took its sink as an object would be one instance at once, but every link's send would then
+call through a table, and the client cases' Ir is not to pay for the group's bytes.
+
+**MC5, read.** The two receive paths already share the record: each lent record becomes its event in
+one place (`crate::driver_loop::report_lent_record`), and the links' record walk
+(`crates/wz-session-core/src/drive.rs` @ `fn walk_records_in_place<`) reads of its session only
+its counters and its namespace (`count_rx_network_messages`, `count_rx_record`,
+`apply_namespace_ingress`). What is held twice is the walk of a datagram's transport messages (a
+Frame's and a Fragment's header, the channel's gate, the chain) and the state it judges on: a
+link's gates are the runtime's words (`crates/wz-session-core/src/session_actions.rs` @
+`rx_sn: crate::sn::RxConduitWords<R::Word>,`, judged by `admit_judged` under no lock), a member's
+plain fields under the dispatcher's `&mut` (`crates/wz-session-core/src/multicast_dispatch.rs` @
+`rx_sn: crate::sn::MulticastRxConduits,`, seeded per conduit from its JOIN), and a link's chains
+are in the session's Router while a group's are in a Router of its own in the group's place
+(`GroupPlace`'s `reasm`). MC5 is four commits, each with a compile loop:
+
+- MC5a, one gate: a member's conduits the link's words over the runtime's word, the JOIN's two
+  seeds (`seed_plain`, `seed_per_priority`) seeds of it; the dispatcher then names the runtime's
+  word, which it does not today.
+- MC5b, one Router: a group's chains in the session's Router, keyed by the face's row and the
+  member's, and the group's place without a Router of its own.
+- MC5c, one walk: the walk of a datagram's transport messages one body over the gate, the chains
+  and the record sink, entered by a link at its one peer and by a group at the member its
+  address finds; the group's walk keeps the JOIN, the admission, the Close and the lease.
+- MC5d, one sink: the group's `MemberRecords`, `GroupEvents` and `FaceRecords` folded into the
+  links' `DirectSink`, the member's tag what D3's scope reads.
+
+### 6.2 What the code showed of MC5b, MC5c, MC5d and MC4's link
+
+**MC5a landed** (section 7): a member's gates are the link's type, `RxConduitWords`, in a word
+the dispatcher is built over (`MulticastDispatcher<MAX_PEERS, Grow, W>`, `W` a cell by
+default), and the engine's group names its links' word
+(`crates/wz-capi-coop/src/engine/group.rs` @ `type GroupDispatcher = MulticastDispatcher<`), so
+in the form whose links keep atomic words (`WZ_COOP_VALUE_LOCKS`) a member's are atomic too.
+
+**MC5b's premise does not hold in the twin's form.** The twin's read is the direct one (no
+`wz_round`), where there is no Router of the session to put a group's chains in: each face holds
+its own, keyed by no peer (`crates/wz-capi-coop/src/engine/direct.rs` @
+`/// The face's Router, which the pump's receive is lent for each read.`, and
+`crates/wz-capi-coop/src/engine.rs` @ `const _: () = assert!(!<RouterPeers as ChainPeers>::KEYED);`).
+The group's place holding a Router of its own is then the faces' form, and what differs is the
+Router's type: the group's is `CoopReassembly`, the MCU pool's dims over chains it stages in
+storage of its own (`crates/wz-runtime-coop/src/reassembly_rx.rs` @
+`pub type CoopReassembly = ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE>;`),
+where a face's is `SessionReassembly` over the session's chain source (`face_router`). The step
+is re-planned as **MC5b', one Router type**: the group's Router a `SessionReassembly` keyed by
+member (`ManyPeers`, the chain key the member's row) over the session's chain source, so the
+group stages no chain in storage the session's tables do not account for. Open before it is
+written: the session's chain table is sized for its links' chains (`LENT_CHAINS` and the one
+rejoined message); a group's members need a bound of their own in it (the per-peer quota times
+the members a group admits at once, or one quota shared by the group), which is a budget the
+arena states, not a line of code. It removes the second staging, not the second instance of the
+ingest: the faces' Routers are `OnePeer` and the group's would be `ManyPeers`.
+
+**MC5d comes before MC5c.** The group's record walk is one body already
+(`crate::driver_loop::walk_lent_payload`, over `&mut dyn EventSink`), and the links' is
+generic over the sink (`crates/wz-session-core/src/drive.rs` @ `fn walk_records_in_place<`), an
+instance for each sink type the build passes. One walk of a datagram's transport messages is one
+instance only over one sink type, so the sink is folded first (MC5d), and the walk (MC5c) then
+takes the peer's facts the link's walk reads of its session (its counters, its namespace, the
+gap policy and the framing error its machine hears) through one seam that a link's session and a
+member's row both answer. A walk over `dyn` facts would be one instance at once, but the
+client cases, which compile no group, would then pay an indirect call per record on their
+receive, and their receive Ir is not to grow.
+
+**MC4's link is unowned.** No live branch carries the group's socket into the links' typed set:
+`driver-diet-1128`, `arch-l0-driver-1128` and `group-link-writer-1128` are merged into main
+with nothing ahead of it, and `docs/win-budget/size.md` section 9.2 names the typed set
+(`IpLinks`' one enum over `Udp`, the port's peer, `Tcp`, `Tls`) as lane T-LINK's, with no step
+for a group. MC4 is then this lane's: a variant of the stack's link enum for the group's joined
+socket and its sender, so `GroupStage` runs over the stack's link type and not
+`dyn BoxedLinkDriver`, and the group's `TxRoute` is the links' instance.
+
+### 6.3 What MC5d did, and what the code showed of MC4
+
+**MC5d landed** (section 7): a step of a face's read hands the face's records to one sink type
+(`crates/wz-capi-coop/src/engine/direct.rs` @ `struct DirectSink<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {`),
+whatever the face's kind. What differs between a link's records and a group's is read where an
+answer is written: the answer is one type, the session core's `FaceSink`
+(`crates/wz-session-core/src/response_sink.rs` @ `pub enum FaceSink<L, G> {`), a link's actions or
+a group's replies, which forwards each reply, declaration reply and prune to the sink of the kind
+it holds; a build that joins no group answers through the link's actions alone, as before. The
+group's notes (the asks of its members, its members) and the session's lock its step is made
+under are the sink's own, held only for a group's records, so `GroupHand`, `GroupEvents` and
+`GroupHandOff` go, and the group's pump lends its step, its notes and its records apart
+(`GroupPump::lend`). The dispatch of a record (`RecordsLent::dispatch`), the queries' face, the
+copied records' walk and the registry's settle, flush and dispatch are then one instance over the
+one answer type, where each was compiled for a link and again for a group. One behaviour moves to
+the link's: the sink is told each frame's end, so a group's run of Pushes is drained at the end of
+its frame, as a link's is, and not once after the step's datagrams.
+
+`MemberRecords` (the member scope, D3) stays a wrapper of the session core's group walk: the scope
+is a column of the member's row, which the walk holds and the engine's sink does not reach, so it
+is a fact of the peer the walk is entered at, and it goes into the walk's seam with MC5c, not into
+the sink.
+
+**MC4 is a seam of two crates.** The group's stage is made over a runtime whose link sink is the
+driver object (`crates/wz-session-mcu/src/group_drive/stage.rs` @
+`R: SessionRuntime<LinkSink = CellRc<dyn BoxedLinkDriver, N>>,`), and the stack's link enum
+(`crates/wz-runtime-coop/src/ip_stack.rs` @ `pub enum IpDriver<`) lies in `wz-runtime-coop`,
+under the crate that holds the group's driver (`wz-session-mcu` depends on `wz-runtime-coop`, so
+the enum cannot name `GroupDriver`). The variant is then a parameter of the stack's set: the set
+the composer closes (`LinkSet`, `ClosedSet`) takes a group's link as one of its kinds, filled by
+the engine with its group driver, so `SinkOf<L>` holds a group's sender beside the stack's links;
+and `GroupTxStage::joined` is written over a runtime whose sink is that set's, not the object. The
+pace the driver waits with (`DriverPace`, the engine's) moves with it to where the set is
+filled. MC4 is these two seams, each with its compile loop; it changes no client case, whose set
+holds no group.
+
+### 6.4 What MC4a did, and the measure of MC1 to MC5d
+
+**MC4's seam is a dependency inversion** (main's ruling): the stack's closed set of links takes the
+one kind of link its composer adds as a type parameter, an uninhabited type by default, and the
+composition that joins groups fills it with the group's driver, so `wz-runtime-coop` names no type
+of `wz-session-mcu`'s. MC4 is three commits, each compiling alone (all landed, section 7):
+
+- MC4a (landed, section 7): the set and the stack. `IpLink` holds a variant `Added(X)`, `X` the
+  kind the set adds (`LinkSet::Added`, a generic associated `Pump<E>` beside it, so a set is a kind
+  and not a relation to one link type); `ClosedSet<X = NoLink>` closes the stack over it and
+  `OpenSet` adds none. `NoLink` is an empty enum: its variant is no link a build holds, and every
+  match of a link's variant drops its arm, so a client case pays nothing. A composer places its link
+  through the sink type the session's actions send through (`session_drive::HoldsLink`): a closed
+  set's `IpLink` writes it as the added variant in a heap cell of its own (as a stack's link is
+  written where it lies) and hands back the whole link and a handle on the field, one cell; the
+  driver's trait (`dyn BoxedLinkDriver`) holds any driver behind its table, as the open sets and the
+  two-stack composition (`EitherLinks`) send. `IpLinks::closed::<X>()` names the kind, and
+  `wz-capi-pico` names the type of its closed links, so the kind is the composition's.
+- MC4b: `GroupDriver` a link of a set (`SessionDatagramLink`: it holds no input, the group's pump
+  reads its transport), and `GroupTxStage::joined` handed the placing of its driver
+  (`hold`: the sink of the runtime the stage is made in and the typed handle), so the stage is made
+  over any runtime and not only over the driver object.
+- MC4c: the engine's group over the set's sink: `CoopLinks` holds a group's driver as one of its
+  links (`hold_group`, over `HoldsLink`), `ComposedLinks::Closed` fills the closed set's kind with
+  the group's driver where the build joins groups, and the group's stage is `GroupTxStage` over
+  `LinkRuntime<C, SinkOf<L>>`, the links' runtime, so its walk (`TxRoute`) is the links' instance.
+  The group's types are then over the links' sink type (`GroupFace<K, C>`, `K` the links'
+  `SinkOf<L>`), not over the links: the sink names the walk's runtime, and an implementation over
+  the group's replies (`RecordActions for &GroupReplies<K, C>`) names every parameter outside a
+  projection only so. The driver names none of the stack's types: its pace holds the stack's
+  waits behind the session's pace object (`Pace::wait_room`), as the session's tasks and clock
+  are, so the closed set's kind is one type, `FaceDriver`.
+
+**MC1 to MC5d measured** (main, against main `7dad16d25`, twin 658,075): at MC5a 659,596 (+1,521),
+at MC5d 658,942 (+867), the client unchanged and then -105. The steps' readings (section 6) gave
+MC1 -400 to -800 and MC2, MC2b and MC5a about 0, so one of them grew. Read: the twin is the form
+with a lock for each value (`wz_value_locks`: `std` or `host-sys` on a host with 64-bit atomics),
+whose links keep their gates in `AtomicU64`; MC5a gave a member's gates the links' word
+(`GroupDispatcher` over `LockKind::Word`), so each member's frame and fragment, at every site
+the dispatcher's walks inline it, judged by a compare-and-swap loop where a plain store was
+before. The dispatcher is reached under the one hold of its place (`GroupStep::run`, `&mut`), so
+no two judges meet at a member's gate: the members keep the link's gate type in the dispatcher's
+own word, a cell, where the compare-and-swap folds into the store (`f5266ebca1`). Not measured by
+this lane; if the branch stays above 658,075, the next reading is MC2b's (the sink's methods each
+inline the stage's `enqueue_reply`, which is the one place a kind is written from where it lies),
+attributed by measuring `e815cca593` and `06c66dda8f` apart.
+
+## 7. Landed in this lane, not built or measured by it
+
+| step | commit | what it did | tests that hold it | twin | receive Ir |
+|---|---|---|---|---:|---|
+| MC1 | `e815cca593` | `MulticastDispatcher::depart`, out of line: what the member declared held for its retraction (`retire_member`), its address out of the index, the slot's eviction, the count of members; `drop_by_src_evicting` (a Close, a JOIN whose terms changed) and `sweep_with` (a lease that ran out) call it and tell the departure it answers; `PeerSlot::evict` answers the departure its machine owes where it called an observer, so one body serves every caller | `multicast_dispatch::tests::every_way_a_member_leaves_frees_its_row_and_counts_it_out` (new: a Close, a dropped address and a lapsed lease, each told once under its reason and in that order; red if a departure leaves the row taken, so the next member is not given it, leaves the count up, which `active_peers`' check of the count against the rows refuses, or tells no departure); `sweep_with_reports_evicted_slot_indices`, `drop_by_src_evicting_reports_the_dropped_slot_index`, `close_by_src_with_reports_only_an_attributable_departure` unchanged (the departure read before the zid is cleared; an address that holds no member tells none) | -400 to -800 | none: a departure is never a sample, and the client cases compile no group |
+| MC2 | `e0bad40674` | `wz-capi-coop`'s `group` names `wz-session-mcu/client-subscriber`, which turns on nothing in that crate but the stage's lent `enqueue_declaration_reply` and the core's `declare-subscriber` the engine already declares; a group build without `liveliness` takes the stage's writer, not the trait's owned default | no branch is new: the stage's `a_declaration_reply_leaves_as_its_owned_declare_would` (the lent reply is the owned one's bytes) and the engine's `tests::group` declaration replies; the per-feature step's library (`nm -C`) holds no `ItemBody`, no `write_source` over `DeclareIn<Heap>`, `MsgPutIn<Heap>` or `PushIn<Heap>`, and no `GroupTxStage as MulticastReplyEnqueue>::enqueue_declaration_reply` of the trait's default | 0 (step row -8,000 to -9,000) | none |
+| MC2b | `06c66dda8f` | `MulticastReplyEnqueue` states `enqueue` (an owned item) and `enqueue_reply(MulticastReply)` (a reply lent for the call), both with no default; `MulticastReply`, in the core with its kinds under the core's features, answers its owned item (`to_item`) and its message lent where it lies (`encoded`), each inlined where the sink names the kind; the group's stage writes every kind by `encoded` in one body, the MCU queue (both forms) and the tokio backing queue `to_item`; `MulticastTxReply::encoded` and `multicast_tx_reply_parts` take over the stage's own bodies (`MulticastTxReply::meta`, `with_body` and `MulticastTxMeta::of_reply` go); MC2's line in the engine's `group` goes with the need for it | `multicast_reply_sink::tests::a_reply_written_where_it_lies_is_its_owned_items_message` (new: each kind's lent message, a final, a subscriber, a token and a query's final, is its owned item's, framed alike and the same bytes; red if an arm of `encoded` hands another writer or framing than `to_item`'s item reads); `an_answer_reaches_an_owned_backing_as_its_builders_reply` (now through `to_item`: red if it builds another reply than the builder of its kind, queues a refused one, or makes another item of a final), `the_group_sink_hands_each_answer_to_its_backing_as_its_parts` (a lent backing sees `Declaration` and `ResponseFinal`, never an owned item), `a_token_reply_reaches_an_owned_backing_as_the_owned_reply`; the stage's `a_declaration_reply_leaves_as_its_owned_declare_would` through `enqueue_reply` | 0 (step row 0 against MC2) | none |
+| MC5a | `23be53e31f` | a member's gates are `RxConduitWords<W>` (the link's gates, its ring a word of them), `W` the dispatcher's third parameter, a cell by default; a JOIN seeds them by `seed_join` (the DEFAULT conduit from the JOIN's pair, every other conduit at the ring's origin, the ring the JOIN's) or `seed_join_per_priority` (each conduit its own pair); a frame and a fragment are judged by `admit_judged`, a stale one out of order as before; the slot's `sn_mask` goes (the ring is the gates'), and a departure clears the gates; `MulticastRxConduits` goes; every walk over the dispatcher and `perform_link_duties` take the word; the engine's group names its links' word (`GroupDispatcher`) | `sn::tests::member_gates_judge_each_priority_on_its_own_origin` (qos; red if a per-priority seed seeds every conduit from one origin), `a_plain_join_seeds_the_default_conduits_two_channels` (red if both channels hold one number or the ring stays the built one), `a_member_judges_on_the_ring_its_join_states` (red if the seed keeps the ring: the 7-bit seam), `a_plain_join_puts_every_other_conduit_back_at_the_origin` (qos; red if a plain JOIN leaves another conduit as an earlier JOIN seeded it); `multicast_dispatch::tests::a_dispatcher_over_an_atomic_word_judges_its_members_as_over_a_cell` (a dispatcher over `AtomicU64`: red if a member's gate is judged on another ring than its JOIN's or a re-JOIN leaves the baseline); the dispatcher's frame and fragment gate tests unchanged | -100 to +150 (one judge body for a link and a member where the compiler keeps it out of line; inlined, the judge's gap count is about 40 B a site) | none: the client cases compile no group, and their gates' bodies are unchanged |
+| MC5d | `721441d549` | one sink type for every face's records: `DirectSink<'a, L, C>` holds the face's records lent (`RecordsLent`) and answers them through `FaceAnswer`, the link's actions in a build without `group` and `FaceSink` of a link's actions or a group's replies with it; `RecordActions` is implemented for the lent answers (`&LinkActions`, `&GroupReplies`, `FaceSink`), its drop of a link's Interest a method; a group's sink carries its notes (`GroupNotes`) and, with `threads`, the lock its step is made under, let go of around each event and each frame's end; `GroupHand`, `GroupEvents`, `GroupHandOff` and `GroupPump::step`/`records` go for `GroupPump::lend` and `GroupStep::run` | `response_sink::tests::a_faces_sink_is_the_sink_of_its_kind` (new: red if an arm of `FaceSink` calls the other kind's sink); `tests::group::in_place::a_members_frame_drains_its_pushes_at_its_end` (new, `query`: red if a group's sink is told no frame's end, so a step's Pushes are drained once after it); `tests::a_build_without_the_answer_answers_no_interest_on_a_link` (the link arm's `drops_interests` in a group build); the `tests::group` suite through the one sink (notes, lock, replies) | -1,500 to -3,500 (the group's instances of the dispatch, the queries' face, the copied walk and the registry's settle and flush go; a match at each answer call comes) | none per record: the client cases' answer is the link's actions as before; a step lends its records once. 13 lines of `wz-capi-pico/link/run-text.ld` name the old `DirectSink`/`FaceRecords` symbols and match nothing now (layout, not Ir; `scripts/pico-compare.sh run-text` writes them again) |
+| MC4a | `a2e6ead492` | the closed set over one added kind: `IpLink<U, S, T, N, W, X = NoLink>` with `Added(X)` (tag 3; its send checks nothing of the variant's own), `LinkSet<N>` with `Added` and a generic `Pump<E>`, `ClosedSet<X = NoLink>`, `OpenSet` adding `NoLink`, `NoLink` an empty enum; `session_drive::HoldsLink<X, N>` (`IpLink` writes `X` as its added variant in a heap cell and hands the whole link and the field's handle; `dyn BoxedLinkDriver` holds any driver in its own cell); `IpLinks::closed::<X>()`; `wz-capi-pico` names its closed links' type (`ReadSocketLinks`) | `ip_stack::tests::a_closed_set_holds_the_link_it_adds_as_the_stacks_one_type` (new: red if the held link is written under another tag, its typed handle is not the variant's field in the same cell, a send through the stack's type does not reach the added link's slots, or the link drops while a handle remains; CONTROL the driver's table, the link's own cell); `closed_links_are_read_as_the_stacks_one_type` and `a_closed_link_in_a_lent_cell_gives_it_back_whole` over `ClosedSet<NoLink>` unchanged | 0 (no build fills the kind yet; `NoLink`'s arm is dropped from every match) | none |
+| MC5a fix | `f5266ebca1` | the engine's `GroupDispatcher` over the dispatcher's default word, a cell: a member's gates stay `RxConduitWords`, judged under the dispatcher's `&mut` with no compare-and-swap (6.4) | the dispatcher's gate tests over a cell (`multicast_dispatch::tests`, `sn::tests`) and `tests::group`; `a_dispatcher_over_an_atomic_word_judges_its_members_as_over_a_cell` still holds the atomic word for a host that names it | lower than MC5a's +1,521 by the compare-and-swap at each inlined judge of a member (not measured) | none: a member's datagram only |
+| clippy fix | `a2e945e486` | `GroupPump::lend` hands `GroupLent { step, notes, records }`, the type `type_complexity` asked named | no branch is new: `tests::group` through `CoopEngine::step_group` | 0 | none |
+| MC4b | `14baa65ede` | `GroupDriver` a link of a set (`SessionDatagramLink`: it holds no input and its service does nothing, the group's pump reading its transport); `GroupTxStage::joined` over any runtime (`R: SessionRuntime`), handed `hold`, which places the driver and hands back the runtime's sink and the typed handle on one cell; the engine's join hands it the driver's table's (`<dyn BoxedLinkDriver as HoldsLink>::hold`) until MC4c | `group_drive::driver::tests::as_a_link_the_driver_hands_no_input` (new: red if the driver hands or holds input, or its service writes to the socket); the stage's tests and the engine's `idle_stage` through `joined(.., HoldsLink::hold)` over the driver's table, holding what they held | 0 | none |
+| MC4c | `e008450b8c` | `CoopLinks::hold_group` (`group`): a stack holds a group's driver through its sink type, the blanket implementation asking `SinkOf<L>: HoldsLink<FaceDriver, LinkCount>`; `ComposedLinks::Closed` closes the set over `FaceDriver` where the engine joins groups; the group's types over the links' sink `K` (`GroupStage<K, C> = GroupTxStage<LinkRuntime<C, K>, ..>`), the join handed `L::hold_group`; `DriverPace` holds the session's pace alone, whose `wait_room` is the stack's waits (`ClockPace<C, W>`, `SessionPace<C, W>`) | `place_tests::a_drivers_wait_for_room_is_the_stacks_through_the_sessions_pace` (new: red if the pace waits on another handle, for another time, answers other than its stack, or the driver waits past the pace; CONTROL a socket that names no room, waited for with no wait asked); `tests::group` through the open sets' table; the twin's composition compiles only where its closed links hold the driver (`CoopLinks`) | -2,900 to -4,000 (the group's `TxRoute` instance over the driver object goes, 2,921 in 6.1, and the driver's table), less +300 to +600 for the added variant's arm in each of the closed link's entries | the client cases none (`NoLink`'s arm is dropped); the twin's link read matches four tags where three were |
+
+## 8. Verification (main's)
+
+- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast multicast_dispatch::tests`
+  (the new test with the three it stands beside), and the same with
+  `--features session-multicast,alloc,codec-declare`, where `depart` holds the member's declarations
+  (`retire_member`), and with `--features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join`
+  for the walk's three callers (`multicast_rx`).
+- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast --all-targets -- -D warnings`,
+  and with `session-multicast,alloc,codec-declare`.
+- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`:
+  a member's Close, its lease and a changed JOIN through the engine.
+- MC2: `cargo build --manifest-path crates/Cargo.toml -p wz-capi-coop --features group` and the same
+  with `group,query,queryable,liveliness` (the feature graph resolves; nothing else of
+  `wz-session-mcu` is gated by the plane), `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,codec-push,client-subscriber group_drive::stage`,
+  and `size_ledger_gate.py --per-feature pico-api-coop-nostd`: the step `multicast-transport`
+  lower by MC2's range, the step `liveliness` higher in codec by about what that step took out.
+- MC2b: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-push,codec-declare,declare-subscriber,liveliness-token,codec-response,codec-response-final multicast_reply_sink::tests`
+  (the new test and the three it stands beside), and the same with `--no-default-features --features session-multicast,alloc,codec-frame,declare-subscriber`
+  (the declarations' kind alone, `encoded` not compiled); `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,alloc,codec-push,liveliness-token group_drive::stage`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --no-default-features --features session-multicast,alloc,codec-frame --all-targets -- -D warnings`
+  (the enum with no kind that borrows, `Unbuilt`, where the nondefault-features gate reaches it), and with
+  `--features session-multicast,alloc,codec-push,declare-subscriber`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-mcu --features transport-multicast,alloc,codec-push --all-targets -- -D warnings`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings`;
+  `cargo build --manifest-path crates/Cargo.toml -p wz-capi-coop --features group`. The per-feature step
+  `multicast-transport` as MC2 left it, and the twin within a few hundred bytes of MC1's.
+- Layer C1cs: `pico-api-coop-nostd` lower by MC1's range, one `depart` body
+  (`nm -C -S`) and no `PeerSlot::evict` instance of its own beside it; `pico-client-coop-nostd`
+  unchanged to the byte.
+- MC5a: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast sn::tests`
+  and the same with `--features session-multicast,transport-qos` (the two qos tests);
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast multicast_dispatch::tests`
+  and with `--features session-multicast,transport-qos`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib --features session-multicast,alloc,codec-declare,reassembly,codec-frame,codec-close,storage-profile,codec-join multicast_rx::tests`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --test it --no-default-features --features session-multicast,storage-profile,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation multicast_in_place_reassembly`
+  (the file's gate asks for no `alloc`);
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --features session-multicast --all-targets -- -D warnings`,
+  with `session-multicast,transport-qos`, and `--no-default-features --features session-multicast,alloc,codec-frame`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-mcu --features transport-multicast,alloc,codec-push --all-targets -- -D warnings`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`,
+  and the same build with `WZ_COOP_VALUE_LOCKS` set, where the group's word is `AtomicU64`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` and
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-lwip --all-targets -- -D warnings`
+  (their dispatchers keep the default word). Layer C1cs: `pico-client-coop-nostd` unchanged to
+  the byte; the twin within MC5a's range.
+- MC5d: `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib response_sink::tests`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads,query tests::group`
+  (the new `in_place` test) and the same without `query`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads a_build_without_the_answer_answers_no_interest_on_a_link`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings` (no group: the answer the link's
+  actions), with `--features group`, with `--features group,query,queryable,liveliness`, and
+  `--no-default-features --features std,group` (a group without `threads`: no lock in the sink).
+  Layer C1cs: `pico-client-coop-nostd` unchanged in its code (its layout may move by the stale run-text lines);
+  the twin within MC5d's range.
+- MC4a: `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features alloc,session-unicast ip_stack::tests`
+  (the new test and the two closed-set tests beside it), and the same with
+  `--features alloc,session-unicast,udp-listen` (a datagram link over a link socket);
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --features alloc,session-unicast --all-targets -- -D warnings`,
+  and with `alloc,session-unicast,udp-listen` and `alloc,session-unicast,session-unicast-accept` (the added
+  variant's arms of the accepting entries); `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --all-targets -- -D warnings`
+  and with `--features group`; `cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico` and with
+  `--features multicast-transport` (the closed links' type named). Layer C1cs: both cases unchanged in
+  code; the mangled names of the closed set's functions carry `ClosedSet<NoLink>` now, so
+  `wz-capi-pico/link/run-text.ld` wants `scripts/pico-compare.sh run-text` (layout, not Ir).
+- MC5a fix: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`.
+  Layer C1cs: the twin below MC5d's 658,942 by the members' compare-and-swap; the client unchanged.
+- clippy fix: `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,query,queryable,liveliness --all-targets -- -D warnings`
+  and `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --no-default-features --features std,group --all-targets -- -D warnings`.
+- MC4b: `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu --lib --features transport-multicast,codec-push group_drive::driver`
+  and `group_drive::stage`, each again with `transport-multicast,codec-push,multicast-send-hold`;
+  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-mcu --features transport-multicast,alloc,codec-push --all-targets -- -D warnings`;
+  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads tests::group`.
+- MC4c: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,app-transport,threads place_tests`
+  (the new test) and `tests::group`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group --all-targets -- -D warnings`,
+  with `group,query,queryable,liveliness`, with `--no-default-features --features std,group`, and
+  `WZ_COOP_VALUE_LOCKS=off cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features group,threads --all-targets -- -D warnings`
+  (the round's `SessionPace`); `cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico --features multicast-transport`
+  (the closed set over the group's driver). Layer C1cs: the twin lower by MC4c's range, one
+  `TxRoute` instance (`nm -C`: none over `dyn BoxedLinkDriver`), `size_of::<IpLink<..>>` of the
+  twin unchanged (the group's driver is no larger than the datagram link's variant); the client
+  unchanged in code.

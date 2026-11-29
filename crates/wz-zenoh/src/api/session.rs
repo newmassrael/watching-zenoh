@@ -1748,8 +1748,8 @@ impl Engine {
                 let node: &dyn wz_capi_port::SessionEngine = &*router.node;
                 tokio_engine::ask_liveliness(
                     request,
-                    Box::new(move |key, wire, timeout_ms, fan, leg| {
-                        node.liveliness_get_on_wire(key, wire, timeout_ms, fan, leg)
+                    Box::new(move |key, wire, timeout_ms, fan, reply| {
+                        node.liveliness_get_on_wire(key, wire, timeout_ms, fan, reply)
                     }),
                 )
             }
@@ -1759,8 +1759,10 @@ impl Engine {
                 let (shared, links) = (&state.shared, request.links);
                 tokio_engine::ask_liveliness(
                     request,
-                    Box::new(move |key, _wire, timeout_ms, fan, leg| {
-                        let mut leg = || shared.face_reply(leg());
+                    Box::new(move |key, _wire, timeout_ms, fan, reply| {
+                        // Each face's leg holds a count of the query's one callback.
+                        let reply = Arc::new(reply);
+                        let mut leg = || shared.face_leg(&reply);
                         Ok(shared.liveliness_get_on_links(key, timeout_ms, links, fan, &mut leg))
                     }),
                 )
@@ -3302,10 +3304,10 @@ mod tokio_engine {
 
     /// Ask the query `request` says of `engine`, handing each reply to its callback.
     ///
-    /// The engine asks for a callback of its own for each leg of the query (one to each peer it
-    /// reaches and one to the queryables of the session), so they share what the query holds: the
-    /// callback is dropped with the last of them, once every leg has ended, and that is what ends
-    /// the channel of a handler. A query that no leg was issued for ends at once.
+    /// The engine is handed the query's one callback, which every leg of it (one to each peer it
+    /// reaches and one to the queryables of the session) hands its replies to: the engine drops it
+    /// once the query is over, and that is what ends the channel of a handler. A query that no leg
+    /// was issued for, or that the engine refused, ends at once.
     pub(super) fn ask(engine: &dyn SessionEngine, request: QueryRequest<'_>) -> ZResult<()> {
         let Asked {
             key,
@@ -3321,21 +3323,18 @@ mod tokio_engine {
             #[cfg(feature = "shared-memory")]
             || engine.has_shm_peer(),
         )?;
-        let mut leg = leg_minter(callback, fan.clone(), consolidation);
+        let reply = reply_callback(callback, fan.clone(), consolidation);
         // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
         // is published.
         #[cfg(feature = "shared-memory")]
         let issued = match shm_value {
             Some(value) => {
-                engine.get_shm_on_wire(key, &wire, &options, value, fan.as_deref(), &mut leg)
+                engine.get_shm_on_wire(key, &wire, &options, value, fan.as_deref(), reply)
             }
-            None => engine.get_on_wire(key, &wire, &options, fan.as_deref(), &mut leg),
+            None => engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply),
         };
         #[cfg(not(feature = "shared-memory"))]
-        let issued = engine.get_on_wire(key, &wire, &options, fan.as_deref(), &mut leg);
-        // The closure holds the delivery the legs share: what it let go of is the last hold, when
-        // no leg is left.
-        drop(leg);
+        let issued = engine.get_on_wire(key, &wire, &options, fan.as_deref(), reply);
         issued
             .map(|_| ())
             .map_err(|refused| zerror!("the engine refused the query: {refused}").into())
@@ -3371,12 +3370,10 @@ mod tokio_engine {
             options.wire_ts_stack = None;
             options
         };
-        // One leg: the router's. The face holds the callback of the leg for as long as the query
+        // One leg: the router's. The face holds the query's one callback for as long as the query
         // is under way and lets go of it when the router tells it the end, which is what ends the
         // query for the callback.
-        let mut leg = leg_minter(callback, fan, consolidation);
-        let on_reply = leg();
-        drop(leg);
+        let on_reply = reply_callback(callback, fan, consolidation);
         // A reply of an instrumented query is completed as the node hands it to the session, on
         // the thread that hands it and ahead of the consolidation: upstream's session records the
         // receive of a reply as it arrives, so the first of two replies is received before the
@@ -3565,14 +3562,14 @@ mod tokio_engine {
     }
 
     /// What issues the legs of a liveliness query: the key, the key as the wire names it, the
-    /// timeout in milliseconds, what cancels the legs, and what mints the callback of each.
+    /// timeout in milliseconds, what cancels the legs, and the query's one callback.
     /// The number of legs issued, or `None` from an engine that asks no liveliness queries.
     pub(super) type IssueLiveliness<'a> = dyn FnOnce(
             &str,
             &WireKey,
             u32,
             Option<&CancellableFan>,
-            &mut dyn FnMut() -> ReplyCallback,
+            ReplyCallback,
         ) -> Result<usize, wz_capi_port::Refusal>
         + 'a;
 
@@ -3606,33 +3603,29 @@ mod tokio_engine {
         // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
         // instant one.
         let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
-        let mut leg = leg_minter(callback, fan.clone(), ConsolidationMode::None);
-        let issued = issue(key, &wire, timeout_ms, fan.as_deref(), &mut leg);
-        drop(leg);
-        issued
+        let reply = reply_callback(callback, fan.clone(), ConsolidationMode::None);
+        issue(key, &wire, timeout_ms, fan.as_deref(), reply)
             .map(|_| ())
             .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
     }
 
-    /// What mints the callback of each leg of a query: they share what the query holds, and the
-    /// callback is dropped with the last of them, which is what ends the channel of a handler.
-    fn leg_minter(
+    /// The one callback of a query: it holds what the query delivers through (its callback,
+    /// ordered and consolidated, and its fan), and its drop at the query's end is what ends the
+    /// channel of a handler.
+    fn reply_callback(
         callback: Callback<Reply>,
         fan: Option<Arc<CancellableFan>>,
         consolidation: ConsolidationMode,
-    ) -> impl FnMut() -> ReplyCallback {
-        let delivery = Arc::new(ReplyDelivery {
+    ) -> ReplyCallback {
+        let delivery = ReplyDelivery {
             ordered: Ordered::new(callback, None),
             consolidator: Consolidator::new(consolidation),
             _fan: fan,
-        });
-        move || -> ReplyCallback {
-            let delivery = Arc::clone(&delivery);
-            ReplyCallback::shared(move |view: &dyn ReplyView| match reply_of(view) {
-                Ok(reply) => delivery.deliver(reply),
-                Err(error) => tracing::error!("a reply could not be delivered: {error}"),
-            })
-        }
+        };
+        ReplyCallback::shared(move |view: &dyn ReplyView| match reply_of(view) {
+            Ok(reply) => delivery.deliver(reply),
+            Err(error) => tracing::error!("a reply could not be delivered: {error}"),
+        })
     }
 
     /// What the engine hands the changes of a liveliness subscription to: the callback, called
@@ -10699,23 +10692,21 @@ mod tests {
             let Engine::Tokio(state) = &*session.0.engine else {
                 unreachable!("these tests open peers")
             };
+            let (into, guard) = (Arc::clone(&lines), ended.clone());
+            let callback = wz_capi_port::ReplyCallback::shared(move |view: &dyn ReplyView| {
+                let _ = &guard;
+                into.lock().unwrap().push(line(view));
+            });
             let issued = state.shared.as_engine().get_on_wire(
                 key,
                 &WireKey::literal(),
                 &options,
                 None,
-                &mut || {
-                    let lines = Arc::clone(&lines);
-                    let guard = ended.clone();
-                    wz_capi_port::ReplyCallback::shared(move |view: &dyn ReplyView| {
-                        let _ = &guard;
-                        lines.lock().unwrap().push(line(view));
-                    })
-                },
+                callback,
             );
             assert!(issued.is_ok(), "the engine asks queries");
             drop(ended);
-            // Every callback of a leg drops with its leg, which closes the channel.
+            // The get's callback drops once its last leg ended, which closes the channel.
             assert_eq!(
                 over.recv_timeout(WAIT),
                 Err(mpsc::RecvTimeoutError::Disconnected)

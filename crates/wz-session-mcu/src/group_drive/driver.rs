@@ -29,10 +29,11 @@
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_runtime_coop::link_cells::{CellRc, CountKind};
 use wz_runtime_coop::link_storage::{copied_send, HeapTx, TxLender};
+use wz_runtime_coop::session_drive::SessionDatagramLink;
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
+    BoxedLinkDriver, LinkDropCause, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
@@ -211,8 +212,8 @@ impl<T: GroupTransport, P: GroupTxPace> HeldFrame for GroupDriver<T, P> {
     }
 }
 
-// The engine keeps a counted handle on the driver beside the erased one its group's transmit state
-// sends through (`CellRc::into_sink`), and reads the driver through it.
+// The engine keeps a counted handle on the driver beside the sink its group's transmit state sends
+// through, on the same cell (`HoldsLink::hold`), and reads the driver through it.
 impl<X: HeldFrame + ?Sized, N: CountKind> HeldFrame for CellRc<X, N> {
     fn holds(&self) -> bool {
         (**self).holds()
@@ -371,6 +372,17 @@ impl<T: GroupTransport, P: GroupTxPace> BoxedLinkDriver for GroupDriver<T, P> {
     fn close_blocking(&self) {}
 }
 
+// The driver is the send half of a group's link alone: what the group receives its pump reads from
+// the transport, never through the driver, so as a link of the session's set it holds no input and
+// its service does nothing.
+impl<T: GroupTransport, P: GroupTxPace> SessionDatagramLink for GroupDriver<T, P> {
+    fn service(&self) {}
+
+    fn try_recv(&self) -> Option<RxFrame> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::rc::Rc;
@@ -496,6 +508,21 @@ mod tests {
             _link: link.clone(),
         };
         (GroupDriver::new(link.sender(), host, 64), wire)
+    }
+
+    /// As a link of the session's set the driver is the send half alone: it hands no input and
+    /// holds none, and its service puts nothing on the socket. Turned red by a driver that reads
+    /// the group's datagrams, which are its pump's.
+    #[test]
+    fn as_a_link_the_driver_hands_no_input() {
+        use wz_runtime_coop::session_drive::SessionDatagramLink;
+
+        let (driver, wire) = driver(1, true);
+        driver.service();
+        assert!(driver.try_recv().is_none());
+        assert!(!driver.recv_with(&mut |_| panic!("the driver lent a datagram")));
+        assert!(!driver.holds_input());
+        assert!(wire.borrow().seen.is_empty(), "a service sends nothing");
     }
 
     /// A frame handed over leaves on the socket as it was written, from the slot it was copied

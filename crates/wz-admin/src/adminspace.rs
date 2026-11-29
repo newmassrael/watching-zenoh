@@ -2853,6 +2853,25 @@ impl<K: AdminBuffer, B: AdminBuffer> LegRun<'_, K, B> {
         write_key: impl Fn(&mut K),
         write_body: impl FnOnce(&mut B, &mut K) -> Result<(), Overflow>,
     ) {
+        self.serve_sent(write_key, write_body, |out, key, body| {
+            reply_leg(out, key, body, encoding)
+        });
+    }
+
+    /// [`Self::serve`] with the reply sent by `send`, which is handed the reply sink, the leg's key
+    /// and its whole document: what a host does that sends a document in another form than the
+    /// text it was written as (a node that seals its reply, decision D21 of
+    /// `docs/session-lifecycle-intent.md`). A refusal `send` answers is counted as the stage's.
+    fn serve_sent(
+        &mut self,
+        write_key: impl Fn(&mut K),
+        write_body: impl FnOnce(&mut B, &mut K) -> Result<(), Overflow>,
+        send: impl FnOnce(
+            &mut dyn wz_session_core::query_sink::ReplyOut,
+            &str,
+            &str,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError>,
+    ) {
         self.key.reset();
         write_key(self.key);
         match self.key.contents() {
@@ -2884,7 +2903,7 @@ impl<K: AdminBuffer, B: AdminBuffer> LegRun<'_, K, B> {
         };
         match self.body.contents() {
             Ok(body) => {
-                if let Err(e) = reply_leg(self.out, key, body, encoding) {
+                if let Err(e) = send(self.out, key, body) {
                     self.report.note(AdminReplyError::Refused(e));
                 }
             }
@@ -2944,6 +2963,39 @@ pub(crate) fn serve_one_leg<K: AdminBuffer, B: AdminBuffer>(
     encoding: AdminLegEncoding,
     write_body: impl FnOnce(&mut B),
 ) -> AdminAnswer {
+    serve_one_leg_sent(
+        key,
+        body,
+        view,
+        out,
+        zid_hex,
+        whatami,
+        tail,
+        write_body,
+        |out, key, body| reply_leg(out, key, body, encoding),
+    )
+}
+
+/// [`serve_one_leg`] with the reply sent by `send`, which is handed the reply sink, the leg's key
+/// and its whole document, for a host that sends the document in another form than the text it
+/// wrote (a sealed reply, decision D21 of `docs/session-lifecycle-intent.md`). The key, the match
+/// against the GET and a document that does not fit are as every leg's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serve_one_leg_sent<K: AdminBuffer, B: AdminBuffer>(
+    key: &mut K,
+    body: &mut B,
+    view: &dyn wz_session_core::query_sink::QueryView,
+    out: &mut dyn wz_session_core::query_sink::ReplyOut,
+    zid_hex: &str,
+    whatami: &str,
+    tail: &str,
+    write_body: impl FnOnce(&mut B),
+    send: impl FnOnce(
+        &mut dyn wz_session_core::query_sink::ReplyOut,
+        &str,
+        &str,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError>,
+) -> AdminAnswer {
     let mut run = LegRun {
         key,
         body,
@@ -2951,13 +3003,13 @@ pub(crate) fn serve_one_leg<K: AdminBuffer, B: AdminBuffer>(
         query: PreparedQuery::new(view.keyexpr()),
         report: AdminAnswer::served(),
     };
-    run.serve(
-        encoding,
+    run.serve_sent(
         |k| write_admin_leg_key(k, zid_hex, whatami, tail),
         |b, _| {
             write_body(b);
             Ok(())
         },
+        send,
     );
     run.report
 }

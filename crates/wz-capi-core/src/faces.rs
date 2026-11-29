@@ -179,8 +179,8 @@ pub use wz_capi_port::{
 pub type LivelinessSink =
     Arc<dyn Fn() -> Box<dyn for<'a> FnMut(LivelinessSample<'a>) + Send + 'static> + Send + Sync>;
 
-/// One leg of a get, as this registry's sessions call it: dropped at the leg's end. A port's leg
-/// ([`wz_capi_port::ReplyCallback`]) becomes one by [`SharedSession::face_reply`].
+/// One leg of a get, as this registry's sessions call it: dropped at the leg's end. A leg over a
+/// port's get ([`wz_capi_port::ReplyCallback`], one a get) is made by [`SharedSession::face_leg`].
 pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
 
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
@@ -3705,10 +3705,12 @@ impl SharedSession {
         &self.local
     }
 
-    /// The port's leg `callback` as one this registry calls, each call a delivery of this
-    /// session; its end is the port's, as it holds it.
-    pub fn face_reply(&self, callback: wz_capi_port::ReplyCallback) -> ReplyCallback {
+    /// A leg this registry calls over the port's one `callback` of a get, each call a delivery of
+    /// this session: the leg holds a count of the callback, which the registry counts its legs
+    /// by, as each face asks its own query; the get's callback goes with the last count.
+    pub fn face_leg(&self, callback: &Arc<wz_capi_port::ReplyCallback>) -> ReplyCallback {
         let deliveries = self.deliveries;
+        let callback = Arc::clone(callback);
         Box::new(move |reply: &dyn ReplyView| deliveries.within(|| callback.call(reply)))
     }
 
@@ -6879,7 +6881,7 @@ impl SharedSession {
         let task = wz_runtime_tokio::periodic::spawn_periodic_ms(
             Arc::clone(self.local.clock()),
             period_ms,
-            tick,
+            tick.into_shared(),
         );
         self.tickers
             .lock()
@@ -8658,8 +8660,9 @@ mod matching_aggregate_tests {
         assert!(declare(&shared).is_ok());
     }
 
-    /// Through the engine port a get asked of a closed session is refused as closed and mints no
-    /// leg, where one asked of an open session with no face reaches nobody.
+    /// Through the engine port a get asked of a closed session is refused as closed, where one
+    /// asked of an open session with no face reaches nobody; each lets go of its callback in the
+    /// call.
     #[cfg(feature = "query")]
     #[test]
     fn the_port_refuses_a_get_on_a_closed_session() {
@@ -8668,8 +8671,16 @@ mod matching_aggregate_tests {
 
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
-        let minted = std::cell::Cell::new(0usize);
+        /// Counts the callback's drop.
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
+            let gone = Dropped(Arc::clone(&dropped));
             SessionEngine::get_on_wire(
                 shared,
                 "wz/get/port",
@@ -8677,20 +8688,20 @@ mod matching_aggregate_tests {
                 &QueryOptions::get()
                     .with_allowed_destination(wz_session_core::locality::Locality::Remote),
                 None,
-                &mut || -> wz_capi_port::ReplyCallback {
-                    minted.set(minted.get() + 1);
-                    wz_capi_port::ReplyCallback::shared(
-                        |_view: &dyn wz_session_core::reply_sink::ReplyView| {},
-                    )
-                },
+                wz_capi_port::ReplyCallback::shared(
+                    move |_view: &dyn wz_session_core::reply_sink::ReplyView| {
+                        let _ = &gone;
+                    },
+                ),
             )
         };
         assert_eq!(ask(&shared), Ok(0), "CONTROL: an open session with no face");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "a get over at once");
         shared
             .closed_latch()
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(ask(&shared), Err(Refusal::Closed));
-        assert_eq!(minted.get(), 0, "no leg was minted");
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "a refused get");
     }
 
     /// The session numbers every declaration from one `u32` space, upstream's `EntityId`: it
@@ -8835,7 +8846,7 @@ mod matching_aggregate_tests {
         let id = Tickers::start_ticker(
             &shared,
             10,
-            Arc::new(move || {
+            wz_capi_port::Tick::shared(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 true
             }),
@@ -11717,7 +11728,7 @@ mod face_up_order_tests {
         let engine = shared.engine_ref();
 
         let asked = |links: LinkRestriction| {
-            let mut mint = || wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
+            let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
             SessionEngine::liveliness_get_on_link_set(
                 engine,
                 "wz/link/live",
@@ -11725,7 +11736,7 @@ mod face_up_order_tests {
                 1000,
                 links,
                 None,
-                &mut mint,
+                callback,
             )
         };
         assert_eq!(
@@ -12214,7 +12225,7 @@ mod sink_release_tests {
             &WireKey::literal(),
             &opts,
             None,
-            &mut || wz_capi_port::ReplyCallback::shared(|_| {}),
+            wz_capi_port::ReplyCallback::shared(|_| {}),
         )
         .expect("an open session asks");
         shared.drain_local_plane();

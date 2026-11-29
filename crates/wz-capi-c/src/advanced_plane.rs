@@ -26,7 +26,8 @@ use std::time::Duration;
 use wz_capi_core::drive::PeriodicJob;
 use wz_capi_core::faces::SharedSession;
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, QueryHolder, QueryableSink, SessionEngine, Ticker, WireKey,
+    EntityRow, FilterId, FilterPlane, QueryHolder, QueryableSink, SessionEngine, Tick, Ticker,
+    WireKey,
 };
 use wz_ext_pubsub::advanced_cache::{CacheStore, Retained};
 use wz_ext_pubsub::advanced_publisher::{
@@ -222,7 +223,7 @@ impl AdvancedPublisherPlane for CPlane {
     ) -> Option<Ticker> {
         // A period under a millisecond is raised to one by the engine, as the composite does.
         let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-        Ticker::start(self.engine.clone(), period_ms, tick).ok()
+        Ticker::start(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
     }
 
     fn publish(

@@ -87,6 +87,18 @@ pub unsafe fn mutex_in<T>(
     unsafe { Mutex::init_at(place, make) }
 }
 
+/// [`mutex_in`] in two steps: the mutex made in `place`, no thread holding it, and the place of
+/// its value handed back for the caller to write there, so a value of many parts is written part
+/// by part where it stays and never whole in a frame on its way.
+///
+/// # Safety
+/// As for [`mutex_in`]; and the caller writes a whole `T` at the place handed back before the
+/// mutex is taken, dropped, or reached by another thread.
+pub unsafe fn mutex_place_in<T>(place: core::ptr::NonNull<Mutex<T>>) -> core::ptr::NonNull<T> {
+    // SAFETY: the caller's contract is `init_lock_at`'s, the host's and the kernel's alike.
+    unsafe { Mutex::init_lock_at(place) }
+}
+
 /// A condition variable no thread waits on, made in `place`, as [`mutex_in`] makes a mutex.
 ///
 /// # Safety
@@ -290,21 +302,32 @@ mod kernel {
             place: NonNull<Self>,
             make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
         ) {
-            let at = place.as_ptr();
-            // SAFETY: `at` is valid for writes of a `Self` (the caller's contract), and each
-            // field is written once through a pointer to it: the value in its cell
-            // (`UnsafeCell<T>` and `MaybeUninit<T>` each have the layout of `T`) by `make`,
-            // which lent the cell back and so wrote it, then the kernel's mutex, in the place it
-            // stays.
+            // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands
+            // back is written by `make` before anything reads it.
             unsafe {
-                let cell = &mut *addr_of_mut!((*at).value).cast::<MaybeUninit<T>>();
-                let field: *const T = cell.as_ptr();
-                let made: *const T = make(cell);
+                let field = Self::init_lock_at(place);
+                let made: *const T = make(&mut *field.as_ptr().cast::<MaybeUninit<T>>());
                 assert!(
-                    core::ptr::eq(made, field),
+                    core::ptr::eq(made, field.as_ptr()),
                     "the value is written in the place it was handed"
                 );
+            }
+        }
+
+        /// A mutex made in `place` in two steps: the kernel's mutex, in the place it stays, now,
+        /// and the place of its value handed back for the caller to write there.
+        ///
+        /// # Safety
+        /// As for [`Self::init_at`]; and the caller writes a whole `T` at the place handed back
+        /// before the mutex is taken, dropped, or reached by another thread.
+        pub(super) unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
+            let at = place.as_ptr();
+            // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the kernel
+            // writes its mutex in the place it stays, and the value's place lies inside `at`
+            // (`UnsafeCell<T>` has the layout of `T`), so it is not null.
+            unsafe {
                 wz_os_mutex_init(addr_of_mut!((*at).raw).cast());
+                NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
             }
         }
 
@@ -826,6 +849,36 @@ mod tests {
         *mutex.lock() += 1;
         assert_eq!(*mutex.lock(), 8);
         // SAFETY: `mutex_in` wrote the whole mutex into `place`, and it is dropped once.
+        unsafe { place.assume_init_drop() };
+    }
+
+    /// A mutex made in two steps (`mutex_place_in`), its value written after at the place handed
+    /// back, inside the mutex's bytes, holds it and lets go as one made with a maker. Turned red by
+    /// a place handed back outside the mutex, or by a mutex made held.
+    #[test]
+    fn a_mutex_made_in_two_steps_holds_what_was_written_at_its_place() {
+        let mut place = core::mem::MaybeUninit::<Mutex<u32>>::uninit();
+        let start = place.as_ptr() as usize;
+        // SAFETY: the place is this frame's, unmoved until it is dropped below; the value is
+        // written before the mutex is reached.
+        let value =
+            unsafe { mutex_place_in(core::ptr::NonNull::from(&mut place).cast::<Mutex<u32>>()) };
+        let at = value.as_ptr() as usize;
+        assert!(
+            at >= start
+                && at + core::mem::size_of::<u32>() <= start + core::mem::size_of::<Mutex<u32>>(),
+            "the value's place lies in the mutex's place"
+        );
+        // SAFETY: the place handed back, written once before the mutex is reached.
+        unsafe { value.as_ptr().write(7) };
+        // SAFETY: the mutex was made and its value written above.
+        let mutex = unsafe { place.assume_init_ref() };
+        let held = mutex.lock();
+        assert!(mutex.try_lock().is_none(), "a held mutex is not given");
+        drop(held);
+        *mutex.lock() += 1;
+        assert_eq!(*mutex.lock(), 8);
+        // SAFETY: the whole mutex lies in `place`, and it is dropped once.
         unsafe { place.assume_init_drop() };
     }
 

@@ -194,6 +194,12 @@ impl Identity {
             .ok_or(TlsError::State)
     }
 
+    /// The identity, as the C side takes it, for this crate's other calls over its key.
+    #[cfg(feature = "es256")]
+    pub(crate) fn as_ptr(&self) -> *const ffi::Identity {
+        self.raw.as_ptr()
+    }
+
     /// The zid this identity's key names.
     pub fn zid(&self) -> Zid {
         let mut zid = [0u8; ffi::ZID_BYTES];

@@ -10,7 +10,7 @@
 #   scripts/zephyr-passive-witness.sh keys <dir>    make the commander's key in <dir>, and the overlay
 #                                                   that lists the zid it names for open, close, status
 #   scripts/zephyr-passive-witness.sh build <dir>   west build the image with that overlay, <dir>/build
-#   scripts/zephyr-passive-witness.sh run <dir>     run the matrix's QEMU leg against that image
+#   scripts/zephyr-passive-witness.sh run <dir>     run the matrix's QEMU legs against that image
 #   scripts/zephyr-passive-witness.sh all <dir>     the three in order
 #
 # The image's commanders are compiled in (CONFIG_WZ_COMMANDERS_*, read when the image is compiled),
@@ -27,7 +27,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MATRIX_TEST="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_passive_intent_holds_the_session_a_stock_client_opens_and_not_a_claim_of_its_zid"
+# The matrix's tests of the image: the passive hold, and the sealed commands of its listed commander
+# (decision D25 of docs/session-lifecycle-intent.md), each booting the image afresh.
+MATRIX_TESTS="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_"
+MATRIX_COUNT=2
 
 usage() {
     sed -n '10,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -102,12 +105,12 @@ run() {
             WZ_ZEPHYR_PASSIVE_QEMU_ELF="$elf" \
                 WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$dir/commander.pem" \
                 WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$dir/commander.key" \
-                cargo test -p wz-integration-tests --test it "$MATRIX_TEST" -- \
-                --ignored --exact --test-threads=1
+                cargo test -p wz-integration-tests --test it "$MATRIX_TESTS" -- \
+                --ignored --test-threads=1
     ) >"$dir/run.log" 2>&1
     # A filter that matches nothing runs nothing and exits 0: the verdict is the count.
-    if grep -q '^test result: ok\. 1 passed' "$dir/run.log"; then
-        echo "zephyr-passive-witness: the passive hold held on the image under QEMU ($dir/run.log)"
+    if grep -q "^test result: ok\. $MATRIX_COUNT passed" "$dir/run.log"; then
+        echo "zephyr-passive-witness: the passive hold held and the sealed commands were verified on the image under QEMU ($dir/run.log)"
         return 0
     fi
     echo "zephyr-passive-witness: the QEMU leg did not pass, or did not run ($dir/run.log)" >&2

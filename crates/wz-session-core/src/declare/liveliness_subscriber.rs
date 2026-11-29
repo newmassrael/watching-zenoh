@@ -580,10 +580,11 @@ impl<P: Storage> Default for PeerTokens<P> {
     }
 }
 
-// SAFETY: of the region policy, at all zero bytes: the declared tokens are a `FixedIdMap`
-// (`ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states
-// them; the key arena handle is a `LentKeys` of none; the refused count is zero.
-unsafe impl crate::bounded::ZeroEmpty for PeerTokens<crate::bounded::Region> {}
+// SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
+// the declared tokens are its ids table (`ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`),
+// bounds of nothing until the session states them; the key arena handle is its key handle of none;
+// the refused count is zero.
+unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for PeerTokens<P> {}
 
 #[cfg(feature = "storage-profile")]
 impl<P: crate::bounded::LaidOut> PeerTokens<P> {

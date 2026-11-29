@@ -165,7 +165,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
 use wz_session_core::link::LostCause;
 use wz_session_core::multicast_dispatch::{
-    MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
+    FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
 };
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
@@ -496,6 +496,15 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     fn enqueue(&self, item: MulticastTxItem) {
         self.push(item);
     }
+
+    // The queue holds owned items: a reply lent for the call is queued as its owned item, and one
+    // the wire cannot carry is not queued.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        if let Some(item) = reply.to_item() {
+            self.push(item);
+        }
+    }
 }
 
 /// Fixed-memory step S9c -- the multicast reply backing of the `session-slot`
@@ -674,6 +683,14 @@ impl Default for MulticastReplyQueue {
 impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
     fn enqueue(&self, item: MulticastTxItem) {
         self.push(item);
+    }
+
+    // As the heap form's: the reply lent for the call queued as its owned item.
+    #[inline(always)]
+    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
+        if let Some(item) = reply.to_item() {
+            self.push(item);
+        }
     }
 }
 
@@ -984,8 +1001,12 @@ where
 /// `false` when an open failed (the machine has heard `link.lost` and released
 /// the link). Every shell of a group's session answers its dispatcher by this one
 /// body: this loop's pump, and a host that steps the dispatcher itself.
-pub fn perform_link_duties<T: GroupTransport, const MAX_PEERS: usize>(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
+pub fn perform_link_duties<
+    T: GroupTransport,
+    const MAX_PEERS: usize,
+    W: wz_session_core::runtime_cell::WordCell,
+>(
+    dispatcher: &mut MulticastDispatcher<MAX_PEERS, FixedTable, W>,
     transport: &mut T,
     mut duties: MulticastLinkDuties,
 ) -> bool {

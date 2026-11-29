@@ -513,7 +513,7 @@ pub struct Entities<'a> {
     /// a node that names no commander. [`ClientNode::start`] names them with the node's zid
     /// before they are registered.
     #[cfg(feature = "client-verbs")]
-    pub verbs: Option<&'static crate::admin_fixed::VerbLegs>,
+    pub verbs: Option<&'static crate::admin_fixed::InBandVerbs>,
 }
 
 impl Entities<'static> {
@@ -1848,18 +1848,19 @@ mod tests {
     #[cfg(feature = "client-verbs")]
     #[test]
     fn the_verbs_are_declared_under_the_node_s_own_key_and_only_once_named() {
-        use crate::admin_fixed::VerbLegs;
+        use crate::admin_fixed::InBandVerbs;
         use crate::connect_manager::{Commanders, StoreNode};
         const { assert!(MAX_QUERYABLES >= 2) };
         let store: &'static PeerStore = Box::leak(Box::new(PeerStore::new()));
-        let node: &'static StoreNode<Commanders> =
-            Box::leak(Box::new(StoreNode::new(store, Commanders::NONE)));
         let documents = [Document {
             key: "demo/doc",
             body: "{}",
         }];
 
-        let unnamed: &'static VerbLegs = Box::leak(Box::new(VerbLegs::new(node)));
+        let unnamed: &'static InBandVerbs = Box::leak(Box::new(InBandVerbs::new(StoreNode::new(
+            store,
+            Commanders::NONE,
+        ))));
         let refused = install_entities(
             app(),
             SessionLimits::BUILD,
@@ -1872,7 +1873,10 @@ mod tests {
         );
         assert_eq!(refused.err(), Some(InstallRefused::Verbs));
 
-        let legs: &'static VerbLegs = Box::leak(Box::new(VerbLegs::new(node)));
+        let legs: &'static InBandVerbs = Box::leak(Box::new(InBandVerbs::new(StoreNode::new(
+            store,
+            Commanders::NONE,
+        ))));
         let key = legs.name("1f", WhatAmI::Client.to_str()).unwrap();
         assert_eq!(key, "@/1f/client/session/**");
         assert!(

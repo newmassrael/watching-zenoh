@@ -56,6 +56,17 @@ type Provider = HostTls<PosixTcpDial, PosixClock>;
 type Stream = <Provider as StreamDial>::Stream;
 type Listener = Box<dyn StreamListen<Stream = Stream>>;
 
+/// Why a client's ping was carried no answer it can read: its dial was refused, or the stream it
+/// was handed refused the ping. Under TLS 1.3 a client's dial completes before the listener has
+/// judged the chain the client presented, so a listener that refuses it closes a channel the
+/// client already holds, and whether that close meets the client's ping or its read for the answer
+/// is not a fact the protocol fixes: both are the listener's refusal.
+#[derive(Debug)]
+enum Unanswered {
+    Dial(LinkOpenError),
+    Write(<Stream as StreamSocket>::Error),
+}
+
 fn bytes(pem: std::ffi::CString) -> Vec<u8> {
     pem.as_bytes().to_vec()
 }
@@ -159,24 +170,29 @@ fn first_taken_is_trusted(listener: &Listener, trusted: CapiTlsConfig, port: u16
         Some(b"ping".to_vec()),
         "the first connection the listener yields is the trusted client's"
     );
-    assert_eq!(
-        client
-            .join()
-            .expect("thread")
-            .expect("the trusted dial connects"),
-        b"pong".to_vec()
-    );
+    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
 }
 
-/// A client on a thread of its own: dial `port` under `config`, say ping, and report whether pong
-/// came back, or why the dial was refused.
-fn ping(config: CapiTlsConfig, port: u16) -> thread::JoinHandle<Result<Vec<u8>, LinkOpenError>> {
+/// A client on a thread of its own: dial `port` under `config`, say ping, and report what came
+/// back (nothing when the peer closed the channel before it answered), or why the ping was carried
+/// no answer ([`Unanswered`]).
+fn ping(config: CapiTlsConfig, port: u16) -> thread::JoinHandle<Result<Vec<u8>, Unanswered>> {
     thread::spawn(move || {
         let client = provider(&config);
-        let stream = client.dial(at(port))?;
-        stream.write_all(b"ping").expect("the stream takes bytes");
+        let stream = client.dial(at(port)).map_err(Unanswered::Dial)?;
+        stream.write_all(b"ping").map_err(Unanswered::Write)?;
         Ok(read_exactly(&stream, 4).unwrap_or_default())
     })
+}
+
+/// The answer a client whose ping must be carried read: its dial connected and the stream took
+/// its ping, or the test fails naming which did not.
+fn carried(pinged: Result<Vec<u8>, Unanswered>) -> Vec<u8> {
+    match pinged {
+        Ok(answer) => answer,
+        Err(Unanswered::Dial(refused)) => panic!("the dial connects: {refused:?}"),
+        Err(Unanswered::Write(refused)) => panic!("the stream takes the ping: {refused:?}"),
+    }
 }
 
 /// The server's half of [`ping`]: take the next connection and answer. `None` when its peer
@@ -201,10 +217,7 @@ fn a_dial_verifies_the_listeners_chain_and_both_carry_bytes() {
         Some(b"ping".to_vec()),
         "the listener took it"
     );
-    assert_eq!(
-        client.join().expect("thread").expect("the dial connects"),
-        b"pong".to_vec()
-    );
+    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
 }
 
 #[test]
@@ -224,13 +237,11 @@ fn under_mutual_tls_the_listener_takes_a_vouched_client_and_none_else() {
         Some(b"ping".to_vec()),
         "the vouched client is taken"
     );
-    assert_eq!(
-        client.join().expect("thread").expect("the dial connects"),
-        b"pong".to_vec()
-    );
+    assert_eq!(carried(client.join().expect("thread")), b"pong".to_vec());
 
     // A client whose chain they do not: the listener yields no connection for it while its dial
-    // runs, nor after, and its ping is never answered.
+    // runs, nor after, and its ping is never answered, whether the listener's close met the ping
+    // or the read for the answer (`Unanswered`).
     let client = ping(dial_config(&authority, Some(&unvouched), true), port);
     takes_nothing_until_ended(&listener, &client, "the client the roots do not vouch for");
     let answered = client.join().expect("thread");
@@ -258,7 +269,7 @@ fn a_dial_that_should_present_a_chain_and_has_none_does_not_connect() {
     takes_nothing_until_ended(&listener, &client, "the dial with no chain");
     let refused = client.join().expect("thread");
     assert!(
-        matches!(refused, Err(LinkOpenError::Unsupported)),
+        matches!(refused, Err(Unanswered::Dial(LinkOpenError::Unsupported))),
         "a mutual dial with no chain: {refused:?}"
     );
     let vouched = authority.issue(ExtendedKeyUsagePurpose::ClientAuth);
@@ -280,7 +291,10 @@ fn a_dial_that_does_not_trust_the_listeners_root_is_refused() {
     let client = ping(dial_config(&stranger, None, false), port);
     takes_nothing_until_ended(&listener, &client, "the dial that refused the chain");
     let refused = client.join().expect("thread");
-    assert!(refused.is_err(), "a stranger's root: {refused:?}");
+    assert!(
+        matches!(refused, Err(Unanswered::Dial(_))),
+        "a stranger's root: {refused:?}"
+    );
     first_taken_is_trusted(&listener, dial_config(&authority, None, false), port);
 }
 

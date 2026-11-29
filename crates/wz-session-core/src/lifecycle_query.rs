@@ -88,6 +88,12 @@
 //! the challenge a node that has just started puts to a commander it holds no counter for, and is
 //! never judged as the link's commander. A node given no verifier ([`LifecycleQueries::with_seal`])
 //! refuses every query that carries an attachment.
+//!
+//! Every reply to a sealed command whose signature verified, whatever it says, is sealed with the
+//! key of this node's zid and bound to the request (decision D21): a COSE_Sign1 whose payload is
+//! the document above, under the key that was asked, encoded `application/cbor`. Only such a
+//! reply carries a `"last"` or an `"echo"`; a command refused before its signature verified is
+//! answered with the plain document, which names neither.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -117,8 +123,8 @@ use crate::lifecycle_wire::{CLOSE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB};
 use crate::query_sink::{QueryView, ReplyError, ReplyOut};
 pub use crate::reset_generations::MapSeed;
 use crate::reset_generations::{ResetGenerations, HEAP_RESET_PEERS};
-use crate::sealed_command::{claim, Claimed, SealedNode};
-pub use crate::sealed_command::{SealRefused, SealVerifier};
+use crate::sealed_command::{claim_bound, BoundClaim, ReplyTo, SealedNode, REPLY_OVERHEAD};
+pub use crate::sealed_command::{SealHost, SealRefused, SealVerifier};
 use crate::text_out::FixedText;
 use crate::zid_hex::same_zid;
 
@@ -293,9 +299,10 @@ pub struct LifecycleQueries<A, D, I = NoIntent, M = NoMachines, O = NoOpener, R 
     /// ([`HEAP_RESET_PEERS`]) and keeps the table on the heap, which grows as it fills, so it
     /// never refuses a peer for room. Volatile, as every runtime edit of D6 is.
     resets: RefCell<ResetGenerations<HEAP_RESET_PEERS, Heap>>,
-    /// The verifier of the sealed commands a query may carry (decision D17), or `None` for a node
-    /// that verifies none and refuses every query that carries an attachment.
-    seal: Option<alloc::boxed::Box<dyn SealVerifier + Send>>,
+    /// The verifier of the sealed commands a query may carry and the key that seals the replies to
+    /// them (decisions D17 and D21), or `None` for a node that verifies none and refuses every
+    /// query that carries an attachment.
+    seal: Option<alloc::boxed::Box<dyn SealHost + Send>>,
 }
 
 /// What [`LifecycleQueries::answer`] did with a query.
@@ -420,12 +427,13 @@ where
     }
 
     /// These queries for a node that verifies the sealed commands a query may carry in its
-    /// attachment (decision D17) with `verifier`: such a query is judged for the commander whose key
+    /// attachment (decision D17) with `host`: such a query is judged for the commander whose key
     /// signed the command, whatever link it came over, and is refused by name when the command
-    /// does not verify, is not the request its key names or is not fresh.
-    pub fn with_seal<V: SealVerifier + Send + 'static>(self, verifier: V) -> Self {
+    /// does not verify, is not the request its key names or is not fresh. Every reply to a command
+    /// whose signature verified is sealed by `host` with the key of this node's zid (decision D21).
+    pub fn with_seal<V: SealHost + Send + 'static>(self, host: V) -> Self {
         Self {
-            seal: Some(alloc::boxed::Box::new(verifier)),
+            seal: Some(alloc::boxed::Box::new(host)),
             ..self
         }
     }
@@ -500,25 +508,28 @@ where
         // otherwise (decision D12): the dispatch of the host hands the view that says it. A query
         // that carries a sealed command is the commander's whose key signed it (decision D17).
         let requester = view.requester();
-        let verifier = self
-            .seal
-            .as_deref()
-            .map(|verifier| verifier as &dyn SealVerifier);
+        let verifier = self.seal.as_deref().map(|host| host.verifier());
         let node = Asked { queries: self };
-        let verdict = match claim(view.attachment(), &command, verifier) {
-            Claimed::Channel => lifecycle_verdict(
-                &node,
-                command,
-                Asker::query(requester.as_ref(), key),
-                &mut body,
+        let (verdict, reply_to) = match claim_bound(view.attachment(), &command, verifier) {
+            BoundClaim::Channel => (
+                lifecycle_verdict(
+                    &node,
+                    command,
+                    Asker::query(requester.as_ref(), key),
+                    &mut body,
+                ),
+                None,
             ),
-            Claimed::Sealed(sealed) => lifecycle_verdict(
-                &SealedNode::new(&node, sealed.admission()),
-                command,
-                Asker::sealed(sealed.commander(), key),
-                &mut body,
+            BoundClaim::Sealed(sealed) => (
+                lifecycle_verdict(
+                    &SealedNode::new(&node, sealed.admission()),
+                    command,
+                    Asker::sealed(sealed.commander(), key),
+                    &mut body,
+                ),
+                Some(sealed.reply_to()),
             ),
-            Claimed::Refused(refused) => {
+            BoundClaim::Unverified(refused) => {
                 crate::diag_warn!(
                     "lifecycle query on {key}: sealed command refused: {}",
                     refused.words()
@@ -527,16 +538,52 @@ where
                 let _ = reply_json(out, key, &body);
                 return Answered::Sealed(refused);
             }
+            BoundClaim::Refused(refused, reply_to) => {
+                crate::diag_warn!(
+                    "lifecycle query on {key}: sealed command refused: {}",
+                    refused.words()
+                );
+                refused.write_json(&mut body);
+                self.reply_sealed(out, key, &body, &reply_to);
+                return Answered::Sealed(refused);
+            }
         };
         // A reply the stage refused still happened as an order or a read: the verdict is
         // what the node did, and the host's reply-stage counters say the rest.
-        let _ = reply_json(out, key, &body);
+        match reply_to {
+            Some(to) => self.reply_sealed(out, key, &body, &to),
+            None => {
+                let _ = reply_json(out, key, &body);
+            }
+        }
         match verdict {
             Verdict::Open(verdict) => Answered::Open(verdict),
             Verdict::Close(verdict) => Answered::Close(verdict),
             Verdict::Reset(verdict) => Answered::Reset(verdict),
             Verdict::Status(verdict) => Answered::Status(verdict),
         }
+    }
+
+    /// Stage `body`, the reply to the sealed request `to`, sealed with the key of this node's zid
+    /// (decision D21). A reply that cannot be sealed is not sent: a plain one would carry what only
+    /// a sealed one may, and the commander takes no other.
+    fn reply_sealed(&self, out: &mut dyn ReplyOut, key: &str, body: &str, to: &ReplyTo) {
+        let Some(host) = self.seal.as_deref() else {
+            return;
+        };
+        let mut sealed = alloc::vec![0u8; body.len().saturating_add(REPLY_OVERHEAD)];
+        let Some(len) = host.seal_reply(to, body.as_bytes(), &mut sealed) else {
+            crate::diag_warn!(
+                "lifecycle query on {key}: the reply could not be sealed, none is sent"
+            );
+            return;
+        };
+        let _ = out.reply_keyed_encoded_parts(
+            key,
+            sealed.get(..len).unwrap_or_default(),
+            crate::sample::EncodingHint::APPLICATION_CBOR.packed_id,
+            None,
+        );
     }
 }
 
@@ -737,6 +784,8 @@ mod tests {
     struct Recorder {
         /// `(key, body, packed encoding id)` per reply.
         replies: Vec<(String, String, u32)>,
+        /// `(key, sealed reply)` per reply sealed to a sealed command's request (decision D21).
+        sealed: Vec<(String, Vec<u8>)>,
     }
 
     impl ReplyOut for Recorder {
@@ -748,10 +797,15 @@ mod tests {
             payload: &[u8],
             encoding: Option<&EncodingHint>,
         ) -> Result<(), ReplyError> {
+            let packed_id = encoding.expect("a lifecycle reply is typed").packed_id;
+            if packed_id == EncodingHint::APPLICATION_CBOR.packed_id {
+                self.sealed.push((String::from(keyexpr), payload.to_vec()));
+                return Ok(());
+            }
             self.replies.push((
                 String::from(keyexpr),
                 String::from_utf8(payload.to_vec()).expect("a lifecycle reply is text"),
-                encoding.expect("a lifecycle reply is typed").packed_id,
+                packed_id,
             ));
             Ok(())
         }
@@ -1865,6 +1919,8 @@ mod tests {
 
         /// The echo this node drew when it started.
         const BOOT: Echo = [0x5e; 16];
+        /// The key of this node's zid, which seals its replies (decision D21).
+        const NODE_KEY: DigestSigner = DigestSigner(0x4e);
         /// The commander the grant lists, and one it does not.
         const LISTED: DigestSigner = DigestSigner(0x41);
         const STRANGER: DigestSigner = DigestSigner(0x42);
@@ -1875,34 +1931,47 @@ mod tests {
             alloc::format!("{:x}", u128::from_le_bytes(*zid))
         }
 
+        /// This node's zid: the zid of [`NODE_KEY`].
         fn me() -> Zid {
-            zid_from_key_text(ME).expect("a zid")
+            NODE_KEY.commander()
+        }
+
+        /// This node's zid as its keys spell it.
+        fn me_text() -> String {
+            zid_text(&me())
         }
 
         fn peer_a() -> Zid {
             zid_from_key_text(PEER_A).expect("a zid")
         }
 
+        /// The sealed commands of this node after a start with [`BOOT`], with the one slot its
+        /// grant makes (decision D19), answered under [`NODE_KEY`].
+        fn host() -> SealedCommands<DigestEs256, [seal::Slot; 1], DigestSigner> {
+            SealedCommands::new(
+                me(),
+                DigestEs256,
+                NODE_KEY,
+                Freshness::started(
+                    seal::ReplayWindow::granting([seal::Slot::granted(LISTED.commander())]),
+                    BOOT,
+                ),
+            )
+            .expect("the key of this node's zid")
+        }
+
         /// A node that grants `close` and `reset` to [`LISTED`] and nothing to the router, holds a
-        /// session with [`PEER_A`], and verifies sealed commands after a start with [`BOOT`], with
-        /// the one slot its grant makes (decision D19).
+        /// session with [`PEER_A`], and verifies sealed commands with [`host`].
         fn node() -> LifecycleQueries<HeapGrants, Table> {
             let grant = alloc::format!("{}=close,reset", zid_text(&LISTED.commander()));
             LifecycleQueries::new(
-                ME,
+                &me_text(),
                 "peer",
                 HeapGrants::parse([grant.as_str()]).expect("a grant"),
                 Table(RefCell::new(vec![fake(PEER_A)])),
                 TEST_SEED,
             )
-            .with_seal(SealedCommands::new(
-                me(),
-                DigestEs256,
-                Freshness::started(
-                    seal::ReplayWindow::granting([seal::Slot::granted(LISTED.commander())]),
-                    BOOT,
-                ),
-            ))
+            .with_seal(host())
         }
 
         fn command(verb: seal::Verb, counter: u64, echo: Option<Echo>) -> seal::Command {
@@ -1923,12 +1992,51 @@ mod tests {
             bytes[..len].to_vec()
         }
 
+        /// What a query was answered with: the plain document, or the sealed reply's bytes.
+        #[derive(Debug)]
+        enum Replied {
+            Plain(String),
+            Sealed(Vec<u8>),
+        }
+
+        impl Replied {
+            /// The plain document; a panic for a sealed reply.
+            fn plain(&self) -> &str {
+                match self {
+                    Self::Plain(body) => body,
+                    Self::Sealed(_) => panic!("a sealed reply where a plain one was due"),
+                }
+            }
+
+            /// The sealed reply opened as `by`'s request under `counter`.
+            fn open(&self, by: DigestSigner, counter: u64) -> Result<String, seal::SealError> {
+                let Self::Sealed(bytes) = self else {
+                    panic!("a plain reply where a sealed one was due: {self:?}");
+                };
+                let request = seal::Request {
+                    node: me(),
+                    commander: by.commander(),
+                    counter,
+                };
+                let mut scratch = vec![0u8; bytes.len()];
+                let reply = seal::open_reply(bytes, &request, &DigestEs256, &mut scratch)?;
+                Ok(String::from_utf8(reply.body().to_vec()).expect("a lifecycle reply is text"))
+            }
+
+            /// The sealed reply opened as `by`'s request under `counter`; a panic if it does not
+            /// open.
+            fn opened(&self, by: DigestSigner, counter: u64) -> String {
+                self.open(by, counter)
+                    .expect("the node's reply to this request")
+            }
+        }
+
         /// Ask `key` over a link that proved the router, carrying `attachment`.
         fn ask_with<O: PeerOpener>(
             node: &LifecycleQueries<HeapGrants, Table, NoIntent, NoMachines, O>,
             key: &str,
             attachment: Option<&[u8]>,
-        ) -> (Answered, String) {
+        ) -> (Answered, Replied) {
             let view = BorrowedQuery {
                 keyexpr: key,
                 parameters: None,
@@ -1942,17 +2050,22 @@ mod tests {
             };
             let mut out = Recorder::default();
             let answered = node.answer(&proven(&view, Some(ROUTER)), &mut out);
-            let body = out
+            let mut replied: Vec<Replied> = out
                 .replies
                 .into_iter()
-                .map(|(_, body, _)| body)
-                .next()
-                .unwrap_or_default();
-            (answered, body)
+                .map(|(_, body, _)| Replied::Plain(body))
+                .chain(
+                    out.sealed
+                        .into_iter()
+                        .map(|(_, bytes)| Replied::Sealed(bytes)),
+                )
+                .collect();
+            assert_eq!(replied.len(), 1, "one reply to one query: {replied:?}");
+            (answered, replied.remove(0))
         }
 
         fn close_key() -> String {
-            alloc::format!("@/{ME}/peer/session/close/{PEER_A}")
+            alloc::format!("@/{}/peer/session/close/{PEER_A}", me_text())
         }
 
         fn closed(node: &LifecycleQueries<HeapGrants, Table>) -> bool {
@@ -1961,27 +2074,30 @@ mod tests {
 
         /// The case D17 exists for: the router is not listed, so its own query is refused; the
         /// listed commander's sealed close, after the echo a started node asks for, is permitted
-        /// and closes the session; the same object sent again is a replay. Red if the entry point
-        /// judged a sealed query as the link's commander or took a counter without the echo.
+        /// and closes the session; the same object sent again is a replay. Every reply to the
+        /// sealed commands is sealed to its request (decision D21) and the router's own is plain.
+        /// Red if the entry point judged a sealed query as the link's commander, took a counter
+        /// without the echo, or answered a verified command with a plain document.
         #[test]
         fn a_listed_commanders_sealed_close_is_permitted_through_an_unlisted_router() {
             let node = node();
-            let (answered, _) = ask_with(&node, &close_key(), None);
+            let (answered, replied) = ask_with(&node, &close_key(), None);
             assert_eq!(
                 answered,
                 Answered::Close(CloseVerdict::Refused(RefusedReason::NotPermitted)),
                 "the router's own query is the router's"
             );
+            assert!(replied.plain().contains("\"verdict\":\"refused\""));
             assert!(!closed(&node));
 
             let first = sealed_by(LISTED, &command(seal::Verb::Close, 1, None));
-            let (answered, body) = ask_with(&node, &close_key(), Some(&first));
+            let (answered, replied) = ask_with(&node, &close_key(), Some(&first));
             assert_eq!(
                 answered,
                 Answered::Sealed(SealRefused::EchoRequired { echo: BOOT })
             );
             assert_eq!(
-                body,
+                replied.opened(LISTED, 1),
                 alloc::format!(
                     "{{\"verdict\":\"refused\",\"reason\":\"the sealed command must carry this \
                      node's echo\",\"echo\":\"{}\"}}",
@@ -1991,21 +2107,37 @@ mod tests {
             assert!(!closed(&node), "a challenge closes nothing");
 
             let repeat = sealed_by(LISTED, &command(seal::Verb::Close, 2, Some(BOOT)));
-            let (answered, _) = ask_with(&node, &close_key(), Some(&repeat));
+            let (answered, replied) = ask_with(&node, &close_key(), Some(&repeat));
             assert_eq!(
                 answered,
                 Answered::Close(CloseVerdict::Closing { links: 1 })
             );
+            assert!(
+                replied
+                    .opened(LISTED, 2)
+                    .starts_with("{\"verdict\":\"closing\""),
+                "{replied:?}"
+            );
             assert!(closed(&node));
 
-            let (answered, body) = ask_with(&node, &close_key(), Some(&repeat));
+            let (answered, replied) = ask_with(&node, &close_key(), Some(&repeat));
             assert_eq!(answered, Answered::Sealed(SealRefused::Replay { last: 2 }));
-            assert!(body.ends_with(",\"last\":2}"), "{body}");
+            assert!(
+                replied.opened(LISTED, 2).ends_with(",\"last\":2}"),
+                "{replied:?}"
+            );
+            assert_eq!(
+                replied.open(LISTED, 1).err(),
+                Some(seal::SealError::BadSignature),
+                "the replay's reply answers counter 2 and no other"
+            );
         }
 
-        /// A sealed command that fails is refused by name and never judged as the router: a flipped
-        /// byte, a command for another peer or verb than the key names, one for another node, and
-        /// bytes that are no sealed command.
+        /// A sealed command that fails is refused by name and never judged as the router. One
+        /// refused before its signature verified (a flipped byte, a command for another node, bytes
+        /// that are no sealed command) is answered plain; one refused after it (another peer or
+        /// verb than the key names) is answered sealed to its request (decision D21). Red if a
+        /// refusal before the signature verified were sealed, or one after it plain.
         #[test]
         fn a_tampered_or_misdirected_sealed_command_is_refused_by_name() {
             let node = node();
@@ -2030,15 +2162,23 @@ mod tests {
                     ..command(seal::Verb::Close, 8, Some(BOOT))
                 },
             );
-            for (attachment, refused) in [
-                (tampered, SealRefused::BadSignature),
-                (other_peer, SealRefused::NotTheRequest),
-                (other_verb, SealRefused::NotTheRequest),
-                (other_node, SealRefused::WrongNode),
-                (b"not a sealed command".to_vec(), SealRefused::Malformed),
+            for (attachment, refused, sealed_to) in [
+                (tampered, SealRefused::BadSignature, None),
+                (other_peer, SealRefused::NotTheRequest, Some(6)),
+                (other_verb, SealRefused::NotTheRequest, Some(7)),
+                (other_node, SealRefused::WrongNode, None),
+                (
+                    b"not a sealed command".to_vec(),
+                    SealRefused::Malformed,
+                    None,
+                ),
             ] {
-                let (answered, body) = ask_with(&node, &close_key(), Some(&attachment));
-                assert_eq!(answered, Answered::Sealed(refused), "{body}");
+                let (answered, replied) = ask_with(&node, &close_key(), Some(&attachment));
+                assert_eq!(answered, Answered::Sealed(refused), "{replied:?}");
+                let body = match sealed_to {
+                    Some(counter) => replied.opened(LISTED, counter),
+                    None => String::from(replied.plain()),
+                };
                 assert!(body.contains(refused.words()), "{body}");
             }
             assert!(!closed(&node));
@@ -2050,12 +2190,12 @@ mod tests {
         fn a_sealed_reset_is_held_to_the_generation_its_key_names() {
             let node = node();
             let reset = sealed_by(LISTED, &command(seal::Verb::Reset, 1, Some(BOOT)));
-            let other = alloc::format!("@/{ME}/peer/session/reset/4/{PEER_A}");
+            let other = alloc::format!("@/{}/peer/session/reset/4/{PEER_A}", me_text());
             assert_eq!(
                 ask_with(&node, &other, Some(&reset)).0,
                 Answered::Sealed(SealRefused::NotTheRequest)
             );
-            let named = alloc::format!("@/{ME}/peer/session/reset/3/{PEER_A}");
+            let named = alloc::format!("@/{}/peer/session/reset/3/{PEER_A}", me_text());
             assert_eq!(
                 ask_with(&node, &named, Some(&reset)).0,
                 Answered::Reset(ResetVerdict::Resetting { links: 1 })
@@ -2063,16 +2203,22 @@ mod tests {
         }
 
         /// A verified command of a key no grant names is the monitor's to refuse, each time: the
-        /// node holds no slot for it, so it is neither asked for the echo nor given a counter.
-        /// Red if the window made a slot for a key it was sent, or judged it before the monitor.
+        /// node holds no slot for it, so it is neither asked for the echo nor given a counter. The
+        /// monitor's refusal is sealed to the stranger's request, as every reply to a verified
+        /// command is. Red if the window made a slot for a key it was sent, or judged it before the
+        /// monitor.
         #[test]
         fn a_sealed_command_no_grant_permits_takes_no_counter() {
             let node = node();
             let stranger = sealed_by(STRANGER, &command(seal::Verb::Close, 1, Some(BOOT)));
+            let (answered, replied) = ask_with(&node, &close_key(), Some(&stranger));
             assert_eq!(
-                ask_with(&node, &close_key(), Some(&stranger)).0,
+                answered,
                 Answered::Close(CloseVerdict::Refused(RefusedReason::NotPermitted))
             );
+            assert!(replied
+                .opened(STRANGER, 1)
+                .starts_with("{\"verdict\":\"refused\""));
             assert!(!closed(&node));
             let again = sealed_by(STRANGER, &command(seal::Verb::Close, 2, None));
             assert_eq!(
@@ -2084,28 +2230,45 @@ mod tests {
         }
 
         /// A node given no verifier refuses a query that carries an attachment, even from a link
-        /// its grants name: the attachment is a claim, and an unverified claim is no command.
+        /// its grants name: the attachment is a claim, and an unverified claim is no command. The
+        /// refusal is plain: nothing was verified to bind it to.
         #[test]
         fn a_node_with_no_verifier_refuses_an_attachment_even_from_a_listed_link() {
             let grant = alloc::format!("{}=close", zid_text(&ROUTER));
             let node: LifecycleQueries<HeapGrants, Table> = LifecycleQueries::new(
-                ME,
+                &me_text(),
                 "peer",
                 HeapGrants::parse([grant.as_str()]).expect("a grant"),
                 Table(RefCell::new(vec![fake(PEER_A)])),
                 TEST_SEED,
             );
             let sealed = sealed_by(LISTED, &command(seal::Verb::Close, 1, Some(BOOT)));
-            assert_eq!(
-                ask_with(&node, &close_key(), Some(&sealed)).0,
-                Answered::Sealed(SealRefused::NotVerified)
-            );
+            let (answered, replied) = ask_with(&node, &close_key(), Some(&sealed));
+            assert_eq!(answered, Answered::Sealed(SealRefused::NotVerified));
+            assert!(replied.plain().contains(SealRefused::NotVerified.words()));
             assert!(!closed(&node));
             assert_eq!(
                 ask_with(&node, &close_key(), None).0,
                 Answered::Close(CloseVerdict::Closing { links: 1 }),
                 "CONTROL: the same link without the attachment is its grant"
             );
+        }
+
+        /// A node that verifies sealed commands holds the key of its zid: the sealed commands are
+        /// not made with a key of another zid (decision D21). Red if a node could verify commands
+        /// it cannot answer under the key its commanders hold it to.
+        #[test]
+        fn sealed_commands_are_not_made_without_the_key_of_the_nodes_zid() {
+            let made = SealedCommands::new(
+                me(),
+                DigestEs256,
+                LISTED,
+                Freshness::started(
+                    seal::ReplayWindow::granting([seal::Slot::granted(LISTED.commander())]),
+                    BOOT,
+                ),
+            );
+            assert_eq!(made.err(), Some(seal::SealError::WrongNode));
         }
     }
 }

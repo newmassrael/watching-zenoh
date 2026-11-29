@@ -87,6 +87,36 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
+/// An endpoint's locator, `<protocol>/<address>` up to its first `?` or `#`, and its config, all
+/// after its first `#` ([`endpoint_config`]), as zenoh-pico's link reads them: the text before the
+/// first cut is scanned once for both separators, and only the metadata a `?` opens is scanned
+/// again for the `#` after it. Out of line: the door's check and the engine's reading of an
+/// endpoint each call it, and in line each would carry the scan of its own.
+#[inline(never)]
+pub fn split_locator_and_config(endpoint: &str) -> (&str, &str) {
+    let Some(at) = endpoint
+        .bytes()
+        .position(|byte| byte == LOCATOR_METADATA_SEPARATOR || byte == LOCATOR_CONFIG_SEPARATOR)
+    else {
+        return (endpoint, "");
+    };
+    // SAFETY: the byte at `at` is an ASCII separator, a whole character, so `at` lies on a
+    // character boundary of `endpoint`, and so does the end of that byte, at most its end.
+    let (locator, separator, after) = unsafe {
+        (
+            endpoint.get_unchecked(..at),
+            *endpoint.as_bytes().get_unchecked(at),
+            endpoint.get_unchecked(at.wrapping_add(1)..),
+        )
+    };
+    let config = if separator == LOCATOR_CONFIG_SEPARATOR {
+        after
+    } else {
+        endpoint_config(after)
+    };
+    (locator, config)
+}
+
 /// R311y469 — the three spans of a locator BODY (everything after the
 /// `<proto>/` separator) under zenoh's canon form
 /// `<proto>/<address>[?<metadata>][#<config>]`
@@ -574,6 +604,36 @@ mod tests {
             assert_eq!(
                 super::split_once_byte(text, b';'),
                 text.split_once(';'),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// An endpoint's locator ends at its first `?` or `#`, whichever comes first, and its config is
+    /// all after its first `#`: what cutting the text at its first `#` and then its head at its first
+    /// `?` reads. Turned red by a locator cut at a `?` past the first `#`, a `?` kept in the locator,
+    /// or a config read from a later `#` or from the metadata.
+    #[test]
+    fn an_endpoint_is_cut_into_its_locator_and_config_as_two_cuts_read_it() {
+        for text in [
+            "",
+            "#",
+            "?",
+            "?#",
+            "#?",
+            "tcp/127.0.0.1:7447",
+            "tcp/127.0.0.1:7447?rel=1",
+            "tcp/127.0.0.1:7447#tout=5",
+            "tcp/127.0.0.1:7447?rel=1#tout=5",
+            "tcp/127.0.0.1:7447#tout=5?x=1",
+            "udp/a?rel=0#iface=lo#x",
+            "serial/é?ü=1#baudrate=9600",
+        ] {
+            let (head, config) = text.split_once('#').unwrap_or((text, ""));
+            let locator = head.split_once('?').map_or(head, |(bare, _)| bare);
+            assert_eq!(
+                super::split_locator_and_config(text),
+                (locator, config),
                 "{text:?}"
             );
         }

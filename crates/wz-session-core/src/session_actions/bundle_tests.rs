@@ -1906,10 +1906,13 @@ mod chain_cut_without_a_stop_fragment {
     use crate::session_actions::SessionLinkActions;
 
     /// A link that has room while it holds fewer than `room_until` frames, lends its one slot
-    /// while it holds fewer than `lend_until`, and keeps each frame sent.
+    /// while it holds fewer than `lend_until` and has granted fewer than `grant_until` asks
+    /// (`grants` counts them), and keeps each frame sent.
     struct CuttingLink {
         room_until: AtomicUsize,
         lend_until: AtomicUsize,
+        grants: AtomicUsize,
+        grant_until: AtomicUsize,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
     }
@@ -1919,9 +1922,17 @@ mod chain_cut_without_a_stop_fragment {
             Arc::new(Self {
                 room_until: AtomicUsize::new(room_until),
                 lend_until: AtomicUsize::new(lend_until),
+                grants: AtomicUsize::new(0),
+                grant_until: AtomicUsize::new(usize::MAX),
                 slot: Mutex::new(alloc::vec![0; 8192]),
                 sent: Mutex::new(Vec::new()),
             })
+        }
+
+        /// Grant the next `asks` asks for a slot and refuse every one after them.
+        fn grant_only(&self, asks: usize) {
+            let granted = self.grants.load(Ordering::SeqCst);
+            self.grant_until.store(granted + asks, Ordering::SeqCst);
         }
 
         /// How many frames the link holds.
@@ -1933,6 +1944,7 @@ mod chain_cut_without_a_stop_fragment {
         fn free(&self) {
             self.room_until.store(usize::MAX, Ordering::SeqCst);
             self.lend_until.store(usize::MAX, Ordering::SeqCst);
+            self.grant_until.store(usize::MAX, Ordering::SeqCst);
         }
     }
 
@@ -1959,7 +1971,10 @@ mod chain_cut_without_a_stop_fragment {
         }
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-            (self.held() < self.lend_until.load(Ordering::SeqCst)).then_some(TxSlotGrant {
+            let grant = self.grants.fetch_add(1, Ordering::SeqCst);
+            (self.held() < self.lend_until.load(Ordering::SeqCst)
+                && grant < self.grant_until.load(Ordering::SeqCst))
+            .then_some(TxSlotGrant {
                 slot: TxSlot(0),
                 headroom: 0,
             })
@@ -2081,6 +2096,63 @@ mod chain_cut_without_a_stop_fragment {
         assert_eq!(
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
+        );
+    }
+
+    /// A first fragment its link lends no slot for leaves nothing of the chain, and the number
+    /// the message's frame took is given back: the put is refused for want of a slot, counted
+    /// once, and the next frame carries SN 0. Turned red by the `unmint` of a chain that ends
+    /// at its first fragment taken out of `emit_fragment_chain` (the next frame on SN 1).
+    #[test]
+    fn a_first_fragment_with_no_slot_gives_the_frames_number_back() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        // The frame's slot, which the message is found past, and none for its first fragment.
+        link.grant_only(1);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
+        );
+        assert_eq!(link.held(), 0, "nothing of the chain left");
+        assert_eq!(
+            actions.tx_refusals().no_slot,
+            1,
+            "the refusal is counted once"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the next put reached the link");
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the chain gave back"
+        );
+    }
+
+    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
+    /// is given back: the cap is asked once the first fragment's write has measured the message,
+    /// before that fragment leaves. Turned red by the cap taken out of `admit_chain` (the chain
+    /// leaves), or by the chain's `unmint` at its first fragment taken out (the next frame on
+    /// SN 1).
+    #[test]
+    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        actions.set_max_reassembly_bytes(long / 2);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::ExceedsReassemblyCap))
+        );
+        assert_eq!(link.held(), 0, "nothing of the chain left");
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the next put reached the link");
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the chain gave back"
         );
     }
 }
@@ -2476,6 +2548,51 @@ mod lent_window {
             link.aborts.load(Ordering::SeqCst),
             0,
             "no slot was given back"
+        );
+    }
+
+    /// A put its writer refuses, in a window: the window's slot answers the refusal as a message
+    /// past the budget, and the chain's first fragment, whose write runs the writer again,
+    /// answers it as the writer's, with nothing sent and the number the frame took given back.
+    /// The writer refuses a field past its bound before it writes a byte, and refuses for room
+    /// only with `BufferOverflow`, so a key past its bound is the push that reaches the chain
+    /// with the writer's refusal. Turned red by `send_fragment` answering a write refused for
+    /// another reason than room as want of a slot (a refusal counted, `NoTxSlot`), or by the
+    /// number kept (the next frame on SN 1).
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_put_past_its_key_bound_in_a_window_is_refused_as_its_writers() {
+        let (actions, link) = windowed();
+        let long = "k".repeat(usize::from(u16::MAX) + 1);
+        let key = crate::named_key::NamedKey::literal(&long).expect("a key");
+        let refused = actions.send_plain_put_qos(
+            key,
+            b"v",
+            None,
+            super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            },
+        );
+        assert_eq!(
+            refused,
+            Some(Err(SendWireError::Codec(
+                sce_forge_runtime::codec::CodecError::LengthOutOfRange
+            )))
+        );
+        assert_eq!(actions.tx_refusals().no_slot, 0, "no want of a slot");
+        assert!(
+            link.sent.lock().expect("the sends").is_empty(),
+            "nothing was sent"
+        );
+        assert_eq!(put(&actions, b"v", true), Some(Ok(())));
+        assert_eq!(actions.batch_flush(), Ok(()));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "the frame of the next put");
+        assert_eq!(
+            sent[0][1], 0,
+            "the next frame carries the number the refused put gave back"
         );
     }
 }
