@@ -239,7 +239,14 @@ drive's) do not, so no other crate's transport names a type under a gate it cann
 which receives as its kind. The engine holds the half by value: `GroupSide<G, R>`, its `R` the
 transport's half, inside `RoundReceive<R>` (now generic, no box) in the round form. Test:
 `a_split_receive_half_is_handed_on_as_its_own_kind` (`group_transport`; red if an either hands a half of
-the other kind, none, or one twice).
+the other kind, none, or one twice). Measured on the twin: 580,939 to 579,473 B (-1,466).
+
+**C1a** (`b59d531139`). The receive buffer and the book of slots that a datagram link and a stream
+link keep alike are one view (`link_storage::LinkStores`), which `IpLink` takes from its variant
+(`UdpDriver::stores`, `StreamLink::stores`) and answers `tx_slot_storage`, `tx_slot_spare`,
+`tx_slot_claimable` and `waits_for_buffer` through once; the link the set adds answers for its own.
+Test: `a_closed_link_answers_its_stores_as_its_variant` (`ip_stack`). Measured: twin 578,799 B
+(-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin.
 
 **TL1, read against the holders of a link's cells.** The step as twin-areas 9.5 lays it (a face's
 link by value in the face, every other handle a pointer that counts nothing) is sound only if every
