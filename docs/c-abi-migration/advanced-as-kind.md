@@ -403,3 +403,17 @@ What is left after P2:
   order and the ring's cache; the next structural step of this lane.
 - The named bodies of 9.3 are single bodies over the shared machine with no second path; what
   remains in them is what they inline, which main's per-body explain at `7b792d1671` names.
+
+### 9.6 After the rulings' answers
+
+| commit | what | measurement point |
+|---|---|---|
+| `76a0f4ac0b` | the two behaviour switches declared in `core` as every capability is (name-only features of `wz-capi-core`, forwarded by the pico ABI's), the hand-edited outputs taken back; main regenerated them as `eb85553dd1` | (configuration) |
+| `001ed407d0` | one put body for every host (`publish_sample`): the pico block stamps through it, its time ordered by the session and its samples kept through its ring (`SampleKeep`), as `PublisherBlock` keeps them in a store; the block's own stamping and `SampleBody::of_bytes` are gone | yes: `pico-api-coop-nostd` expected unchanged within a few hundred bytes (one call site, one body) |
+
+The subscriber host's gets already take the plain `z_get` path at every layer this lane reads:
+both call the engine's one `SessionEngine::get_on_wire`, both build their options with the one
+`QueryOptionsOf` builder, and both records lie in rows of the one `GetRecord` union of the pico
+ABI's `get_row.rs` (a program's closure, or the recovery machine). What differs per get is the
+record kind's callback, which is row-kind data. The bodies main counts as a second get family are
+asked for from the twin explain before anything more is moved.
