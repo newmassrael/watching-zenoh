@@ -4769,6 +4769,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         release_drained(self.kept_liveliness_subscribers_mut()?, cursor)
     }
 
+    /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
+    /// whose last call has ended since, taken out of its table: what the caller drops where no lock
+    /// is held, its kind the variant. One walk over a table named as data, so a caller that lets
+    /// go of every kind's rows writes one walk ([`Self::release_drained_subscriber`] and its kin
+    /// are each kind's). `None` for a table whose rows hold no callback (the key expressions, the
+    /// tokens, the write filters) and for one the tables do not keep.
+    pub fn release_drained_row(
+        &mut self,
+        table: DeclaredTable,
+        cursor: &mut usize,
+    ) -> Option<TakenRow<F>> {
+        match table {
+            DeclaredTable::Subscribers => Some(TakenRow::Subscriber(
+                self.release_drained_subscriber(cursor)?.into_callback(),
+            )),
+            DeclaredTable::Queryables => Some(TakenRow::Queryable(
+                self.release_drained_queryable(cursor)?.into_callback(),
+            )),
+            DeclaredTable::LivelinessSubscribers => Some(TakenRow::LivelinessSubscriber(
+                self.release_drained_liveliness_subscriber(cursor)?
+                    .into_callback(),
+            )),
+            DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
+        }
+    }
+
     /// The next liveliness subscriber the peer token `fan` walks reaches, with a call begun on its
     /// row, with the tables held: [`Self::pin_next_subscriber`] for a token, the rows matched by
     /// the rule every token fan keeps (`token_reaches`). End each call with

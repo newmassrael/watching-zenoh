@@ -11467,29 +11467,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         #[cfg(test)]
         self.takes.walks.fetch_add(1, Ordering::Relaxed);
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_subscriber(cursor)
-                .map(|row| row.into_callback())
-        });
-        #[cfg(feature = "liveliness")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_liveliness_subscriber(cursor)
-                .map(|row| row.into_callback())
-        });
-        #[cfg(feature = "queryable")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_queryable(cursor)
-                .map(|row| row.into_callback())
-        });
+        for &table in CALLED_TABLES {
+            self.let_go_of_drained_rows(table);
+        }
         #[cfg(feature = "query")]
-        self.let_go_of_drained(|tables, cursor| {
-            tables
-                .release_drained_get(cursor)
-                .map(|row| row.into_callback())
-        });
+        self.let_go_of_drained_gets();
     }
 
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
@@ -11507,11 +11489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "query")]
     fn end_get_call(&self, call: GetCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_get(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_gets();
         }
     }
 
@@ -11547,6 +11525,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Only now is the row's drop over, which a waiting undeclaration reads.
             drop(releasing);
         }
+    }
+
+    /// Let go of the rows of `table` whose last call ended ([`Self::let_go_of_drained`]): one
+    /// walk for every kind whose rows hold a callback, the kind read off the table.
+    // Out of line in the round form, whose delivery walks every such table and where the end of a
+    // call of each kind walks its own: one body for all of them, where a walk written per kind is
+    // compiled again at each place. A form that does not keep the round walks one table at one
+    // place, which keeps it inlined there.
+    #[cfg_attr(wz_round, inline(never))]
+    fn let_go_of_drained_rows(&self, table: DeclaredTable) {
+        self.let_go_of_drained(|tables, cursor| tables.release_drained_row(table, cursor));
+    }
+
+    /// Let go of the gets whose last call ended ([`Self::let_go_of_drained`]).
+    // Out of line in the round form, as the rows' walk is: the delivery's walk and the end of a
+    // get's call share it.
+    #[cfg(feature = "query")]
+    #[cfg_attr(wz_round, inline(never))]
+    fn let_go_of_drained_gets(&self) {
+        self.let_go_of_drained(|tables, cursor| {
+            tables
+                .release_drained_get(cursor)
+                .map(|row| row.into_callback())
+        });
     }
 
     /// Undeclare the entity `row` names when its table is one of `tables`, the kinds the port's
@@ -12856,11 +12858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "liveliness", not(wz_round)))]
     fn end_liveliness_call(&self, call: LivelinessCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_liveliness_subscriber(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_rows(DeclaredTable::LivelinessSubscribers);
         }
     }
 
@@ -13214,11 +13212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "local-queryable", not(wz_round)))]
     fn end_own_call(&self, call: QueryableCall) {
         if call.end() {
-            self.let_go_of_drained(|tables, cursor| {
-                tables
-                    .release_drained_queryable(cursor)
-                    .map(|row| row.into_callback())
-            });
+            self.let_go_of_drained_rows(DeclaredTable::Queryables);
         }
     }
 

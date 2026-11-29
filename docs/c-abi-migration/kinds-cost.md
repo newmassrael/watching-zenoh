@@ -109,4 +109,16 @@ them (section 5), K3 first, since it is the largest and its design is set by T6a
 
 ## 6. Landed steps
 
-None yet built; each row's bytes are the estimate main's reading replaces.
+None built in this lane; each row's bytes are the estimate main's reading replaces.
+
+- **K1.** `SessionTables::release_drained_row(table, cursor)` answers a drained row of the table
+  named as a `TakenRow`, `None` for a table whose rows hold no callback. In the engine,
+  `let_go_of_drained_rows(table)` and `let_go_of_drained_gets()` are the two walks;
+  `let_go_of_released` walks `CALLED_TABLES` with the first and the gets with the second, and
+  the ends of a call (`call_queryables`, `hand_row_by_row`, `end_liveliness_call`,
+  `end_own_call`, `end_get_call`) name their table. Both are out of line under `wz_round`
+  alone, so the client, which walks one table at one place, keeps it inlined. Test:
+  `session_tables::tests::one_walk_by_table_lets_go_of_each_kinds_drained_rows` (red: an arm of
+  `release_drained_row` that calls another kind's `release_drained_*`, wraps another variant,
+  or answers `Tokens` with a row); the engine's walks stay held by `tests::closure_drops`,
+  `tests::round` and the queryable and liveliness tests, which let go of rows through them.

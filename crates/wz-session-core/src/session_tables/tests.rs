@@ -449,6 +449,99 @@ fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
         .is_none());
 }
 
+/// One walk over a table named as data takes out what that kind's own walk does and nothing of
+/// another table's: each drained row once, as its kind's variant. The CONTROL is the walk while
+/// the calls still run, which takes nothing. Turned red by an arm of `release_drained_row` that
+/// walks another kind's table or wraps another kind's variant, and by one that answers a table
+/// whose rows hold no callback with a row.
+#[test]
+fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
+    let mut tables = latched_tables();
+    let sub = tables
+        .declare_subscriber("s", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(2))
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("l", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let calls = (
+        tables.begin_subscriber(sub.handle).unwrap(),
+        tables.begin_queryable(qbl.handle).unwrap(),
+        tables.begin_liveliness_subscriber(live.handle).unwrap(),
+    );
+    assert!(tables
+        .undeclare_subscriber(sub.handle)
+        .unwrap()
+        .taken
+        .is_none());
+    assert!(tables
+        .undeclare_queryable(qbl.handle)
+        .unwrap()
+        .taken
+        .is_none());
+    assert!(tables
+        .undeclare_liveliness_subscriber(live.handle)
+        .unwrap()
+        .taken
+        .is_none());
+    let called = [
+        DeclaredTable::Subscribers,
+        DeclaredTable::Queryables,
+        DeclaredTable::LivelinessSubscribers,
+    ];
+    for table in called {
+        assert!(
+            tables.release_drained_row(table, &mut 0).is_none(),
+            "CONTROL: its call still runs"
+        );
+    }
+    assert!(ended::<CClosure<u32>>(calls.0));
+    assert!(ended::<CClosure<u32>>(calls.1));
+    assert!(ended::<CClosure<u32>>(calls.2));
+    for table in [
+        DeclaredTable::Keyexprs,
+        DeclaredTable::Tokens,
+        DeclaredTable::Interests,
+    ] {
+        assert!(
+            tables.release_drained_row(table, &mut 0).is_none(),
+            "a table whose rows call nothing"
+        );
+    }
+    assert!(matches!(
+        tables.release_drained_row(DeclaredTable::Queryables, &mut 0),
+        Some(TakenRow::Queryable(_))
+    ));
+    assert!(!tables.queryables().holds_slot(qbl.handle));
+    assert!(
+        tables.subscribers().holds_slot(sub.handle),
+        "another table's row is not taken"
+    );
+    assert!(
+        tables.liveliness_subscribers().holds_slot(live.handle),
+        "another table's row is not taken"
+    );
+    let mut cursor = 0;
+    assert!(matches!(
+        tables.release_drained_row(DeclaredTable::Subscribers, &mut cursor),
+        Some(TakenRow::Subscriber(_))
+    ));
+    assert!(
+        tables
+            .release_drained_row(DeclaredTable::Subscribers, &mut cursor)
+            .is_none(),
+        "each once"
+    );
+    assert!(!tables.subscribers().holds_slot(sub.handle));
+    assert!(matches!(
+        tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut 0),
+        Some(TakenRow::LivelinessSubscriber(_))
+    ));
+    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
+}
+
 #[test]
 fn a_row_no_call_of_which_runs_is_let_go_when_it_is_undeclared() {
     let mut tables = latched_tables();

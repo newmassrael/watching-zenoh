@@ -218,11 +218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                 if call.end() {
-                    self.let_go_of_drained(|tables, cursor| {
-                        tables
-                            .release_drained_queryable(cursor)
-                            .map(|row| row.into_callback())
-                    });
+                    self.let_go_of_drained_rows(DeclaredTable::Queryables);
                 }
                 next = self
                     .live()

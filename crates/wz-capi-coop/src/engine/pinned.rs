@@ -340,11 +340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
             }
             if drained {
-                self.let_go_of_drained(|tables, cursor| {
-                    tables
-                        .release_drained_subscriber(cursor)
-                        .map(|row| row.into_callback())
-                });
+                self.let_go_of_drained_rows(DeclaredTable::Subscribers);
             }
         });
         reached
