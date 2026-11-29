@@ -21,10 +21,16 @@ use wz_link_lwip::{Datagram, LwipLink};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
+#[cfg(not(feature = "session-slot"))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::group_locator::sent_by_own;
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
+#[cfg(not(feature = "session-slot"))]
+use wz_session_core::multicast_dispatch::MulticastConfig;
+use wz_session_core::multicast_dispatch::MulticastDispatcher;
+use wz_session_core::multicast_params::MulticastParams;
+#[cfg(not(feature = "session-slot"))]
+use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome};
+#[cfg(not(feature = "session-slot"))]
 use wz_session_core::multicast_tx::MulticastTxOffer;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_mcu::group_drive as group;
@@ -198,6 +204,7 @@ impl<L: Deref<Target = LwipLink>, D: BorrowMut<LwipMulticastDriver>> GroupTransp
 ///
 /// The other parameters are the shared loop's.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session<'g, C, F, G, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -227,6 +234,7 @@ where
 /// R2375 — [`run_multicast_session`] plus the GRACEFUL STOP signal; the shared
 /// loop's `run_multicast_session_with_shutdown` over a [`LwipGroupTransport`].
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_with_shutdown<'g, C, F, G, H, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -263,6 +271,7 @@ where
 /// the reasoning is on the shared function). `rebind` answers a fresh driver, or
 /// `None` to give up.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_rejoining<'g, C, F, G, H, B, D, const MAX_PEERS: usize>(
     new_dispatcher: D,
     cfg: MulticastDriveConfig<'_>,
@@ -299,7 +308,7 @@ where
 }
 
 /// What a multicast session OWNS when it runs as a task: everything
-/// [`run_multicast_session_with_shutdown`] borrows from its caller's stack,
+/// `run_multicast_session_with_shutdown` borrows from its caller's stack,
 /// which a detached task cannot do.
 ///
 /// Open-debt item 900. The heap profiles hold this in the task's future, so its
@@ -320,10 +329,12 @@ pub struct MulticastSession<const MAX_PEERS: usize> {
     /// The value of every policy this session's machines read: the snapshot its creator
     /// resolved for it.
     pub policy: SessionPolicy,
-    /// The sweep cadence (see [`MulticastDriveConfig::tick_ms`]).
+    /// The sweep cadence (see
+    /// [`MulticastDriveConfig::tick_ms`](wz_session_core::multicast_params::MulticastDriveConfig::tick_ms)).
     pub tick_ms: u64,
-    /// The test budget (see [`MulticastDriveConfig::max_iters`]); `None` in
-    /// production.
+    /// The test budget (see
+    /// [`MulticastDriveConfig::max_iters`](wz_session_core::multicast_params::MulticastDriveConfig::max_iters));
+    /// `None` in production.
     pub max_iters: Option<usize>,
 }
 
@@ -358,6 +369,7 @@ impl<const MAX_PEERS: usize> MulticastSession<MAX_PEERS> {
 /// `multicast_session_task` over a [`LwipGroupTransport`] of `link` and the
 /// session's driver. `should_stop` is the graceful-stop predicate the synchronous
 /// entry takes; pass `|| false` for a session that runs until its link is lost.
+#[cfg(not(feature = "session-slot"))]
 pub async fn multicast_session_task<'g, C, L, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
     link: L,
@@ -422,6 +434,7 @@ where
 /// the task keeps it. A caller that spawns
 /// the session beside others uses this one to keep the dispatcher (7.7 KB at four peers) off its
 /// own stack, where [`MulticastSession`] makes it hold two.
+#[cfg(not(feature = "session-slot"))]
 pub struct MulticastSeed<const MAX_PEERS: usize> {
     config: MulticastConfig,
     driver: LwipMulticastDriver,
@@ -431,6 +444,7 @@ pub struct MulticastSeed<const MAX_PEERS: usize> {
     max_iters: Option<usize>,
 }
 
+#[cfg(not(feature = "session-slot"))]
 impl<const MAX_PEERS: usize> MulticastSeed<MAX_PEERS> {
     /// A seed over `driver`, with no test budget; the fields of [`MulticastSession`] of the same
     /// names mean the same here, and `config` is what the dispatcher is built over.
@@ -569,7 +583,7 @@ impl<C: ClockSource + 'static, const MAX_PEERS: usize, const N: usize>
 
     /// Put `session` and its pump in a free cell: the dispatcher comes up (Idle to
     /// Running) and the JOIN and sweep cadences are armed, as
-    /// [`MulticastPump::new`] does. Nothing of that is done when no cell is free: the
+    /// a pump does as it is made. Nothing of that is done when no cell is free: the
     /// session offered is dropped (its socket goes back to its pool) and the refusal
     /// is counted.
     pub fn claim(

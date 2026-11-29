@@ -764,7 +764,7 @@ mod tests {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut nothing = || None;
-        let mut pump = MulticastPump::new(
+        let mut pump = MulticastPump::new_shared(
             &mut dispatcher,
             MulticastDriveConfig {
                 params: &params,
@@ -774,8 +774,8 @@ mod tests {
             &SessionPolicy::defaults(),
             &runtime,
             &mut link,
+            stage.answers(),
         );
-        pump.attach_tx_stage(stage.answers());
         assert!(pump.step(&mut quiet, &mut nothing, None).is_none());
         assert_eq!(taken(&wire), ["join", "first", "second", "third", "join"]);
         let joins: Vec<u64> = wire
@@ -802,7 +802,7 @@ mod tests {
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pulled = Some(put("first"));
         let mut seam = || pulled.take();
-        let mut pump = MulticastPump::new(
+        let mut pump = MulticastPump::new_shared(
             &mut dispatcher,
             MulticastDriveConfig {
                 params: &params,
@@ -812,8 +812,8 @@ mod tests {
             &SessionPolicy::defaults(),
             &runtime,
             &mut link,
+            stage.answers(),
         );
-        pump.attach_tx_stage(stage.answers());
         assert!(pump.step(&mut quiet, &mut seam, None).is_none());
         assert_eq!(taken(&wire), ["join", "first"]);
         assert_eq!(advertised(&stage), 1);
