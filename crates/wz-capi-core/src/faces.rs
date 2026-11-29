@@ -106,9 +106,10 @@ use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
     InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListener, MatchingStatus,
-    PublishAliasError, PublishError, PublishOptions, QueryAliasError, QueryOptions, Queryable,
-    QueryableOptions, RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement,
-    SubscriberRow, TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
+    PublishAliasError, PublishError, PublishOptions, QueryAliasError, QueryOptions,
+    QueryableAnnouncement, QueryableOptions, QueryableRow, RetractionKey, RetractionName,
+    SubscribeOptions, SubscriberAnnouncement, SubscriberRow, TokioQueryHolder, TokioSession,
+    WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriber, LivelinessSubscriberOptions, LivelinessToken,
@@ -1240,15 +1241,26 @@ fn declare_queryable_on(
     wire: &WireKey,
     options: QueryableOptions,
     callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
-) -> Option<Queryable<TokioRuntime>> {
-    match on_link(session, keyexpr, wire).names_in(keyexpr) {
-        (0, _) => session
-            .declare_queryable(keyexpr.to_string(), options, callback)
-            .ok(),
-        (mapping_id, suffix) => session
-            .declare_queryable_aliased(mapping_id, suffix, options, callback)
-            .ok(),
-    }
+) -> Option<FaceQbl> {
+    let row = session
+        .register_queryable_row(keyexpr, options, callback)
+        .ok()?;
+    let (mapping_id, suffix) = on_link(session, keyexpr, wire).names_in(keyexpr);
+    // A link that refuses the declaration takes the row with it, as a refused declare did.
+    let announced = session
+        .announce_queryable_row(&row, mapping_id, suffix)
+        .ok()?;
+    Some(FaceQbl {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, so
+/// that it is dropped before the retraction is sent.
+struct FaceQbl {
+    _row: QueryableRow<TokioRuntime>,
+    _announced: QueryableAnnouncement,
 }
 
 /// Declare a liveliness token on one face in `wire`'s form.
@@ -1304,7 +1316,7 @@ pub const DIAL_FACE_ID: u64 = 1 << 62;
 struct FaceEntry {
     session: TokioSession,
     subs: BTreeMap<SubId, FaceSub>,
-    qbls: BTreeMap<QblId, Queryable<TokioRuntime>>,
+    qbls: BTreeMap<QblId, FaceQbl>,
     /// Per-face liveliness TOKENS. Dropping one emits that face's UndeclToken,
     /// which is how a C `z_drop` on the owned token reaches every peer.
     tokens: BTreeMap<TokenId, LivelinessToken<TokioRuntime>>,
