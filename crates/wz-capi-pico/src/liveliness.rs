@@ -50,7 +50,7 @@ use crate::keyexpr::{declared_of, DeclaredKeyexpr, EntityKey};
 use crate::prelude::*;
 use crate::pubsub::{
     fill_subscriber_place, liveliness_sink, settle_subscriber, z_moved_closure_sample_t,
-    z_owned_closure_sample_t, z_owned_subscriber_t, CClosure, SubscriberState,
+    z_owned_subscriber_t, CClosure, SubscriberState,
 };
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -193,7 +193,8 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
     })
 }
 
-/// Declare a liveliness token (pico `z_liveliness_declare_token`).
+/// Declare a liveliness token (pico `z_liveliness_declare_token`). A row of the one declaration
+/// body ([`crate::door::declare`]); the options carry nothing.
 ///
 /// Subscribers on an intersecting keyexpr see a PUT when the token appears and
 /// a DELETE when it goes away; the DELETE half is [`z_liveliness_token_drop`].
@@ -204,43 +205,47 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     keyexpr: *const z_loaned_keyexpr_t,
     _options: *const z_liveliness_token_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if token.is_null() {
-            return Z_ERR_NULL;
-        }
-        // A closed session takes no declaration, and the gate every declaration takes refuses a
-        // key not in canon form with `Z_EINVAL`.
-        let (handle, ke) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Refuse,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        // The token's place is taken from its session before it is declared, so a session with
-        // no place left refuses the declaration and declares nothing.
-        let Some(slot) = crate::object_slot::Slot::take_entity(
-            engine_held(handle),
-            crate::object_slot::Kind::LivelinessToken,
-        ) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let session = PicoSession::of(handle);
-        let state = match declare_token(session, ke, declared_of(keyexpr)) {
-            Ok(row) => slot.fill(TokenState {
-                #[cfg(feature = "engine-tokio")]
-                shared: EngineHold::clone(session.engine),
-                row,
-            }),
-            Err(rc) => return rc,
-        };
-        *token = z_owned_liveliness_token_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 2],
-        };
-        Z_OK
-    })
+    crate::door::declare(
+        &TOKEN,
+        zs,
+        token.cast(),
+        keyexpr,
+        core::ptr::null_mut(),
+        core::ptr::null(),
+    )
+}
+
+/// The token door's row: a closed session takes no declaration, and the gate every declaration
+/// takes refuses a key not in canon form with `Z_EINVAL`.
+static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: false,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
+    declare: declare_token_row,
+    background: None,
+};
+
+/// The token's kind of the declaration body: its place taken from its session before it is
+/// declared, so a session with no place left refuses the declaration and declares nothing, then
+/// the token declared and its state written in the place.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s.
+unsafe fn declare_token_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
+    let Some(slot) = crate::object_slot::Slot::take_entity(
+        engine_held(call.handle),
+        crate::object_slot::Kind::LivelinessToken,
+    ) else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    let session = PicoSession::of(call.handle);
+    let row = declare_token(session, call.ke, declared_of(call.keyexpr))?;
+    let state = slot.fill(TokenState {
+        #[cfg(feature = "engine-tokio")]
+        shared: EngineHold::clone(session.engine),
+        row,
+    });
+    Ok(state.cast::<c_void>())
 }
 
 /// Retract a liveliness token, notifying subscribers (pico
@@ -332,7 +337,8 @@ pub unsafe extern "C" fn z_liveliness_token_drop(obj: *mut z_moved_liveliness_to
 }
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
-/// `z_liveliness_declare_subscriber`). Consumes the moved closure.
+/// `z_liveliness_declare_subscriber`). Consumes the moved closure. A row of the one declaration
+/// body ([`crate::door::declare`]).
 ///
 /// The callback receives an ordinary `z_loaned_sample_t`, as pico's does: a
 /// token appearing is a PUT and one going away is a DELETE, both with an EMPTY
@@ -348,66 +354,69 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if sub.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match declare_liveliness_subscriber_with(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                *sub = z_owned_subscriber_t {
-                    handle: state as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &LIVELINESS_SUBSCRIBER,
+        zs,
+        sub.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast_const().cast(),
+    )
 }
 
-/// The body both liveliness subscriber doors of a session share: the moved closure taken (pico's
-/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), the session
-/// and the key read, the subscriber's place taken from its session before anything is declared,
-/// so a session with no place left declares nothing, and the subscriber declared there
-/// ([`declare_liveliness_subscriber_in`]). A `background` subscriber takes its place as an owned
-/// one does, and its closure holds its session's count open until it is let go of, which the
-/// session's close waits on.
+/// The liveliness subscriber door's row.
+static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_liveliness_subscriber_row,
+    background: None,
+};
+
+/// The background liveliness subscriber door's row.
+static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_liveliness_subscriber_row,
+    background: Some(crate::pubsub::let_go_subscriber),
+};
+
+/// The liveliness subscriber's kind of the declaration body: the moved closure adopted (pico's
+/// consume-on-all-paths contract, so every refusal below runs its C `drop(context)`), the
+/// subscriber's place taken from its session before anything is declared, so a session with no
+/// place left declares nothing, and the subscriber declared there
+/// ([`declare_liveliness_subscriber_in`]). A background subscriber's closure holds its session's
+/// count open until it is let go of, which the session's close waits on.
 ///
 /// # Safety
-/// `zs` and `keyexpr` null or live loans; `callback` a non-null valid moved closure; `options`
-/// null or valid.
-unsafe fn declare_liveliness_subscriber_with(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
-    options: *const z_liveliness_subscriber_options_t,
-    background: bool,
-) -> Result<*mut SubscriberState, ZResult> {
-    let owned = &mut (*callback)._this;
-    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_sample_t::null_value();
-
-    // A closed session takes no declaration; the closure consumed above runs its drop.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+/// As [`crate::door::declare`]'s, for a sample closure and liveliness subscriber options.
+unsafe fn declare_liveliness_subscriber_row(
+    call: &crate::door::Declaring<'_>,
+) -> Result<*mut c_void, ZResult> {
+    let closure = crate::pubsub::adopt_sample_closure(call.callback.cast());
     // A NULL options pointer is pico's "defaults", not an error.
+    let options = call.options.cast::<z_liveliness_subscriber_options_t>();
     let history = !options.is_null() && (*options).history;
-    let engine = engine_held(handle);
+    let engine = engine_held(call.handle);
     let slot = crate::object_slot::Slot::<SubscriberState>::take_entity(
         engine,
         crate::object_slot::Kind::LivelinessSubscriber,
     )
     .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    let session = background.then(|| crate::session::session_let_go(zs));
+    let session = call
+        .background
+        .then(|| crate::session::session_let_go(call.zs));
     declare_liveliness_subscriber_in(
         engine,
         slot,
-        ke,
-        declared_of(keyexpr),
+        call.ke,
+        declared_of(call.keyexpr),
         closure,
         history,
         session,
     )
+    .map(|state| state.cast::<c_void>())
 }
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` in its place, `slot`, its row
@@ -702,20 +711,14 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match declare_liveliness_subscriber_with(zs, keyexpr, callback, options, true) {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of the place at once, with no
-                // wait, and the row keeps the closure until the session's close lets it go.
-                crate::object_slot::release_entity(state);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &BACKGROUND_LIVELINESS_SUBSCRIBER,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast_const().cast(),
+    )
 }
 
 #[cfg(test)]

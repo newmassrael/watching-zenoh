@@ -3844,7 +3844,7 @@ unsafe fn subscriber_origin(options: *const crate::session::z_subscriber_options
 }
 
 /// Declare a subscriber (pico `z_declare_subscriber`). Consumes the moved
-/// closure.
+/// closure. A row of the one declaration body ([`crate::door::declare`]).
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -3853,22 +3853,13 @@ pub unsafe extern "C" fn z_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    // A null out-parameter refuses the call before the closure is taken: it is still the
-    // caller's.
-    if subscriber.is_null() {
-        return Z_ERR_NULL;
-    }
-    guarded(
-        || match declare_subscriber_with(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                *subscriber = z_owned_subscriber_t {
-                    handle: state as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                };
-                Z_OK
-            }
-            Err(rc) => rc,
-        },
+    crate::door::declare(
+        &SUBSCRIBER,
+        zs,
+        subscriber.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
     )
 }
 
@@ -3881,12 +3872,11 @@ pub unsafe extern "C" fn z_declare_subscriber(
 /// `z_pong.c` and `z_sub_thr.c` all take this form, which is why one export
 /// unlocks three examples.
 ///
-/// Everything except the handle is [`z_declare_subscriber`]'s, one body for both
-/// (`declare_subscriber_with`). The registry entry is never removed, and
-/// `z_close` clears it with the rest of the session — which is also where the C
-/// `drop(context)` finally runs. Its closure lies in a place of the session's, as
-/// a subscriber's with a handle does, given back once the row lets go of it, and
-/// holds the session's count open meanwhile, so the close waits for it.
+/// Everything except the handle is [`z_declare_subscriber`]'s, one row of the one body for both.
+/// The registry entry is never removed, and `z_close` clears it with the rest of the session —
+/// which is also where the C `drop(context)` finally runs. Its closure lies in the row, as a
+/// subscriber's with a handle does, and holds the session's count open meanwhile, so the close
+/// waits for it.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_background_subscriber(
     zs: *const z_loaned_session_t,
@@ -3894,70 +3884,95 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    guarded(
-        || match declare_subscriber_with(zs, keyexpr, callback, options, true) {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of the place at once, with no
-                // wait, and the row keeps the closure until the session's close lets it go.
-                crate::object_slot::release_entity(state);
-                Z_OK
-            }
-            Err(rc) => rc,
-        },
+    crate::door::declare(
+        &BACKGROUND_SUBSCRIBER,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
     )
 }
 
-/// The body both subscriber doors share, out of line so neither export holds a copy of it: the
-/// moved closure taken, the session and the key read and checked, the subscriber's place taken
-/// and the closure handed to its row, the subscription's own key declared and the subscription
-/// recorded and announced with its row holding the closure. The place is taken
-/// after the key's checks and before anything is declared, so a session with no place left
-/// declares nothing; a `background` subscriber takes one as an owned one does, and its row
-/// holds its session's count open until it lets the closure go, which the session's close waits
-/// on.
-///
-/// The closure is consumed on every path (pico's consume-on-all-paths contract): from the first
-/// line it is owned here, so any refusal below drops it and runs the C `drop(context)`, and a
-/// refused declaration lets go of the row's callback, which drops it, and of the place.
+/// The subscriber door's row.
+static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_subscriber_row,
+    background: None,
+};
+
+/// The background subscriber door's row.
+static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+    declare: declare_subscriber_row,
+    background: Some(let_go_subscriber),
+};
+
+/// Adopt a moved sample closure and null its block, as pico does (`_z_closure_sample_t closure =
+/// callback->_this._val;` then `z_internal_closure_sample_null`): from here the value owns the
+/// C `drop(context)`, counted in no owner.
 ///
 /// # Safety
-/// As the doors': `zs` and `keyexpr` null or live loans, `callback` null or a valid moved
-/// closure, `options` null or valid.
-#[inline(never)]
-unsafe fn declare_subscriber_with(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
-    options: *const crate::session::z_subscriber_options_t,
-    background: bool,
-) -> Result<*mut SubscriberState, ZResult> {
-    if callback.is_null() {
-        return Err(Z_ERR_NULL);
-    }
+/// `callback` is a non-null valid moved sample closure.
+pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
     let moved = &mut (*callback)._this;
     let closure = CClosure::uncounted(moved.context, moved.call, moved.drop);
     *moved = z_owned_closure_sample_t::null_value();
+    closure
+}
 
-    // A closed session takes no declaration, and the closure this call consumed runs its drop.
-    // The caller's key is read where it lies: the session copies it into its own key arena, so
-    // no copy is made for the call. One the outbound gate refuses is refused before anything is
-    // declared.
-    let (handle, ke) =
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
-    let engine = engine_held(handle);
+/// Let go of the place of a subscriber of either kind that keeps no handle: the row keeps the
+/// closure until the session's close lets it go, so the place goes back at once, with no wait.
+///
+/// # Safety
+/// `state` is a declared subscriber a subscriber row's kind answered, let go of once.
+pub(crate) unsafe fn let_go_subscriber(state: *mut c_void) {
+    crate::object_slot::release_entity(state.cast::<SubscriberState>());
+}
+
+/// The subscriber's kind of the declaration body: the moved closure adopted, the subscriber's
+/// place taken from its session before anything is declared, so a session with no place left
+/// declares nothing, the closure handed to its row, the subscription's own key declared and the
+/// subscription recorded and announced. A background subscriber's row holds its session's count
+/// open until it lets the closure go, which the session's close waits on.
+///
+/// The closure is consumed on every path: any refusal below drops it and runs the C
+/// `drop(context)`, and a refused declaration lets go of the row's callback, which drops it, and
+/// of the place.
+///
+/// # Safety
+/// As [`crate::door::declare`]'s, for a subscriber's closure and options.
+unsafe fn declare_subscriber_row(
+    call: &crate::door::Declaring<'_>,
+) -> Result<*mut c_void, ZResult> {
+    let closure = adopt_sample_closure(call.callback.cast());
+    let engine = engine_held(call.handle);
     let Some(slot) = crate::object_slot::Slot::<SubscriberState>::take_entity(
         engine,
         crate::object_slot::Kind::Subscriber,
     ) else {
         return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let session = background.then(|| crate::session::session_let_go(zs));
+    let session = call
+        .background
+        .then(|| crate::session::session_let_go(call.zs));
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = subscriber_sink(closure, session);
     let state = fill_subscriber_place(slot, engine);
-    let declared = declare_subscriber_in(handle, engine, keyexpr, ke, options, sink);
-    settle_subscriber(state, declared)
+    let declared = declare_subscriber_in(
+        call.handle,
+        engine,
+        call.keyexpr,
+        call.ke,
+        call.options.cast(),
+        sink,
+    );
+    settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
 }
 
 /// Declare a subscriber on `ke`, the key `keyexpr` names, its row calling `sink`: the

@@ -1526,38 +1526,39 @@ impl_handle_ownership7!(
 
 // --- declare / undeclare ---------------------------------------------------
 
-/// Shared body of `z_declare_queryable` / `z_declare_background_queryable`:
-/// consume the moved closure, put it in the queryable's place the door took, and declare the
-/// queryable on the key the door read, with its row calling the closure there.
+/// The queryable's kind of the declaration body: its place taken from its session before
+/// anything is declared, so a session with no place left declares nothing, the moved closure
+/// consumed into the place, and the queryable declared on the key the door read, with its row
+/// calling the closure there.
 ///
 /// Answers the queryable's state, declared. The moved closure is consumed on EVERY path (pico's
-/// contract): `CQueryClosure` owns the C `drop(context)` from the moment it is built, so an
-/// early error drops it and frees the context, and a refused declaration lets go of the row's
-/// callback, which drops it, and of the place. A `background` queryable's closure holds its
-/// session's count open until it is let go of.
+/// contract): a refused place drops it, `CQueryClosure` owns the C `drop(context)` from the
+/// moment it is built, so a later refusal drops it and frees the context, and a refused declaration
+/// lets go of the row's callback, which drops it, and of the place. A background queryable's
+/// closure holds its session's count open until it is let go of.
 ///
 /// # Safety
-/// The pointers are null or valid values of their types; `taken` is what [`queryable_place`] read
-/// of the session `zs` names and of `keyexpr`, and took of the session.
-unsafe fn declare_queryable_in(
-    zs: *const z_loaned_session_t,
-    taken: QueryableTaken<'_, '_>,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_query_t,
-    options: *const z_queryable_options_t,
-    background: bool,
-) -> Result<*mut QueryableState, ZResult> {
-    let QueryableTaken { handle, ke, slot } = taken;
+/// As [`crate::door::declare`]'s, for a query closure and queryable options.
+unsafe fn declare_queryable_row(call: &crate::door::Declaring<'_>) -> Result<*mut c_void, ZResult> {
+    let callback = call.callback.cast::<z_moved_closure_query_t>();
+    let Some(slot) = crate::object_slot::Slot::<QueryablePlace>::take_entity(
+        crate::session::engine_held(call.handle),
+        crate::object_slot::Kind::Queryable,
+    ) else {
+        z_closure_query_drop(callback);
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
     let owned = &mut (*callback)._this;
     let closure = CQueryClosure::uncounted(owned.context, owned.call, owned.drop);
     *owned = z_owned_closure_query_t::null_value();
 
+    let options = call.options.cast::<z_queryable_options_t>();
     let (complete, allowed_origin) = if options.is_null() {
         (false, crate::locality::default_locality!("local-queryable"))
     } else {
         ((*options).complete, (*options).allowed_origin())
     };
-    let session = crate::write_filter::PicoSession::of(handle);
+    let session = crate::write_filter::PicoSession::of(call.handle);
     let state = slot
         .fill_answering(
             QueryableState {
@@ -1568,7 +1569,9 @@ unsafe fn declare_queryable_in(
             },
             QueryableKept {
                 closure,
-                _session: background.then(|| crate::session::session_count(zs).hold()),
+                _session: call
+                    .background
+                    .then(|| crate::session::session_count(call.zs).hold()),
                 engine: crate::session::EngineHold::downgrade(session.engine),
             },
         )
@@ -1581,8 +1584,8 @@ unsafe fn declare_queryable_in(
     );
     match declare_queryable_on(
         session,
-        ke,
-        declared_of(keyexpr),
+        call.ke,
+        declared_of(call.keyexpr),
         complete,
         allowed_origin,
         // One callback for the queryable, kept in its row and lent each face's holder per query,
@@ -1596,10 +1599,10 @@ unsafe fn declare_queryable_in(
             });
             // The loan names the state where it lies, which is where it stays; a background
             // queryable has no handle to lend it through.
-            if !background {
+            if !call.background {
                 bind_queryable(state, declared.key);
             }
-            Ok(state)
+            Ok(state.cast::<c_void>())
         }
         Err(code) => {
             // The refused row let go of the closure; the place goes back with the state.
@@ -1698,7 +1701,8 @@ impl PlainQueryable {
 }
 
 /// Declare a queryable (pico `z_declare_queryable`). Consumes the moved
-/// closure.
+/// closure. A row of the one declaration body ([`crate::door::declare`]): the session is read
+/// and the key judged before the queryable's place is taken.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_queryable(
     zs: *const z_loaned_session_t,
@@ -1707,69 +1711,14 @@ pub unsafe extern "C" fn z_declare_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if queryable.is_null() {
-            return Z_ERR_NULL;
-        }
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        let state = match queryable_place(zs, keyexpr, callback)
-            .and_then(|taken| declare_queryable_in(zs, taken, keyexpr, callback, options, false))
-        {
-            Ok(state) => state,
-            Err(code) => return code,
-        };
-        *queryable = z_owned_queryable_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        };
-        Z_OK
-    })
-}
-
-/// What a queryable's door read and took before the queryable is declared ([`queryable_place`]).
-struct QueryableTaken<'a, 'k> {
-    /// The open session the door names.
-    handle: &'a crate::session::PicoSessionHandle,
-    /// The key the door names, as the outbound gate admitted it.
-    ke: &'k str,
-    /// The queryable's place in the session.
-    slot: crate::object_slot::Slot<QueryablePlace>,
-}
-
-/// The open session `zs` names and the key `keyexpr` names, read as every declaration reads them
-/// (`crate::session::declaration_prologue`), then a place of the session's for a queryable, taken
-/// before anything is declared, so a session with no place left refuses the declaration and
-/// declares nothing, and a refused key takes no place. On every refusal the moved closure is
-/// consumed, its drop run.
-///
-/// # Safety
-/// `zs` is null or a valid loaned session; `keyexpr` null or a live loan; `callback` a non-null
-/// moved query closure.
-unsafe fn queryable_place<'a, 'k>(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_query_t,
-) -> Result<QueryableTaken<'a, 'k>, ZResult> {
-    let (handle, ke) =
-        match crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse) {
-            Ok(read) => read,
-            Err(code) => {
-                z_closure_query_drop(callback);
-                return Err(code);
-            }
-        };
-    match crate::object_slot::Slot::take_entity(
-        crate::session::engine_held(handle),
-        crate::object_slot::Kind::Queryable,
-    ) {
-        Some(slot) => Ok(QueryableTaken { handle, ke, slot }),
-        None => {
-            z_closure_query_drop(callback);
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        }
-    }
+    crate::door::declare(
+        &QUERYABLE,
+        zs,
+        queryable.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
+    )
 }
 
 /// Declare a background queryable (pico `z_declare_background_queryable`): the
@@ -1789,22 +1738,42 @@ pub unsafe extern "C" fn z_declare_background_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match queryable_place(zs, keyexpr, callback)
-            .and_then(|taken| declare_queryable_in(zs, taken, keyexpr, callback, options, true))
-        {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of it at once, with no wait, and
-                // the place stays with the row's callback until the session's close lets it go.
-                crate::object_slot::retire_entity::<QueryableState, QueryableKept>(state);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &BACKGROUND_QUERYABLE,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
+    )
+}
+
+/// The queryable door's row.
+static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
+    declare: declare_queryable_row,
+    background: None,
+};
+
+/// The background queryable door's row.
+static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    on_closed: crate::session::OnClosed::Refuse,
+    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
+    declare: declare_queryable_row,
+    background: Some(let_go_queryable),
+};
+
+/// Let go of a background queryable's place once declared: no handle will undeclare it, so its
+/// owner lets go of it at once, with no wait, and the place stays with the row's callback until
+/// the session's close lets it go.
+///
+/// # Safety
+/// `state` is a declared queryable [`declare_queryable_row`] answered, let go of once.
+unsafe fn let_go_queryable(state: *mut c_void) {
+    crate::object_slot::retire_entity::<QueryableState, QueryableKept>(state.cast());
 }
 
 /// Undeclare a queryable (pico `z_undeclare_queryable`): drops every face's wz
@@ -3455,8 +3424,8 @@ mod tests {
     /// A queryable's door reads the session and judges the key before it takes the queryable's
     /// place, as every declaration door does: with every queryable place of the session held, no
     /// key answers the key's code and a canon key the want of a place; with the places given back
-    /// the canon key declares. Turned red by `queryable_place` taking the place before the key is
-    /// judged, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
+    /// the canon key declares. Turned red by a queryable row whose place is taken before the door's
+    /// prologue judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_queryable_judges_its_key_before_it_takes_a_place() {
