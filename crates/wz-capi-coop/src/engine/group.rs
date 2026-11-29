@@ -29,7 +29,7 @@ use core::cell::{Cell, RefCell};
 use core::net::SocketAddr;
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
-use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
+use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport};
@@ -655,8 +655,6 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     /// Whether this join is still to ask the group for its members' keyexprs
     /// ([`Self::owes_keyexpr_ask`]).
     keyexpr_ask_owed: Cell<bool>,
-    /// The write filters that asked this join of the group, each by the interest id it asked by.
-    filters: RefCell<Vec<(FilterId, u64)>>,
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
@@ -881,7 +879,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             input,
             shared,
             keyexpr_ask_owed,
-            filters: RefCell::new(Vec::new()),
         };
         Some((face, parts))
     }
@@ -1475,10 +1472,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     /// zenoh-pico peer puts its filter's Interest on its multicast transport
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`).
-    /// The group keeps the id for [`Self::end_filter`].
+    /// The filter's row keeps the id, which [`Self::end_filter`] is handed as the row goes.
     pub(super) fn ask_filter(
         &self,
-        filter: FilterId,
         interest_id: u64,
         plane: FilterPlane,
         keyexpr: &str,
@@ -1501,22 +1497,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
             Some((key.mapping_id, key.suffix)),
         ) {
             multicast_tx_interest(&interest, |message| self.push_lent(message));
-            self.filters.borrow_mut().push((filter, interest_id));
         }
     }
 
-    /// End on the group the Interest write filter `filter` asked it by: its `Interest(Final)`.
-    pub(super) fn end_filter(&self, filter: FilterId) {
-        let asked = {
-            let mut filters = self.filters.borrow_mut();
-            let at = filters.iter().position(|(asked, _)| *asked == filter);
-            at.map(|at| filters.remove(at).1)
-        };
-        if let (Some(interest_id), false) = (asked, self.has_ended()) {
-            multicast_tx_interest(&interest_final(interest_id), |message| {
-                self.push_lent(message)
-            });
+    /// End on the group the Interest `interest_id` a write filter asked it by, read off the
+    /// filter's row as it goes: its `Interest(Final)`, where the group's declarations ask filters
+    /// (`GroupDeclarations::asks_for_filters`). The group keeps no list of what asked it; a member
+    /// told the end of an Interest it was not asked (one asked before this join of the group) has
+    /// nothing to end.
+    pub(super) fn end_filter(&self, interest_id: u64) {
+        if self.has_ended() || !self.join.declarations.asks_for_filters() {
+            return;
         }
+        multicast_tx_interest(&interest_final(interest_id), |message| {
+            self.push_lent(message)
+        });
     }
 
     /// Put a publication on the group, naming its key by the declaration the group was told when

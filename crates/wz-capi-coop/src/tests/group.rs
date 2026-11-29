@@ -1272,6 +1272,42 @@ mod mapped {
         SessionDrive::close(&*first);
     }
 
+    /// A write filter's Interest ends on the group from the filter's row as it goes: one datagram
+    /// leaves at the filter's declaration, its Interest, and one at its undeclaration, the Interest's
+    /// Final by the id the row held, with no list of what asked the group kept beside the session's
+    /// tables. No read task runs, so each datagram is written on this thread before the call
+    /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
+    /// nothing on the groups (`GroupFace::end_filter` left out of `CoopEngine::unwatch`).
+    #[test]
+    fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .count()
+        };
+        let before = sent();
+        let filter = member
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/mapped/f",
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares a filter")
+            .id;
+        assert_eq!(sent() - before, 1, "CONTROL: the filter's Interest left");
+        member.undeclare_write_filter(filter);
+        assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
+        SessionDrive::close(&*member);
+    }
+
     /// A write filter asks the group for its members' subscribers, and the answer of a member
     /// whose subscriber was declared before this session joined, which it never heard announced,
     /// opens the filter: it holds a put back until then, and not after.

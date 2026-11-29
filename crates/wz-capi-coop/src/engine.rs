@@ -11566,11 +11566,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if let Some(held) = unwatched.held {
                     core.let_go_of_keyexpr(held, tx);
                 }
-                // A listener's own filter asked no group.
+                // A listener's own filter asked no group; a filter's Interest, read off its row,
+                // ends on each group it asked.
                 #[cfg(feature = "group")]
-                if let WatchedRow::Filter(handle) = what {
+                if let (WatchedRow::Filter(_), Some(interest)) = (what, unwatched.interest_final) {
                     for group in core.transport.groups() {
-                        group.end_filter(row_id(handle));
+                        group.end_filter(u64::from(interest));
                     }
                 }
                 unwatched.row
@@ -11756,9 +11757,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .any(|group| group.declarations().asks_for_filters())
                 });
             #[cfg(feature = "group")]
-            if let Some(((plane, wire), handle)) = asked {
+            if let Some(((plane, wire), _)) = asked {
                 for group in core.transport.groups() {
-                    group.ask_filter(row_id(handle), u64::from(declared.id), plane, keyexpr, wire);
+                    group.ask_filter(u64::from(declared.id), plane, keyexpr, wire);
                 }
             }
             #[cfg(feature = "liveliness")]
