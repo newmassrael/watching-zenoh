@@ -1765,7 +1765,7 @@ pub struct LinkStamps {
     pub keepalive_tick_at: Option<u64>,
 }
 
-use crate::due_word::{DueWord, DUE_READING, DUE_READ_ANEW};
+use crate::due_word::{DueLend, DueWord, DUE_READING, DUE_READ_ANEW};
 
 /// R311y205 (transport-multilink IMPL-2a) — the PER-LINK state: exactly the 5
 /// fields that belong to ONE physical link, not the logical session. Split out
@@ -3507,10 +3507,19 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     params: SessionInitParams,
     clock: T,
     seed: LinkSeed,
+    /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
+    due: Option<DueLend<R::Word>>,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
+    /// Keep the link's due in `lend`'s word, a row's of the table that holds the link
+    /// (`crate::due_word`), rather than in a word of its own.
+    pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
+        self.due = Some(lend);
+        self
+    }
+
     /// Write the link's half at `link` and the session's kernel at `core`, each field by field.
     ///
     /// # Safety
@@ -3524,11 +3533,12 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             params,
             clock,
             seed,
+            due,
         } = self;
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
-            SessionLinkActions::<R, T>::init_link(link, driver, &seed);
+            SessionLinkActions::<R, T>::init_link(link, driver, &seed, due);
             SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
         }
     }
@@ -3633,6 +3643,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             params,
             clock,
             seed,
+            due: None,
         })?;
         Ok(Self {
             link,
@@ -3677,7 +3688,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let seed = LinkSeed::open::<R>(&driver);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
-            Self::init_link(core::ptr::addr_of_mut!((*at).link), driver, &seed);
+            Self::init_link(core::ptr::addr_of_mut!((*at).link), driver, &seed, None);
             Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
@@ -3708,11 +3719,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// # Safety
     ///
     /// `at` is valid for writes of a `LinkState` and holds no live value.
-    unsafe fn init_link(at: *mut LinkState<R>, driver: R::LinkSink, seed: &LinkSeed) {
+    unsafe fn init_link(
+        at: *mut LinkState<R>,
+        driver: R::LinkSink,
+        seed: &LinkSeed,
+        due: Option<DueLend<R::Word>>,
+    ) {
         #[cfg(not(feature = "transport-stats"))]
         let _ = seed;
-        // Asked before the driver's handle moves into the transmit half.
-        let due = DueWord::of(R::lent_due(&driver));
+        let due = DueWord::of(due);
         write_fields!(
             at,
             LinkState {
