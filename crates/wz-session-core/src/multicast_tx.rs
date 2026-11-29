@@ -407,8 +407,12 @@ pub enum MulticastTxFraming {
         /// The band its publisher chose.
         priority: Priority,
     },
-    /// A declaration or an interest: the DEFAULT band and no frame `ext_qos`, reliable, and
-    /// droppable as its own `ext_qos` says.
+    /// A declaration or an interest: the Control band, reliable, its congestion control and
+    /// express flag its own `ext_qos`'s, as a link sends it. The group's conduits map the band
+    /// as they map every message's: a group without QoS has one conduit, DEFAULT, and its frame no
+    /// `ext_qos`, as zenoh's one pipeline maps a message by the stages its transport was built
+    /// with (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// If the queue is not QoS, it means that we only have one priority with index 0.`).
     Control {
         /// The message's `ext_qos`.
         qos: crate::sample::QosLevel,
@@ -499,7 +503,7 @@ impl MulticastTxFraming {
                 reliable,
                 priority,
             } => publication_frame_meta(qos, reliable, priority, params),
-            Self::Control { qos } => control_frame_meta(qos),
+            Self::Control { qos } => publication_frame_meta(qos, true, Priority::Control, params),
         }
     }
 }
@@ -531,27 +535,6 @@ fn publication_frame_meta(
         reliable,
         droppable: is_droppable(reliable, qos.congestion()),
         express: qos.is_express(),
-    }
-}
-
-/// How a declaration or an interest is framed: DEFAULT-band, no frame `ext_qos`, reliable, and
-/// droppable as its own `ext_qos` says.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-fn control_frame_meta(qos: crate::sample::QosLevel) -> FrameMeta {
-    FrameMeta {
-        priority: Priority::DEFAULT,
-        ext_qos: None,
-        reliable: true,
-        droppable: is_droppable(true, qos.congestion()),
-        express: false,
     }
 }
 
@@ -2241,6 +2224,26 @@ mod qos_emit_tests {
             1,
             "minted on the DEFAULT conduit"
         );
+    }
+
+    /// A declaration rides the Control band as a link sends it, mapped by the group's conduits: a
+    /// group that runs QoS frames it on its Control conduit with the frame's `ext_qos` naming it,
+    /// one without frames it on its one DEFAULT conduit with none, as zenoh's pipeline maps every
+    /// message. Turned red by a framing that puts a declaration on DEFAULT whatever the group runs,
+    /// or one that names Control on a group without QoS.
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn a_declaration_rides_the_control_band_the_groups_conduits_map() {
+        let item = MulticastTxItem::Declare {
+            declare: Box::new(crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap()),
+        };
+        let with_qos = MulticastTxMeta::of_item(&item, &params(true)).0;
+        assert_eq!(with_qos.priority, Priority::Control);
+        assert_eq!(with_qos.ext_qos, Some(Priority::Control));
+        assert!(with_qos.reliable);
+        let without = MulticastTxMeta::of_item(&item, &params(false)).0;
+        assert_eq!(without.priority, Priority::DEFAULT);
+        assert_eq!(without.ext_qos, None);
     }
 }
 
