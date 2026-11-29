@@ -187,6 +187,15 @@ fn lent_projection<'q, 'f: 'q>(
     }
 }
 
+/// A Request the in-place receive lent, as its dispatch reads it: the record's view and, on a heap
+/// engine, the QoS the host's ingress gave it, delivered in place of the one its chain carries.
+#[derive(Clone, Copy)]
+pub(super) struct LentRequest<'r, 'f> {
+    pub(super) view: &'r RequestView<'f>,
+    #[cfg(feature = "alloc")]
+    pub(super) effective_qos: Option<crate::sample::QosLevel>,
+}
+
 impl QueryPeer {
     /// Dispatch a Request the in-place receive path lent: the queryable side of
     /// [`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace),
@@ -203,14 +212,14 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
-        #[cfg(feature = "alloc")] effective_qos: Option<crate::sample::QosLevel>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        let request = lent.view;
         // As the owned path: a Query that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
         if matches!(request.body, RequestViewVariant::CodecZenohQuery(_))
@@ -224,7 +233,7 @@ impl QueryPeer {
         // record, where it gave one.
         let (target, carried) = read_envelope_extensions(request);
         #[cfg(feature = "alloc")]
-        let qos = effective_qos.unwrap_or(carried);
+        let qos = lent.effective_qos.unwrap_or(carried);
         #[cfg(not(feature = "alloc"))]
         let qos = carried;
         let envelope = QueryEnvelope {
@@ -245,8 +254,7 @@ impl QueryPeer {
                 .dispatch_owned_projection(
                     queryables,
                     cx,
-                    request,
-                    effective_qos,
+                    lent,
                     spaces,
                     pending_replies,
                     pending_final_rids,
@@ -443,8 +451,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        request: &RequestView<'_>,
-        effective_qos: Option<crate::sample::QosLevel>,
+        lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
         pending_final_rids: &mut FinalStage<S>,
@@ -453,9 +460,9 @@ impl QueryPeer {
     {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a decoded Request.
-        if let Some(mut owned) = project_request(request) {
+        if let Some(mut owned) = project_request(lent.view) {
             // The projection is dispatched with the QoS the host's ingress gave the record.
-            if let Some(qos) = effective_qos {
+            if let Some(qos) = lent.effective_qos {
                 if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
                     return;
                 }

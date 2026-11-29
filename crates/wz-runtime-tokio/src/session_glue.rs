@@ -2462,14 +2462,15 @@ mod tests {
         }
     }
 
-    /// A turn of the loop reads the clock once, when the link has returned what it read: that
-    /// reading is the receipt the session stamps and the time the turn hands back for the loop's
-    /// own use, and the dispatch reads no clock of its own. The turn's reading is far from the
-    /// session's own clock, which a stamp of that clock would show. Turned red by a decode that
-    /// stamps a reading of its own, or a turn that reads the clock twice.
+    /// A turn of the loop reads the clock once, when the link has returned what it read, and hands
+    /// that reading back for the loop's own use. A control message the receive reads where it lies
+    /// (a KeepAlive here) is stamped at the session's own clock, as the in-place read of every
+    /// message that is not a `Frame` stamps it, and not at the turn's reading, which is far from
+    /// that clock. Turned red by a turn that reads the clock twice, or by a control read that
+    /// carries the turn's time down to its stamp.
     #[cfg(feature = "codec-keep-alive")]
     #[tokio::test]
-    async fn a_turn_stamps_its_receipt_at_its_one_reading_of_the_clock() {
+    async fn a_turn_reads_the_clock_once_and_a_control_message_keeps_the_sessions_clock() {
         const TURN_MS: u64 = 7_000_000;
         let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
             Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
@@ -2493,10 +2494,12 @@ mod tests {
             (1, TURN_MS),
             "the turn reads the clock once and hands the reading back"
         );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|stamp| *stamp),
+        let stamp = actions.link.fact_last_inbound_at(|stamp| *stamp);
+        assert!(stamp.is_some(), "the KeepAlive is a receipt");
+        assert_ne!(
+            stamp,
             Some(TURN_MS),
-            "the receipt is stamped at the turn's reading"
+            "a control message is stamped at the session's clock, not the turn's reading"
         );
     }
 

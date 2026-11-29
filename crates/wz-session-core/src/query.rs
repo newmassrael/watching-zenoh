@@ -3945,9 +3945,11 @@ impl QueryPeer {
             self.dispatch_request_in_place(
                 queryables,
                 cx,
-                request,
-                #[cfg(feature = "alloc")]
-                record.effective_qos(),
+                in_place::LentRequest {
+                    view: request,
+                    #[cfg(feature = "alloc")]
+                    effective_qos: record.effective_qos(),
+                },
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
                 pending_replies,
                 pending_final_rids,

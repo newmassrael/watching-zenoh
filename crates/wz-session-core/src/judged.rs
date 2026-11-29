@@ -333,7 +333,7 @@ impl<'a> JudgedFacts<'a> {
                 query
                     .extensions
                     .entries()
-                    .map_or(0, |exts| crate::ext_view::query_value_payload_len(exts)),
+                    .map_or(0, crate::ext_view::query_value_payload_len),
                 attachment_len(
                     query.extensions.entries().unwrap_or_default(),
                     crate::ext_header::body_ext_id::QUERY_ATTACHMENT,
