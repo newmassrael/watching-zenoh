@@ -2443,8 +2443,6 @@ trait KeyedRow {
 /// What a declared entity's row says of its declaration.
 trait Entity: KeyedRow {
     fn entity_id(&self) -> EntityId;
-    /// The declarations the row holds ([`EntityKey::holds`]).
-    fn key_holds(&self) -> HeldKeyexprs;
     /// Retire what the row calls ([`RowCallback::retire`]): `true` when no call of it runs.
     fn retire(&self) -> bool;
     /// Whether the row, retired, has no call left running ([`RowCallback::drained`]).
@@ -2461,9 +2459,6 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
 impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     fn entity_id(&self) -> EntityId {
         self.id
-    }
-    fn key_holds(&self) -> HeldKeyexprs {
-        self.key.holds()
     }
     fn retire(&self) -> bool {
         self.callback.retire()
