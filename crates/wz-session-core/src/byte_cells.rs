@@ -355,6 +355,17 @@ impl<F: CellFlag> CountedByteCells<F> {
             .count()
     }
 
+    /// The head of the buffer whose bytes hold `at`, as a payload lent from it names it to a holder
+    /// that may keep a share of it ([`PayloadCell`]); `None` for an address in no buffer of the
+    /// table, and for a table whose count is not atomic, whose buffers no holder on another thread
+    /// may share.
+    pub fn payload_cell(&self, at: *const u8) -> Option<PayloadCell> {
+        if !<F::Count as CountCell>::ATOMIC {
+            return None;
+        }
+        self.head_of(at).map(|head| PayloadCell(head.cast::<u8>()))
+    }
+
     /// The head of the buffer whose bytes hold `at`, `None` for an address in no buffer of the
     /// table (a head among them).
     pub fn head_of(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
@@ -365,6 +376,20 @@ impl<F: CellFlag> CountedByteCells<F> {
             .checked_sub(CELL_HEAD)
             .is_some_and(|byte| byte < self.size);
         (cell < self.count && in_bytes).then(|| self.head_at(cell))
+    }
+}
+
+/// The head of the receive buffer a lent payload lies in ([`CountedByteCells::payload_cell`]): a
+/// [`CellHead`] of an atomic count, 16 bytes aligned to 16, whose count a holder that keeps the
+/// payload adds itself to and lets go of on any thread; the buffer is its table's again when the
+/// count reaches 0. Named only while the read that lent the payload holds the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayloadCell(NonNull<u8>);
+
+impl PayloadCell {
+    /// The head's address.
+    pub fn head(self) -> NonNull<u8> {
+        self.0
     }
 }
 
@@ -1116,6 +1141,53 @@ mod tests {
         );
         drop((second, again));
         assert_eq!(table.in_use(), 0);
+    }
+
+    /// A payload lent from a counted table is named by its buffer's head only where the count is
+    /// atomic, so a holder on another thread may let its share go; a table of one task's cells
+    /// names none, and its payloads are copied when kept. Turned red by a `payload_cell` that
+    /// names a buffer whose count a share on another thread would race.
+    #[cfg(target_has_atomic = "8")]
+    #[test]
+    fn a_payload_names_its_buffer_only_in_a_table_of_atomic_counts() {
+        let atomic_flags = [AtomicBool::new(false)];
+        let cell_flags = [Cell::new(false)];
+        let mut atomic_memory = Aligned([0; 96]);
+        let mut cell_memory = Aligned([0; 96]);
+        // SAFETY: one flag and one cell of 48 bytes, aligned to 16, in this frame, which outlives
+        // each table and every claim of it; nothing else claims from either.
+        let (atomic, cells) = unsafe {
+            (
+                CountedByteCells::within(
+                    LentByteCells::over(
+                        NonNull::from(&atomic_flags).cast::<AtomicBool>(),
+                        NonNull::from(&mut atomic_memory).cast::<u8>(),
+                        48,
+                        1,
+                    ),
+                    32,
+                )
+                .expect("an atomic table"),
+                CountedByteCells::within(
+                    LentByteCells::over(
+                        NonNull::from(&cell_flags).cast::<Cell<bool>>(),
+                        NonNull::from(&mut cell_memory).cast::<u8>(),
+                        48,
+                        1,
+                    ),
+                    32,
+                )
+                .expect("a table of cells"),
+            )
+        };
+        let shared = atomic.claim().expect("a buffer");
+        let named = atomic.payload_cell(shared.as_slice()[4..].as_ptr());
+        assert_eq!(
+            named.map(PayloadCell::head),
+            Some(shared.head().cast::<u8>())
+        );
+        let kept = cells.claim().expect("a buffer");
+        assert_eq!(cells.payload_cell(kept.as_slice()[4..].as_ptr()), None);
     }
 
     /// A table whose cells are not whole heads, or do not hold a head and the buffer, lays out no

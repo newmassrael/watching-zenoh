@@ -3765,6 +3765,11 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// wait names it by value.
     #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
     wake: Option<StackWake>,
+    /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
+    /// so a subscriber that keeps its payload takes a share of the buffer (`Core::payload_cell`).
+    /// None where the links take their buffers on use.
+    #[cfg(not(wz_on_use))]
+    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -7261,6 +7266,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .find_map(|face| face.up().filter(|_| face.id == id))
     }
 
+    /// The head of the receive buffer `payload` lies in, for a subscriber that keeps the payload to
+    /// take a share of the buffer rather than copy it: named only while the pool keeps another
+    /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
+    /// payload or one that lies in no buffer of the pool.
+    #[cfg(not(wz_on_use))]
+    fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
+        let pool = self.rx_shares.as_ref()?;
+        if payload.is_empty() || pool.in_use() >= pool.capacity() {
+            return None;
+        }
+        pool.payload_cell(payload.as_ptr())
+    }
+
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, &FaceLink<C, L>)> {
         self.transport
@@ -8518,6 +8536,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // read out of where it lies once, below, into the part of the engine that keeps it, the
         // links' tables first, or let go of there.
         let lent = held.let_go();
+        #[cfg(not(wz_on_use))]
+        let rx_shares = {
+            use wz_runtime_coop::link_storage::BufferSource;
+            lent.transport
+                .links
+                .tables()
+                .map(wz_runtime_coop::link_storage::LinkTables::rx)
+        };
         // SAFETY: each table is read out of the lend once, here, and nothing drops the lend.
         unsafe {
             links.lend_buffers(core::ptr::read(&lent.transport.links));
@@ -8670,6 +8696,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .write(RegistryLend::over(lent.steps.registry.share()));
             #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
             addr_of_mut!((*at).wake).write(wake);
+            #[cfg(not(wz_on_use))]
+            addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
@@ -8782,6 +8810,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     registry_lend: _,
                 #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
                     wake: _,
+                #[cfg(not(wz_on_use))]
+                    rx_shares: _,
                 entropy: _,
                 config: _,
                 policy: _,

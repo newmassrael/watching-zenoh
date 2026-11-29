@@ -647,6 +647,11 @@ impl<F: CellFlag> LinkTables<F> {
         self.rx.size()
     }
 
+    /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
+    pub const fn rx(&self) -> CountedByteCells<F> {
+        self.rx
+    }
+
     /// How many links hold buffers of these tables now.
     pub fn in_use(&self) -> usize {
         self.places.unwrap_or(self.tx).in_use()
