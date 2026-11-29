@@ -224,6 +224,7 @@ and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.ro
 | lane, step | seam | how U2 takes it |
 |---|---|---|
 | U1 P1 (the core's inherent methods) | the core call of every family body | the family bodies call the request methods by the port's names now; P1 changes the receiver alone |
+| doors-g, P1's handle model (a C owned handle is the session row's slot handle, no second place per entity) | how a family maps the handle to the row; `TypeFacts.drop`; D1's place fill | the families read word 0 of the owned block as the handle and a zero block as null, which the slot handle keeps; once every entity's release is one call over its slot handle, the retire rows' releases are one function and D1 writes the handle the declaration answers in place of a filled place. D1 is written on doors-g's handle model, not beside it |
 | U1 K1, K3, R1 | the place a declaration fills, a row's fields, the open | D2 and A1's row fields wait on them; S1 is R1's deletion read in this area |
 | entity-machine E3, E5 | `DeclareRequest`, `EntityOrder`, one store | D1 builds on E5; the token joins D1's table with E3's one store |
 | doors-l4 (`door::DeclareRow`) | the declare rows | D1 keeps the row and replaces its kind function by facts |
