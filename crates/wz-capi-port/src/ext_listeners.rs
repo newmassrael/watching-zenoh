@@ -180,7 +180,9 @@ struct Book {
     next_seq: u64,
     /// Whether a declaration that finds no free row adds a block of rows.
     grows: bool,
-    blocks: Vec<Box<[Row; BLOCK]>>,
+    /// The rows added past the table's own, `BLOCK` to each block: each block a slice of the heap of
+    /// its own, so a walk that reads a row by its address keeps reading it while the list grows.
+    blocks: Vec<Box<[Row]>>,
     /// The retractions waiting for a running call, which a test reads to know one is held there.
     #[cfg(test)]
     waiting: usize,
@@ -286,7 +288,7 @@ impl ExtListenerRows {
             None if book.grows => {
                 let index = Self::len(&book);
                 book.blocks
-                    .push(Box::new(core::array::from_fn(|_| Row::vacant())));
+                    .push((0..BLOCK).map(|_| Row::vacant()).collect());
                 match self.row_at(&book, index) {
                     Some(row) => (index, row),
                     None => return Err(listener),
