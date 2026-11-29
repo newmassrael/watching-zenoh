@@ -258,6 +258,9 @@ impl OwnDeclaration {
     /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
     /// nothing, for a key longer than a row of the session holds, which is checked before
     /// anything is declared so that no declaration is sent for an entity the session cannot keep.
+    // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
+    // one body, which each would otherwise carry a copy of.
+    #[inline(never)]
     fn take<E: SessionEngine + ?Sized>(
         engine: &E,
         keyexpr: &str,
