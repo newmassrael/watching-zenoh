@@ -77,7 +77,7 @@ use wz_session_mcu::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz_session_mcu::app_layer::{NoReplies, SlotApp, SlotDispatch};
 use wz_session_mcu::connect_manager::{CommanderList, Commanders, PeerStore, StoreNode};
 use wz_session_mcu::run_arena::{run_bytes_needed, RunArena};
-use wz_session_mcu::slot_admin::AcceptingAdminNode;
+use wz_session_mcu::slot_admin::{AcceptingAdminNode, NodeRefused};
 use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
 use wz_tls_mbedtls::channel::Identity;
@@ -167,8 +167,11 @@ const RUN: usize = run_bytes_needed(&[
         core::mem::size_of::<RefCell<Factory>>(),
         core::mem::align_of::<RefCell<Factory>>(),
     ),
-    (core::mem::size_of::<Node>(), core::mem::align_of::<Node>()),
+    (core::mem::size_of::<NodeCell>(), core::mem::align_of::<NodeCell>()),
 ]);
+
+/// The node as it is built in the arena: made there whole, or the reason it could not be.
+type NodeCell = Result<Node, NodeRefused>;
 
 type Slots =
     SessionSlots<CoopRuntime<Clock, Driver>, CoopTime<Clock>, Driver, ZephyrEntropy, SESSIONS>;
@@ -648,23 +651,29 @@ fn start() -> Result<Running, i32> {
         })
         .ok_or(3)?;
     let factory: &'static RefCell<Factory> = factory;
-    let node = AcceptingAdminNode::new(
-        host,
-        stack,
-        acceptor,
-        factory,
-        &CONTROL.control,
-        &STORAGE.peers,
-        &CONTROL.status,
-        zid_text.prefix(),
-        "peer",
-        SessionTimeouts::from_build(),
-    )
-    .map_err(|_| {
+    // Made by the arena's call, where it is kept: a node made here and handed to the arena is a
+    // value of this frame, and so of the frame beneath every dial the node's start makes.
+    let node = STORAGE
+        .run
+        .put(|| {
+            AcceptingAdminNode::new(
+                host,
+                stack,
+                acceptor,
+                factory,
+                &CONTROL.control,
+                &STORAGE.peers,
+                &CONTROL.status,
+                zid_text.prefix(),
+                "peer",
+                SessionTimeouts::from_build(),
+            )
+        })
+        .ok_or(3)?;
+    let Ok(node) = node else {
         log(c"wz: FAIL - the node's admin keys do not fit");
-        3
-    })?;
-    let node = STORAGE.run.put(|| node).ok_or(3)?;
+        return Err(3);
+    };
     if let Some(peer) = PEER_ZID.as_slice().first() {
         let now_ms = Clock::default().now_us() / 1000;
         if node
