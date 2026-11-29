@@ -340,11 +340,10 @@ mod lent_tx;
 #[cfg(feature = "session-slot")]
 pub use lent_tx::TransmitPlace;
 pub use lent_tx::{AtOnce, GroupTransmit, LentDriver, LentRuntime, LentSink, LentStore};
-// What a group's holder and its session share, made as one value where the group is joined.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+// What a group's holder and its session share, made as one value the holder places where the group
+// is joined.
 mod shared;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use shared::GroupShared;
+pub use shared::{GroupShared, JoinCells};
 
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
@@ -1092,7 +1091,7 @@ impl ExecutorPass {
 
 /// The transmit state a pump sends through: its own, or the one its holder's producers share.
 /// Either is the group's `GroupTx`; the pump frames nothing itself.
-enum PumpTx<C: ClockSource> {
+enum PumpTx<'a, C: ClockSource> {
     /// The pump's own, kept by value, the pump's transport lent to its driver for each call that
     /// sends.
     Own(GroupTransmit<C>),
@@ -1103,13 +1102,13 @@ enum PumpTx<C: ClockSource> {
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    Shared(alloc::rc::Rc<dyn GroupTxAnswers>),
+    Shared(&'a dyn GroupTxAnswers),
     /// None could be made: the heap refused the driver's buffers or its cell, or the place of
     /// fixed size held another's. The session is lost at its open, before it sends anything.
     Unmade,
 }
 
-impl<C: ClockSource> PumpTx<C> {
+impl<C: ClockSource> PumpTx<'_, C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
     fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
@@ -1305,7 +1304,7 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     pass: ExecutorPass,
     // The group's transmit state: what the pull seam yields is sent through it, its driver holds
     // what the socket refused, and its numbers are what the JOIN advertises.
-    tx: PumpTx<C>,
+    tx: PumpTx<'a, C>,
     // When the last JOIN left, on the clock's epoch: the beacon is due a `join_interval_ms` after
     // it, as a link's keep-alive is due after what it last sent. `None` while a JOIN is owed at
     // once.
@@ -1337,7 +1336,7 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     // The cells of the join whose meter the transport messages the group receives are spaced on;
     // `None` for a holder that keeps none.
     #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    meter: Option<GroupShared>,
+    meter: Option<GroupShared<'a>>,
 }
 
 impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
@@ -1403,7 +1402,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         policy: &SessionPolicy,
         runtime: &'a CoopRuntime<C>,
         transport: &'a mut T,
-        stage: alloc::rc::Rc<dyn GroupTxAnswers>,
+        stage: &'a dyn GroupTxAnswers,
     ) -> Self {
         Self::made(
             table,
@@ -1456,11 +1455,11 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         self.tx.stats()
     }
 
-    /// Space on the meter of `shared` ([`GroupShared::meter`]), the cells of the join its holder
+    /// Space on the meter of `shared` ([`JoinCells::meter`]), the cells of the join its holder
     /// keeps and reads, each transport message the group receives, at the seam its counters count
     /// it (`IntervalTap`), whether or not the build counts them.
     #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    pub fn attach_meter(&mut self, shared: GroupShared) {
+    pub fn attach_meter(&mut self, shared: GroupShared<'a>) {
         self.meter = Some(shared);
     }
 
@@ -1486,7 +1485,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         runtime: &'a CoopRuntime<C>,
         transport: &'a mut T,
         pass: ExecutorPass,
-        tx: PumpTx<C>,
+        tx: PumpTx<'a, C>,
     ) -> Self {
         // The shared parameter-object SSOT (R311ls/R311lt).
         let MulticastDriveConfig {
@@ -2090,13 +2089,13 @@ where
 #[cfg(not(feature = "session-slot"))]
 struct GroupHolding {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    shared: Option<GroupShared>,
+    shared: Option<GroupShared<'static>>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    tx_stage: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
+    tx_stage: Option<&'static dyn GroupTxAnswers>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -2177,7 +2176,7 @@ where
     let mut pump = MulticastPump::over(dispatcher, config, policy, &runtime, &mut transport);
     #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
     if let Some(shared) = &shared {
-        pump.attach_meter(shared.clone());
+        pump.attach_meter(*shared);
     }
     loop {
         // A JOIN the session's holder asked for is sent at this step.
@@ -2247,14 +2246,15 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     }
 
     /// The session shares the cells of its join with its holder, who keeps the value typed
-    /// ([`GroupShared`]): it sends its JOIN at the step after the holder asks for one
-    /// ([`GroupShared::ask_join`]), as well as on its cadence; it publishes there, after each of
-    /// its steps, when it is next due with nothing arriving on it ([`GroupShared::due_us`]), which
+    /// ([`JoinCells`], reached through a [`GroupShared`]): it sends its JOIN at the step after the
+    /// holder asks for one ([`JoinCells::ask_join`]), as well as on its cadence; it publishes there,
+    /// after each of its steps, when it is next due with nothing arriving on it
+    /// ([`JoinCells::due_us`]), which
     /// the holder waits for the group's input no longer than; and, with `resource-snapshot`, it
     /// spaces each transport message it receives on the value's meter
     /// (`MulticastPump::attach_meter`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_shared(mut self, shared: GroupShared) -> Self {
+    pub fn with_shared(mut self, shared: GroupShared<'static>) -> Self {
         self.holding.shared = Some(shared);
         self
     }
@@ -2284,7 +2284,7 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    pub fn with_tx_stage(mut self, stage: alloc::rc::Rc<dyn GroupTxAnswers>) -> Self {
+    pub fn with_tx_stage(mut self, stage: &'static dyn GroupTxAnswers) -> Self {
         self.holding.tx_stage = Some(stage);
         self
     }
@@ -3311,6 +3311,7 @@ mod tests {
         let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let cells = super::JoinCells::new(());
         let mut pump = MulticastPump::new(
             &mut dispatcher,
             MulticastDriveConfig {
@@ -3322,9 +3323,8 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let shared = super::GroupShared::new(());
-        pump.attach_meter(shared.unnamed());
-        let meter = shared.meter();
+        pump.attach_meter(super::GroupShared::of(&cells).unnamed());
+        let meter = cells.meter();
         assert_eq!(meter.reading().messages, 0, "nothing received yet");
 
         let mut theirs = params.clone();
