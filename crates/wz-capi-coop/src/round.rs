@@ -230,6 +230,18 @@ pub(crate) unsafe fn takes_a_group_read(
     move || !round.owes() && !round.lends_a_datagram() && unsafe { round.has_room(room) }
 }
 
+/// Whether `round` has the room `room` of one record, and nothing a source outside the read owes
+/// is still to come before it: what a link's gate asks before each datagram ([`RoundGate`]) and the
+/// link's sink before each further record of one (`FaceDispatch`), one answer for both.
+///
+/// # Safety
+/// The caller holds the session's lock ([`Round::has_room`]).
+#[cfg(any(test, wz_round))]
+pub(crate) unsafe fn takes_a_record(round: &Round, room: ReadRoom) -> bool {
+    // SAFETY: the caller's contract.
+    !round.owes() && unsafe { round.has_room(room) }
+}
+
 /// `pump`, which gives the session nothing while the round has not the room one record can take
 /// (`room`, decision Q4), nor while a record lies in the datagram a link lent: not the next
 /// datagram, and not the next record of one the link keeps. What the peer sends meanwhile waits in
@@ -287,7 +299,7 @@ impl<P> RoundGate<P> {
     /// still to come before it.
     fn has_room(&self) -> bool {
         // SAFETY: asked by the session's step alone, under the session's lock (`Self::new`).
-        !self.round.owes() && unsafe { self.round.has_room(self.room) }
+        unsafe { takes_a_record(&self.round, self.room) }
     }
 
     /// Whether the link is held back from receiving: a record lies in the datagram it lent last

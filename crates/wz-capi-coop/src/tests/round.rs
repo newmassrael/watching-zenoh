@@ -1056,8 +1056,46 @@ fn the_gate_reads_no_link_while_retractions_are_owed() {
     let gate = unsafe { RoundGate::new(Quiet, round, ONE) };
     round.owe(Owing::Retractions, true);
     assert!(!gate.takes_input(), "owed, no link is read");
+    // SAFETY: as above.
+    assert!(
+        !unsafe { crate::round::takes_a_record(&round, ONE) },
+        "owed, a link's sink takes no further record"
+    );
     round.owe(Owing::Retractions, false);
     assert!(gate.takes_input(), "CONTROL: nothing owed");
+}
+
+/// What a link's sink answers before each further record of a datagram is the round's room for
+/// one record, as its gate's before each datagram: an empty round takes one, a round left with
+/// less than a record's room takes none, and handed out it takes one again. Turned red by an
+/// answer that reads anything but the round's room and what it is owed (`round::takes_a_record`).
+#[test]
+fn a_links_sink_takes_another_record_while_the_round_has_a_records_room() {
+    use crate::round::takes_a_record;
+
+    let every = ReadRoom {
+        callbacks: caps::DELIVERY_LANE_CALLBACKS,
+    };
+    let round = round(4);
+    let seen: Noted = Arc::default();
+    let first = noting(1, &seen);
+    let datagram = [1u8, 2];
+    // SAFETY (each call): this thread is the round's one writer, and the datagram outlives the
+    // round's records of it.
+    assert!(unsafe { takes_a_record(&round, every) }, "an empty round");
+    unsafe { round.set_lending(Some(&datagram[..])) };
+    unsafe { round.offer_sample(first.call(), &borrowed(&datagram[..1]), true) };
+    unsafe { round.set_lending(None) };
+    assert!(
+        !unsafe { takes_a_record(&round, every) },
+        "one callback owed leaves less than a record owing every one"
+    );
+    unsafe { round.seal() };
+    assert!(round.deliver());
+    assert!(
+        unsafe { takes_a_record(&round, every) },
+        "handed out, the room is back"
+    );
 }
 
 /// A record the gate let through that holds its sender and finds no room is a defect: a debug
