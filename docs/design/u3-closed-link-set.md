@@ -273,6 +273,16 @@ a marker, so two members of one type do not overlap). Three crates (wz-runtime-c
 `ComposedLinks`, wz-capi-pico's composition in `session.rs`), the three wrappers' tests rewritten
 over the closed handle.
 
+**C3, as written.** C3a (wz-runtime-coop): a wrapping stack places its link through the stack it
+wraps (`PlacesLink<K, N>`). An open set places it behind its tables as before; a closed set
+(`ClosedSet<X, K>`) writes it in a cell of the session's table as `AddedLink`'s variant of its kind
+(`Ws`, `Serial`, `Pipe`; the group's driver stays `Held`), each kind under a discriminant of its
+own, so two kinds of one type do not overlap. Each wrapper's pump is `S::Pump` and its listener is
+named by type (`ListenerBeside`). C3b: `ComposedLinks::ClosedOver<K>` (wz-capi-coop) names the
+closed set over the kinds, wz-runtime-posix names each kind (`PosixWsLink`, `PosixSerialLink`,
+`PosixUnixpipeLink`, `WindowsWsLink`), and wz-capi-pico's `ReadSocketLinks` is closed in every
+build, over `Kinds<WsLink, SerialLink, PipeLink>`, each `NoLink` where the build has no such link.
+
 **TL1, read against the holders of a link's cells.** The step as twin-areas 9.5 lays it (a face's
 link by value in the face, every other handle a pointer that counts nothing) is sound only if every
 holder of such a pointer is let go of before the face drops its link. Read on this tree, three

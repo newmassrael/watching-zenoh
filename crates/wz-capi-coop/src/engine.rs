@@ -14817,6 +14817,11 @@ pub trait ComposedLinks {
     /// the set is closed over the group's driver too, as the one kind the engine adds
     /// (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
     type Closed;
+    /// The links `closed` makes where the build wraps them in stacks of its own that add the kinds
+    /// `K` (`wz_runtime_coop::ip_link::Kinds`, of WebSocket, serial and unixpipe links): each link
+    /// a wrapping stack makes is placed as a variant of the same one type, so the sessions read
+    /// every link of the build with no table between. [`Self::Closed`] is these over no kind.
+    type ClosedOver<K>;
 }
 
 impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, W, F> ComposedLinks
@@ -14835,11 +14840,19 @@ where
         wz_runtime_coop::session_drive::WaitedByOwner,
         F,
     >;
+    type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]
-    type Closed =
-        wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, W, wz_runtime_coop::ip_link::ClosedSet>;
+    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
+        U,
+        D,
+        L,
+        G,
+        N,
+        W,
+        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
+    >;
     #[cfg(feature = "group")]
-    type Closed = wz_runtime_coop::ip_stack::IpLinks<
+    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
         U,
         D,
         L,
@@ -14848,6 +14861,7 @@ where
         W,
         wz_runtime_coop::ip_link::ClosedSet<
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
+            K,
         >,
     >;
 }

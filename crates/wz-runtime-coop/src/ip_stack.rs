@@ -42,6 +42,12 @@ use wz_session_core::session_slot::SlotDriver;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
+#[cfg(all(
+    any(feature = "ws", feature = "serial", feature = "unixpipe"),
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+use crate::ip_link::AddedLink;
 #[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::PipeKind;
 #[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
@@ -49,13 +55,7 @@ use crate::ip_link::SerialKind;
 #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{AddedKind, ClosedSet, IpLink, LinkSet, OpenSet, PlacesLink};
-#[cfg(all(
-    any(feature = "ws", feature = "serial", feature = "unixpipe"),
-    feature = "alloc",
-    not(feature = "session-slot")
-))]
-use crate::ip_link::{AddedKinds, AddedLink};
+use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OpenSet, PlacesLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::TxStore;
@@ -795,12 +795,13 @@ where
     /// read makes on a link is the tag test and the variant's body, and no table is reached. `X` is
     /// the one kind of link the build's composer adds beside these, held as that type's
     /// [`IpLink::Added`] ([`crate::session_drive::HoldsLink`]); [`crate::ip_link::NoLink`] where
-    /// it adds none. A stack that wraps these to add links of its own takes them as they are made
-    /// ([`OpenSet`]).
+    /// it adds none. `K` are the kinds of link the stacks wrapping these add, each placed as an
+    /// added variant of the same type ([`PlacesLink`]); [`crate::ip_link::NoKinds`] where no
+    /// stack wraps them.
     #[must_use]
-    pub fn closed<X: SessionDatagramLink + BoxedLinkDriver + 'static>(
+    pub fn closed<X: SessionDatagramLink + BoxedLinkDriver + 'static, K: AddedKinds>(
         self,
-    ) -> IpLinks<U, D, L, G, N, W, ClosedSet<X>> {
+    ) -> IpLinks<U, D, L, G, N, W, ClosedSet<X, K>> {
         IpLinks {
             local: self.local,
             dial: self.dial,
@@ -3380,10 +3381,10 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn closed_links_are_read_as_the_stacks_one_type() {
-        use crate::ip_link::NoLink;
+        use crate::ip_link::{NoKinds, NoLink};
         use wz_session_core::link::BoxedLinkDriver;
 
-        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink>();
+        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         let datagram = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
@@ -3438,10 +3439,10 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_closed_link_answers_its_stores_as_its_variant() {
-        use crate::ip_link::NoLink;
+        use crate::ip_link::{NoKinds, NoLink};
         use wz_session_core::link::BoxedLinkDriver;
 
-        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink>();
+        let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink, NoKinds>();
         for at in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
             let opened = links.open_initiator(at).expect("a link");
             let whole = opened.pump.cell();
@@ -3622,6 +3623,128 @@ mod tests {
         assert_eq!(drops.get(), 2);
     }
 
+    /// A closed set over a `ws/` kind places the link a wrapping stack makes as its added variant
+    /// of that kind, in the one cell both the sink and the pump of the stack's one type read, and
+    /// answers the kind's driver from it. Turned red by a placed link written under another tag
+    /// (the held kind's, say), whose driver the stack would not find, by a pump and a sink on two
+    /// cells, or by a placed link the last handle does not drop once.
+    #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_closed_set_places_a_wrapping_stacks_link_as_its_kind() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        use crate::ip_link::{Kinds, NoLink};
+        use crate::link_storage::{copied_send, HeapTx, TxLender};
+
+        /// A link a wrapping stack makes: it sends nothing anywhere, and counts its drops.
+        struct Wrapped {
+            tx: TxLender<HeapTx>,
+            drops: Rc<Cell<u32>>,
+        }
+
+        impl Drop for Wrapped {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+            }
+        }
+
+        impl SessionDatagramLink for Wrapped {
+            fn service(&self) {}
+
+            fn try_recv(&self) -> Option<RxFrame> {
+                None
+            }
+        }
+
+        impl BoxedLinkDriver for Wrapped {
+            fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+                copied_send(self, bytes, reliability, Priority::DEFAULT)
+            }
+
+            fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+                self.tx.acquire(0)
+            }
+
+            fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+                self.tx.storage(slot)
+            }
+
+            fn tx_slot_send(
+                &self,
+                slot: TxSlot,
+                _start: usize,
+                _len: usize,
+                _reliability: Reliability,
+                _priority: Priority,
+            ) -> LinkSendOutcome {
+                self.tx.release(slot);
+                LinkSendOutcome::Sent
+            }
+
+            fn tx_slot_abort(&self, slot: TxSlot) {
+                self.tx.release(slot);
+            }
+
+            fn open_blocking(&self) {}
+
+            fn close_blocking(&self) {}
+
+            fn link_mtu(&self) -> usize {
+                4_321
+            }
+        }
+
+        /// The stack's links, closed over `Wrapped` as the `ws/` kind a wrapping stack adds.
+        type Closed = IpLinks<
+            Datagrams,
+            Dial,
+            NoDial,
+            NoGroups,
+            OneTask,
+            WaitsInLoop,
+            ClosedSet<NoLink, Kinds<Wrapped>>,
+        >;
+        /// How the stack places a link of that kind.
+        type Ws = WsKind<Wrapped>;
+
+        let drops = Rc::new(Cell::new(0));
+        let placed = <Closed as PlacesLink<Ws, OneTask>>::place(&None, true, |place| {
+            place.write(Wrapped {
+                tx: TxLender::new(HeapTx::new(1, 64)),
+                drops: Rc::clone(&drops),
+            })
+        })
+        .expect("a heap cell");
+        assert!(
+            matches!(&*placed, IpLink::Added(AddedLink::Ws(_))),
+            "the placed link is the stack's added variant of the ws/ kind"
+        );
+        assert_eq!(
+            <Closed as PlacesLink<Ws, OneTask>>::driver(&placed).map(BoxedLinkDriver::link_mtu),
+            Some(4_321),
+            "the stack answers the kind's driver from the placed link"
+        );
+        assert_eq!(
+            placed.link_mtu(),
+            4_321,
+            "a read through the whole link is the placed link's"
+        );
+        let at = CellRc::as_ptr(&placed);
+        let opened = <Closed as PlacesLink<Ws, OneTask>>::opened(placed);
+        assert!(
+            core::ptr::eq(CellRc::as_ptr(&opened.sink), at),
+            "the sink is the placed cell"
+        );
+        assert!(
+            core::ptr::eq(CellRc::as_ptr(opened.pump.cell()), at),
+            "the pump reads the same cell"
+        );
+        assert_eq!(drops.get(), 0, "the handles keep the link");
+        drop(opened);
+        assert_eq!(drops.get(), 1, "the last handle drops the link once");
+    }
+
     /// A closed link placed in a lent cell gives the cell back when its last handle goes, the link
     /// dropped whole as the variant it was written as. Turned red by a link whose tag does not name
     /// the variant written, whose drop would read another variant's field.
@@ -3634,8 +3757,8 @@ mod tests {
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let mut links =
-            IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<crate::ip_link::NoLink>();
+        let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
+            .closed::<crate::ip_link::NoLink, crate::ip_link::NoKinds>();
         let size = links.link_cell_bytes();
         let bytes = Arena::byte_cells_bytes(size, 1).expect("within the address space");
         let region: &'static mut [Block] =
