@@ -3434,10 +3434,7 @@ mod link_stamps {
     #[test]
     fn the_lease_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(250));
         let lease = actions.adopted_lease_ms();
@@ -3461,10 +3458,7 @@ mod link_stamps {
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let stamp_ms: u64 = 4_000;
         actions
             .link
@@ -3489,10 +3483,7 @@ mod link_stamps {
     #[test]
     fn the_declaration_watch_reads_the_stamps_the_lease_read() {
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         // A first event noted: the watch runs from the establishment.
         actions
@@ -3529,10 +3520,7 @@ mod link_stamps {
             super::NoEntropy,
         );
         engine.initialize().unwrap_or_else(|never| match never {});
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let expiry = 100 + 1 + actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -3590,7 +3578,7 @@ mod link_stamps {
     /// Timers that read the deadlines keep them: a step before the first of them falls due reads
     /// no stamp and no lease. The stamps and the peer's lease are words, read under no lock, so
     /// what a step reads is told by what it judges: the lease is cut short after the first step
-    /// through its door, which counts no move, and a step that read it again would judge the
+    /// through its door, which re-arms nothing, and a step that read it again would judge the
     /// earlier expiry. Turned red by timers that read the deadlines at every step.
     #[test]
     fn a_step_before_the_deadlines_fall_due_reads_none_of_them() {
@@ -3600,10 +3588,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         assert!(
             101 < 100 + 1 + actions.adopted_lease_ms(),
@@ -3614,12 +3599,13 @@ mod link_stamps {
             lease_checks(&mut timers, &mut engine, &actions, 100).is_empty(),
             "CONTROL: nothing is due at the establishment"
         );
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the step held the due it read");
         actions.fact_peer_open_lease_ms(|slot| *slot = Some(0));
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "CONTROL: the lease's door counts no move"
+            actions.link.held_due_ms(),
+            held,
+            "CONTROL: the lease's door re-arms nothing"
         );
         assert!(
             lease_checks(&mut timers, &mut engine, &actions, 101).is_empty(),
@@ -3644,21 +3630,18 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(100).is_empty());
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
         actions.link.note_received_at(250);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a receipt counts no move"
+            actions.link.held_due_ms(),
+            held,
+            "a receipt re-arms nothing"
         );
         assert!(
             step(100 + 1 + lease).is_empty(),
@@ -3674,7 +3657,7 @@ mod link_stamps {
 
     /// A stamp changed through its door may bring a deadline earlier, so the timers read the
     /// deadlines again at the next step; a door only read counts nothing. Turned red by a door that
-    /// counts no move when it changes its stamp (the earlier expiry missed), or one that counts a
+    /// re-arms nothing when it changes its stamp (the earlier expiry missed), or one that re-arms on a
     /// read.
     #[test]
     fn a_stamp_changed_through_its_door_has_the_timers_read_again() {
@@ -3684,27 +3667,25 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(900).is_empty());
-        let moved = actions.link.deadlines_moved();
+        let held = actions.link.held_due_ms();
+        assert!(held.is_some(), "CONTROL: the step held the due it read");
         let _ = actions.link.fact_established_at(|slot| *slot);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a door only read counts nothing"
+            actions.link.held_due_ms(),
+            held,
+            "a door only read re-arms nothing"
         );
         actions.link.fact_established_at(|slot| *slot = Some(10));
-        assert_ne!(
-            actions.link.deadlines_moved(),
-            moved,
-            "a door written counts"
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "a door written re-arms the due"
         );
         assert_eq!(
             step(10 + 1 + lease),
@@ -3713,9 +3694,8 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after the timers read the deadlines without it is read at the next step, though
-    /// it was armed by a store that counts nothing. Turned red by timers that compare the count
-    /// alone.
+    /// A duty armed after the timers read the deadlines without it is read at the next step: its
+    /// door re-arms the due. Turned red by an arming that leaves the held due.
     #[test]
     fn a_duty_armed_after_a_read_has_the_timers_read_again() {
         use crate::lease::LeaseCheckOutcome;
@@ -3732,10 +3712,7 @@ mod link_stamps {
             step(100).is_empty(),
             "CONTROL: no lease while the monitor is not running"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
@@ -3755,10 +3732,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         assert!(900 < 10 + 1 + lease, "CONTROL: 900 is before either expiry");
@@ -3806,8 +3780,8 @@ mod link_stamps {
         );
     }
 
-    /// A duty armed after a check is in the next step's due, though the store that armed it counts
-    /// no move: the due a step is told is never later than the duty's own. The CONTROL is the due
+    /// A duty armed after a check is in the next step's due, its door re-arming the due: the due a
+    /// step is told is never later than the duty's own. The CONTROL is the due
     /// before the duty is armed: none. Turned red by a due that keeps what the last check read
     /// after a duty was armed.
     #[test]
@@ -3825,10 +3799,7 @@ mod link_stamps {
             None,
             "CONTROL: nothing is armed"
         );
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
@@ -3838,22 +3809,86 @@ mod link_stamps {
         );
     }
 
+    /// A peer is lost a whole lease after the millisecond it was last heard in, and not before,
+    /// whenever the receipt came: the held due comes, the deadlines are read again and the time left
+    /// is held. Turned red by a check that judges the due it held without reading the receipt, or
+    /// that expires the peer at the stamp plus the lease.
+    #[test]
+    fn the_lease_expires_a_whole_lease_after_the_last_receipt() {
+        use crate::lease::LeaseCheckOutcome;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        actions.link.set_lease_armed(true);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let lease = actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
+        assert!(step(100).is_empty());
+        actions.link.note_received_at(500);
+        assert!(
+            step(500 + lease).is_empty(),
+            "a lease after the receipt's millisecond began, it has not wholly passed"
+        );
+        assert_eq!(step(500 + lease + 1), [LeaseCheckOutcome::Expired]);
+    }
+
+    /// Receipts that keep coming hold the peer for good, and the deadlines are read again once a
+    /// lease at most: a step between reads one word. Turned red by a due re-armed by a receipt (a
+    /// read at every step), or a lease judged on the due it held.
+    #[test]
+    fn receipts_that_keep_coming_hold_the_peer_with_one_read_a_lease() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        actions.link.set_lease_armed(true);
+        actions.link.fact_established_at(|slot| *slot = Some(0));
+        let lease = actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut reads = 0_u64;
+        let mut held = None;
+        for now_ms in (0..=10 * lease).step_by(7) {
+            actions.link.note_received_at(now_ms);
+            assert!(
+                lease_checks(&mut timers, &mut engine, &actions, now_ms).is_empty(),
+                "no check is judged while the peer is heard"
+            );
+            let due = actions.link.held_due_ms();
+            if due != held {
+                reads += 1;
+                held = due;
+            }
+        }
+        assert!(
+            (9..=11).contains(&reads),
+            "one read a lease, ten leases: {reads}"
+        );
+    }
+
     /// The first event of the peer's declarations begins their watch, which gives the lease a
-    /// deadline it did not have, and counts a move; a later one moves the watch only later and
-    /// counts nothing. Turned red by a first event that counts no move, or a later one that does.
+    /// deadline it did not have, and re-arms the due; a later one moves the watch only later and
+    /// re-arms nothing. Turned red by a first event that re-arms nothing, or a later one that does.
     #[cfg(feature = "declaration-sync-watch")]
     #[test]
-    fn the_first_event_of_the_peers_declarations_counts_a_move() {
+    fn the_first_event_of_the_peers_declarations_rearms_the_due() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        let before = actions.link.deadlines_moved();
+        let hold = |due_ms| {
+            actions.link.begin_due_read();
+            actions.link.hold_due(due_ms);
+        };
+        hold(7);
         actions.note_declaration_progress(IterationEvent::AppWake);
-        let begun = actions.link.deadlines_moved();
-        assert_ne!(begun, before, "the watch begun");
+        assert_eq!(actions.link.held_due_ms(), None, "the watch begun");
+        hold(7);
         actions.note_declaration_progress(IterationEvent::AppWake);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            begun,
+            actions.link.held_due_ms(),
+            Some(7),
             "a later event moves the watch only later"
         );
     }
@@ -3867,18 +3902,16 @@ mod link_stamps {
     fn a_build_without_the_declaration_watch_wakes_for_the_lease_alone() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        let before = actions.link.deadlines_moved();
+        actions.link.begin_due_read();
+        actions.link.hold_due(7);
         actions.note_declare_finals_in(IterationEvent::AppWake);
         actions.note_declare_finals_in(IterationEvent::AppWake);
         assert_eq!(
-            actions.link.deadlines_moved(),
-            before,
-            "no watch begun, so no deadline moved"
+            actions.link.held_due_ms(),
+            Some(7),
+            "no watch begun, so the due is not re-armed"
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
@@ -3924,10 +3957,7 @@ mod link_stamps {
         actions.link.fact_established_at(|slot| *slot = Some(1));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
         assert_eq!(
@@ -4145,6 +4175,39 @@ mod link_stamps {
         assert_eq!(step(interval), [K::Emitted], "the first tick was silent");
         assert!(step(interval + 1).is_empty(), "the next tick runs");
         assert_eq!(step(2 * interval), [K::Emitted], "and the next");
+    }
+
+    /// Through the timers a keepalive is sent only after a whole interval of the line's silence: a
+    /// frame in a tick holds that tick's back, and the silent tick after it ends in one. Turned red
+    /// by timers that send at the end of a tick the line spoke in, or skip a silent one.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_timers_send_a_keepalive_only_after_a_silent_interval() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut step = |now_ms| keepalive_checks(&mut timers, &mut engine, &actions, now_ms);
+        assert!(step(0).is_empty(), "the first tick runs");
+        actions
+            .link
+            .tx
+            .spoke
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            step(interval),
+            [K::WithinInterval],
+            "the line spoke in the first tick"
+        );
+        assert!(step(2 * interval - 1).is_empty(), "the second tick runs");
+        assert_eq!(
+            step(2 * interval),
+            [K::Emitted],
+            "the second tick was silent"
+        );
     }
 
     /// Two judges that read the same deadlines (the tokio pacer beside the drive loop) end the
@@ -4727,10 +4790,7 @@ mod unicast_transport {
         let mut engine = engine(&actions);
         assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         assert!(actions.is_lowlatency() && actions.is_established());
         let lease = actions.adopted_lease_ms();
         assert_eq!(
@@ -5441,6 +5501,61 @@ mod group_tx_tests {
         let (waited, at_once) = sent_behind_a_holder(&group, &link);
         assert!(matches!(waited, Some(PushOutcome::Held)));
         assert!(matches!(at_once, Some(PushOutcome::Held)));
+        let close_us = limits().tx_queue.wait_before_close_us;
+        assert_eq!(
+            *link.asked.lock().expect("no test thread panicked"),
+            [close_us],
+            "only the holder asked for room"
+        );
+    }
+
+    /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not
+    /// taken, its body is not written and the link is asked nothing, even under a queue profile that
+    /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
+    /// the link for room, or writes behind the holder.
+    #[cfg(feature = "tx-probe")]
+    #[test]
+    fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
+        use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
+        use crate::tx_deadline::PushDeadline;
+
+        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
+        let probed = core::cell::Cell::new(None);
+        let holding = |sink: &mut TxSink<'_>| {
+            link.full.store(true, Ordering::SeqCst);
+            let written = core::cell::Cell::new(false);
+            let probe_body = |sink: &mut TxSink<'_>| {
+                written.set(true);
+                body(sink)
+            };
+            let pushed = group.route().push(
+                ConduitTake::Once,
+                PushOn {
+                    priority: Priority::DEFAULT,
+                    held: false,
+                    reserved: false,
+                },
+                FrameEmit {
+                    ext_qos: None,
+                    sn: 0,
+                    reliable: true,
+                    mtu: limits().frame_budget,
+                    sn_mask: limits().sn_mask,
+                    max_reassembly_bytes: usize::MAX,
+                    deadline: PushDeadline::new(true, &limits().tx_queue),
+                    worst_case_payload: 2,
+                },
+                &probe_body,
+            );
+            probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
+            body(sink)
+        };
+        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            probed.take(),
+            Some((true, false)),
+            "not taken, and its body not written"
+        );
         let close_us = limits().tx_queue.wait_before_close_us;
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),

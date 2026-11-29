@@ -6,6 +6,7 @@ use crate::bounded::{Static, ARENA_ALIGN};
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
+use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{CClosure, CallLatch};
 use crate::sink::RowAccess;
 use core::cell::Cell;
@@ -485,11 +486,14 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         .unwrap();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("g"),
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("g"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(4),
         )
         .unwrap();
@@ -1456,21 +1460,27 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     let mut tables = Tables::new();
     let first = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("k"),
-            ConsolidationMode::Latest,
-            2,
-            100,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("k"),
+                mode: ConsolidationMode::Latest,
+                legs: 2,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
             7,
         )
         .unwrap();
     let second = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            50,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 50,
+                told: DeadlineTold::Reply,
+            },
             8,
         )
         .unwrap();
@@ -1546,6 +1556,59 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert!(tables.pending_get(first.request).is_none());
 }
 
+/// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
+/// when it is told silently; neither is handed one while it stands, nor once its answer ended it.
+/// The row keeps how it is told. Turned red by `timeout_reply_of` reading anything but the row's
+/// column, or by `begin_get` not writing it.
+#[test]
+fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
+    let mut tables = Tables::new();
+    let mut begin = |told| {
+        tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: 50,
+                    told,
+                },
+                9,
+            )
+            .unwrap()
+    };
+    let replied = begin(DeadlineTold::Reply);
+    let silent = begin(DeadlineTold::Silent);
+    let answered = begin(DeadlineTold::Reply);
+    assert_eq!(
+        tables
+            .pending_get(silent.request)
+            .map(|(_, row)| row.deadline_told()),
+        Some(DeadlineTold::Silent)
+    );
+    assert!(
+        tables.timeout_reply_of(replied.handle).is_none(),
+        "CONTROL: a get that stands is handed no timeout"
+    );
+    assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
+    assert!(tables.time_out_get(replied.handle));
+    assert!(tables.time_out_get(silent.handle));
+    let told = tables
+        .timeout_reply_of(replied.handle)
+        .expect("a get told by reply is handed the timeout");
+    assert_eq!(told.rid, replied.request);
+    assert_eq!(told.payload, b"Timeout");
+    assert!(
+        tables.timeout_reply_of(silent.handle).is_none(),
+        "a get told silently is handed none"
+    );
+    assert!(
+        tables.timeout_reply_of(answered.handle).is_none(),
+        "a get its answer ended is handed none"
+    );
+}
+
 /// A get issued a leg at a time counts each leg its asker adds beside its own, and ends answered
 /// at the last of them.
 #[test]
@@ -1553,11 +1616,14 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
     let mut tables = Tables::new();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -1598,21 +1664,27 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     let mut tables = Tables::new();
     let gated = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("a/b"),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("a/b"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
     let any = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -1632,11 +1704,14 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     let mut tables = Tables::new();
     let first = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -1648,11 +1723,14 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     }
     let again = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -1683,11 +1761,14 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
     });
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("k"),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("k"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             5,
         )
         .unwrap_err();
@@ -1703,11 +1784,14 @@ fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() 
     let mut tables = latched_tables();
     let get = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             latched(1),
         )
         .unwrap();
@@ -1746,11 +1830,14 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut begin = |callback| {
         tables
             .begin_get(
-                GetKind::Query,
-                ReplyAcceptance::Any,
-                ConsolidationMode::None,
-                1,
-                u64::MAX,
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
                 callback,
             )
             .unwrap()
@@ -1786,11 +1873,14 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let mut begin = |callback| {
         tables
             .begin_get(
-                GetKind::Query,
-                ReplyAcceptance::Any,
-                ConsolidationMode::None,
-                1,
-                u64::MAX,
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    legs: 1,
+                    deadline: u64::MAX,
+                    told: DeadlineTold::Reply,
+                },
                 callback,
             )
             .unwrap()
@@ -1822,11 +1912,14 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let mut held = latched_tables();
     let get = held
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             latched(1),
         )
         .unwrap();
@@ -1865,10 +1958,30 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     let mut tables = Tables::new();
     let latest = ConsolidationMode::Latest;
     let first = tables
-        .begin_get(GetKind::Query, ReplyAcceptance::Any, latest, 1, 0, 1)
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: latest,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
         .unwrap();
     let second = tables
-        .begin_get(GetKind::Query, ReplyAcceptance::Any, latest, 1, 0, 2)
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: latest,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
+            2,
+        )
         .unwrap();
     assert!(matches!(
         tables.admit_reply(first.handle, &reply("a", b"one")),
@@ -1919,21 +2032,27 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     let mut tables = latched_tables();
     let plain = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching("a/b"),
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching("a/b"),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(4),
         )
         .unwrap();
     let latest = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::Latest,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::Latest,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             latched(5),
         )
         .unwrap();
@@ -1988,11 +2107,14 @@ fn a_responses_id_names_its_query() {
     let mut tables = Tables::new();
     let query = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap();
@@ -2011,11 +2133,14 @@ fn a_responses_id_never_names_a_snapshot() {
     let mut tables = Tables::new();
     let snapshot = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             2,
         )
         .unwrap();
@@ -2037,11 +2162,14 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Matching(&long),
-            ConsolidationMode::None,
-            1,
-            0,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Matching(&long),
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 0,
+                told: DeadlineTold::Reply,
+            },
             6,
         )
         .unwrap_err();
@@ -2273,11 +2401,14 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     });
     let any = |tables: &mut Tables, kind, callback| {
         tables.begin_get(
-            kind,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             callback,
         )
     };
@@ -2314,11 +2445,14 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
     tables.limit_to(&rows());
     let snapshot = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .expect("a snapshot's row")
@@ -2363,11 +2497,14 @@ fn a_build_without_snapshots_holds_no_snapshot() {
     assert!(!tables.has_room_for_get(GetKind::Snapshot));
     let refused = tables
         .begin_get(
-            GetKind::Snapshot,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            u64::MAX,
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
             1,
         )
         .unwrap_err();
@@ -2557,11 +2694,14 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     );
     let refused = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
             5,
         )
         .unwrap_err();
@@ -2582,11 +2722,14 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
         .is_ok());
     assert!(control
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            10,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply
+            },
             5
         )
         .is_ok());
@@ -6196,31 +6339,40 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     let mut tables = Tables::new();
     let answered = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            100,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 100,
+                told: DeadlineTold::Reply,
+            },
             7,
         )
         .unwrap();
     let timed = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            50,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 50,
+                told: DeadlineTold::Reply,
+            },
             8,
         )
         .unwrap();
     let cancelled = tables
         .begin_get(
-            GetKind::Query,
-            ReplyAcceptance::Any,
-            ConsolidationMode::None,
-            1,
-            70,
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 70,
+                told: DeadlineTold::Reply,
+            },
             9,
         )
         .unwrap();

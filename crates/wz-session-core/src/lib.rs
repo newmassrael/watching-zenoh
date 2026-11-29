@@ -762,6 +762,10 @@ pub mod credential_identity;
 /// What a handshake step does with a handshake message it does not await (the
 /// `handshake-stray-message` policy). Ungated: a pure judgement on values.
 pub mod handshake_stray;
+/// One row of what a transport keeps for one peer it receives from, a link's peer and a group's
+/// member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
+/// allocates nothing and reads only ungated modules.
+pub mod peer_rx;
 /// A session's own zid as a value that is one to sixteen bytes by construction.
 /// Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 /// the fixed-memory profile keeps the same value in the session's storage.
@@ -1269,6 +1273,10 @@ pub mod send_gate;
 /// The flags and words a session's holders write without a lock, as an atomic or as a cell,
 /// whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
+
+/// The word a link's lease and keep-alive due lies in, lent by the table of links that outlives
+/// it. Unconditional, no_std and no_alloc.
+pub mod due_word;
 
 /// The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 /// is what an outbound encoder writes to, `Vec<u8>` is its heap form, and

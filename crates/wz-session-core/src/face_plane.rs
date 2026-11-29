@@ -506,6 +506,34 @@ impl<T: FaceReports> FaceReports for Arc<T> {
     }
 }
 
+/// Where the owner of places of one kind holds their changes untold, as an object: a
+/// [`FaceReports`] kept behind a pointer whose type names no plane's lock, as a group's member
+/// table keeps it (`multicast_dispatch::MemberWatch`). `T` is what a departure is held as.
+pub trait PlaceReports<T> {
+    /// Whether anything watches now.
+    fn watches(&self) -> bool;
+
+    /// Hold untold in `place` that its face came.
+    fn hold_came(&self, place: &mut Untold<T>);
+
+    /// Hold untold in `place` that its face went, as `of`.
+    fn hold_went(&self, place: &mut Untold<T>, of: T);
+}
+
+impl<T, R: FaceReports> PlaceReports<T> for R {
+    fn watches(&self) -> bool {
+        FaceReports::watched(self)
+    }
+
+    fn hold_came(&self, place: &mut Untold<T>) {
+        FaceReports::came(self, place);
+    }
+
+    fn hold_went(&self, place: &mut Untold<T>, of: T) {
+        FaceReports::went(self, place, of);
+    }
+}
+
 /// The owner of a plane placed in a session's arena, which the session's state holds.
 impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
     const WATCHES: bool = T::WATCHES;

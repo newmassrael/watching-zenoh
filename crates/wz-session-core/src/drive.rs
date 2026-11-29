@@ -2107,10 +2107,72 @@ const RECORD_FORM: crate::network_message::RecordForm = crate::network_message::
 /// whose copying path strips the namespace off the reassembled message's owned
 /// outcome before the fan-out. A lent record has no owned outcome to strip, so
 /// that build keeps the owned form here and the strip is not skipped.
-#[cfg(all(feature = "reassembly", feature = "routing-namespace"))]
+#[cfg(all(
+    feature = "reassembly",
+    feature = "routing-namespace",
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
 const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm =
     crate::network_message::RecordForm::Owned;
-#[cfg(all(feature = "reassembly", not(feature = "routing-namespace")))]
+#[cfg(all(
+    feature = "reassembly",
+    not(feature = "routing-namespace"),
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
 const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
@@ -2815,7 +2877,6 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         priority: crate::qos::Priority::DEFAULT,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        source: RecordSource::Frame,
         form: RECORD_FORM,
         may_stop: false,
     };
@@ -2827,7 +2888,13 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
         &mut || Ok(alloc::vec::Vec::new()),
-        actions,
+        #[cfg(all(
+            feature = "alloc",
+            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+        ))]
+        &mut |outcome: &mut DriverLoopOutcome| count_rx_outcome(actions, outcome),
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         record,
         on_event,
     );
@@ -2935,7 +3002,6 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         priority,
         #[cfg(feature = "alloc")]
         has_ext,
-        source: RecordSource::Frame,
         form: RECORD_FORM,
         may_stop,
     };
@@ -2951,7 +3017,13 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
         &mut || chain.owned(unit),
-        actions,
+        #[cfg(all(
+            feature = "alloc",
+            any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+        ))]
+        &mut |outcome: &mut DriverLoopOutcome| count_rx_outcome(actions, outcome),
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut |class: &crate::network_message::RecordClass<'_>| count_rx_record(actions, class),
         record,
         on_event,
     );
@@ -3014,15 +3086,13 @@ impl UnitStep {
 /// and how the walk reads them. Small enough to travel in registers.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
-struct RecordCarrier {
+pub(crate) struct RecordCarrier {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
     /// Read only into an owned outcome, which the heap profile alone delivers.
     #[cfg(feature = "alloc")]
     has_ext: bool,
-    /// Where the records came from.
-    source: RecordSource,
     /// The form each record is read in.
     form: crate::network_message::RecordForm,
     /// Whether the walk may stop before a record the host has no room for (a link that keeps its
@@ -3030,16 +3100,68 @@ struct RecordCarrier {
     may_stop: bool,
 }
 
-/// Where a walk's records came from, which decides the two things the copying
-/// paths do differently for the two: a `Frame`'s messages are counted
-/// (`transport-stats`), a reassembled message's are stripped of the routing
-/// namespace (`routing-namespace`), each as its copying path does it.
-#[cfg(feature = "codec-frame")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RecordSource {
-    Frame,
-    #[cfg(feature = "reassembly")]
-    Reassembled,
+/// The carrier of a rejoined message's records, where a link's fragments are staged alone
+/// (`driver_loop::rejoin_fragment`): the completing fragment's reliability, SN and priority, no
+/// extension chain of its own, read in the form a reassembled message is read in and to its end.
+#[cfg(all(
+    feature = "reassembly",
+    not(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))
+))]
+impl RecordCarrier {
+    pub(crate) fn rejoined(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
+        Self {
+            reliable,
+            sn,
+            priority,
+            #[cfg(feature = "alloc")]
+            has_ext: false,
+            form: REASSEMBLED_RECORD_FORM,
+            may_stop: false,
+        }
+    }
+}
+
+/// [`count_rx_network_messages`] for the outcome a `Frame`'s owned record is reported in: what a
+/// `Frame`'s walk is handed to do to each owned outcome before the sink sees it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+))]
+fn count_rx_outcome<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    outcome: &mut DriverLoopOutcome,
+) {
+    if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
+        *messages = count_rx_network_messages(actions, core::mem::take(messages));
+    }
 }
 
 /// Put the one owned record of a walk into the outcome that reports it. A
@@ -3125,6 +3247,11 @@ fn take_record_back(
 /// `extensions` yields the carrier's own chain, owned; it is asked once, and
 /// only when an owned outcome is built. An error, from a record or from the
 /// chain, ends the walk after the records before it were handed over.
+///
+/// What the face the records came by does besides is handed in as columns, so the walk reads no
+/// session: `owned` is done to each owned outcome before the sink sees it (a `Frame`'s are
+/// counted, a rejoined message's stripped of the routing namespace) and `count` is told the class
+/// of each record lent (`transport-stats`).
 #[cfg(all(
     feature = "codec-frame",
     not(all(
@@ -3132,11 +3259,7 @@ fn take_record_back(
         not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     ))
 ))]
-fn walk_records_in_place<
-    R: SessionRuntime,
-    T: TimeSource,
-    F: crate::driver_loop::EventSink + ?Sized,
->(
+pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
     #[cfg(all(
@@ -3147,7 +3270,14 @@ fn walk_records_in_place<
         alloc::vec::Vec<wz_codecs::ext_entry::ExtEntryOwned>,
         crate::parse_error::InboundParseError,
     >,
-    actions: &SessionLinkActions<R, T>,
+    #[cfg(all(
+        feature = "alloc",
+        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+    ))]
+    owned: &mut dyn FnMut(&mut DriverLoopOutcome),
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
+        &crate::network_message::RecordClass<'_>,
+    ),
     record: &mut crate::network_message::RecordBuf,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
@@ -3163,7 +3293,6 @@ fn walk_records_in_place<
         sn,
         priority,
         has_ext,
-        source,
         form,
         may_stop,
     } = carrier;
@@ -3174,17 +3303,9 @@ fn walk_records_in_place<
         reliable,
         sn,
         priority,
-        source,
         form,
         may_stop,
     } = carrier;
-    // A build with no owned record has no use for where the walk came from or for the
-    // session: each lent arm below is handed what it needs by the record.
-    #[cfg(not(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    )))]
-    let _ = (source, actions);
     #[cfg(feature = "alloc")]
     let empty = |extensions| DriverLoopOutcome::FramePayload {
         reliable,
@@ -3275,17 +3396,8 @@ fn walk_records_in_place<
                     };
                     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
                         hand_record_to(messages, one);
-                        if source == RecordSource::Frame {
-                            *messages =
-                                count_rx_network_messages(actions, core::mem::take(messages));
-                        }
                     }
-                    // The reassembled message's copying path strips the namespace
-                    // off its outcome before the fan-out; so does this one.
-                    #[cfg(all(feature = "reassembly", feature = "routing-namespace"))]
-                    if source == RecordSource::Reassembled {
-                        actions.apply_namespace_ingress(outcome);
-                    }
+                    owned(outcome);
                     on_event.event(IterationEvent::Poll(outcome));
                     if let DriverLoopOutcome::FramePayload { messages, .. } = outcome {
                         take_record_back(messages, one);
@@ -3328,13 +3440,9 @@ fn walk_records_in_place<
             Ok(!may_stop || on_event.takes_another())
         },
         // A record lent is counted by its class, read off it as it was decoded, as an owned one is
-        // counted above: a `Frame`'s, as the copying path counts.
+        // counted by `owned`.
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        &mut |record: &crate::network_message::RecordClass<'_>| {
-            if source == RecordSource::Frame {
-                count_rx_record(actions, record);
-            }
-        },
+        count,
     );
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
@@ -3369,34 +3477,24 @@ fn walk_records_in_place<
 
 /// [`walk_records_in_place`] where the build lends every record: the walk of the session's sink
 /// (`EventSink::walk_lent`), the one a group's member's records go through as well, handed no
-/// member's column. A `Frame`'s records are counted by their class (`transport-stats`).
+/// member's column. `count` is told the class of each record (`transport-stats`): a `Frame`'s
+/// count, a rejoined message's count nothing.
 #[cfg(all(
     feature = "codec-frame",
     feature = "rx-lent-control",
     not(all(feature = "alloc", any(test, feature = "routing-namespace")))
 ))]
-fn walk_records_in_place<
-    R: SessionRuntime,
-    T: TimeSource,
-    F: crate::driver_loop::EventSink + ?Sized,
->(
+fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     payload: &[u8],
     carrier: RecordCarrier,
-    actions: &SessionLinkActions<R, T>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &mut dyn FnMut(
+        &crate::network_message::RecordClass<'_>,
+    ),
     record: &mut crate::network_message::RecordBuf,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     // The one form of this build lends every record, which is the form the walk reads in.
     debug_assert!(carrier.form == crate::network_message::RecordForm::LentControl);
-    let source = carrier.source;
-    #[cfg(not(all(feature = "transport-stats", feature = "alloc")))]
-    let _ = (source, actions);
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-    let mut count = |record: &crate::network_message::RecordClass<'_>| {
-        if source == RecordSource::Frame {
-            count_rx_record(actions, record);
-        }
-    };
     let walk = crate::driver_loop::LentWalk::new(
         payload,
         record,
@@ -3405,7 +3503,7 @@ fn walk_records_in_place<
         carrier.priority,
         carrier.may_stop,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        &mut count,
+        count,
     );
     #[cfg(feature = "alloc")]
     let walk = walk.with_ext(carrier.has_ext);
@@ -3496,73 +3594,115 @@ where
     reasm.set_fragmentation_markers(markers_negotiated);
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
     let sn_mask = actions.sn_mask_for(caps);
-    let mut dropped_by_decode = None;
-    let ingest_outcome = reasm.ingest_keeping(
-        ReassemblyFragment {
-            peer_key: peer.get(..peer_len).unwrap_or_default(),
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload: unit.get(payload_at..).unwrap_or_default(),
-            priority,
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        |chain: crate::reassembly_dispatch::ChainBytes<'_>| {
-            // ARCHITECTURE section 9.3: the completed message is read in the
-            // buffer its fragments were staged into, kept when the arena can
-            // give the buffer away and borrowed for this call when it cannot.
-            let carrier = RecordCarrier {
-                reliable,
-                sn,
-                priority,
-                #[cfg(feature = "alloc")]
-                has_ext: false,
-                source: RecordSource::Reassembled,
-                form: REASSEMBLED_RECORD_FORM,
-                may_stop: false,
-            };
-            // A kept message lies in its chain's buffer for as long as the buffer is held: a host
-            // that holds the records it is handed keeps the buffer with them and reads them there.
-            if let crate::reassembly_dispatch::ChainBytes::Kept(kept) = &chain {
-                on_event.lend_rejoined(kept);
-            }
-            dropped_by_decode = walk_records_in_place(
-                chain.as_slice(),
-                carrier,
-                #[cfg(all(
-                    feature = "alloc",
-                    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-                ))]
-                &mut || Ok(alloc::vec::Vec::new()),
-                actions,
-                record,
-                &mut *on_event,
-            )
-            .err();
-            if let crate::reassembly_dispatch::ChainBytes::Kept(kept) = chain {
-                on_event.end_rejoined(kept);
-            }
+    let face = crate::driver_loop::ChainFace::new(
+        None,
+        // A reassembled message that does not decode is reported and dropped; the session goes
+        // on, as on the copying path.
+        true,
+        // A rejoined message's records count nothing: its fragments were counted as they came.
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut |_: &crate::network_message::RecordClass<'_>| {},
+        // The reassembled message's copying path strips the namespace off its outcome before the
+        // fan-out; so does this one.
+        #[cfg(all(
+            all(
+                feature = "alloc",
+                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+            ),
+            not(any(
+                all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile",
+                    any(
+                        all(feature = "session-slot", not(feature = "alloc")),
+                        all(
+                            feature = "session-unicast",
+                            feature = "alloc",
+                            feature = "rx-lent-control",
+                            any(not(feature = "transport-stats"), feature = "reassembly"),
+                            not(feature = "routing-namespace"),
+                            not(feature = "multicast-declarations"),
+                            not(feature = "multicast-ingress-gate")
+                        )
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "session-unicast",
+                    feature = "storage-profile",
+                    feature = "rx-lent-control",
+                    not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+                )
+            ))
+        ))]
+        &mut |_outcome: &mut DriverLoopOutcome| {
+            #[cfg(feature = "routing-namespace")]
+            actions.apply_namespace_ingress(_outcome);
         },
     );
-    // The chain this fragment ended besides its own, which the in-place
-    // delivery above has already walked past.
-    if let Some(displaced) = reasm.displaced_by_last_ingest() {
-        on_event.event(IterationEvent::ReassemblyDropped(
-            ReassemblyDropReason::from_displaced(displaced),
-        ));
-    }
-    // A reassembled message that does not decode is reported and dropped; the
-    // session goes on, as on the copying path.
-    if let Some(parse_err) = dropped_by_decode {
-        on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
-            parse_err,
-        )));
-    }
-    if let Some(reason) = ReassemblyDropReason::from_ingest(ingest_outcome) {
-        on_event.event(IterationEvent::ReassemblyDropped(reason));
-    }
+    let fragment = ReassemblyFragment {
+        peer_key: peer.get(..peer_len).unwrap_or_default(),
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+        priority,
+        markers,
+    };
+    // Where a group's member stages its fragments too, a link's reach the one stage through its
+    // sink as an object, as the member's do.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        any(
+            not(feature = "alloc"),
+            all(
+                feature = "rx-lent-control",
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    ))]
+    crate::driver_loop::rejoin_fragment(
+        reasm,
+        fragment,
+        sn_mask,
+        now_ms,
+        face,
+        Some(record),
+        &mut crate::driver_loop::ReadSink::new(false, on_event)
+            as &mut dyn crate::driver_loop::EventSink,
+    );
+    #[cfg(not(all(
+        feature = "session-unicast",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        any(
+            not(feature = "alloc"),
+            all(
+                feature = "rx-lent-control",
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    )))]
+    crate::driver_loop::rejoin_fragment(
+        reasm,
+        fragment,
+        sn_mask,
+        now_ms,
+        face,
+        Some(record),
+        on_event,
+    );
     DatagramPath::FragmentInPlace
 }
 

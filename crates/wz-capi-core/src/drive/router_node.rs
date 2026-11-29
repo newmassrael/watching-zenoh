@@ -332,6 +332,7 @@ impl RouterState {
             accept: options.effective_accept_replies(),
             timeout_ms: options.effective_timeout_ms(),
             consolidation: options.resolved_consolidation(),
+            told: options.deadline_told(),
             ingress,
             on_reply,
             on_final,

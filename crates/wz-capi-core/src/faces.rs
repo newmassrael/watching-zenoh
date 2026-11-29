@@ -5932,8 +5932,9 @@ impl SharedSession {
     /// behind no link and is always asked, and one for each face whose slot the restriction
     /// names. A multicast group is a link no slot names, and the liveliness get has never been
     /// asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
-    /// `fan`, when the get can be cancelled, is told of each leg as it is issued. The number of
-    /// legs that were issued on a face.
+    /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
+    /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
+    /// on a face.
     ///
     /// With [`LinkRestriction::Any`] this is the walk the snapshot get has always made: the
     /// same faces, in the same order.
@@ -5942,12 +5943,14 @@ impl SharedSession {
         &self,
         keyexpr: &str,
         timeout_ms: u32,
+        told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::CancellableFan>,
         leg: &mut dyn FnMut() -> ReplyCallback,
     ) -> usize {
-        let opts =
-            crate::runtime::session::LivelinessGetOptions::default().with_timeout_ms(timeout_ms);
+        let opts = crate::runtime::session::LivelinessGetOptions::default()
+            .with_timeout_ms(timeout_ms)
+            .with_deadline_told(told);
         let mut issued = 0;
         // The leg no face is behind: the tokens of this session itself, which upstream's get
         // finds beside those of its peers. It answers at once, and its end is the leg being
@@ -11365,8 +11368,14 @@ mod face_up_order_tests {
                     counted.fetch_add(1, Ordering::SeqCst);
                 })
             };
-            let faces =
-                shared.liveliness_get_on_links("wz/link/live", 1000, links, None, &mut mint);
+            let faces = shared.liveliness_get_on_links(
+                "wz/link/live",
+                1000,
+                wz_session_core::reply_sink::DeadlineTold::Reply,
+                links,
+                None,
+                &mut mint,
+            );
             (faces, own.load(Ordering::SeqCst))
         };
         assert_eq!(
@@ -11418,9 +11427,12 @@ mod face_up_order_tests {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &dyn ReplyView| {});
             SessionEngine::liveliness_get_on_link_set(
                 engine,
-                "wz/link/live",
-                &WireKey::literal(),
-                1000,
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: "wz/link/live",
+                    wire: &WireKey::literal(),
+                    timeout_ms: 1000,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
                 links,
                 None,
                 callback,
@@ -13393,6 +13405,7 @@ mod dispatch_wake_tests {
             let asked = shared.liveliness_get_on_links(
                 "wz/wake/steady",
                 STEADY_DEADLINE_MS,
+                wz_session_core::reply_sink::DeadlineTold::Reply,
                 LinkRestriction::Any,
                 None,
                 &mut leg,

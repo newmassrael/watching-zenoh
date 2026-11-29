@@ -529,7 +529,16 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
             }
         });
         engine
-            .liveliness_get_on_wire(key, &WireKey::literal(), 0, None, callback)
+            .liveliness_get_on_wire(
+                wz_capi_port::LivelinessGetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    timeout_ms: 0,
+                    told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                },
+                None,
+                callback,
+            )
             .expect("a node asks liveliness queries");
         let all_ended = eventually(|| ended.load(Ordering::SeqCst) == 1);
         let mut keys = keys.lock().unwrap().clone();

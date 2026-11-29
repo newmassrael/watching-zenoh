@@ -3242,7 +3242,14 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// no-op the second time). Returns the number of entries swept.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries(&self) -> usize {
-        let swept = self.sweep_expired_queries_staged();
+        self.sweep_expired_queries_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries`] as of `now_ms` on this Session's monotonic scale, which is
+    /// what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_queries_staged_at(now_ms);
         // Drain OUTSIDE the observer lock (the standing drain-after-dispatch
         // contract) — a timed-out query's staged `on_final` runs here.
         self.drain_deferred_fires();
@@ -3257,7 +3264,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// acquisitions, per sweep.
     #[cfg(feature = "query-get")]
     pub fn sweep_expired_queries_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_queries_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_queries_staged`] as of `now_ms`.
+    #[cfg(feature = "query-get")]
+    fn sweep_expired_queries_staged_at(&self, now_ms: u64) -> usize {
         R::with_mutex_mut(&self.observer, |observer| {
             observer.face().replies.sweep_timed_out(now_ms)
         })
@@ -6239,6 +6251,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+        told: wz_session_core::reply_sink::DeadlineTold,
     ) -> crate::reply_sink::BoxedReplySink {
         use crate::reply_sink::BoxedReplySink;
         let cell: wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedReplySink> =
@@ -6265,7 +6278,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 sink.on_final(rid)
             });
         };
-        BoxedReplySink::new(staged_reply, staged_final)
+        // The staging sink is the one the registry keeps and sweeps, so it is the one that tells
+        // the get's deadline as its caller chose.
+        BoxedReplySink::new(staged_reply, staged_final).with_deadline_told(told)
     }
 
     /// R239 — issue a query on `keyexpr` and route replies to
@@ -6515,7 +6530,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             };
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
-                self.deferred_reply_sink(on_reply, on_final),
+                self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
             // registry, ahead of what the consolidation does with it, so a `Latest` query records
@@ -10097,7 +10112,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// Idempotent and cheap when nothing is expired. Returns entries swept.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets(&self) -> usize {
-        let swept = self.sweep_expired_liveliness_gets_staged();
+        self.sweep_expired_liveliness_gets_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets`] as of `now_ms` on this Session's monotonic
+    /// scale, which is what a test reads a deadline's end at, on no wall clock.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_at(&self, now_ms: u64) -> usize {
+        let swept = self.sweep_expired_liveliness_gets_staged_at(now_ms);
         self.drain_deferred_fires();
         swept
     }
@@ -10107,7 +10129,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// interests still runs in the sweep's own lock window.
     #[cfg(feature = "liveliness-get")]
     pub fn sweep_expired_liveliness_gets_staged(&self) -> usize {
-        let now_ms = self.clock.now_monotonic_ms();
+        self.sweep_expired_liveliness_gets_staged_at(self.clock.now_monotonic_ms())
+    }
+
+    /// [`Self::sweep_expired_liveliness_gets_staged`] as of `now_ms`.
+    #[cfg(feature = "liveliness-get")]
+    fn sweep_expired_liveliness_gets_staged_at(&self, now_ms: u64) -> usize {
         let actions = self.actions();
         R::with_mutex_mut(&self.observer, |observer| {
             let swept = observer.face().liveliness_gets.sweep_timed_out(now_ms);
@@ -10386,7 +10413,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // the host sweep task's trailing `drain_deferred_fires`. The
             // sink is built before the lock (a pure construction over the
             // cloned `fires` handle; it never touches the observer).
-            let sink = self.deferred_reply_sink(on_reply, on_final);
+            let sink = self.deferred_reply_sink(on_reply, on_final, options.deadline_told);
             // A get the registry refuses is registered nowhere and its Interest is not emitted.
             R::with_mutex_mut(&self.observer, |observer| {
                 observer
