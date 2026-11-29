@@ -3885,7 +3885,7 @@ struct UpFacts {
     generation: u64,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
-    /// The face's first row as its watchers are told it (`FaceLinkRow::each_of_actions`): a
+    /// The face's first row as its watchers are told it (`FaceLinkRow::first_of_actions`): a
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
     row: Option<FaceLinkRow>,
@@ -3914,15 +3914,7 @@ impl UpFacts {
         actions: &LinkActions<C, D>,
     ) -> Self {
         #[cfg(feature = "connectivity")]
-        let row = {
-            let mut first = None;
-            FaceLinkRow::each_of_actions(actions, |row| {
-                if first.is_none() {
-                    first = Some(row);
-                }
-            });
-            first
-        };
+        let row = FaceLinkRow::first_of_actions(actions);
         Self {
             peer: actions.peer_session_zid(),
             whatami: actions.peer_whatami_wire(),
@@ -6614,12 +6606,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// its room, what its peer declared, and the face's watchers are told it went.
     fn lose_face_link(&mut self, at: usize, id: FaceId) {
         // The face is read before its facts go: what it was is what a watcher is told, its row
-        // held untold in the face's place now and handed out once the session is let go of.
-        // Read whether or not the link's session was seen to end before the loss.
+        // moved out of the facts, which go below, into the face's place, held untold there and
+        // handed out once the session is let go of. Read whether or not the link's session was
+        // seen to end before the loss.
         #[cfg(feature = "connectivity")]
         if self.session.faces_watched() {
             if let Some(face) = self.transport.links.face_mut(at) {
-                if let Some(row) = face.facts.as_ref().and_then(|facts| facts.row.clone()) {
+                if let Some(row) = face.facts.as_mut().and_then(|facts| facts.row.take()) {
                     self.session.note_went(&mut face.untold, row);
                 }
             }
