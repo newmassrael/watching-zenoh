@@ -29,7 +29,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
-use wz_session_core::multicast_tx::{multicast_tx_item_encoded, MulticastTxItem};
+use wz_session_core::owned_send::{with_send, OwnedSend};
 use wz_session_core::qos::Priority;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
@@ -120,7 +120,7 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
             .send(message.outbound, message.body)
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
-            PushOutcome::Pushed => inner.count_sent(&message.count),
+            PushOutcome::Pushed => inner.count_sent(conduit, &message.count),
             PushOutcome::Congested | PushOutcome::Held => inner.count_drop(conduit),
             PushOutcome::Refused(_) => {}
         }
@@ -237,8 +237,9 @@ where
 }
 
 impl<R: SessionRuntime, D: HeldFrame> MulticastReplyEnqueue for GroupTxStage<'_, R, D> {
-    fn enqueue(&self, item: MulticastTxItem) {
-        multicast_tx_item_encoded(&item, |message| self.core().admit_reply(message));
+    // Framed as a link frames its owned sends (`owned_send::with_send`).
+    fn enqueue(&self, send: OwnedSend) {
+        let _ = with_send(&send, |message| self.core().admit_reply(&message));
     }
 
     // Written from where the reply lies into the frame by the writer of its kind, as a link's
@@ -440,7 +441,8 @@ mod tests {
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
-    use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
+    use wz_session_core::multicast_tx::multicast_put_literal;
+    use wz_session_core::owned_send::OwnedSend;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::qos::Priority;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -641,7 +643,7 @@ mod tests {
         Joined { core, cell }
     }
 
-    fn put(payload: &str) -> MulticastTxItem {
+    fn put(payload: &str) -> OwnedSend {
         multicast_put_literal("demo/stage", payload.as_bytes()).expect("a put")
     }
 
@@ -942,7 +944,9 @@ mod tests {
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
         use wz_session_core::multicast_reply_sink::MulticastReply;
-        use wz_session_core::multicast_tx::{DeclarationReply, MulticastTxItem};
+        use wz_session_core::multicast_tx::DeclarationReply;
+        use wz_session_core::network_message::NetworkMessage;
+        use wz_session_core::owned_send::OwnedSend;
 
         let reply = DeclarationReply::Final { interest_id: 3 };
         let owned = reply.owned().expect("a final has its owned Declare");
@@ -953,9 +957,9 @@ mod tests {
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());
         let by_owned = GroupTxStage::of(&by_owned_placed.core);
-        by_owned.enqueue(MulticastTxItem::DeclareReply {
-            declare: alloc::boxed::Box::new(owned),
-        });
+        by_owned.enqueue(OwnedSend::reliable(NetworkMessage::Declare(
+            alloc::boxed::Box::new(owned),
+        )));
         assert_eq!(
             taken(&lent_wire),
             ["join", "other"],

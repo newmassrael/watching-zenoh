@@ -2987,11 +2987,11 @@ impl Outbound {
     }
 }
 
-/// What the network counters take of a message once it is pushed: the band it is counted on and
-/// its class, taken before the push, which consumes the body. The band is the message's own, before
-/// a transport maps it to its conduits, as upstream counts a sent message
-/// (`io/zenoh-transport/src/multicast/tx.rs` @ `self.link_stats.inc_network_message(zenoh_stats::Tx, msg);`).
-/// Without `transport-stats` there is nothing to count and it holds nothing.
+/// What the network counters take of a message once it is pushed: its class, taken before the
+/// push, which consumes the body. The band it is counted on is not the message's: the statistics
+/// describe the transport, so every message, a link's or a group's, is counted on the band of the
+/// conduit its frame rides, which the transport reads where it counts. Without `transport-stats`
+/// there is nothing to count and it holds nothing.
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-request",
@@ -3006,8 +3006,6 @@ impl Outbound {
 ))]
 #[derive(Clone, Copy)]
 pub struct TxCount {
-    #[cfg(feature = "transport-stats")]
-    priority: Priority,
     #[cfg(feature = "transport-stats")]
     class: crate::stats::NetworkStatsClass,
 }
@@ -3025,24 +3023,18 @@ pub struct TxCount {
     feature = "liveliness-token",
 ))]
 impl TxCount {
-    /// A message of `class` on its own band `priority`. A sender of a build without
-    /// `transport-stats` hands `NetworkStatsClass::unread`, which is not kept.
-    pub fn new(priority: Priority, class: crate::stats::NetworkStatsClass) -> Self {
+    /// A message of `class`. A sender of a build without `transport-stats` hands
+    /// `NetworkStatsClass::unread`, which is not kept.
+    pub fn new(class: crate::stats::NetworkStatsClass) -> Self {
         #[cfg(feature = "transport-stats")]
         {
-            Self { priority, class }
+            Self { class }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = (priority, class);
+            let _ = class;
             Self {}
         }
-    }
-
-    /// The message's own band.
-    #[cfg(feature = "transport-stats")]
-    pub fn priority(&self) -> Priority {
-        self.priority
     }
 
     /// The message's class.
@@ -3076,6 +3068,137 @@ pub struct OutboundMessage<'a> {
     pub count: TxCount,
     /// The encoder of the network message the frame carries.
     pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl<'a> OutboundMessage<'a> {
+    /// `outbound`, of `class`, written by `body`: the one way a message a link or a group sends is
+    /// made.
+    pub fn new(
+        outbound: Outbound,
+        class: crate::stats::NetworkStatsClass,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self {
+            outbound,
+            count: TxCount::new(class),
+            body,
+        }
+    }
+
+    /// A publication: on the band its publisher chose and its channel, by its own QoS.
+    pub fn publication(
+        priority: Priority,
+        reliable: bool,
+        qos: crate::sample::QosLevel,
+        size: SizeHint,
+        class: crate::stats::NetworkStatsClass,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(
+            Outbound::publication(priority, reliable, qos, size),
+            class,
+            body,
+        )
+    }
+
+    /// A query, on the band its own QoS names.
+    pub fn query(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        class: crate::stats::NetworkStatsClass,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(Outbound::own_band(qos, reliable, size), class, body)
+    }
+
+    /// A reply to a query, on the band its own QoS names.
+    pub fn reply(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        class: crate::stats::NetworkStatsClass,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(Outbound::own_band(qos, reliable, size), class, body)
+    }
+
+    /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure
+    /// correlation marker, no key and no payload, so control plane though it closes a data-plane
+    /// exchange.
+    pub fn response_final(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(
+            Outbound::own_band(qos, reliable, size),
+            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::ResponseFinal),
+            body,
+        )
+    }
+
+    /// A declaration: on the Control band, zenoh's `QoSType::DECLARE`, counted on no payload cell.
+    pub fn declaration(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(
+            Outbound::control(qos, reliable, size),
+            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
+            body,
+        )
+    }
+
+    /// An interest: on the Control band, as zenoh's interests ride.
+    pub fn interest(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(
+            Outbound::control(qos, reliable, size),
+            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
+            body,
+        )
+    }
+
+    /// An OAM: on the Control band, zenoh's `QoSType::OAM`.
+    pub fn oam(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
+        Self::new(
+            Outbound::control(qos, reliable, size),
+            crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Oam),
+            body,
+        )
+    }
+
+    /// The message on `conduit` instead of the one its kind names: a transport that holds a
+    /// conduit's frame open for a reason of its own (a face's held replies) marks it so.
+    pub fn on(mut self, conduit: Conduit) -> Self {
+        self.outbound.conduit = conduit;
+        self
+    }
 }
 
 /// The transmit state of a multicast group: the conduits and frame numbers of a transport, over
@@ -5299,5 +5422,95 @@ mod group_conduit_tests {
         #[cfg(not(feature = "transport-qos"))]
         let expected = Priority::DEFAULT;
         assert_eq!(limits(true).conduit_of(Priority::DataHigh), expected);
+    }
+}
+
+#[cfg(all(test, feature = "transport-stats", feature = "codec-push"))]
+mod outbound_message_tests {
+    use super::{size_hint, Outbound, OutboundMessage, Priority};
+    use crate::sample::QosLevel;
+    use crate::stats::{MessageLabel, NetworkStatsClass};
+
+    /// The one constructor of a message keeps what the message is before its body and its class,
+    /// whichever kind it frames: its band is the transport's to read where it counts. Turned red by
+    /// a constructor that rewrites the framing or drops the class (`OutboundMessage::new`).
+    #[test]
+    fn a_message_keeps_its_framing_and_its_class() {
+        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            Ok(())
+        };
+        let class = NetworkStatsClass::control(MessageLabel::Interest);
+        for outbound in [
+            Outbound::control(QosLevel::DEFAULT, true, size_hint(|| 0)),
+            Outbound::publication(
+                Priority::DataHigh,
+                false,
+                QosLevel::DEFAULT,
+                size_hint(|| 0),
+            ),
+        ] {
+            let message = OutboundMessage::new(outbound, class, &body);
+            assert_eq!(message.outbound, outbound);
+            assert_eq!(*message.count.class(), class);
+        }
+    }
+    /// Each kind of message is framed and labelled by its one constructor, whichever transport
+    /// sends it: a declaration, an interest and an OAM on the Control band with their control
+    /// class, a query, a reply and a final on the band of their own QoS, a publication on its
+    /// publisher's band; and a conduit a transport holds open replaces the kind's. Turned red by a
+    /// constructor that frames a kind on another band or labels it as another kind.
+    #[test]
+    fn each_kind_is_framed_and_labelled_by_its_one_constructor() {
+        use crate::qos::CongestionControl;
+        let body = |_: &mut crate::tx_buf::TxSink<'_>| -> Result<(), sce_forge_runtime::codec::CodecError> {
+            Ok(())
+        };
+        let qos = QosLevel::from_parts(Priority::DataHigh, CongestionControl::Drop, false);
+        let none = size_hint(|| 0);
+        let data = NetworkStatsClass::control(MessageLabel::Put);
+        let control = |message: OutboundMessage<'_>, label| {
+            assert_eq!(
+                message.outbound,
+                Outbound::control(qos, true, none),
+                "{label:?}"
+            );
+            assert_eq!(*message.count.class(), NetworkStatsClass::control(label));
+        };
+        control(
+            OutboundMessage::declaration(qos, true, none, &body),
+            MessageLabel::Declare,
+        );
+        control(
+            OutboundMessage::interest(qos, true, none, &body),
+            MessageLabel::Interest,
+        );
+        control(
+            OutboundMessage::oam(qos, true, none, &body),
+            MessageLabel::Oam,
+        );
+        for message in [
+            OutboundMessage::query(qos, true, none, data, &body),
+            OutboundMessage::reply(qos, true, none, data, &body),
+        ] {
+            assert_eq!(message.outbound, Outbound::own_band(qos, true, none));
+            assert_eq!(*message.count.class(), data);
+        }
+        let last = OutboundMessage::response_final(qos, true, none, &body);
+        assert_eq!(last.outbound, Outbound::own_band(qos, true, none));
+        assert_eq!(
+            *last.count.class(),
+            NetworkStatsClass::control(MessageLabel::ResponseFinal)
+        );
+        let put = OutboundMessage::publication(Priority::Background, false, qos, none, data, &body);
+        assert_eq!(
+            put.outbound,
+            Outbound::publication(Priority::Background, false, qos, none)
+        );
+        let moved = put.on(super::Conduit::new(Priority::Control, true));
+        assert_eq!(
+            moved.outbound.conduit,
+            super::Conduit::new(Priority::Control, true)
+        );
+        assert_eq!(*moved.count.class(), data);
     }
 }

@@ -177,10 +177,8 @@ pub fn apply_egress(ns: &OwnedNonWildKeyExpr, msg: &mut NetworkMessage) -> Resul
 }
 
 /// The Push (`z_put` / `z_del`) egress rule — the SSOT for the
-/// `NetworkMessage::Push` arm of [`apply_egress`] AND the multicast TX-item
-/// dispatcher ([`apply_egress_multicast_item`]), which decorates the boxed
-/// `Push` of a [`MulticastTxItem`](crate::multicast_tx::MulticastTxItem) at the
-/// AP multicast drive loop's outbound chokepoint. Prefixes a LITERAL push
+/// `NetworkMessage::Push` arm of [`apply_egress`], which a group's outbound
+/// chokepoint applies to the owned message it sends as a link's does. Prefixes a LITERAL push
 /// keyexpr; an aliased one (already namespaced at its declaration) passes
 /// through. zenoh decorates `send_push` (`net/routing/namespace.rs:96`).
 #[cfg(feature = "codec-push")]
@@ -195,9 +193,8 @@ pub fn apply_egress_push(
 }
 
 /// The Request (query) egress rule — the SSOT for the `NetworkMessage::Request`
-/// arm of [`apply_egress`] AND the multicast TX-item dispatcher
-/// ([`apply_egress_multicast_item`]), which carries a group's query since a
-/// multicast session issues them (open-debt item 913). Prefixes a LITERAL
+/// arm of [`apply_egress`], a group's query among them since a multicast session issues
+/// them (open-debt item 913). Prefixes a LITERAL
 /// selector; an aliased one passes through. zenoh decorates the query
 /// (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).
 #[cfg(feature = "codec-request")]
@@ -341,71 +338,6 @@ pub fn apply_egress_declare(
         // a MID this build does not name, which by definition has no field this
         // decorator could reach.
         DV::CodecZenohUndeclKexpr(_) | DV::CodecZenohDeclFinal(_) | DV::Default { .. } => {}
-    }
-    Ok(())
-}
-
-/// §5.21 routing-namespace — the MULTICAST egress decorator: apply the
-/// namespace to one queued [`MulticastTxItem`](crate::multicast_tx::MulticastTxItem)
-/// at the AP multicast drive loop's SINGLE outbound chokepoint (the
-/// `outbound`-channel dequeue). Every multicast TX item is LOCAL-ORIGIN — the
-/// publish `Push` and the reply-plane `Response` / `ResponseFinal` /
-/// `DeclareReply` all funnel through the one outbound channel, and there is NO
-/// relay path onto it (multicast is handshake-free with no multihat forwarder
-/// TODAY) — so decorating at the dequeue is safe, UNLIKE unicast which must
-/// decorate ABOVE the shared `send_network_message` floor to avoid
-/// re-namespacing a router relay ([`apply_egress`] doc; the floor-below relay
-/// is the unicast invariant). INVARIANT for the future `router-hat-multihat`
-/// atom: when a multicast forwarder is added, a relayed (non-local-origin) item
-/// must NOT be re-namespaced here — re-examine this seam (decorate-above, or tag
-/// relays) before relaying through the decorated dequeue. The `match` below is
-/// EXHAUSTIVE (no `_ =>`) so a new relay/alias-carrying `MulticastTxItem` variant
-/// forces that review at compile time.
-///
-/// Dispatches each variant to the EXISTING per-message egress rule SSOT (zero
-/// rule duplication): Push -> [`apply_egress_push`], Response ->
-/// [`apply_egress_response`], DeclareReply -> [`apply_egress_declare`]
-/// (`liveliness-token` and `declare-subscriber`, either of which carries the reply, imply
-/// `codec-declare`, so the declare egress is always available here). `ResponseFinal` carries no keyexpr — left untouched, exactly
-/// as zenoh leaves `send_response_final` undecorated (`namespace.rs:111-113`).
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "codec-frame",
-    any(
-        feature = "codec-push",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    )
-))]
-pub fn apply_egress_multicast_item(
-    ns: &OwnedNonWildKeyExpr,
-    item: &mut crate::multicast_tx::MulticastTxItem,
-) -> Result<(), CodecError> {
-    use crate::multicast_tx::MulticastTxItem as Item;
-    match item {
-        #[cfg(feature = "codec-push")]
-        Item::Push { push, .. } => apply_egress_push(ns, push)?,
-        // A query this session sends to the group: local-origin like the Push,
-        // prefixed by the same rule as a unicast query.
-        #[cfg(all(feature = "codec-push", feature = "codec-request"))]
-        Item::Request { request } => apply_egress_request(ns, request)?,
-        #[cfg(feature = "codec-response")]
-        Item::Response { response } => apply_egress_response(ns, response)?,
-        // ResponseFinal is a bare request-id with no keyexpr — nothing to
-        // namespace (zenoh leaves send_response_final undecorated).
-        #[cfg(feature = "codec-response-final")]
-        Item::ResponseFinal { .. } => {}
-        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-        Item::DeclareReply { declare } => apply_egress_declare(ns, declare)?,
-        // A declaration the session announces on the group (open-debt item 913): local-origin,
-        // prefixed as the reply above is.
-        #[cfg(all(feature = "codec-declare", feature = "codec-push"))]
-        Item::Declare { declare } => apply_egress_declare(ns, declare)?,
-        // An interest the session asks the group (open-debt item 913): local-origin, its
-        // literal key prefixed as a unicast interest's is.
-        #[cfg(feature = "codec-push")]
-        Item::Interest { interest } => apply_egress_interest(ns, interest)?,
     }
     Ok(())
 }
@@ -1187,34 +1119,6 @@ mod tests {
     }
 
     // ─── multicast egress item dispatch ───
-
-    /// R311y107 — the MULTICAST egress item dispatcher prefixes a `Push`'s
-    /// literal keyexpr (via the extracted [`apply_egress_push`] SSOT, shared
-    /// with the `NetworkMessage::Push` arm of [`apply_egress`]). The reply-plane
-    /// variants route through the same `apply_egress_response`/`_declare` SSOTs
-    /// already covered above; `ResponseFinal` carries no keyexpr.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-frame",
-        feature = "codec-push"
-    ))]
-    #[test]
-    fn egress_multicast_item_prefixes_push() {
-        use crate::multicast_tx::MulticastTxItem;
-        let n = ns("myns");
-        let mut item = MulticastTxItem::Push {
-            push: alloc::boxed::Box::new(
-                crate::push_build::build_push_literal("foo/bar", b"v").unwrap(),
-            ),
-            reliable: true,
-            priority: crate::qos::Priority::DEFAULT,
-        };
-        apply_egress_multicast_item(&n, &mut item).unwrap();
-        let MulticastTxItem::Push { push, .. } = &item else {
-            panic!("not a push")
-        };
-        assert_eq!(suffix_of(&push.keyexpr), Some("myns/foo/bar".to_string()));
-    }
 
     #[cfg(feature = "codec-declare")]
     #[test]
