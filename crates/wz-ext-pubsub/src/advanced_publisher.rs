@@ -581,10 +581,141 @@ impl PublisherPlan {
 
 /// What one put keeps of its payload: bytes, or a chunk of shared memory, which the cache keeps as
 /// the chunk so a recovery reply replays it as shared memory.
-enum SamplePayload<'a> {
+pub enum SamplePayload<'a> {
+    /// The payload's bytes.
     Bytes(&'a [u8]),
+    /// A chunk of shared memory, kept as the chunk.
     #[cfg(feature = "transport-shm")]
     Chunk(&'a Arc<dyn ShmChunk>),
+}
+
+/// One sample an advanced publisher puts: its key, its payload, the encoding and attachment the
+/// put lends, and its kind.
+pub struct OnePut<'a> {
+    /// The publisher's key.
+    pub keyexpr: &'a str,
+    /// What the cache keeps of the payload.
+    pub payload: SamplePayload<'a>,
+    /// The encoding and the attachment the put carries.
+    pub options: AdvancedPutOptions<'a>,
+    /// A Put or a Del.
+    pub kind: SampleKind,
+}
+
+/// Who stamps a sample: the publisher's session's zid, its entity id, and the counter of sequence
+/// numbers when it numbers its samples.
+pub struct SampleStamps<'a> {
+    /// The session's zid, the timestamp's id and the source info's.
+    pub zid: &'a [u8],
+    /// The publisher's entity id.
+    pub eid: u32,
+    /// The number the next sample takes; `None` for a publisher that numbers none.
+    pub counter: Option<&'a AtomicU32>,
+}
+
+/// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
+/// before it takes a time or a number, and the sample with the stamps it went out with, once it
+/// was sent. A cache on the heap or in a ring a store reaches is one ([`CacheStore`]); a host
+/// whose caches are rows of its session's ring keeps them through the ring.
+pub trait SampleKeep {
+    /// Whether the cache can keep `body`.
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError>;
+
+    /// Keep `body`, sent with `source_info` and `timestamp`.
+    fn keep(&self, body: SampleBody<'_>, source_info: Option<SourceInfo>, timestamp: TimestampHint);
+}
+
+impl SampleKeep for CacheStore {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+        CacheStore::check_room(self, body)
+    }
+
+    fn keep(
+        &self,
+        body: SampleBody<'_>,
+        source_info: Option<SourceInfo>,
+        timestamp: TimestampHint,
+    ) {
+        self.retain(body, source_info, timestamp);
+    }
+}
+
+/// The one body of every advanced put, a chunk's put and a Del, on every host: the sample is
+/// refused before it takes a time or a number when `keep` has no room for it; `time` gives its
+/// time word (the node clock's proposal, as the host's session orders it), and a sample refused
+/// for want of a time takes no number, so no subscriber is told of a miss for a sample that was
+/// never sent. It goes out through `send` with `wire`, the options every publish of the host
+/// carries, stamped and carrying the put's encoding and attachment, and is kept once it was sent,
+/// with the one source info the wire carried, so a recovered sample carries the identity the live
+/// one did. The timestamp and the source info are the publisher's and no caller's, as
+/// `ze_advanced_publisher_put` overwrites them
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
+pub fn publish_sample<K: SampleKeep + ?Sized>(
+    put: OnePut<'_>,
+    stamps: SampleStamps<'_>,
+    keep: Option<&K>,
+    time: impl FnOnce() -> Result<u64, PublishError>,
+    wire: PublishOptions<'static>,
+    send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
+) -> Result<usize, PublishError> {
+    let OnePut {
+        keyexpr,
+        payload,
+        options,
+        kind,
+    } = put;
+    let kept = match keep {
+        Some(keep) => {
+            let body = SampleBody {
+                keyexpr,
+                payload: match &payload {
+                    SamplePayload::Bytes(bytes) => bytes,
+                    #[cfg(feature = "transport-shm")]
+                    SamplePayload::Chunk(_) => &[],
+                },
+                kind,
+                encoding: options.encoding.as_ref().map(CarriedEncoding::view),
+                attachment: options.attachment.as_deref(),
+                #[cfg(feature = "transport-shm")]
+                shared: match &payload {
+                    SamplePayload::Bytes(_) => None,
+                    SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
+                },
+            };
+            keep.check_room(&body)?;
+            Some((keep, body))
+        }
+        None => None,
+    };
+    // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
+    let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
+    // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
+    let source_info = stamps.counter.map(|counter| {
+        SourceInfo::new(
+            stamps.zid,
+            stamps.eid,
+            counter.fetch_add(1, Ordering::Relaxed),
+        )
+    });
+    let mut opts: PublishOptions<'_> = wire.with_kind(kind).with_timestamp(timestamp.clone());
+    if let Some(si) = &source_info {
+        opts = opts.with_source_info(si.clone());
+    }
+    // Each fold sits behind the gate of the setter it calls; the cache keeps both whatever the
+    // build sends.
+    #[cfg(feature = "pubsub-encoding")]
+    if let Some(enc) = &options.encoding {
+        opts = opts.with_encoding_ref(enc.view());
+    }
+    #[cfg(feature = "pubsub-attachment")]
+    if let Some(att) = &options.attachment {
+        opts = opts.with_attachment(att);
+    }
+    let written = send(opts)?;
+    if let Some((keep, body)) = kept {
+        keep.keep(body, source_info, timestamp);
+    }
+    Ok(written)
 }
 
 /// What an advanced publisher adds to the plain publisher it is: the stamps every sample takes (a
@@ -669,13 +800,8 @@ impl PublisherBlock {
         )
     }
 
-    /// The timestamp of the next sample: the node clock's proposal with this publisher's zid.
-    fn next_timestamp(&self, hlc: &NodeHlc) -> Result<TimestampHint, PublishError> {
-        Ok(TimestampHint::new(proposed_stamp(hlc)?, &self.zid)
-            .expect("a session's zid is at most sixteen bytes"))
-    }
-
-    /// The one body of a put, a chunk's put and a Del, so none of them is stamped otherwise.
+    /// The one body of a put, a chunk's put and a Del, on this publisher's stamps and cache
+    /// ([`publish_sample`]).
     fn put_sample(
         &self,
         hlc: &NodeHlc,
@@ -684,64 +810,23 @@ impl PublisherBlock {
         kind: SampleKind,
         send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
-        // A cache that cannot keep the sample refuses it first, before it takes a time or a
-        // number, so no subscriber is told of a miss for a sample that was never sent.
-        let kept = match &self.cache {
-            Some(store) => {
-                let body = SampleBody {
-                    keyexpr: &self.keyexpr,
-                    payload: match &payload {
-                        SamplePayload::Bytes(bytes) => bytes,
-                        #[cfg(feature = "transport-shm")]
-                        SamplePayload::Chunk(_) => &[],
-                    },
-                    kind,
-                    encoding: options.encoding.as_ref().map(CarriedEncoding::view),
-                    attachment: options.attachment.as_deref(),
-                    #[cfg(feature = "transport-shm")]
-                    shared: match &payload {
-                        SamplePayload::Bytes(_) => None,
-                        SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
-                    },
-                };
-                store.check_room(&body)?;
-                Some((store, body))
-            }
-            None => None,
-        };
-        // The time before the number: a sample refused for want of a time takes no number.
-        let timestamp = self.next_timestamp(hlc)?;
-        // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
-        let sn = self
-            .seqnum
-            .as_ref()
-            .map(|counter| counter.fetch_add(1, Ordering::Relaxed));
-        // One source info rides the wire and the cache, so a recovered sample carries the
-        // identity the live one did.
-        let source_info = sn.map(|sn| SourceInfo::new(&self.zid, self.eid, sn));
-        let mut opts = self
-            .qos
-            .apply(PublishOptions::put())
-            .with_kind(kind)
-            .with_timestamp(timestamp.clone());
-        if let Some(si) = &source_info {
-            opts = opts.with_source_info(si.clone());
-        }
-        // Each fold sits behind the gate of the setter it calls; the cache keeps both whatever
-        // the build sends.
-        #[cfg(feature = "pubsub-encoding")]
-        if let Some(enc) = &options.encoding {
-            opts = opts.with_encoding_ref(enc.view());
-        }
-        #[cfg(feature = "pubsub-attachment")]
-        if let Some(att) = &options.attachment {
-            opts = opts.with_attachment(att);
-        }
-        let written = send(opts)?;
-        if let Some((store, body)) = kept {
-            store.retain(body, source_info, timestamp);
-        }
-        Ok(written)
+        publish_sample(
+            OnePut {
+                keyexpr: &self.keyexpr,
+                payload,
+                options,
+                kind,
+            },
+            SampleStamps {
+                zid: self.zid.as_slice(),
+                eid: self.eid,
+                counter: self.seqnum.as_deref(),
+            },
+            self.cache.as_ref(),
+            || proposed_stamp(hlc),
+            self.qos.apply(PublishOptions::put()),
+            send,
+        )
     }
 
     /// The publisher's entity id, the `eid` its samples' source info carries.

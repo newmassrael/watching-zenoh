@@ -273,6 +273,48 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
     assert!(second > first, "one clock: {first} then {second}");
 }
 
+/// The one put body carries the time word its host's session orders, and a sample refused for
+/// want of a time sends nothing and takes no number, as zenoh-pico refuses the put whose
+/// `z_timestamp_new` failed. Turned red by a number taken before the time, or the proposal sent in
+/// place of the ordered word.
+#[test]
+fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
+    let counter = AtomicU32::new(0);
+    let sent = Sent::default();
+    let put = |time: Result<u64, PublishError>| {
+        publish_sample(
+            OnePut {
+                keyexpr: "demo/ordered",
+                payload: SamplePayload::Bytes(b"x"),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&counter),
+            },
+            None::<&CacheStore>,
+            || time,
+            PublishOptions::put(),
+            |options| sent.send(b"x", options),
+        )
+    };
+    assert_eq!(put(Ok(42)), Ok(1));
+    assert_eq!(
+        put(Err(PublishError::TimestampExhausted)),
+        Err(PublishError::TimestampExhausted)
+    );
+    assert_eq!(put(Ok(43)), Ok(1));
+    assert_eq!(
+        sent.all()
+            .iter()
+            .map(|sample| (sample.2, sample.3))
+            .collect::<Vec<_>>(),
+        [(Some(42), Some(0)), (Some(43), Some(1))]
+    );
+}
+
 /// A refusal of the host's send is the put's, and the sample is not kept: a cache never answers a
 /// recovery with a sample no peer was sent. Turned red by a sample kept before it is sent.
 #[test]

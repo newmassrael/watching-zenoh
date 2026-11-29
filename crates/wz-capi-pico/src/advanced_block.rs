@@ -30,7 +30,10 @@ use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, Retained, SampleBody};
-use wz_ext_pubsub::advanced_publisher::{heartbeat_due, proposed_stamp, Sequencing};
+use wz_ext_pubsub::advanced_publisher::{
+    heartbeat_due, proposed_stamp, publish_sample, AdvancedPutOptions, OnePut, SampleKeep,
+    SamplePayload, SampleStamps, Sequencing,
+};
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::{QueryView, ReplyOut};
@@ -124,12 +127,6 @@ impl Drop for Beacon {
 }
 
 impl Sequenced {
-    /// The number of the next sample, taken.
-    fn take(&self) -> u32 {
-        // The first sample carries 0, as upstream's `fetch_add` returns the number before it.
-        self.next.fetch_add(1, Ordering::Relaxed)
-    }
-
     /// Send the beacon one run of the heartbeat's job owes: whether one was sent.
     fn beat(&self) -> bool {
         let Some(beacon) = &self.beacon else {
@@ -267,6 +264,27 @@ fn keep_in(
 ) {
     let _ = engine;
     cache.retain(body, source_info, timestamp);
+}
+
+/// A block's cache as the one put body keeps a sample in it, through its session's engine.
+struct KeepIn<'a> {
+    cache: &'a CacheOf,
+    engine: &'a EngineHold,
+}
+
+impl SampleKeep for KeepIn<'_> {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+        self.cache.check_room(body)
+    }
+
+    fn keep(
+        &self,
+        body: SampleBody<'_>,
+        source_info: Option<SourceInfo>,
+        timestamp: TimestampHint,
+    ) {
+        keep_in(self.cache, self.engine, body, source_info, timestamp);
+    }
 }
 
 /// Let the records of `cache` go from its session's ring, so their bytes come back to the
@@ -542,11 +560,10 @@ impl Block {
         Ok(())
     }
 
-    /// Publish one sample of `kind` through `publisher` on `engine`, its session: the plain
-    /// publisher's `publish` with the block's stamps, and the sample kept in the cache. A cache
-    /// that cannot keep it refuses it first, before it takes a time or a number, and a sample
-    /// refused for want of a time takes no number, so no subscriber is told of a miss for a sample
-    /// that was never sent.
+    /// Publish one sample of `kind` through `publisher` on `engine`, its session, by the one put
+    /// body every host's advanced publisher takes ([`publish_sample`]): the plain publisher's
+    /// `publish` with the block's stamps, the time ordered by the session's times, and the sample
+    /// kept in the cache's rows.
     // Out of line: the put and the delete are one body, as zenoh-pico's are one
     // `_z_publisher_put_impl`; inlined, each door carried a copy of the stamps and the retention.
     #[inline(never)]
@@ -559,40 +576,43 @@ impl Block {
         attachment: Option<&[u8]>,
         kind: SampleKind,
     ) -> Result<(), PublishError> {
-        let kept = match &self.cache {
-            Some(cache) => {
-                let body =
-                    SampleBody::of_bytes(publisher.keyexpr(), payload, kind, encoding, attachment);
-                cache.store.check_room(&body)?;
-                Some((cache, body))
-            }
-            None => None,
-        };
-        let zid = engine.session_zid();
-        let time = self.time.order_data_stamp(proposed_stamp(&self.hlc)?)?;
-        // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
-        let timestamp =
-            TimestampHint::new(time, zid.as_slice()).ok_or(PublishError::ExceedsCapacity)?;
-        let source_info = self.sequenced.as_ref().map(|sequenced| {
-            SourceInfo::new(zid.as_slice(), publisher.entity_id(), sequenced.take())
-        });
-        let mut options = PublishOptions::put();
-        pico_publish(&mut options);
-        options.kind = kind;
-        options.timestamp = Some(timestamp.clone());
-        options.source_info = source_info.clone();
+        let mut options = AdvancedPutOptions::default();
         if let Some(encoding) = encoding {
-            options.set_encoding_ref(encoding);
+            options = options.with_encoding_ref(encoding);
         }
-        options.attachment = attachment;
-        match publisher.publish(engine, payload, Some(&mut options)) {
-            code if code == Z_OK => {}
-            // Dropped behind a held conduit: the same drop the plain put answers.
-            code if code == Z_ERR_TRANSPORT_TX_FAILED => return Err(PublishError::HeldConduit),
-            _ => return Err(PublishError::ExceedsCapacity),
+        if let Some(attachment) = attachment {
+            options = options.with_attachment_lent(attachment);
         }
-        if let Some((cache, body)) = kept {
-            keep_in(&cache.store, engine, body, source_info, timestamp);
+        let keep = self.cache.as_ref().map(|cache| KeepIn {
+            cache: &cache.store,
+            engine,
+        });
+        let zid = engine.session_zid();
+        let mut wire = PublishOptions::put();
+        pico_publish(&mut wire);
+        publish_sample(
+            OnePut {
+                keyexpr: publisher.keyexpr(),
+                payload: SamplePayload::Bytes(payload),
+                options,
+                kind,
+            },
+            SampleStamps {
+                zid: zid.as_slice(),
+                eid: publisher.entity_id(),
+                counter: self.sequenced.as_ref().map(|sequenced| &sequenced.next),
+            },
+            keep.as_ref(),
+            || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
+            wire,
+            |mut options| match publisher.publish(engine, payload, Some(&mut options)) {
+                code if code == Z_OK => Ok(payload.len()),
+                // Dropped behind a held conduit: the same drop the plain put answers.
+                code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
+                _ => Err(PublishError::ExceedsCapacity),
+            },
+        )?;
+        if let Some(cache) = &self.cache {
             cache.key_cached.store(true, Ordering::Relaxed);
         }
         Ok(())
@@ -859,18 +879,40 @@ mod tests {
         unsafe { beacon_let_go(context) };
     }
 
-    /// The counter hands out 0, 1, 2 in order, and a block with no beacon sends none. Turned red by
-    /// a first sample that takes 1, or a beacon from a block that declared none.
+    /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block
+    /// with no beacon sends none. Turned red by a counter the put does not read, or a beacon from a
+    /// block that declared none.
     #[test]
     fn the_counter_numbers_from_zero_and_no_beacon_beats_without_a_publisher() {
         let sequenced = Sequenced {
             next: AtomicU32::new(0),
             beacon: None,
         };
-        assert_eq!(
-            [sequenced.take(), sequenced.take(), sequenced.take()],
-            [0, 1, 2]
-        );
+        let mut numbers = [None; 3];
+        for number in &mut numbers {
+            let sent = publish_sample(
+                OnePut {
+                    keyexpr: "demo/numbered",
+                    payload: SamplePayload::Bytes(b"x"),
+                    options: AdvancedPutOptions::default(),
+                    kind: SampleKind::Put,
+                },
+                SampleStamps {
+                    zid: &[0x01],
+                    eid: 7,
+                    counter: Some(&sequenced.next),
+                },
+                None::<&KeepIn<'_>>,
+                || Ok(1),
+                PublishOptions::put(),
+                |options| {
+                    *number = options.source_info.map(|source| source.sn);
+                    Ok(1)
+                },
+            );
+            assert_eq!(sent, Ok(1));
+        }
+        assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
         assert!(!sequenced.beat());
     }
 }
