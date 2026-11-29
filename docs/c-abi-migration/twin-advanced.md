@@ -1,0 +1,165 @@
+# The advanced feature as an extension on the session's rows (twin-advanced)
+
+Step B7 of `twin-budget.md` (section 4), under the owner's ruling of its section 3.0: advanced is an
+extension on the session's rows, with no host of its own. This lane starts from twin-doors' work
+(`twin-doors.md` sections 6 and 7, merged at `de529100e2`) and does not repeat its readings; it
+takes what they hold:
+
+- a callback's context keeps its count of the subscriber, because a program may undeclare inside a
+  callback (7.7);
+- the cache's ring keeps a lock of its own, taken before the link's place and the session, because
+  an answer replies, and a reply may call the program, while it walks the records (7.8, D8);
+- a miss listener as a session row needs a listener row with a wait in the port and in both engines
+  (7.8, AS6a and AS6b).
+
+Nothing in this document was built or measured by it. Every figure is read from main's explain
+report of the API twin (`explain-pico-api-coop-nostd.json`, schema 6, `cd4e64b41a`, zenoh-pico
+`6a881c21dad1`), whole bodies summed over the areas the report splits them into, or is an
+estimate marked "est." with its basis beside it.
+
+## 1. What the miss listeners cost now, line by line
+
+| body | bytes (areas) | what it does |
+|---|---:|---|
+| `fire_adv_miss` | 1,015 (doors 624, driver 383, sessions 8) | the host's lent listener: `fire_miss` with `MissRooms::each`, `leave_call` and `vacate` inlined, the C call under `InCallback` and `catch` |
+| `MissRooms::remove` | 471 (doors 251, driver 220) | retract one room: leave, drop or wait on the condition variable |
+| `MissRooms::insert` | 353 (doors 297, driver 56) | the first free room, its closure written under the book's lock |
+| the two declares | 506 (owned 243, background 263) | take the closure, insert, keep the place or count the closure in it |
+| `ze_undeclare_sample_miss_listener`, `_drop`, `_take` | 179 (71, 69, 39) | adopt the keep, remove the room, drop the keep |
+| `Strong<MissRooms>`'s drop, `let_go_miss_place`, `let_go_miss_set` | 279 (229, 45, 5) | gone with AS2a (`643d59d74d`), after this report |
+| `give_back_answering::<AdvSubState, AdvSubKept>` | 12 | the place's give-back, which runs `end_miss_set` since AS2a |
+| zenoh-pico | 1,200 about (`ze_advanced_subscriber_declare_sample_miss_listener` 498, `_ze_sample_miss_listener_drop` 352, the intmap entry's free 107, the background declare 84, the closure family about 160) | an intmap of closures in the subscriber's counted state |
+
+So the door holds about 2,520 B of miss listeners after AS2a against zenoh-pico's about 1,200. The
+excess is not the protocol: zenoh-pico's walk is an intmap iteration, wz's is a book of rooms with
+calls counted, so that a listener may retract itself inside its own call and a retraction made
+outside a callback waits for the call (zenoh-pico's `_z_sync_group_wait`). The rooms lie in each
+advanced subscriber's place: a lock, a condition variable and `MAX_SAMPLE_MISS_LISTENERS` rooms of
+a closure (48 B) and a book entry (24 B) each, per subscriber.
+
+## 2. AS6a: the port's extension listener rows, in both engines
+
+**The structure.** `wz_capi_port::ext_listeners::ExtListenerRows`, a table the session holds and an
+extension declares listener rows in, each row keyed by its owner (a word the extension names its
+entity by, which stands while the owner does), holding a program's callback as plain parts (a
+function over an event and a context, the context and its drop) that the table holds and walks
+without reading the event. It is the rooms' protocol written once in the port: the calls of a row
+are counted under the table's lock; a row is written only while no call reads it; a row retracted
+while a call runs it is let go of by the last such call; a retraction waits for that call unless the
+caller says it is made from inside a callback (the door knows: `InCallback::here`), as the
+rooms did and as zenoh-pico's undeclare does. Added to the rooms: the owner word, a per-owner bound
+(the rooms' `MAX_SAMPLE_MISS_LISTENERS`, so no program that ran is refused and none that was
+refused runs), and `retract_owner`, which retracts every row of one owner at once.
+
+Each engine holds one table and answers it through the port, as it answers its key arena and its
+place lender: `SessionEngine::ext_listeners(&self) -> Option<&ExtListenerRows>`, none by default.
+The cooperative engine writes it in its place with its locks made there (`init_at`, as
+`HandBack`), sized `MAX_ADVANCED_SUBSCRIBERS * MAX_SAMPLE_MISS_LISTENERS`; the tokio engine
+keeps it on its heap, made in place in its box. The port's `ext-listeners` feature builds it, and
+each engine's `advanced` names that feature; an engine built without `advanced` answers none, and
+the door, built only with `advanced`, is refused nothing it could ask.
+
+**Why a port table and not a kind of `SessionTables`.** The tokio engine keeps no
+`SessionTables` (7.6, "The tokio engine's L3"), so a kind there would leave the tokio host on its
+own form, which 7.3 rules out (O5: one host over both engines). The table is non-generic and its
+rows are the session's; when B6 gives the cooperative engine its one table set and the tokio engine
+drives the same L3, the table becomes a kind of it (a row of `SessionTables` keyed by an entity
+row, the call counted by `RowCallback`), and its port entry goes. Named here so that step does
+not rediscover it.
+
+**What it costs, est.** The port's bodies are the rooms' bodies moved (insert about 380 with the
+owner's bound, remove about 470, the walk about 450, `retract_owner` about 150, new); the engines
+gain one entry each (a vtable slot and a body of a few instructions) and the table's in-place
+construction (about 60 in the cooperative engine). API twin: sessions +1,050 to +1,250, doors
+-800 to -1,000 (the rooms' bodies), net 0 to +250 by itself; it lands with AS6b, which takes the
+rest. Client case 0 (no `advanced`, no table). Receive Ir 0 (nothing on a sample's path).
+
+**Tests** (`wz-capi-port`, `ext_listeners::tests`, host locks):
+
+| test | what it holds | the line whose change turns it red |
+|---|---|---|
+| `rows_are_walked_per_owner_in_declaration_order` | two owners, three rows: a walk of one owner calls its rows alone, in the order declared | the walk's `row.owner == owner` test, or its `min_by_key(id)` |
+| `one_past_an_owners_bound_is_refused_and_handed_back` | the bound counts one owner's rows alone; the refused callback comes back undropped | the per-owner count in `insert` |
+| `a_row_retracted_inside_its_call_goes_after_it` | a row retracted inside the walk's call of it is dropped as the call returns, one not reached yet is not called | `leave_call`'s take of a leaving row, or the walk's skip of a leaving row |
+| `a_retraction_outside_a_callback_waits_for_the_running_call` | a retraction on another thread returns only after the call ends and the drop ran | the wait loop in `retract` |
+| `retracting_an_owner_lets_every_row_of_it_go_and_no_other` | background and handled rows of one owner go, another owner's stay; a stale row's later retraction does nothing | `retract_owner`'s owner test, or the row id compared by `retract` |
+| `the_table_drops_the_rows_left_in_it` | a table dropped with rows in it runs each row's drop once | `Drop for ExtListenerRows` |
+
+## 3. AS6b: the door's miss listeners as those rows
+
+- The advanced subscriber's kept part loses `miss: MissRooms`: `MissRooms`, `MissBook`,
+  `MissRoom`, `miss_set` and `end_miss_set` go, and `CMissClosure` with them (a listener's
+  closure is the row's parts, dropped by the row).
+- A listener is a row of the session's table whose owner is the subscriber's state (its place's
+  address, which no other subscriber has while this one stands). `fire_adv_miss` walks the
+  owner's rows; the walk's call builds `ze_miss_t` once per miss and calls each C function under
+  `InCallback` and `catch`, as `fire_miss` did.
+- The subscriber's undeclare retracts every row it owns, background and handled, waiting for a
+  running call outside a callback: zenoh-pico clears every miss handler of the subscriber at its
+  undeclare (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `// clear miss handlers to
+  release user callbacks`), where the rooms let a handled listener's closure stand until its handle
+  went. A handle's later undeclare finds its row gone by the row's id and does nothing. A background
+  listener's closure is no longer counted in the place: the retraction is its wait.
+- A handled listener keeps its subscriber's place as now (`KeptIn::into_place` in the handle's
+  word, its row's index and id in `_pad`), and the place keeps the engine, the table's holder: the
+  kept part holds the subscriber's engine hold (`AdvSubKept::engine`), written with the part and
+  ended with the place (`KeptPast::END`, now `end_kept`), because a place of the tokio engine's
+  pools keeps no engine of its own and a handle may outlive the subscriber.
+- What stays: the declares' refusals (`Z_ERR_NULL` for a null closure or listener,
+  `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the owner's bound, the closure dropped unlocked), the
+  handle's 24 B layout, and `ze_undeclare_sample_miss_listener` returning `Z_OK` for a null or
+  emptied handle.
+
+**What it costs, est.** API twin doors -1,000 to -1,400 (the rooms' three bodies leave for the
+port, the background declare loses `count_in_entity`, the free loses `leave_background` for one
+`retract_owner` call, `end_miss_set` becomes a drop of one engine hold), with AS6a's port
+bodies the step pair is -100 to -400 net. RAM: each advanced subscriber's place loses its lock, its
+condition variable and its rooms (`MAX_SAMPLE_MISS_LISTENERS` x 72 B on a 64-bit host plus 8 B of
+book) and gains one engine hold (8 B); the session's table holds the same number of rows (80 B
+each, the owner word added) under one lock and one condition variable. In a kernel's image that is
+one kernel lock and condition variable for the session where there was a pair per subscriber. So
+the pair is mostly a structural step, as the ruling ranks it, and not a byte step: 7.5's -800 to
+-1,400 for AS6 counted the rooms' bodies as going, and they move. Client case 0. Receive Ir 0.
+
+**Tests** (`wz-capi-pico` `advanced` tests, the existing ones kept where they hold):
+
+| test | what it holds | the line whose change turns it red |
+|---|---|---|
+| `a_subscribers_undeclare_retracts_its_handled_listeners_too` (new, tokio) | a handled listener's closure is dropped by its subscriber's undeclare, and the handle's undeclare after it drops nothing | the `retract_owner` call in `free_advanced_subscriber` |
+| `one_past_the_listeners_of_a_subscriber_is_refused` (the existing count test, its bound now per owner) | `MAX_SAMPLE_MISS_LISTENERS` declare, the next is refused with its closure dropped | the bound handed to `insert` |
+| the rooms' inside-a-call test, moved to the port (section 2) | | |
+| `a_miss_listener_keeps_its_subscribers_place_until_it_goes` (kept) | the handle's keep holds the place past the undeclare | the handle's `keep_entity` |
+
+## 4. The connectivity listener's lock, ended with its place
+
+`Listener` (the transport and link events listeners' kept part) makes its delivery's lock where it
+lies (`Delivery::write_in`, `mutex_in`); the place keeps the part in `ManuallyDrop` and the hub's
+retire takes the closure out and leaves the lock. In an image whose lock is a kernel's object
+(`wz_capi_port::os`'s `kernel` arm, whose drop calls `wz_os_mutex_destroy`), a listener's lock is
+then never destroyed (twin-doors 7.7, read, not established by a run). `Listener`'s `KeptPast`
+gives an `END` that drops the part where it lies: `Delivery`'s drop runs its retire on an empty
+gate, then the gate's lock's drop. Cost: one body of a few instructions and a branch taken in the
+listener's give-back, +30 to +60 B; client case 0 (no `connectivity`).
+
+Test: `a_listeners_kept_part_is_dropped_where_it_lies_as_its_place_goes` writes a `Listener` whose
+delivery still holds a counting closure and runs `END`: the closure's drop runs once (red if
+`Listener`'s `KeptPast` names no `END`, or `end_listener` forgets the part).
+
+## 5. The cache and the recovery on the session's get and subscriber rows
+
+What stands after twin-doors (section 6): a get takes one callback (AS1), a source's get is named by
+its tag (AS3), a job is a plain function over a count (AS4), the cache keeps the ring's lock alone
+(AS5). What is left of R3 and R5, priced from the bodies and not yet read to the line:
+
+| step | what | bodies (bytes) | est. | to read first |
+|---|---|---|---:|---|
+| AS8 | the host's table of 16 `GetSlot`s goes: a get's callback carries its count of the subscriber and its `Finish` itself, its fan registered in the subscriber's token, so the session's get row is the get's one record | `issue_get` (host) 912, `GetSlot::release` 259, `issue_get_on` 187, `Finish::run` 1,193, `on_reply` 451 | -400 to -800 | whether the token's registration of a fan needs the slot's index (`cancellation.rs`), and the teardown's wait of `4ee6961bd8` over a fan held by the callback |
+| AS9 | the cache's records owned by the publisher's row: the ring's owner id handed from the publisher's place and not counted out (`register`), if the old handler's reach past the retraction (7.8) can be bounded by the queryable row's own wait | `CacheStore::in_ring` 621, `SessionCacheBytes::with_bytes` 141, `RingCache`'s drop 178 | -200 to -500 | 7.8 says the counter stays; this step is only worth writing if P11's wait for a running call covers the handler, which it does not outside a callback today |
+| AS7 | the declarations as zenoh-pico's sequence over the rows | `declare_subscriber_state` 8,342 (doors 7,745) against 3,297; `ze_declare_advanced_publisher` 5,578 against 2,657 | read once AS6b and AS8 stand | the subscriber's half is the forms and the place (7.8); the publisher's half has no step of order left (7.8) |
+
+B8 (one kept-sample form) stays the owner's question (`twin-budget.md` section 7).
+
+## 6. The steps landed
+
+| step | commit | what it does | tests |
+|---|---|---|---|
