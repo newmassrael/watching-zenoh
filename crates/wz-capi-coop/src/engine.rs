@@ -116,7 +116,7 @@ use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
     KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retraction, RowCallbacks,
-    RowKey, SessionTables, SubscriberHandle, Watching, WriteFilterHandle,
+    RowKey, SessionTables, SubscriberHandle, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
 
@@ -11054,6 +11054,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// Undeclare the write filter or the matching listener `what` names, by one body: its row
+    /// leaves the tables, then the links are told the end of the Interest of the filter that went
+    /// with it, at the place that filter held in the replay's order, and the declaration its key
+    /// was named by is given back as a holder's is. The groups a filter asked are told the asking
+    /// ended. A listener's row is let go of after the lock, nothing it was owed handed.
+    // Out of line: the port's undeclarations of filters and listeners are this one call.
+    #[inline(never)]
+    fn unwatch(&self, what: WatchedRow) {
+        let gone = self
+            .live_on_link(|core, tx| {
+                // The place is read while the filter stands.
+                let place = {
+                    let tables = tables(&core.session.registry);
+                    tables
+                        .ending_filter(what)
+                        .and_then(|filter| filter_rank(tables, filter))
+                };
+                let unwatched = tables_mut(&mut core.session.registry).unwatch(what)?;
+                // The row went before the links are told: a send never finds the tables borrowed.
+                core.end_interest(unwatched.interest_final, place, tx);
+                // The key expressions come first in the replay's order, so the Interest's end
+                // moved no place of theirs.
+                if let Some(held) = unwatched.held {
+                    core.let_go_of_keyexpr(held, tx);
+                }
+                // A listener's own filter asked no group.
+                #[cfg(feature = "group")]
+                if let WatchedRow::Filter(handle) = what {
+                    for group in &core.transport.groups {
+                        group.end_filter(row_id(handle));
+                    }
+                }
+                unwatched.row
+            })
+            .flatten();
+        drop(gone);
+    }
+
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
     /// `wire` says and its retraction as `retraction` does: the one body of every kind's
     /// declaration. A closed session declares nothing and takes no id. The tables admit the row,
@@ -13277,27 +13315,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     fn undeclare_matching_listener(&self, id: MatchId) {
-        let gone = self
-            .live_on_link(|core, tx| {
-                let handle = row_of(id)?;
-                let place = {
-                    let tables = tables(&core.session.registry);
-                    let row = tables.matching_listeners().get(handle)?;
-                    // A listener declared on a key ends the Interest of the filter it owns; one
-                    // declared on an entity's filter ends none.
-                    let owned = row.owns_filter().then_some(row.filter());
-                    owned.and_then(|filter| filter_rank(tables, filter))
-                };
-                let unwatched =
-                    tables_mut(&mut core.session.registry).undeclare_matching_listener(handle)?;
-                // The row went before the links are told: a send never finds the tables borrowed.
-                core.end_interest(unwatched.interest_final, place, tx);
-                unwatched.row
-            })
-            .flatten();
-        // Nothing it was owed is handed, its row being gone; its callback is let go of here, with
-        // no lock held.
-        drop(gone);
+        if let Some(handle) = row_of(id) {
+            self.unwatch(WatchedRow::Listener(handle));
+        }
     }
 
     #[inline(never)]
@@ -13405,33 +13425,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Self::holds_back_in(&core.0, id)
     }
 
-    #[inline(never)]
     fn undeclare_write_filter(&self, id: FilterId) {
-        let Some(handle) = row_of(id) else {
-            return;
-        };
-        let _ = self.live_on_link(|core, tx| {
-            // Its place is read while the row stands.
-            let place = filter_rank(tables(&core.session.registry), handle);
-            let Some((last_held, held)) =
-                unwatch_filter(tables_mut(&mut core.session.registry), handle)
-            else {
-                return;
-            };
-            // The row went before the links are told: a send never finds the tables borrowed.
-            core.end_interest(last_held, place, tx);
-            // The row's hold of the declaration its key is named by goes back as a holder's does.
-            // The key expressions come first in the replay's order, so the Interest's end moved no
-            // place of theirs.
-            if let Some(held) = held {
-                core.let_go_of_keyexpr(held, tx);
-            }
-            // The groups it asked are told the asking ended.
-            #[cfg(feature = "group")]
-            for group in &core.transport.groups {
-                group.end_filter(id);
-            }
-        });
+        if let Some(handle) = row_of(id) {
+            self.unwatch(WatchedRow::Filter(handle));
+        }
     }
 
     fn put_plain_filtered(
