@@ -62,10 +62,13 @@ use wz_session_core::link_life::LinkPhase;
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 // The trait of the one send that reads it, the initial interest's Final.
+use wz_session_core::named_key::NamedKey;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
-use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+#[cfg(feature = "liveliness")]
+use wz_session_core::session_tables::WireForm;
+use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, FilterInterest};
 use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
 
@@ -643,18 +646,71 @@ fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// [`tell`], `None` when `declared` names no row. A key the tables name no more is refused.
-/// Every entity's row is told through the session's one send of an entity's declaration, its kind
-/// read off the table ([`entity_kind`]).
+/// The row is read by one body for every link ([`declared_value`]); only the send is the link's.
 fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
     tables: &super::CoopTables,
     actions: &LinkActions<C, D>,
     declared: DeclaredRow,
 ) -> Option<bool> {
+    Some(match declared_value(tables, declared)? {
+        Declared::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
+        Declared::Interest(interest) => super::send_interest(interest, actions),
+        Declared::Entity {
+            kind,
+            id,
+            key,
+            complete,
+        } => actions
+            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
+            .is_ok(),
+        #[cfg(feature = "liveliness")]
+        Declared::Ask {
+            id,
+            key,
+            form,
+            history,
+        } => super::liveliness::ask(actions, id, key, form, history),
+        Declared::Unnamed => false,
+    })
+}
+
+/// A declaration of the session as a link is told it, read off its row: what the send of its kind
+/// writes, borrowed from the tables while a turn holds them.
+enum Declared<'t> {
+    /// A key expression declared as this mapping id.
+    Keyexpr(ExprId, &'t str),
+    /// A write filter's Interest.
+    Interest(FilterInterest<'t>),
+    /// A subscriber, a queryable or a token, its kind as data; a queryable answers for the whole
+    /// of its key when `complete`.
+    Entity {
+        kind: DeclaredKind,
+        id: EntityId,
+        key: NamedKey<'t>,
+        complete: bool,
+    },
+    /// A liveliness subscriber's Interest, with the tokens alive now when `history`.
+    #[cfg(feature = "liveliness")]
+    Ask {
+        id: EntityId,
+        key: &'t str,
+        form: WireForm<'t>,
+        history: bool,
+    },
+    /// An entity whose key the tables name no more: refused.
+    Unnamed,
+}
+
+/// The declaration `declared` names, read off its row in `tables`: `None` for a row that names
+/// none. Out of line and generic over nothing, so the row is read by one body whichever link's
+/// actions the declaration is then sent through.
+#[inline(never)]
+fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
     let bits = declared.row;
     let (id, key, complete) = match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
-            return Some(actions.send_declare_keyexpr(row.id(), row.key()).is_ok());
+            return Some(Declared::Keyexpr(row.id(), row.key()));
         }
         DeclaredTable::Subscribers => {
             let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
@@ -663,7 +719,7 @@ fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
             let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
-            return Some(super::send_interest(row.interest()?, actions));
+            return Some(Declared::Interest(row.interest()?));
         }
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => {
@@ -680,13 +736,12 @@ fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
             let row = tables
                 .liveliness_subscribers()
                 .get(Handle::from_bits(bits)?)?;
-            return Some(super::liveliness::ask(
-                actions,
-                row.id(),
-                row.key().as_str(),
-                tables.wire_of(row.key()),
-                row.history(),
-            ));
+            return Some(Declared::Ask {
+                id: row.id(),
+                key: row.key().as_str(),
+                form: tables.wire_of(row.key()),
+                history: row.history(),
+            });
         }
         // A kind the build keeps no table of holds no row.
         #[cfg(not(feature = "queryable"))]
@@ -695,11 +750,15 @@ fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
         DeclaredTable::Tokens | DeclaredTable::LivelinessSubscribers => return None,
     };
     let kind = entity_kind(declared.table)?;
-    Some(tables.named(key).is_some_and(|key| {
-        actions
-            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
-            .is_ok()
-    }))
+    Some(match tables.named(key) {
+        Some(key) => Declared::Entity {
+            kind,
+            id,
+            key,
+            complete,
+        },
+        None => Declared::Unnamed,
+    })
 }
 
 /// The kind of entity the rows of `table` hold, as the session's one send of an entity's
