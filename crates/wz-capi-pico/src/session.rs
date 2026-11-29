@@ -1055,6 +1055,39 @@ pub(crate) unsafe fn open_session_handle<'a>(
     Ok(handle)
 }
 
+/// What a door that declares an entity does with a session that is closed.
+#[derive(Clone, Copy)]
+pub(crate) enum OnClosed {
+    /// Refused with `_Z_ERR_SESSION_CLOSED` before the key is read.
+    Refuse,
+    /// Read as an open session: the declaration meets the close and answers there what zenoh-pico's
+    /// declaration of the kind answers (the write filter of a publisher on a key the session
+    /// declared refuses it with `Z_ERR_GENERIC`).
+    Declare,
+}
+
+/// The session and the key a door that declares an entity reads before it takes the entity's
+/// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
+/// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
+/// judges it. One body out of line every such door calls once, so the two reads, their order and
+/// their codes are not copied into each door.
+///
+/// # Safety
+/// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
+#[inline(never)]
+pub(crate) unsafe fn declaration_prologue<'a, 'k>(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    on_closed: OnClosed,
+) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
+    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
+    if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let key = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    Ok((handle, key))
+}
+
 /// The place a session's handle lies in, and what stays in it once the handle is let go of: a span
 /// of the session's arena on the cooperative engine, the session's object slot on the tokio engine.
 pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle, SessionTail>;
@@ -5204,6 +5237,65 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut session));
         }
     }
+
+    /// A door that declares an entity reads the session, then the key, through one body: on an
+    /// open session the key is judged whichever way the door treats a close; once the session is
+    /// closed, a door that refuses a close answers `_Z_ERR_SESSION_CLOSED` before its key is read,
+    /// and one that leaves the close to the declaration reads the session and judges the key as
+    /// before. Turned red by `declaration_prologue` judging the key before the close, or refusing
+    /// a closed session for a door that leaves it to the declaration.
+    #[test]
+    fn a_declaration_reads_the_session_then_the_key() {
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::result::Z_ERR_INVALID;
+        // SAFETY: every pointer is to a live owned value of this frame, or null.
+        unsafe {
+            let mut view: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"demo/prologue".as_ptr()),
+                Z_OK
+            );
+            let key = z_view_keyexpr_loan(&view);
+            let mut session = listening_on_loopback();
+            for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
+                let (_, read) = declaration_prologue(z_session_loan(&session), key, on_closed)
+                    .expect("an open session and a canon key");
+                assert_eq!(read, "demo/prologue");
+                assert_eq!(
+                    declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
+                        .err(),
+                    Some(Z_ERR_INVALID)
+                );
+            }
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                declaration_prologue(
+                    z_session_loan(&session),
+                    core::ptr::null(),
+                    OnClosed::Refuse
+                )
+                .err(),
+                Some(Z_ERR_SESSION_CLOSED)
+            );
+            assert_eq!(
+                declaration_prologue(
+                    z_session_loan(&session),
+                    core::ptr::null(),
+                    OnClosed::Declare
+                )
+                .err(),
+                Some(Z_ERR_INVALID)
+            );
+            let (_, read) = declaration_prologue(z_session_loan(&session), key, OnClosed::Declare)
+                .expect("a closed session is read where the declaration meets the close");
+            assert_eq!(read, "demo/prologue");
+            z_session_drop(z_session_move(&mut session));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5225,6 +5317,22 @@ mod open_session_handle_tests {
                 open_session_handle(z_session_loan(&empty)).err(),
                 Some(Z_ERR_NULL)
             );
+        }
+    }
+
+    /// No session is `Z_ERR_NULL` to a declaration whichever way it treats a close, before its
+    /// key is read: a null key beside it is not judged. Turned red by `declaration_prologue`
+    /// judging the key first.
+    #[test]
+    fn a_declaration_on_no_session_is_refused_as_null_before_its_key() {
+        // SAFETY: null pointers, which the prologue reads as no session and no key.
+        unsafe {
+            for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
+                assert_eq!(
+                    declaration_prologue(core::ptr::null(), core::ptr::null(), on_closed).err(),
+                    Some(Z_ERR_NULL)
+                );
+            }
         }
     }
 }

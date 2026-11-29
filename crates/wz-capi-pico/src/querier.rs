@@ -65,7 +65,7 @@ use crate::prelude::*;
 use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
 use crate::reply_keyexpr::{z_reply_keyexpr_t, Z_REPLY_KEYEXPR_MATCHING_QUERY};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
-use crate::session::{session_handle, z_loaned_session_t};
+use crate::session::z_loaned_session_t;
 use crate::write_filter::{FilterOn, FilteredKey, PicoSession};
 
 // --- options ---------------------------------------------------------------
@@ -413,15 +413,17 @@ pub unsafe extern "C" fn z_declare_querier(
         } else {
             crate::encoding::take_moved_encoding((*options).encoding)
         };
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
-        let session = PicoSession::of(handle);
-        // Read where the caller's key lies: the declaration below keeps its own.
-        let ke = match crate::keyexpr::outbound_keyexpr(keyexpr) {
-            Ok(k) => k,
+        // Read where the caller's key lies: the declaration below keeps its own. A closed
+        // session is met by the declaration.
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
+        let session = PicoSession::of(handle);
         // pico dereferences `options` only when non-null and otherwise takes the
         // defaults, so a null `options` is a valid default querier — which is
         // exactly what `z_get_lat.c` passes.

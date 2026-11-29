@@ -1528,8 +1528,8 @@ unsafe fn declare_subscriber_state(
     *owned = z_owned_closure_sample_t::null_value();
 
     // A closed session takes no declaration; the closure consumed above runs its drop.
-    let handle = crate::session::open_session_handle(zs)?;
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
     let slot = crate::object_slot::Slot::<AdvSubPlace>::take_entity(
         engine,

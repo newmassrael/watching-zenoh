@@ -43,7 +43,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-use crate::keyexpr::{declared_of, outbound_keyexpr, DeclaredKeyexpr, EntityKey};
+use crate::keyexpr::{declared_of, DeclaredKeyexpr, EntityKey};
 // The engine's operations, which a build of the cooperative engine reaches as its own type; a
 // build that reaches it as the port's object calls them on that object.
 #[cfg(not(feature = "engine-tokio"))]
@@ -208,14 +208,14 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
         if token.is_null() {
             return Z_ERR_NULL;
         }
-        // A closed session takes no declaration.
-        let handle = match crate::session::open_session_handle(zs) {
-            Ok(handle) => handle,
-            Err(code) => return code,
-        };
-        // The gate every declaration takes: a key not in canon form is `Z_EINVAL`.
-        let ke = match outbound_keyexpr(keyexpr) {
-            Ok(key) => key,
+        // A closed session takes no declaration, and the gate every declaration takes refuses a
+        // key not in canon form with `Z_EINVAL`.
+        let (handle, ke) = match crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Refuse,
+        ) {
+            Ok(read) => read,
             Err(code) => return code,
         };
         // The token's place is taken from its session before it is declared, so a session with
@@ -388,8 +388,8 @@ unsafe fn declare_liveliness_subscriber_with(
     *owned = z_owned_closure_sample_t::null_value();
 
     // A closed session takes no declaration; the closure consumed above runs its drop.
-    let handle = crate::session::open_session_handle(zs)?;
-    let ke = outbound_keyexpr(keyexpr)?;
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     // A NULL options pointer is pico's "defaults", not an error.
     let history = !options.is_null() && (*options).history;
     let engine = engine_held(handle);
