@@ -5656,7 +5656,6 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
 /// the tables keep nothing of a delivery under way.
 pub struct PinnedFanOut<'k> {
     key: &'k str,
-    facts: KeyFacts,
     /// The kind of row the walk reaches, and what its rule reads.
     reach: FanReach,
     /// The row of the image's allowance the session found for the peer the message came from.
@@ -5708,8 +5707,9 @@ fn token_reaches<Key: KeyBacking, Cb>(
 #[derive(Clone, Copy, Debug)]
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
-    /// of the rows admit it.
-    Samples { remote: bool },
+    /// of the rows admit it, and what [`KeyFacts`] read of its key, which the rows' patterns are
+    /// matched with. A token's rule reads no facts, so its fan reads none of its key.
+    Samples { remote: bool, facts: KeyFacts },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens { historical: bool },
@@ -5722,7 +5722,7 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q>(
     row: &SubscriberRow<Key, Listener<S, L, T, Q>>,
 ) -> bool {
     match fan.reach {
-        FanReach::Samples { remote } => {
+        FanReach::Samples { remote, facts } => {
             row.callback.samples().is_some()
                 && row_reaches(
                     &RowRef {
@@ -5731,7 +5731,7 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q>(
                         origin: row.origin,
                     },
                     fan.key,
-                    fan.facts,
+                    facts,
                     remote,
                 )
         }
@@ -5761,7 +5761,6 @@ impl<'k> PinnedFanOut<'k> {
     pub fn token(key: &'k str, historical: bool) -> Self {
         Self {
             key,
-            facts: KeyFacts::of(key),
             reach: FanReach::Tokens { historical },
             class: None,
             ungated: false,
@@ -5774,8 +5773,7 @@ impl<'k> PinnedFanOut<'k> {
         let facts = KeyFacts::of(key);
         Self {
             key,
-            facts,
-            reach: FanReach::Samples { remote },
+            reach: FanReach::Samples { remote, facts },
             class,
             ungated: remote,
             reaches_none: past_matcher_depth(key, facts),
