@@ -1,0 +1,181 @@
+# The doors as rows: one body per door family, the door a row (doors-l4)
+
+This is the lane design of L4 in `twin-budget.md` section 3.0 (the owner's ruling of
+2026-11-29): a door is a thin boundary that validates its arguments, maps them to a session
+command and maps the answer to the preset's code, with one body per door family and the type as
+data. It reads how zenoh-pico writes the same doors, prices wz's door bodies family by family,
+states the structure that replaces each family, the bodies the replacement deletes and the bytes
+each case is expected to keep, and orders the steps.
+
+Nothing in this document was built or measured by it. "Measured" numbers are the readings of
+section 1; "est." numbers are estimates with their basis beside them.
+
+## 1. Readings
+
+- The twin's explain run: `explain-pico-api-coop-nostd.json` (schema 6, zenoh-pico pin
+  `6a881c21dad1`, 2026-11-28, main's run on int-1128m `cd4e64b41a`), whole-body bytes per
+  symbol summed over the areas the line table splits them into. The doors area: wz 146,257 B in
+  867 bodies, zenoh-pico 61,195 B in 833 bodies. The brief's 136,959 B is the same area after the
+  landed lanes of 11-28 (`api-size.md`).
+- The whole-binary per-symbol maps of 11-29: `ts10-api.json` (twin) and `tt7-client.json`
+  (client).
+- The per-feature run of 11-29 (`per-feature-1129.txt`): the doors cells, wz less zenoh-pico,
+  advanced +32,458, query +10,723, queryable +7,358, scout +5,466, liveliness +1,285,
+  liveliness-get +881, multi-thread +574.
+- Base of this lane: `1a462b7ffa` with ext-doors `4509c0b563` merged (`5654a01317`).
+
+## 2. How zenoh-pico writes a door
+
+zenoh-pico's API file holds a door and nothing under it. Every family is one macro or one
+function, and the work is a call into the session's layer, counted there.
+
+- Ownership. `vendor/zenoh-pico/include/zenoh-pico/api/olv_macros.h` @
+  `#define _Z_OWNED_FUNCTIONS_VALUE_IMPL_PREFIX_INNER` writes null, check, loan, move, take,
+  drop and clone of a type from its `f_check`, `f_null`, `f_copy`, `f_move`, `f_drop`;
+  `@ #define _Z_OWNED_FUNCTIONS_CLOSURE_IMPL_PREFIX` the same for every closure. Measured: 289
+  ownership bodies, 6,876 B in the twin; wz's are 88 bodies, 2,805 B, each export a call into
+  `abi::obj_null`, `obj_check`, `obj_move`, `obj_drop` with the type's `TypeFacts`, the closures
+  into `closure_check` and `closure_drop` (`twin-budget.md` section 3.7). This family is already
+  rows; it is the seed of the others.
+- A declaration takes the closure, reads its options or their defaults and calls the session's
+  one declare. `vendor/zenoh-pico/src/api/api.c` @ `_z_closure_sample_t closure =
+  callback->_this._val;` (`z_declare_subscriber`, 222 B), `@ _z_closure_query_t closure =
+  callback->_this._val;` (`z_declare_queryable`, 205 B); the background door is the owned door
+  with no out-parameter (`@ return z_declare_subscriber(zs, NULL, keyexpr, callback, options);`,
+  20 B). `vendor/zenoh-pico/src/api/liveliness.c` @ `return _z_declare_liveliness_token(zs,
+  &token->_val, keyexpr);` (9 B), `@ _z_closure_sample_t closure = callback->_this._val;`
+  (`z_liveliness_declare_subscriber`, 244 B).
+- A get copies its options or their defaults and calls the session's one query.
+  `vendor/zenoh-pico/src/api/api.c` @ `ret = _z_query(zs, _z_optional_id_make_none(), keyexpr,
+  parameters, parameters_len, opt.target,` (`z_get_with_parameters_substr`, 355 B); the
+  querier's get is the same call with the querier's own options (`@ z_querier_get_options_default(&opt);`,
+  409 B); `vendor/zenoh-pico/src/api/liveliness.c` @ `ret = _z_liveliness_query(zs, keyexpr,`
+  (198 B).
+- Options defaults are field writes (`@ void z_get_options_default(z_get_options_t *options) {`,
+  76 B); a door reading NULL options copies the defaults into a local and reads that.
+
+## 3. wz's doors, family by family
+
+Whole bodies from the twin's explain run (section 1), doors area unless named.
+
+### 3.1 Declarations (subscriber, liveliness subscriber, queryable, token)
+
+| body | wz | what it holds |
+|---|---:|---|
+| `pubsub::declare_subscriber_with` | 1,353 | closure adoption, the prologue, the place, the sink, the declaration, the settle |
+| `liveliness::declare_liveliness_subscriber_with` | 397 | the same adoption, prologue and place for the second subscriber kind |
+| `liveliness::declare_liveliness_subscriber_in` | 836 | the sink, the place's fill, the key, the declaration, the settle |
+| `query::declare_queryable_in` | 709 | adoption, the options, the place's fill, the declaration |
+| `z_declare_queryable`, `z_declare_background_queryable` | 221, 202 | each with `queryable_place` (the prologue, the place, the closure's drop on refusal) inlined |
+| `z_liveliness_declare_token` | 253 | the prologue, the place, the declaration, the out-parameter |
+| `z_declare_subscriber`, `z_declare_background_subscriber`, `z_liveliness_declare_subscriber`, `z_liveliness_declare_background_subscriber` | 83, 68, 81, 79 | the out-parameter's write or the background let-go |
+| total | 4,282 | zenoh-pico's doors of the same seven: 942 (220, 20, 244, 20, 205, 20, 9 is the token; its `_z_declare_*` are sessions) |
+
+The same five moves (refuse a null out-parameter before the closure is touched; consume the
+closure on every path; read the session and the key; take the kind's place; write the handle or
+let the background place go) are written once per kind. What differs per kind is the place's type,
+the options read and the declaration call.
+
+### 3.2 Gets (session, querier, addressed)
+
+| body | wz | zenoh-pico |
+|---|---:|---:|
+| `get::get_inner` | 1,720 | `z_get_with_parameters_substr` 355 |
+| `z_querier_get_with_parameters_substr` | 1,640 | 409 |
+| `z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`, `z_querier_get` | 91, 32, 140, 60 | 73, -, -, 71 |
+| total | 3,683 | 908 |
+
+`get_inner` and the querier's body do the same work in the same order: take the moved options,
+adopt the closure, read where the get is asked from, count the closure where its owner waits for
+it, read the shape and the parameters, lend the ask, issue it. They part only in where the key,
+the shape, the fallback encoding and the token come from (a session and the get's options, or a
+querier's place).
+
+### 3.3 Text of an endpoint
+
+`PicoEndpoint::write_text` is generic over its sink and compiled three times: 743 (`text`), 344
+(`kept_text`), 145 (`text_len`), 1,232 B for one loop over the link's keys. zenoh-pico writes a
+link's text once as the peer is made (`twin-budget.md` section 3.7).
+
+### 3.4 Options defaults
+
+Fourteen `z_*_options_default` bodies, 468 B (`z_put_options_default` 62, `z_querier_options_default`
+60, `z_get_options_default` 59, ...); zenoh-pico's 23 are 566 B. Already under zenoh-pico's; a
+static image per type and one copy body is the row form, priced in section 5 and taken only if it
+measures smaller.
+
+### 3.5 What the doors area holds that is not a door family
+
+Read by owner of the bodies, so the remainder is not mistaken for this lane's:
+
+| part | wz (doors) | zenoh-pico | the structure that removes it | lane |
+|---|---:|---:|---|---|
+| the advanced feature (`wz_ext_pubsub::*`, `advanced`, `advanced_forms`, `advanced_plane`) | about 45,300 | about 29,000 (`advanced_subscriber.c`, `advanced_publisher.c` and their headers) | D: advanced on the session's rows | twin-advanced (B7, B8) |
+| `z_open` with `open_request` | 7,525 | 1,323 | the open's region plan, the config read once | open-next, client-l2 |
+| `z_scout`, `ScoutConfig::read`, the window | 3,583 | 451 | the scout window in the session core | twin-edge (B12) |
+| `clone_query_marshal`, `QueryMarshal::reply`, `flush_one` | 3,307 | 359 | the query object a row handle | B12 with B6 |
+| the per-kind key and declaration inside 3.1's bodies, `FilteredKey::declare_at` 859, `declare_queryable_on` 930, `declare_token` 421 | 2,210 | (sessions) | one declare of the session with the kind as data | entity machine (E2, E3), B6 |
+| `keyexpr` bodies of the doors | 7,063 | 1,742 (+ its keyexpr area) | attribution: the twin's keyexpr area is 2,564 under zenoh-pico's | ledger rule |
+| `bytes` | 6,134 | (language area) | attribution (`twin-budget.md` section 2.4) | ledger rule |
+
+## 4. The structure
+
+A door family is one body out of line and a table of rows; a door is its row and a jump.
+
+- **`door::DeclareRow`**: `{ on_closed, declare }` where `declare` is the kind's one function of
+  a `Declaring` (the session's handle, the admitted key, the caller's key, the moved closure, the
+  options, background or not) answering the kind's place filled and declared, and `let_go` the
+  kind's release of a background place. `door::declare` is the one body: it refuses a null
+  out-parameter before the closure is touched, refuses a null closure, reads the session and the
+  key (`session::declaration_prologue`) and on a refusal drops the closure through the one closure
+  drop (`abi::closure_drop`), calls the row's `declare`, and writes the handle into the owned
+  block or lets the background place go. The kinds' functions keep only what differs: the
+  place's type and fill, the options, the declaration call. When the session core declares with
+  the kind as data (E2, E3), each row's `declare` is that one call and its fill.
+- **`get::GetFrom`** names where a get is asked from (a session with its options and addressee,
+  or a querier), and **`get::get_door`** is the one body of every get door: the moved options taken,
+  the closure adopted, the source read, the closure counted in its owner, the ask lent and issued.
+  The five get doors are rows: a `GetFrom` and a call.
+- **`PicoEndpoint::write_text`** takes its sink as `&mut dyn FnMut(&str)`: one body for every reader.
+
+Shared state is not touched: no door holds data beside what it hands the session.
+
+## 5. Steps
+
+Each step deletes what it replaces in the same commit. Expected bytes are twin (`pico-api-coop-nostd`)
+and client (`pico-client-coop-nostd`); receive Ir is 0 for every step (no body of the receive walk
+changes: a delivery reads the sink a row holds, which each step builds as before).
+
+| step | change | deletes | expected | the test, and the line whose change turns it red |
+|---|---|---|---|---|
+| L4-1 | `door::declare` and four rows (subscriber, liveliness subscriber, queryable, token); the seven doors rows | `declare_subscriber_with`'s and `declare_liveliness_subscriber_with`'s adoption and prologue, `queryable_place`, the doors' bodies | twin doors -500 to -1,100 (4,282 to about 3,300); client -0 to -120 (the background subscriber's door) | `door::tests::a_declaration_refused_before_its_session_drops_the_closure_once` (a body that returns before `closure_drop` leaves the drop count 0), `..._a_null_out_parameter_keeps_the_closure` (a body that drops before the out check reds the count), `..._a_background_declaration_writes_no_handle`; the existing `both_subscriber_doors_take_the_closure_and_refuse_alike`, `a_queryable_judges_its_key_before_it_takes_a_place` |
+| L4-2 | `get::get_door` over `GetFrom`; the session's and the querier's get doors rows | `get_inner`, the body of `z_querier_get_with_parameters_substr` | twin doors -600 to -1,200 (3,683 to about 2,700); client 0 (no get in the client) | `get::tests::a_get_from_a_querier_and_from_a_session_adopt_alike` (a querier arm that reads the querier before adopting leaves the closure undropped on a null querier: the count assertion reds); the existing `a_get_adopts_its_closure_before_a_refusal_for_room` |
+| L4-3 | `write_text` over `&mut dyn FnMut(&str)` | two of its three copies | twin connectivity's doors -500 to -800; client -40 to +20 (one copy before and after) | the existing `endpoint::tests` of the kept text and the order of the keys |
+| L4-4 | the options defaults as static images and one copy | 14 bodies' stores | twin -100 to -250; client -20 to -40; taken only if smaller | `each_options_default_writes_its_image` per type |
+
+Together: twin doors -1,700 to -3,350 est., client -60 to -180 est. A step that does not shrink a
+case is reverted.
+
+## 6. Targets
+
+- The doors families of section 3: twin 136,959 B to about 133,600 to 135,300 after L4-1 to L4-4.
+- The doors area at the ruling's structure: the rest of the excess (section 3.5) falls with its
+  lanes, not with doors: advanced about -16,000 (to zenoh-pico's 29,000 plus its 2.4 rows), the
+  open about -6,000, the scout about -3,100, the query object about -2,900, the per-kind declares
+  about -2,200 with E2/E3, so the doors area's target is about 103,000 B before the ledger's
+  attribution rows (keyexpr, bytes, about 11,000), about 92,000 after them, against zenoh-pico's
+  61,195.
+- The client's doors: -60 to -180 from this lane; its base excess (`z_open`, `keyexpr`, `pubsub`)
+  is client-l2's and open-next's.
+
+## 7. Edits outside this lane's files
+
+The declarations' rows live in `pubsub.rs`, `liveliness.rs` and `query.rs` beside the kinds'
+types (the doors are there); the get's in `get.rs` and `querier.rs`. get-querier and twin-query
+change `get.rs` too: L4-2 moves the bodies they diet into one, so their next step reads
+`get_door`. No file of `wz-session-core`, `wz-capi-coop` or `wz-capi-port` changes.
+
+## 8. Where the steps stand
+
+| step | commit | tests added |
+|---|---|---|
