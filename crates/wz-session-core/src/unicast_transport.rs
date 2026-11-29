@@ -81,6 +81,17 @@ impl<Router> UnicastTransport<Router> {
         }
     }
 
+    /// The transport of a session with the handshake bounds `timeouts`, its fragments staged in
+    /// `router`: nothing read, no timer armed. For an owner that keeps the transport where a move
+    /// of it costs nothing that matters (a host's thread of its own); one that must never hold the
+    /// Router as a value on a stack builds the transport in place ([`Self::init_in`]).
+    pub fn new(router: Router, timeouts: SessionTimeouts) -> Self {
+        Self {
+            rx: UnicastRx::new(router),
+            timers: TransportTimers::new(timeouts),
+        }
+    }
+
     /// The receive of the session the link carries.
     pub fn rx(&self) -> &UnicastRx<Router> {
         &self.rx
@@ -230,6 +241,23 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         }
     }
 
+    /// The rest of a batch the copying receive parked ([`Self::frame`]'s), if any, handed to the
+    /// session first: whether there was one ([`UnicastRx::dispatch_pending`]). For an owner whose
+    /// link hands the transport frames and never lends it a datagram, so what [`Self::parked`]
+    /// reads in a build that receives in place (only the rest of a compressed batch) is not what
+    /// its frames left.
+    #[cfg(feature = "alloc")]
+    pub fn copied_rest<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        engine: &mut SessionEngine<R, T>,
+        actions: &SessionLinkActions<R, T>,
+        on_event: &mut F,
+    ) -> bool {
+        self.transport
+            .rx
+            .dispatch_pending(actions, engine, self.now_ms, on_event)
+    }
+
     /// One datagram the link lends, dispatched where it lies ([`UnicastRx::dispatch_datagram`]):
     /// the path it took, which the receive counted. `on_event` runs inside the link's lend.
     #[cfg(feature = "rx-in-place")]
@@ -311,6 +339,14 @@ mod tests {
             })
             .expect("a maker that writes its own place builds the transport");
         assert_eq!(*transport.rx().router(), 5);
+    }
+
+    /// A transport made by value holds the Router it was handed. Turned red by a `new` that keeps
+    /// a Router of its own.
+    #[test]
+    fn a_transport_made_by_value_holds_its_router() {
+        let transport = UnicastTransport::new(7u32, SessionTimeouts::from_build());
+        assert_eq!(*transport.rx().router(), 7);
     }
 
     /// A maker that lends back a place other than the one it was handed builds no transport.
