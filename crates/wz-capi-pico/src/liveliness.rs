@@ -628,18 +628,13 @@ pub unsafe extern "C" fn z_liveliness_get(
         // a tiny one and expires the snapshot immediately.
         let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
 
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the
-        // interest by construction; the gate is carried anyway so this plane
-        // uses the same admission rule as `z_get` rather than a second one that
-        // could drift.
-        // The gate keeps the one copy of the key the get asks under, where the session keeps its
-        // keys, and the get is sent naming the gate's, as `z_get` sends its own: one text.
+        // A liveliness reply's keyexpr is the TOKEN's, which intersects the interest by
+        // construction from a peer that keeps the protocol; the snapshot's rows judge no key on
+        // either engine, and zenoh-pico judges each token, so the door keeps the asked key, where
+        // the session keeps its keys, and judges by the rule a query's door gate judges by.
         let engine = engine_held(handle);
         let gate = match crate::keyexpr::KeyText::of_session(engine, ke) {
-            Ok(query_keyexpr) => crate::get::ReplyGate {
-                query_keyexpr,
-                anyke: false,
-            },
+            Ok(query_keyexpr) => crate::get::ReplyGate { query_keyexpr },
             Err(code) => return code,
         };
 
@@ -652,9 +647,10 @@ pub unsafe extern "C" fn z_liveliness_get(
             engine,
             crate::object_slot::Kind::LivelinessGet,
             closure,
-            gate,
+            ke,
+            Some(gate),
             token.map(wz_capi_port::cancellation::TokenRef::shared),
-            |asked, fan, leg| {
+            &mut |asked, fan, leg| {
                 engine.liveliness_get_on_wire(asked, &WireKey::literal(), timeout_ms, fan, leg)
             },
         )
