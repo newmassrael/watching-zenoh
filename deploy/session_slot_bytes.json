@@ -8,14 +8,14 @@
       "build": "mps2-fixed",
       "target": "thumbv7m-none-eabi",
       "slot_bytes": 38912,
-      "decision_ring_bytes": 272
+      "decision_ring_bytes": 252
     },
     "zephyr-admin-node": {
       "gate_image": "zephyr-admin-node-fixed",
       "build": "cyt4bf-lwip-fixed",
       "target": "thumbv7em-none-eabihf",
       "slot_bytes": 38904,
-      "decision_ring_bytes": 272
+      "decision_ring_bytes": 252
     }
   }
 }

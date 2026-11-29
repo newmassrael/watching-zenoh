@@ -1783,7 +1783,7 @@ mod tests {
         node.answer(&proven(&query(&key), Some(COMMANDER)), &mut out);
         // A key that is no query of this node's reaches no decision.
         node.answer(&query("demo/anything"), &mut out);
-        use crate::lifecycle_monitor::{Channel, Subject};
+        use crate::lifecycle_monitor::{Channel, Detail, Subject};
         let peer = crate::credential_identity::zid_from_key_text(PEER_A);
         assert_eq!(
             *kept.0.borrow(),
@@ -1792,8 +1792,7 @@ mod tests {
                     subject: Subject::Unproven,
                     verb: Verb::Close,
                     peer,
-                    generation: None,
-                    digest: None,
+                    detail: Detail::None,
                     channel: Channel::Query,
                     decision: Decision::Deny(Refusal::Unproven),
                 },
@@ -1801,8 +1800,7 @@ mod tests {
                     subject: Subject::Verified(COMMANDER),
                     verb: Verb::Close,
                     peer,
-                    generation: None,
-                    digest: None,
+                    detail: Detail::None,
                     channel: Channel::Query,
                     decision: Decision::Permit(Grounds::Granted),
                 },
