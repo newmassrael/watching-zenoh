@@ -15956,12 +15956,6 @@ impl FaceForwarder for RouterForwarder {
         self.forward_frame(id, event)
     }
 
-    /// The tables route the owned message a record decodes to ([`Self::forward_frame`]), so each
-    /// record of a face is read owned.
-    fn owns_records(&self) -> bool {
-        true
-    }
-
     /// A read of face `id`'s link goes through [`FaceRead`], so that the records of a frame are
     /// routed under one run of the tables, as a frame handed whole is.
     fn read_unit(

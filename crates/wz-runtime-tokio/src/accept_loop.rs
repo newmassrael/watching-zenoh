@@ -1142,8 +1142,8 @@ pub trait FaceForwarder {
     }
 
     /// Whether the forwarder reads its faces' records as the owned messages they decode to
-    /// (`Poll(FramePayload)`), rather than lent where their frames lie: the router's tables
-    /// route owned messages. The default (no) has each record lent.
+    /// (`Poll(FramePayload)`), rather than lent where their frames lie. The default (no) has
+    /// each record lent, which is how the router reads them ([`FaceForwarder::read_unit`]).
     fn owns_records(&self) -> bool {
         false
     }
