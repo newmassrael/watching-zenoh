@@ -4719,28 +4719,36 @@ mod unicast_transport {
     /// link in its handshake: a build that admits its links (`link-admission`) reports it as the
     /// link refused, and one without takes it as any Close, as zenoh-pico's open takes one. Turned
     /// red by the refusal's arm compiled where the admission is not, or left out where it is.
-    #[cfg(all(feature = "alloc", feature = "codec-close"))]
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted() {
         use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
-        let close = alloc::vec![
+        let close = [
             wz_codecs::wire_const::T_MID_CLOSE,
             crate::close_reason::CloseReason::MaxLinks as u8,
         ];
-        let outcome = crate::drive::dispatch_link_event(
-            LinkEvent::Rx(RxFrame::new(close)),
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut refused = false;
+        let _ = crate::drive::dispatch_datagram(
+            &close,
             &*actions,
             &mut engine,
+            &mut reader,
+            0,
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    refused = true;
+                }
+            },
         );
         assert!(!actions.is_established(), "no handshake ran");
         assert_eq!(
-            matches!(outcome, DriverLoopOutcome::LinkRefused),
+            refused,
             cfg!(feature = "link-admission"),
-            "{outcome:?}"
+            "the Close reads as a refused link exactly where links are admitted"
         );
     }
 
@@ -4775,52 +4783,15 @@ mod unicast_transport {
         );
     }
 
-    /// The copying receive stamps each message it reads at the time it is handed: the first
-    /// message of a unit at the time the unit was handed with, and the rest of the unit, parked,
-    /// at the time of the turn that reads it. The session's clock stands at 0 here. Turned red by
-    /// a copying decode, or the read of a parked rest, that stamps a reading of its own.
-    #[cfg(all(feature = "alloc", feature = "codec-keep-alive"))]
-    #[test]
-    fn the_copying_receive_stamps_each_message_at_the_time_it_is_handed() {
-        use crate::link::{LinkEvent, RxFrame};
-        use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
-
-        let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
-        let unit = alloc::vec![T_MID_KEEP_ALIVE, T_MID_KEEP_ALIVE];
-        let _ = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(unit)),
-            &*actions,
-            &mut engine,
-            7_000,
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the unit's first message is stamped at the time it was handed with"
-        );
-        assert!(
-            crate::drive::dispatch_pending_at(&*actions, &mut engine, 9_000).is_some(),
-            "the second KeepAlive was parked"
-        );
-        assert_eq!(
-            actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(9_000),
-            "the parked rest is stamped at the time of the turn that reads it"
-        );
-    }
-
     /// A lowlatency peer that sends only data keeps its lease: a lean unit, a batch of network
     /// messages with no transport message around it, stamps the link's last receipt at the time of
-    /// its turn, on the copying receive and on the one in place, so the lease's expiry counts from
-    /// it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
+    /// its turn, so the lease's expiry counts from it as from a `Frame`. The session's clock stands at 0 here. Turned red by a lean receive
     /// that stamps nothing: the expiry stays a lease after the establishment, and a peer whose
     /// line is busy with data, and so sends no KeepAlive, is expired.
-    #[cfg(feature = "transport-lowlatency")]
+    #[cfg(all(feature = "transport-lowlatency", feature = "rx-in-place"))]
     #[test]
     fn a_lean_unit_of_data_keeps_its_lowlatency_peers_lease() {
-        use crate::driver_loop::DriverLoopOutcome;
-        use crate::link::{LinkEvent, RxFrame};
+        use crate::drive::DatagramPath;
 
         let (actions, _link) = bundle();
         let mut engine = engine(&actions);
@@ -4839,54 +4810,34 @@ mod unicast_transport {
             ..Default::default()
         }
         .encode_to_vec();
-        let outcome = crate::drive::dispatch_link_event_at(
-            LinkEvent::Rx(RxFrame::new(oam.clone())),
-            &*actions,
+        let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+        let transport =
+            UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                slot.write(())
+            })
+            .expect("built");
+        let path = transport.on_datagram(
+            &oam,
             &mut engine,
-            7_000,
+            &*actions,
+            9_000,
+            &mut |_: IterationEvent<'_, '_>| {},
         );
-        assert!(
-            matches!(outcome, DriverLoopOutcome::FramePayload { .. }),
-            "CONTROL: the unit is read as a lean batch: {outcome:?}"
+        assert_eq!(
+            path,
+            DatagramPath::LowLatencyInPlace,
+            "CONTROL: the lean unit is read in place"
         );
         assert_eq!(
             actions.link.fact_last_inbound_at(|slot| *slot),
-            Some(7_000),
-            "the copying receive stamps the lean unit at its turn's time"
+            Some(9_000),
+            "the receive in place stamps the lean unit at its turn's time"
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(7_000 + 1 + lease),
+            Some(9_000 + 1 + lease),
             "the lease counts from the lean unit's receipt"
         );
-        #[cfg(feature = "rx-in-place")]
-        {
-            use crate::drive::DatagramPath;
-
-            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
-            let transport =
-                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
-                    slot.write(())
-                })
-                .expect("built");
-            let path = transport.on_datagram(
-                &oam,
-                &mut engine,
-                &*actions,
-                9_000,
-                &mut |_: IterationEvent<'_, '_>| {},
-            );
-            assert_eq!(
-                path,
-                DatagramPath::LowLatencyInPlace,
-                "CONTROL: the lean unit is read in place"
-            );
-            assert_eq!(
-                actions.link.fact_last_inbound_at(|slot| *slot),
-                Some(9_000),
-                "the receive in place stamps the lean unit at its turn's time"
-            );
-        }
     }
 
     /// A datagram its link keeps is read on from where the last turn stopped, which the receive

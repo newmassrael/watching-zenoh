@@ -331,9 +331,8 @@ fn allocations_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
 /// heap, decoded into a list of owned messages).
 ///
 /// Measured on the established acceptor of a lowlatency pair, under a counting
-/// allocator, against the copying path's dispatch of the same bytes (the
-/// control: it must SEE the copies). And byte for byte: each record handed over
-/// in place is the record the copying decode reads out of the same unit. The
+/// allocator. And byte for byte: each record handed over in place is the record
+/// the shared batch decoder reads out of the same unit. The
 /// generic in-place path runs here over the AP runtime because no MCU crate
 /// forwards `transport-lowlatency`; the function is the one the MCU pump calls.
 ///
@@ -345,11 +344,10 @@ fn allocations_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
 /// uncounted. The lowlatency lane builds without the counters and runs the
 /// zero-heap arm; the lane that turns every feature on runs the counting arm.
 #[tokio::test(flavor = "current_thread")]
-async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_it() {
-    use wz_session_core::drive::{dispatch_datagram, dispatch_link_event, DatagramPath};
+async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_batch_decoder_reads_it() {
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-    use wz_session_core::link::{LinkEvent, RxFrame};
-    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
     let pair = establish_capability_pair(true, true, |a: &Arc<SessionLinkActions>| {
         a.set_lowlatency_offer(true);
@@ -377,15 +375,8 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_
     let put_then_oam = [push(b"three"), oam.clone()].concat();
 
     for unit in [&one_put, &two_puts, &put_then_oam] {
-        // What the copying lean path decodes out of the same unit.
-        let copied = dispatch_link_event(
-            LinkEvent::Rx(RxFrame::new(unit.clone())),
-            &actions,
-            &mut engine,
-        );
-        let DriverLoopOutcome::FramePayload { messages, .. } = &copied else {
-            panic!("the copying lean path reads a batch: {copied:?}");
-        };
+        // What the shared batch decoder reads out of the same unit: a lean unit is a bare batch.
+        let messages = parse_frame_payload(unit).expect("the unit decodes as a batch");
         let expected: Vec<Vec<u8>> = messages.iter().map(record_bytes).collect();
         let puts = messages
             .iter()
@@ -435,20 +426,6 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_
             "a counting build counts each record it reads in place"
         );
 
-        // The copying control sees what in place does not make.
-        let (_, copied_cost) = allocations_during(|| {
-            dispatch_link_event(
-                LinkEvent::Rx(RxFrame::new(unit.clone())),
-                &actions,
-                &mut engine,
-            )
-        });
-        assert!(copied_cost > 0, "the control sees the copying path's heap");
-        assert!(
-            copied_cost > in_place_cost,
-            "copying {copied_cost} against in place {in_place_cost}"
-        );
-
         // Byte for byte, in wire order.
         let mut got: Vec<Vec<u8>> = Vec::new();
         dispatch_datagram(
@@ -476,10 +453,10 @@ async fn a_lean_unit_is_read_in_place_and_handed_over_as_the_copying_path_reads_
                 other => panic!("only records are reported: {other:?}"),
             },
         );
-        assert_eq!(got, expected, "the records the copying decode reads");
+        assert_eq!(got, expected, "the records the batch decoder reads");
     }
 
-    // A KeepAlive is not a lean batch: the copying path decodes it.
+    // A KeepAlive is not a lean batch: it is read as a transport message.
     let keep_alive = [wire_const::T_MID_KEEP_ALIVE];
     let path = dispatch_datagram(
         &keep_alive,

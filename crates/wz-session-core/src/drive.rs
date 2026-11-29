@@ -3,13 +3,10 @@
 
 //! Stage 3 — runtime-agnostic drive-loop dispatch core.
 //!
-//! `dispatch_link_event` is the synchronous body of
-//! `wz-runtime-tokio::poll_and_dispatch_one` lifted out of the AP shell: it
-//! takes an already-polled `LinkEvent` (the one `.await` — `driver.poll_event()`
-//! — stays in the tokio async wrapper) and drives the engine-free session FSM,
-//! returning the typed `DriverLoopOutcome`. Generic over `R: SessionRuntime` /
-//! `T: TimeSource` so the lwIP MCU sync loop (Stage 4) dispatches through the
-//! same SSOT the tokio loop does.
+//! `dispatch_datagram` reads one datagram a link lends where it lies and drives the
+//! engine-free session FSM, handing each record and outcome to the caller's sink as it is
+//! read. Generic over `R: SessionRuntime` / `T: TimeSource` so every runtime's loop dispatches
+//! through the same SSOT.
 //!
 //! `report_outcome_reassembling` drives the const-generic reassembly pool on a
 //! `Fragment` outcome and re-enters `parse_frame_payload` on chain completion;
@@ -26,119 +23,20 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-#[cfg(feature = "alloc")]
-use crate::link::LinkEvent;
 use crate::link::SessionRuntime;
-// `InboundParseError` is named only as `::Codec(..)` in the codec-frame `Frame`
-// arm (and the reassembly re-parse, which implies codec-frame); the `Err(err)`
-// arm passes the value without naming the type.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-use crate::parse_error::InboundParseError;
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{SessionFsmUnicastActions, SessionFsmUnicastPolicy};
 // `InboundFrame` is named by the `Unknown` match arm; the codec-gated arms
 // (`Frame` / `KeepAlive` / `Fragment` / `Init` / `Open` / `Close`) reuse it.
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 use crate::inbound::InboundFrame;
-// admit_frame_payload_in backs the codec-frame `Frame` arm only (the heap profile's:
-// the slot profile reads a frame where it lies).
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-use crate::network_message::admit_frame_payload_in;
-
-/// R2965 (open-debt item 847) — [`admit_frame_payload_in`], never inlined, for
-/// [`dispatch_unit`]'s callers of it and no one else's. It takes the batch as a
-/// [`RxBytes`](crate::link::RxBytes) so the messages it decodes are ranges of
-/// it, not copies out of it.
-///
-/// Decoding a batch builds each message into a local of that message's own size
-/// (an `Interest` is 336 bytes, an `Oam` 312, an extension chain 264), and a
-/// target whose codegen does not overlay the locals of disjoint arms (ARMv6-M)
-/// gives the enclosing function the SUM of them. Inlined into `dispatch_unit`
-/// that sum was 1440 bytes of the frame that stays live under the FSM's whole
-/// action chain — the deepest call the MCU acceptor makes — although a batch is
-/// decoded only on the Frame path, never while an InitAck is being built.
-/// Behind this call it is paid only while a batch is decoded.
-///
-/// A wrapper here rather than `#[inline(never)]` on the decoder itself, because
-/// the decoder has other callers and that change was measured on the multicast
-/// image: +592 and +668 bytes of text, past the footprint ledger's band, for a
-/// stack saving that image does not need. This keeps the out-of-line copy where
-/// the deep frame is.
-///
-/// It is also the participant seam of the mandatory-extension rule for the NETWORK
-/// messages and the zenoh bodies they carry. A batch with a message whose chain
-/// holds an extension the message does not define, with the M bit set, is refused
-/// whole, as a batch that does not decode is; upstream's reader refuses that
-/// message (`commons/zenoh-codec/src/common/extension.rs` @
-/// `if u.is_mandatory() {`). The decode reads it, so a capture still sees it, and
-/// the refusal is made here, in the one function both unicast paths of a whole
-/// batch go through; a batch put back together from fragments and a multicast
-/// batch are judged by the same [`admit_frame_payload_in`] at their own seams.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-#[inline(never)]
-fn parse_frame_payload_out_of_line(
-    batch: &crate::link::RxBytes,
-) -> Result<alloc::vec::Vec<crate::network_message::NetworkMessage>, InboundParseError> {
-    admit_frame_payload_in(batch)
-}
-
-/// A Frame's payload ends where its unit does only when nothing follows it. The sender of a
-/// batch puts a message of the other reliability behind a second Frame header, and a transport
-/// message behind the last record of a Frame (upstream's pipeline closes the open frame and
-/// goes on in the same batch), so what follows the last network
-/// record can be a transport message, and the record walk, which knows no length for it,
-/// absorbs the rest of the payload as one [`NetworkMessage::Unknown`] whose id is a transport
-/// id. That rest is the next unit of the batch, not a record of this frame: it is taken off
-/// the frame and parked, and the driver reads it before it reaches for the link, as it reads
-/// the rest of a batch that began with a handshake message.
-///
-/// A record with an id that is neither a network id nor a transport id stays an `Unknown`
-/// record of the frame, as it was: nothing says where it ends.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-fn park_the_batch_after_the_frame<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    messages: &mut alloc::vec::Vec<crate::network_message::NetworkMessage>,
-) {
-    use crate::network_message::NetworkMessage;
-    let ends_at_a_transport_message = matches!(
-        messages.last(),
-        Some(NetworkMessage::Unknown { mid, .. }) if crate::network_message::is_transport_mid(*mid)
-    );
-    if !ends_at_a_transport_message {
-        return;
-    }
-    if let Some(NetworkMessage::Unknown { body, .. }) = messages.pop() {
-        actions.park_pending_unit(crate::link::RxBytes::from(body));
-    }
-}
-
-/// [`park_the_batch_after_the_frame`] for a frame the SN gate refused: its records are read to
-/// find where they end and handed to nobody, and what follows them is parked as the next unit
-/// of the batch. Upstream drops a refused frame by draining its reader and reads the batch on
-/// (`commons/zenoh-codec/src/transport/frame.rs` @
-/// `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`), so a frame of the other
-/// reliability behind a stale one is still delivered. A payload whose records do not decode says
-/// nowhere, and nothing is parked.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
-fn park_the_batch_after_a_refused_frame<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    payload: &[u8],
-) {
-    if let Ok(mut messages) = crate::network_message::parse_frame_payload(payload) {
-        park_the_batch_after_the_frame(actions, &mut messages);
-    }
-}
-// transport-lowlatency — the lean rx branch reads the leading message id
-// (wire_const) and synthesizes an empty ext list (Vec); transport-compression's
-// rx un-wrap holds the decompressed batch in a Vec too.
-#[cfg(all(
-    feature = "alloc",
-    any(feature = "transport-lowlatency", feature = "transport-compression")
-))]
-use alloc::vec::Vec;
 #[cfg(feature = "transport-lowlatency")]
 use wz_codecs::wire_const;
 
@@ -162,7 +60,11 @@ use wz_codecs::wire_const;
 /// answers `None` states that rather than reaching for the wrong table: the
 /// session's OWN outbound space would resolve the peer's ids against our
 /// declarations, which is not a partial answer but a wrong one.
-#[cfg(all(feature = "alloc", feature = "codec-frame"))]
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-frame",
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
+))]
 fn count_rx_network_messages<R: SessionRuntime, T: TimeSource>(
     _actions: &SessionLinkActions<R, T>,
     messages: alloc::vec::Vec<crate::network_message::NetworkMessage>,
@@ -178,7 +80,8 @@ fn count_rx_network_messages<R: SessionRuntime, T: TimeSource>(
 #[cfg(all(
     feature = "alloc",
     feature = "codec-frame",
-    feature = "transport-stats"
+    feature = "transport-stats",
+    any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
 ))]
 fn count_rx_network_message<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -246,10 +149,8 @@ fn note_rx_transport_message<R: SessionRuntime, T: TimeSource>(actions: &Session
 }
 
 /// The link under a session is gone (`cause` says how): the FSM is told, and
-/// the outcome names the cause. What [`dispatch_link_event`] does with a
-/// `LinkEvent::Lost`, and what a loop with no allocator does with a link that
-/// reports itself lost: such a build has no `LinkEvent` (its `Rx` arm holds an
-/// owned frame), and a stream link can still be closed under it.
+/// the outcome names the cause: what a loop does with a link that reports itself lost (a
+/// `LinkEvent::Lost`, or a stream link closed under a build with no allocator).
 pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
@@ -283,124 +184,6 @@ pub fn note_rx_dropped<R: SessionRuntime, T: TimeSource>(
     let _ = (actions, datagrams);
 }
 
-/// Drive one already-polled `LinkEvent` through the inbound chain so the
-/// engine-free session FSM advances. The synchronous core of
-/// `wz-runtime-tokio::poll_and_dispatch_one` (whose sole `.await` —
-/// `driver.poll_event()` — stays in the tokio async wrapper). Generic over the
-/// runtime so the lwIP MCU loop dispatches through the same SSOT.
-///
-/// What is received is stamped at a reading of the session's clock taken at the stamp; a loop
-/// that holds the time of its turn hands it to [`dispatch_link_event_at`] instead.
-#[cfg(feature = "alloc")]
-#[inline]
-pub fn dispatch_link_event<R: SessionRuntime, T: TimeSource>(
-    event: LinkEvent,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-) -> DriverLoopOutcome {
-    dispatch_link_event_in(event, actions, engine, crate::session_actions::ReadClock)
-}
-
-/// [`dispatch_link_event`] at `received_ms`, the reading of the session's clock its caller took
-/// when the link returned `event`: the receipt the link is stamped with for every message the
-/// unit holds, so the dispatch reads no clock of its own.
-#[cfg(feature = "alloc")]
-#[inline]
-pub fn dispatch_link_event_at<R: SessionRuntime, T: TimeSource>(
-    event: LinkEvent,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    received_ms: u64,
-) -> DriverLoopOutcome {
-    dispatch_link_event_in(
-        event,
-        actions,
-        engine,
-        crate::session_actions::TurnTime(received_ms),
-    )
-}
-
-/// The body of [`dispatch_link_event`] and [`dispatch_link_event_at`]: what is received is
-/// stamped as `receipt` says.
-#[cfg(feature = "alloc")]
-fn dispatch_link_event_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
-    event: LinkEvent,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    receipt: X,
-) -> DriverLoopOutcome {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    match event {
-        LinkEvent::Ready => {
-            engine.process_event(E::LinkOpened);
-            DriverLoopOutcome::AdvancedFsm
-        }
-        LinkEvent::Lost { cause } => dispatch_link_lost(engine, cause),
-        LinkEvent::Rx(rx) => {
-            // transport-stats — count the RAW link bytes received (the on-the-
-            // wire total, BEFORE the optional decompression below), the zenoh
-            // rx_bytes parity point. The single inbound chokepoint every link
-            // kind funnels through.
-            #[cfg(feature = "transport-stats")]
-            {
-                actions.tx.stats.inc_rx(rx.bytes.len());
-                // R2825 — the same bytes on this link's registry cell. The
-                // transport-message count is NOT here: a unit carries as many
-                // as the peer batched, and `dispatch_unit` counts each.
-                let bytes = rx.bytes.len() as u64;
-                actions
-                    .tx
-                    .record_on_link(&actions.link.tx, |metrics, slot| {
-                        metrics.inc_bytes(crate::stats_registry::StatsDirection::Rx, slot, bytes)
-                    });
-            }
-            // transport-compression — un-wrap the OUTERMOST wire layer FIRST
-            // (zenoh decompresses the batch before any transport-message
-            // dispatch). While compression is ACTIVE the datagram is
-            // [BatchHeader][payload]; decompress it into `bytes` (which the
-            // universal dispatch below then reads). A malformed blob — or one that
-            // would expand past the negotiated mtu bound (the decompression-bomb
-            // guard) — is a framing error. `compresses_batches` is the SAME
-            // predicate the TX wrap uses, so this side un-wraps exactly what the
-            // other side wraps: pre-establishment handshake frames pass through
-            // verbatim, and so does every frame on a lean lowlatency link, where
-            // zenoh's rx does not decompress either (R311y434).
-            #[cfg(feature = "transport-compression")]
-            let decompressed: Option<Vec<u8>> = if actions.compresses_batches() {
-                match crate::compression::decompress_batch(
-                    &rx.bytes,
-                    actions.negotiated_batch_mtu(),
-                ) {
-                    Some(b) => Some(b),
-                    None => {
-                        engine.process_event(E::FramingError);
-                        return DriverLoopOutcome::ParseError(
-                            crate::parse_error::InboundParseError::CompressionFailed,
-                        );
-                    }
-                }
-            } else {
-                None
-            };
-            // The unit, made shareable ONCE, before anything is decoded out of
-            // it: a link that lent its buffer hands it up lent and a heap read
-            // is moved behind the one `Arc`, so the frame's payload, the
-            // messages decoded from it and a remainder parked for the next turn
-            // are all ranges of this storage and not copies of it. A
-            // decompressed batch is a buffer this function built, which is
-            // what `RxBytes::lend` is for.
-            #[cfg(feature = "transport-compression")]
-            let unit = match decompressed {
-                Some(inflated) => crate::link::RxBytes::lend(inflated),
-                None => rx.bytes.into_lent(),
-            };
-            #[cfg(not(feature = "transport-compression"))]
-            let unit = rx.bytes.into_lent();
-            dispatch_unit(&unit, actions, engine, receipt)
-        }
-    }
-}
-
 /// transport-lowlatency — whether a unit of an established lean session is a
 /// bare network message batch, by its leading message id (zenoh lean rx,
 /// codec/transport/mod.rs:60-73): KeepAlive and Close are not (their wire form
@@ -425,21 +208,28 @@ fn is_lean_network_unit(bytes: &[u8]) -> bool {
     }
 }
 
-/// R311y632 (§17) — dispatch ONE framing unit that [`dispatch_link_event`]
-/// has already un-wrapped.
-///
-/// Split out so the REMAINDER of a batch can re-enter WITHOUT being handed to
-/// the decompressor a second time: compression wraps the whole unit, so bytes
-/// that have already come out of it must not go back in.
-/// [`dispatch_pending`] is the other caller.
-#[cfg(feature = "alloc")]
+/// One transport message read off the front of `unit`, a value the caller made of a datagram's
+/// rest, decoded into the outcome the session's host takes, with how many bytes of `unit` it
+/// was: what a `Fragment` on a receive with no reassembly Router is handed up as
+/// (`fragment_handed_up`). Nothing of the unit is parked: the reader of the datagram goes on
+/// from where the message ended.
+#[cfg(all(feature = "alloc", feature = "reassembly"))]
 fn dispatch_unit<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     unit: &crate::link::RxBytes,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     receipt: X,
-) -> DriverLoopOutcome {
-    dispatch_unit_in(unit.as_slice(), Some(unit), actions, engine, receipt)
+) -> (DriverLoopOutcome, usize) {
+    let mut consumed = unit.len();
+    let outcome = dispatch_unit_in(
+        unit.as_slice(),
+        unit,
+        &mut consumed,
+        actions,
+        engine,
+        receipt,
+    );
+    (outcome, consumed)
 }
 
 /// [`dispatch_unit`] over a unit that is only BORROWED, on a build with no allocator: the bytes
@@ -478,8 +268,9 @@ fn dispatch_unit_borrowed<R: SessionRuntime, T: TimeSource>(
 }
 
 /// The body of [`dispatch_unit`] and `dispatch_unit_borrowed`: `bytes` is the
-/// unit, and `shared` is the same unit as a shareable value when the caller has
-/// one; the message read off it is stamped as received as `receipt` says.
+/// unit, and with an allocator `shared` is the same unit as a shareable value; the message read
+/// off it is stamped as received as `receipt` says, and where it ended is reported through
+/// `consumed_out` (the length of the unit on entry, shortened to where the message ended).
 ///
 /// It is three steps, and each one's frame is only as deep as its own work: the
 /// decode ([`decode_unit_in`]), the checks over the decoded message
@@ -491,29 +282,32 @@ fn dispatch_unit_borrowed<R: SessionRuntime, T: TimeSource>(
 /// engine's answer to a handshake and under the parser's walk, the deepest paths a
 /// session's stack reaches on the fixed-memory client.
 ///
-/// Compiled where one of its two callers is: a build with the slot profile and no
-/// `Frame` codec has neither, and this and the reading it does would be code
-/// nothing calls.
+/// Compiled where one of its two callers is.
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: Option<&crate::link::RxBytes>,
-    #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
+    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
+    consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     receipt: X,
 ) -> DriverLoopOutcome {
-    #[cfg(all(feature = "alloc", feature = "transport-lowlatency"))]
-    if let Some(outcome) = dispatch_lean_unit(bytes, shared, actions, engine, receipt) {
-        return outcome;
-    }
-    #[cfg(feature = "alloc")]
-    let (outcome, decided) = read_unit_in(bytes, shared, actions, engine, receipt);
-    #[cfg(not(feature = "alloc"))]
-    let (outcome, decided) = read_unit_in(bytes, consumed_out, actions, engine, receipt);
+    let (outcome, decided) = read_unit_in(
+        bytes,
+        #[cfg(feature = "alloc")]
+        shared,
+        consumed_out,
+        actions,
+        engine,
+        receipt,
+    );
     // The engine takes the event the reading decided here, once the frame of the reading is
     // gone: its answer (the next handshake message, or the Close of a refused one, written and
     // sent) is the deepest path the receive reaches, and the decoded message was a slot under it
@@ -534,14 +328,18 @@ fn dispatch_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions:
 /// is only read here (its state), never driven: a turn run under this frame would hold the slot
 /// beneath the socket send it ends in.
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 #[inline(never)]
 fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: Option<&crate::link::RxBytes>,
-    #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
+    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
+    consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     engine: &SessionEngine<R, T>,
     receipt: X,
@@ -550,10 +348,15 @@ fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Rec
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
 ) {
     let mut frame = InboundFrame::Unknown { mid: 0 };
-    #[cfg(feature = "alloc")]
-    let parsed = decode_unit_in(bytes, shared, actions, &mut frame, receipt);
-    #[cfg(not(feature = "alloc"))]
-    let parsed = decode_unit_in(bytes, consumed_out, actions, &mut frame, receipt);
+    let parsed = decode_unit_in(
+        bytes,
+        #[cfg(feature = "alloc")]
+        shared,
+        consumed_out,
+        actions,
+        &mut frame,
+        receipt,
+    );
     let mut decided = None;
     let outcome = decide_unit_in(parsed, &mut frame, &mut decided, actions, engine);
     (outcome, decided)
@@ -562,123 +365,45 @@ fn read_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Rec
 /// One transport message decoded off the front of a unit: where it ended (the message itself is
 /// in the slot the decode was lent).
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 type DecodedUnit = Result<usize, crate::parse_error::InboundParseError>;
 
-/// transport-lowlatency — the unit of an established lowlatency session that is
-/// a bare network message batch, dispatched as one; `None` for every other unit,
-/// which [`dispatch_unit_in`] decodes as a transport message. A batch read whole is
-/// a transport message received, stamped as `receipt` says.
-#[cfg(all(feature = "alloc", feature = "transport-lowlatency"))]
-fn dispatch_lean_unit<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
-    bytes: &[u8],
-    shared: Option<&crate::link::RxBytes>,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    receipt: X,
-) -> Option<DriverLoopOutcome> {
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    // transport-lowlatency — lean rx: once this session negotiated
-    // lowlatency AND is established, a datagram whose leading message id
-    // is neither Close nor KeepAlive is a BARE NetworkMessage with NO
-    // Frame(sn) wrapper. zenoh's lowlatency rx dispatches the leading id
-    // and routes the default (non-Close/-KeepAlive) arm straight to a
-    // NetworkMessage decode (codec/transport/mod.rs:60-73). Decode the
-    // payload directly and surface it as a FramePayload, synthesizing
-    // reliable=true / sn=0 — the lean wire carries no SN and the
-    // per-channel half-window gate (`admit_rx_frame_sn`) does not exist on
-    // this path (zenoh's lowlatency transport tracks no SN). Close /
-    // KeepAlive (and an empty datagram) fall through to `handle_inbound`:
-    // their wire form is identical in both modes (top-level transport
-    // messages, never Frame-wrapped). The `is_established` guard keeps the
-    // handshake Init / Open frames (which still ride the universal path —
-    // lowlatency only selects the transport post-establishment, zenoh
-    // manager.rs:611) off this branch.
-    if actions.is_lowlatency() && actions.is_established() {
-        // Dispatch the leading message id ([`is_lean_network_unit`]).
-        if is_lean_network_unit(bytes) {
-            // A unit that is only borrowed is made a value of its own here, the
-            // one case that needs it (a profile that reads lean units in place
-            // never gets here).
-            let owned;
-            let unit = match shared {
-                Some(unit) => unit,
-                None => {
-                    owned = crate::link::RxBytes::from(bytes.to_vec());
-                    &owned
-                }
-            };
-            return Some(match parse_frame_payload_out_of_line(unit) {
-                Ok(messages) => {
-                    // The lean wire has no transport message around its data, so
-                    // the batch is the receipt that keeps the peer's lease, as a
-                    // `Frame` is: a peer that sends data may send no KeepAlive.
-                    receipt.stamp(actions);
-                    // R2825 — a lean datagram is ONE transport message whatever
-                    // it carries, which is how upstream's lowlatency rx counts it.
-                    #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
-                    note_rx_transport_message(actions);
-                    DriverLoopOutcome::FramePayload {
-                        reliable: true,
-                        sn: 0,
-                        messages: crate::driver_loop::frame_records(count_rx_network_messages(
-                            actions, messages,
-                        )),
-                        has_ext: false,
-                        extensions: Vec::new(),
-                        // R311y221 — the lowlatency lean wire carries no Frame
-                        // envelope and no ext_qos (zenoh lowlatency tracks no
-                        // SN / no per-priority conduit), so the delivered band
-                        // is DEFAULT.
-                        priority: crate::qos::Priority::DEFAULT,
-                    }
-                }
-                Err(parse_err) => {
-                    engine.process_event(E::FramingError);
-                    DriverLoopOutcome::ParseError(parse_err)
-                }
-            });
-        }
-    }
-    None
-}
-
-/// [`dispatch_unit_in`]'s decode of the transport message at the front of a unit,
-/// with what the link records about it, and the residue: parked for the next turn,
-/// or (with no allocator) reported through `consumed_out`. Out of line, so the
-/// parser's working copies are gone before the message is judged.
+/// [`dispatch_unit_in`]'s decode of the transport message at the front of a unit, with what the
+/// link records about it, and where it ended, reported through `consumed_out`. Out of line, so
+/// the parser's working copies are gone before the message is judged.
 ///
-/// The unit is read two ways: as bytes, for the leading id and the lengths, and
-/// (when there is one) as a shareable value, for every decode and for the
-/// remainder it parks. The decodes run over `shared` itself and never over a copy
-/// of it, because a range is recognisable as part of `shared` only if it is.
+/// With an allocator the unit is read two ways: as bytes, for the leading id and the lengths, and
+/// as a shareable value (`shared`), for the decode, so what the message owns of the unit (a
+/// `Fragment`'s payload) is a range of it and not a copy.
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 #[inline(never)]
 fn decode_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::Receipt>(
     bytes: &[u8],
-    #[cfg(feature = "alloc")] shared: Option<&crate::link::RxBytes>,
-    #[cfg(not(feature = "alloc"))] consumed_out: &mut usize,
+    #[cfg(feature = "alloc")] shared: &crate::link::RxBytes,
+    consumed_out: &mut usize,
     actions: &SessionLinkActions<R, T>,
     frame: &mut InboundFrame,
     receipt: X,
 ) -> DecodedUnit {
-    // R311y632 (§17) — THE UNIT IS A BATCH. Take the message at the front and
-    // park whatever follows it, so the next drive-loop turn dispatches that
-    // instead of the peer's next datagram. `consumed == 0` means the extent is
-    // unknown (an unrecognised MID), and the walk must not guess where the next
-    // message begins: nothing is parked, and the `Unknown` frame below already
-    // projects to `FramingError`, which is what both reference implementations
-    // do with a batch they cannot finish reading.
+    // `consumed == 0` means the extent is unknown (an unrecognised MID), and the reader must not
+    // guess where the next message begins: the whole unit is reported read, and the `Unknown`
+    // frame below already projects to `FramingError`, which is what both reference
+    // implementations do with a batch they cannot finish reading.
     #[cfg(feature = "alloc")]
-    let parsed = match shared {
-        Some(unit) => actions.handle_inbound_consuming_in_into(unit, frame, receipt),
-        None => actions.handle_inbound_consuming_into(bytes, frame, receipt),
-    };
+    let parsed = actions.handle_inbound_consuming_in_into(shared, frame, receipt);
     #[cfg(not(feature = "alloc"))]
     let parsed = actions.handle_inbound_consuming_into(bytes, frame, receipt);
     if let Ok(consumed) = &parsed {
@@ -686,38 +411,17 @@ fn decode_unit_in<R: SessionRuntime, T: TimeSource, X: crate::session_actions::R
         #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
         note_rx_transport_message(actions);
         if *consumed > 0 && *consumed < bytes.len() {
-            #[cfg(feature = "alloc")]
-            {
-                let rest = match shared {
-                    Some(unit) => unit.subslice(*consumed..bytes.len()),
-                    // A borrowed unit's residue is copied to be kept: the one copy
-                    // a batch costs on this path, and a unit holding only the one
-                    // message a handshake sends costs none.
-                    None => bytes
-                        .get(*consumed..)
-                        .map(|rest| crate::link::RxBytes::from(rest.to_vec())),
-                };
-                if let Some(rest) = rest {
-                    actions.park_pending_unit(rest);
-                }
-            }
-            // A build with no allocator has nowhere to park a residue: it says where
-            // the message ended, and the reader of the datagram goes on from there
-            // over the bytes where they lie.
-            #[cfg(not(feature = "alloc"))]
-            {
-                *consumed_out = *consumed;
-            }
+            *consumed_out = *consumed;
         }
     }
     parsed
 }
 
-/// The decoded message as [`decide_unit_in`]'s last step reads it. A heap profile's `Frame` and
-/// `Fragment` hand their payload and chain on to the outcome, so it takes the message out of the
-/// slot (leaving an `Unknown`); a profile with no heap has no variant that owns anything to move,
+/// The decoded message as [`decide_unit_in`]'s last step reads it. A heap profile's `Fragment`
+/// hands its payload and chain on to the outcome, so it takes the message out of the slot
+/// (leaving an `Unknown`); a profile with no heap has no variant that owns anything to move,
 /// and is lent the slot itself, so no second copy of the message is made.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "reassembly"))]
 fn take_decoded(frame: &mut InboundFrame) -> InboundFrame {
     core::mem::replace(frame, InboundFrame::Unknown { mid: 0 })
 }
@@ -741,8 +445,12 @@ fn take_decoded(frame: &mut InboundFrame) -> &mut InboundFrame {
 /// a lost link), with the outcome that names why. The engine is read here, never
 /// driven.
 #[cfg(any(
-    feature = "alloc",
-    all(feature = "codec-frame", feature = "session-slot")
+    all(feature = "alloc", feature = "reassembly"),
+    all(
+        feature = "codec-frame",
+        feature = "session-slot",
+        not(feature = "alloc")
+    )
 ))]
 #[inline(never)]
 // The engine's state is read only by the handshake checks, which a build without the Init body
@@ -772,74 +480,6 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
                     engine,
                 ),
                 None => match take_decoded(frame) {
-                    #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-                    InboundFrame::Frame {
-                        reliable,
-                        sn,
-                        payload,
-                        has_ext,
-                        extensions,
-                        priority,
-                    } => {
-                        // R311y215 (SN-safety F5) — a non-DEFAULT ext_qos on
-                        // a session that did NOT negotiate QoS is a wire-spec
-                        // violation (a peer must not prioritize without a
-                        // negotiated `is_qos`). A QoS session accepts every
-                        // priority on its own conduit.
-                        //
-                        // R2927 — and it is LINK-FATAL, as upstream's is, where
-                        // wz used to drop the frame and keep the link: see
-                        // [`crate::link::LostCause::UnknownPriority`]. Every
-                        // build checks, since the priority is decoded in every
-                        // build; a build without `transport-qos` negotiates none.
-                        //
-                        // R311ke — per-channel RX SN gate (pico
-                        // `_z_sn_precedes`, unicast/rx.c:108-131): a stale
-                        // / duplicate / reordered frame drops before its
-                        // payload reaches the application layer. R311y215 —
-                        // the gate is per-(priority, reliable) conduit. The
-                        // typed outcome lets `report_outcome_reassembling`
-                        // clear the channel's in-progress chain (dbuf-clear
-                        // parity) and observers count the drop.
-                        //
-                        // Both gates are [`refuse_frame`], which the in-place
-                        // receive path ([`dispatch_datagram`]) runs too.
-                        if let Some(refused) =
-                            refuse_frame(actions, to_engine, priority, reliable, sn)
-                        {
-                            // The frame's records are dropped and the batch goes on behind them,
-                            // unless the refusal ended the link.
-                            if matches!(refused, DriverLoopOutcome::RxSnRejected { .. }) {
-                                park_the_batch_after_a_refused_frame(actions, &payload);
-                            }
-                            return refused;
-                        }
-                        match parse_frame_payload_out_of_line(&payload) {
-                            // `payload` is a range of the unit when the unit was
-                            // lent, so the messages below are ranges of it too.
-                            Ok(mut messages) => {
-                                park_the_batch_after_the_frame(actions, &mut messages);
-                                DriverLoopOutcome::FramePayload {
-                                    reliable,
-                                    sn,
-                                    messages: crate::driver_loop::frame_records(
-                                        count_rx_network_messages(actions, messages),
-                                    ),
-                                    has_ext,
-                                    extensions,
-                                    // R311y221 — the true decoded band (already
-                                    // in scope from the InboundFrame::Frame
-                                    // destructure above; gates the RX conduit at
-                                    // `admit_rx_frame_sn`). DEFAULT under non-QoS.
-                                    priority,
-                                }
-                            }
-                            Err(parse_err) => {
-                                *to_engine = Some(E::FramingError);
-                                DriverLoopOutcome::ParseError(parse_err)
-                            }
-                        }
-                    }
                     #[cfg(feature = "codec-keep-alive")]
                     InboundFrame::KeepAlive { .. } => DriverLoopOutcome::SideEffectOnly,
                     // R311im — surface the decoded fragment to the drive
@@ -938,7 +578,7 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
 /// read it. The event the engine is to take is handed back in `to_engine`; the engine is read
 /// here, never driven. Inlined into each caller, so the frame each had before holds what it held.
 #[cfg(any(
-    feature = "alloc",
+    all(feature = "alloc", feature = "codec-frame"),
     all(feature = "codec-frame", feature = "session-slot")
 ))]
 #[inline(always)]
@@ -1608,51 +1248,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     DriverLoopOutcome::AdvancedFsm
 }
 
-/// R311y632 (§17) — dispatch the next message of the framing unit already in
-/// hand, if the last one did not exhaust it.
-///
-/// # Why the caller polls this BEFORE the link
-///
-/// A drive loop's shape is "poll the link, dispatch what came back". A unit
-/// holding two messages therefore delivers the second one only when the PEER
-/// sends again — which is a loss whenever it never does, and a latency bug
-/// whenever it does. So the loops ask here first, and only reach for the link
-/// when nothing is parked.
-///
-/// `None` is the ordinary answer: most units hold one message. What is read is stamped at a
-/// reading of the session's clock taken at the stamp; a loop that holds the time of its turn
-/// hands it to [`dispatch_pending_at`] instead.
-#[cfg(feature = "alloc")]
-pub fn dispatch_pending<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-) -> Option<DriverLoopOutcome> {
-    let residue = actions.take_pending_batch()?;
-    Some(dispatch_unit(
-        &residue,
-        actions,
-        engine,
-        crate::session_actions::ReadClock,
-    ))
-}
-
-/// [`dispatch_pending`] at `received_ms`, the time of the turn that reads the parked rest, which
-/// its message is stamped with.
-#[cfg(feature = "alloc")]
-pub fn dispatch_pending_at<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    received_ms: u64,
-) -> Option<DriverLoopOutcome> {
-    let residue = actions.take_pending_batch()?;
-    Some(dispatch_unit(
-        &residue,
-        actions,
-        engine,
-        crate::session_actions::TurnTime(received_ms),
-    ))
-}
-
 /// [`decide_unit_in`]'s first judgement of a handshake message, under the session's
 /// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
 /// dispatch goes no further with. A message out of the establishment step the machine is in ends
@@ -2125,14 +1720,8 @@ const REASSEMBLED_RECORD_FORM: crate::network_message::RecordForm = RECORD_FORM;
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
 /// every event to `on_event` as it happens.
 ///
-/// The receive path of the fixed-memory MCU profile. [`dispatch_link_event`]
-/// takes the datagram as an owned [`RxFrame`](crate::link::RxFrame), so a link
-/// that holds it in its own buffer copies it onto the heap first; the `Frame`
-/// arm then copies the payload out of that copy (an owned unit's sub-range is
-/// a copy) and decodes every record of it into a list whose length the peer
-/// chose, before the application sees the first one. Here the unit is borrowed
-/// for the length of the call, the payload is read where it lies, and the
-/// records are decoded and dispatched one at a time
+/// The receive of every unicast session. The unit is borrowed for the length of the call, the
+/// payload is read where it lies, and the records are decoded and dispatched one at a time
 /// (`network_message::for_each_record`), in wire order:
 ///
 /// - a Push, a Request or a Response is decoded where the payload lies and
@@ -2417,19 +2006,13 @@ fn fragment_handed_up<
 ) -> (DatagramPath, usize, bool) {
     #[cfg(feature = "alloc")]
     {
-        // The datagram's bytes were counted when it was read: the unit is dispatched alone.
+        // The datagram's bytes were counted when it was read: the fragment is dispatched alone,
+        // and the datagram is read on from where it ended.
         let copied = crate::link::RxBytes::lend(alloc::vec::Vec::from(unit));
-        on_event.event(crate::driver_loop::IterationEvent::Poll(&dispatch_unit(
-            &copied,
-            actions,
-            engine,
-            crate::session_actions::ReadClock,
-        )));
-        (
-            DatagramPath::Copied(CopyReason::Fragment),
-            unit.len(),
-            false,
-        )
+        let (outcome, used) =
+            dispatch_unit(&copied, actions, engine, crate::session_actions::ReadClock);
+        on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+        (DatagramPath::Copied(CopyReason::Fragment), used, false)
     }
     #[cfg(not(feature = "alloc"))]
     {
@@ -2801,8 +2384,8 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     (outcome, decided, used)
 }
 
-/// The accounting `dispatch_link_event` does for a unit's bytes, the on-the-wire
-/// total, before anything is decoded out of it.
+/// The accounting of a unit's bytes, the on-the-wire total, before anything is decoded out of
+/// it.
 #[cfg(feature = "codec-frame")]
 fn account_bytes_in_place<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
@@ -4652,7 +4235,7 @@ pub type SessionEngine<R, T> = Engine<SessionFsmUnicastPolicy<SessionActionsBind
 /// tokio loop and the lwIP MCU sync loop construct the FSM engine the same way
 /// (Stage 4b SSOT — wz-runtime-tokio's `new_session_engine<T>` delegates here).
 /// The caller retains `actions` (to read trace / observe link state) and drives
-/// the returned engine with `dispatch_link_event` / `check_lease_deadline`.
+/// the returned engine with `dispatch_datagram` / `check_lease_deadline`.
 /// `entropy` is the session's one source, which the binding draws each InitAck's
 /// cookie nonce and challenges from ([`SessionRuntime::EntropyDraw`]).
 ///
@@ -5079,7 +4662,6 @@ mod lifecycle_key_tests {
     feature = "codec-push"
 ))]
 mod mandatory_extension_seam_tests {
-    use super::*;
     use crate::wire::parts::{ExtEntryOwned, ExtEntryOwnedVariant};
     use wz_codecs::ext_unit::ExtUnit;
     use wz_codecs_test_support::TestWire as _;
@@ -5107,11 +4689,11 @@ mod mandatory_extension_seam_tests {
     #[test]
     fn a_mandatory_extension_the_message_does_not_define_refuses_the_batch() {
         let optional = crate::link::RxBytes::from(push_with_put_ext(0x03));
-        assert!(parse_frame_payload_out_of_line(&optional).is_ok());
+        assert!(crate::network_message::admit_frame_payload_in(&optional).is_ok());
         let mandatory = crate::link::RxBytes::from(push_with_put_ext(0x13));
         assert_eq!(
-            parse_frame_payload_out_of_line(&mandatory).unwrap_err(),
-            InboundParseError::UnknownMandatoryExt { eid: 0x13 }
+            crate::network_message::admit_frame_payload_in(&mandatory).unwrap_err(),
+            crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x13 }
         );
     }
 }

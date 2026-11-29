@@ -4981,10 +4981,9 @@ mod rx_sn_gate_tests {
     /// OpenSyn is out -- so a parse alone no longer seeds anything, which is
     /// the fix: a replayed OpenAck after `Established` used to.
     ///
-    /// Through the synchronous dispatch core `poll_and_dispatch_one` wraps,
-    /// because inside this crate's own tests the test-support driver
-    /// implements the OTHER copy of `LinkDriver` (the support crate depends
-    /// on this one, so the graph holds two); the core takes the event itself.
+    /// Through the session core's receive (`dispatch_datagram`), because inside this crate's own
+    /// tests the test-support driver implements the OTHER copy of `LinkDriver` (the support crate
+    /// depends on this one, so the graph holds two); the receive takes the bytes themselves.
     #[cfg(all(feature = "session-unicast-open", feature = "codec-init-body"))]
     #[test]
     fn openack_initial_sn_seeds_rx_gate() {
@@ -4997,11 +4996,15 @@ mod rx_sn_gate_tests {
         engine.initialize().unwrap_or_else(|never| match never {});
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
+        let mut handshake = wz_session_core::drive::DatagramReader::new();
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
-            let _ = wz_session_core::drive::dispatch_link_event(
-                crate::LinkEvent::Rx(crate::RxFrame::new(wire)),
+            let _ = wz_session_core::drive::dispatch_datagram(
+                &wire,
                 &actions,
                 &mut engine,
+                &mut handshake,
+                0,
+                &mut |_: wz_session_core::driver_loop::IterationEvent<'_, '_>| {},
             );
         }
         assert_eq!(
@@ -5241,11 +5244,15 @@ mod rx_sn_gate_tests {
         engine.initialize().unwrap_or_else(|never| match never {});
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
+        let mut handshake = wz_session_core::drive::DatagramReader::new();
         for wire in [craft_initack_wire(&[0x11; 8]), craft_openack_wire(5)] {
-            let _ = wz_session_core::drive::dispatch_link_event(
-                crate::LinkEvent::Rx(crate::RxFrame::new(wire)),
+            let _ = wz_session_core::drive::dispatch_datagram(
+                &wire,
                 &actions,
                 &mut engine,
+                &mut handshake,
+                0,
+                &mut |_: wz_session_core::driver_loop::IterationEvent<'_, '_>| {},
             );
         }
         assert_eq!(

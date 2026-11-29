@@ -33,7 +33,7 @@ pub struct TransportTx<R: SessionRuntime> {
     pub(crate) frame_sn: FrameTxConduits<R::Word>,
     /// R311y9 — the transport's wire byte and message counters, on the atomics of their own: what
     /// it sends, counted where a frame is handed to its link, and what it receives, counted where
-    /// `crate::drive::dispatch_link_event` reads a unit. Read through
+    /// `crate::drive::dispatch_datagram` reads a datagram. Read through
     /// `SessionLinkActions::stats_report`.
     #[cfg(feature = "transport-stats")]
     pub stats: crate::stats::TransportStats,

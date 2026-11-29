@@ -4,7 +4,7 @@
 //! A unicast session of the session shell's heap profile, driven by the cooperative runtime's
 //! pump, as an MCU image with an allocator drives it: it dials, a far end answers its handshake,
 //! and every unit the fuzzer writes reaches it afterwards as a datagram from that peer, through
-//! the copying receive (`try_recv`, the owned and lent record walks of `dispatch_link_event`)
+//! the receive in place (`recv_with`, the record walk of `dispatch_datagram`)
 //! and the reassembly of fragments, into an application layer with a subscriber and a queryable
 //! on every key.
 //!

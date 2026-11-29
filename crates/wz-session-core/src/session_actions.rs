@@ -900,9 +900,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// ([`crate::drive::check_requested_close`], the peer of
     /// [`crate::drive::check_lease_deadline`]).
     ///
-    /// Per SESSION rather than per link, unlike
-    /// [`LinkState::pending_batch`](LinkState): a close ends the session, and
-    /// an aggregated session's second link must not be able to survive it.
+    /// Per SESSION rather than per link: a close ends the session, and an
+    /// aggregated session's second link must not be able to survive it.
     ///
     /// Behind the runtime's local (`R::Local`) rather than an atomic: ARMv6-M has
     /// no `target_has_atomic = "ptr"`, and the requests are read and cleared
@@ -1558,7 +1557,7 @@ pub struct SessionFacts {
     /// (`SessionLinkActions::negotiate_compression_against_peer`, zenoh
     /// `is_compression &= other_ext.is_some()`). When true post-establishment,
     /// every outbound batch is lz4-wrapped at `TransportTx::emit_on_link` and every
-    /// inbound batch is un-wrapped at [`crate::drive::dispatch_link_event`]
+    /// inbound batch is un-wrapped at [`crate::drive::dispatch_datagram`]
     /// (the wz mirror of zenoh's per-batch compression).
     #[cfg(feature = "transport-compression")]
     pub is_compression: bool,
@@ -1781,32 +1780,6 @@ pub struct LinkState<R: SessionRuntime> {
     /// frames. A send reads nothing else of the link, so the walk borrows this half alone
     /// ([`crate::transport_tx::TxRoute::own`]).
     pub tx: crate::transport_tx::LinkTx<R>,
-    /// R311y632 (§17) — bytes of the CURRENT framing unit that have not been
-    /// dispatched yet.
-    ///
-    /// One framing unit is a BATCH, not a message: zenoh walks a received unit
-    /// to its end on both its datagram and its stream paths
-    /// (`zenoh-transport-1.5.0/src/multicast/rx.rs:287`,
-    /// `.../unicast/universal/rx.rs:220`) and pico decodes the next message out
-    /// of the residue without re-reading the link
-    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c:68-77`). This participant
-    /// dispatched the FRONT of a unit and dropped the rest, and zenoh batches by
-    /// default (`common/pipeline.rs:318` holds the batch instead of flushing it).
-    ///
-    /// Per LINK rather than per session, because a batch belongs to the link
-    /// that carried it: two links of one aggregated session receive units
-    /// independently and their residues must not interleave.
-    ///
-    /// Stored DECOMPRESSED. Compression wraps a whole unit, so what is parked
-    /// here has already come out of the decompressor and must not go back in —
-    /// which is why [`crate::drive::dispatch_pending`] re-enters at
-    /// `dispatch_unit` and not at `dispatch_link_event`.
-    ///
-    /// The heap profile's: the residue is a value of its own (`RxBytes`). A build with
-    /// no allocator parks nothing: it reads the rest of the datagram where it lies
-    /// ([`crate::drive::dispatch_datagram`]).
-    #[cfg(feature = "alloc")]
-    pub pending_batch: R::Mutex<Option<crate::link::RxBytes>>,
     /// The link's time stamps ([`LinkStamps`]), each a word of the runtime's and none under a
     /// lock: the receive stamps every message, and the lease and keepalive deadlines read them
     /// at every step of the link. Reached through [`Self::stamps()`], the `fact_*` doors and
@@ -3725,8 +3698,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 tx: crate::transport_tx::LinkTx::new(driver, seed.slot),
                 #[cfg(not(feature = "transport-stats"))]
                 tx: crate::transport_tx::LinkTx::new(driver),
-                #[cfg(feature = "alloc")]
-                pending_batch: R::new_mutex(None::<crate::link::RxBytes>),
                 stamps: StampWords::new(),
                 due_ms: due,
                 #[cfg(any(
@@ -6678,7 +6649,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R3b — run `f` against the auth dispatch under its mutex. The recv-stage
-    /// driver ([`crate::drive::dispatch_link_event`]) calls this to feed a
+    /// driver ([`crate::drive::dispatch_datagram`]) calls this to feed a
     /// parsed handshake frame's ext chain into the matching demux stage; the
     /// mutex detail stays here while the per-event stage routing stays at the
     /// drive seam (beside the existing per-event admission match).
@@ -6800,7 +6771,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // drops it and a once-per-bundle draw would leave a second handshake none.
 
     /// Run `f` against the installed multilink dispatch (the recv-stage driver at
-    /// [`crate::drive::dispatch_link_event`] feeds a parsed handshake frame's ext
+    /// [`crate::drive::dispatch_datagram`] feeds a parsed handshake frame's ext
     /// chain into the matching 0x4 demux stage, beside the auth demux).
     /// `None` when no dispatch is installed (max_links=1) — the peer's 0x4 ext, if
     /// any, is then ignored (this node did not negotiate multilink).
@@ -7260,7 +7231,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// into the local capability: zenoh
     /// `state.is_lowlatency &= other_ext.is_some()`
     /// (`establishment/ext/lowlatency.rs:78`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_link_event`]) on every inbound Init
+    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init
     /// frame, so the result is `local_offer && peer_offer`. The acceptor's merge
     /// lands on InitSyn arrival BEFORE it emits its InitAck (so the reflect is
     /// "still true after the AND"); the initiator's lands on InitAck arrival,
@@ -7733,7 +7704,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-lowlatency — the negotiated lowlatency capability for this
     /// session. Read by the lean tx seam (`Self::dispatch_network_message_at`)
-    /// and the lean rx seam ([`crate::drive::dispatch_link_event`]); true only
+    /// and the lean rx seam ([`crate::drive::dispatch_datagram`]); true only
     /// when BOTH peers offered the ext.
     #[cfg(feature = "transport-lowlatency")]
     pub fn is_lowlatency(&self) -> bool {
@@ -7771,7 +7742,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// offer into the local capability: zenoh treats "either side NoQoS" as
     /// NoQoS (`establishment/ext/qos.rs` `recv_init_*` `else { NoQoS }`), which
     /// `&=` reproduces. Called from the establishment demux
-    /// ([`crate::drive::dispatch_link_event`]) on every inbound Init frame, so
+    /// ([`crate::drive::dispatch_datagram`]) on every inbound Init frame, so
     /// the result is `local_offer && peer_offer`. The acceptor's merge lands on
     /// InitSyn arrival BEFORE its InitAck reflect; the initiator's lands on
     /// InitAck arrival, finalizing the capability (QoS is negotiated at the Init
@@ -8288,7 +8259,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression — the negotiated compression capability for this
     /// session. Read by the lz4 tx wrap (`TransportTx::emit_on_link`) and the rx un-wrap
-    /// ([`crate::drive::dispatch_link_event`]); true only when BOTH peers offered
+    /// ([`crate::drive::dispatch_datagram`]); true only when BOTH peers offered
     /// the ext. The getter lives under `transport-compression` (the wrap reads
     /// it) while the setters live under `session-extcompression` (the handshake
     /// sets it) -- a bare `transport-compression` build has the inert wrap but no
@@ -8300,7 +8271,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression (R311y434) — whether the lz4 batch wrap is ACTIVE on this
     /// session's link right now: the one answer BOTH the TX wrap (`TransportTx::emit_on_link`, which
-    /// reads the link it writes on) and the RX un-wrap ([`crate::drive::dispatch_link_event`])
+    /// reads the link it writes on) and the RX un-wrap ([`crate::drive::dispatch_datagram`])
     /// read, so the two cannot drift apart and leave one side wrapping what the other does not
     /// un-wrap. The link keeps it, settled at its establishment from
     /// `negotiated_batch_compression` and withdrawn by a reopen, so before the link is
@@ -8512,7 +8483,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session-extcompression — AND the peer's InitSyn / InitAck compression offer
     /// into the local capability: zenoh `is_compression &= other_ext.is_some()`
     /// (`establishment/ext/compression.rs:79/165`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_link_event`]) on every inbound Init frame,
+    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init frame,
     /// so the result is `local_offer && peer_offer`, finalized at the Init
     /// exchange (zenoh's Open stages are NOP).
     #[cfg(feature = "session-extcompression")]
@@ -9236,47 +9207,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.note_received_at(now_ms);
     }
 
-    /// R311y632 (§17) — park the undispatched remainder of a framing unit.
-    ///
-    /// Empty input parks nothing: an absent residue and a zero-length one are
-    /// the same fact, and storing `Some(vec![])` would make the drain hand the
-    /// dispatcher an empty unit to fail on.
-    ///
-    /// Heap profile only: a parked residue is a value of its own. A build with no
-    /// allocator parks nothing and reads the rest of the datagram where it lies.
-    #[cfg(feature = "alloc")]
-    pub fn park_pending_batch(&self, residue: &[u8]) {
-        self.park_pending_unit(crate::link::RxBytes::from(residue.to_vec()));
-    }
-
-    /// [`Self::park_pending_batch`] for a remainder that is already a unit: a
-    /// range of the frame it was cut from (see
-    /// [`RxBytes::subslice`](crate::link::RxBytes::subslice)), so a lent frame
-    /// stays one storage across the batch it carried instead of being copied
-    /// out whole.
-    #[cfg(feature = "alloc")]
-    pub fn park_pending_unit(&self, residue: crate::link::RxBytes) {
-        if residue.is_empty() {
-            return;
-        }
-        R::with_mutex_mut(&self.link.pending_batch, |slot| {
-            *slot = Some(residue);
-        });
-    }
-
-    /// R311y632 (§17) — take the parked remainder, if any.
-    #[cfg(feature = "alloc")]
-    pub fn take_pending_batch(&self) -> Option<crate::link::RxBytes> {
-        R::with_mutex_mut(&self.link.pending_batch, |slot| slot.take())
-    }
-
-    /// Whether a remainder is parked ([`Self::park_pending_unit`]): input the session took from
-    /// its link and has not read through, which its next step reads before the link. Read only.
-    #[cfg(feature = "alloc")]
-    pub fn holds_pending_batch(&self) -> bool {
-        R::with_mutex_mut(&self.link.pending_batch, |slot| slot.is_some())
-    }
-
     /// R2678 (`session-close-ingress`) — ask this session to close.
     ///
     /// Sets the request; it is the drive loop that acts on it, through
@@ -9308,8 +9238,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2678 — take the close request, if one is standing.
     ///
-    /// Take-once, the same shape as [`Self::take_pending_batch`]: the drive
-    /// loop drains it and raises the FSM event, and a later iteration must not
+    /// Take-once: the drive loop drains it and raises the FSM event, and a later iteration must not
     /// raise it again. `SessionClose` is idempotent in the machine (Closing has
     /// no `session.close` transition), but a slot that kept returning `true`
     /// would make every subsequent iteration do work for a session that is

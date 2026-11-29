@@ -1860,14 +1860,14 @@ pub mod extqos;
 // SSOT for the transport-level batch COMPRESSION wrap (`transport-compression`)
 // — the wz mirror of zenoh's per-batch lz4 codec (batch.rs). `compress_batch` /
 // `decompress_batch` wrap the `[BatchHeader][payload]` the link layer length-
-// frames, applied at the `send_wire` / `dispatch_link_event` seams.
+// frames, applied at the `send_wire` / `dispatch_datagram` seams.
 #[cfg(feature = "transport-compression")]
 pub mod compression;
 
 /// R311y9 — per-session transport byte/message counters (`transport-stats`) —
 /// the wz mirror of zenoh's `zenoh-transport` `stats` feature. Additive
 /// instrumentation counting wire bytes + messages at the `send_wire` (TX) /
-/// `dispatch_link_event` (RX) seams, with a public snapshot accessor. Off by
+/// `dispatch_datagram` (RX) seams, with a public snapshot accessor. Off by
 /// default; the adminspace consumer stays P4.
 /// R311y810 — the MODULE is unconditional; only the counting half
 /// (`stats::TransportStats`, the atomics and the `inc_*` seams) is gated.
@@ -2319,8 +2319,8 @@ pub mod reconnect;
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub mod declaration_sync;
 
-/// Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_link_event`
-/// (the synchronous body of the AP `poll_and_dispatch_one`) + the const-generic
+/// Stage 3 — runtime-agnostic drive-loop dispatch core. `dispatch_datagram`
+/// (the receive of every unicast session, read where its link holds it) + the const-generic
 /// `report_outcome_reassembling` (reassembly-pool ingest) so the lwIP MCU sync
 /// loop (Stage 4) and the tokio async loop share one dispatch SSOT. Gated like
 /// [`session_actions`] (it names the FSM engine + the action bundle).

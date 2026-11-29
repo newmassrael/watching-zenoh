@@ -56,8 +56,8 @@
 //! - **Wire (`bytes`, `t_msgs`, `n_dropped`)** — the `session_actions` module's
 //!   `emit_on_link`, the one seam every production wire write routes through
 //!   (handshake / close / Frame / Fragment / batch flush / keepalive), and its
-//!   RX twin, the `LinkEvent::Rx` arm of the `drive` module's
-//!   `dispatch_link_event`. The bytes are the ACTUAL wire bytes — TX
+//!   RX twin, the account of each datagram the `drive` module's
+//!   `dispatch_datagram` reads. The bytes are the ACTUAL wire bytes — TX
 //!   post-compression, RX pre-decompression — so both are on-the-wire totals,
 //!   which is the zenoh `tx_bytes` / `rx_bytes` parity point.
 //! - **Network (`n_msgs`, the payload counters)** — the `session_actions`

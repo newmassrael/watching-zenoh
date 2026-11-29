@@ -1467,7 +1467,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
 async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1510,10 +1510,6 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
         vec![(true, 1), (false, 0), (true, 2)],
         "each frame's record, in order, read where the datagram lies"
     );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
-    );
 }
 
 /// A datagram its link keeps is read where it lies, one record for each lend while the host has
@@ -1524,8 +1520,8 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     use wz_codecs::lent::Push;
+    use wz_session_core::drive::dispatch_datagram;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
 
     /// A host with room for one record each time the datagram is lent.
@@ -1605,10 +1601,6 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     assert_eq!(
         sink.refused, 0,
         "the Frame read part-way is not admitted again"
-    );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing was copied to wait"
     );
 }
 
@@ -1696,8 +1688,8 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
+    use wz_session_core::drive::dispatch_datagram;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1735,10 +1727,6 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
     dispatch_datagram(&first, &actions, &mut engine, &mut reader, 0, &mut sink);
     dispatch_datagram(&batch, &actions, &mut engine, &mut reader, 0, &mut sink);
     // What follows the refused frame is read on where the datagram lies, in the same call.
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
-    );
     assert_eq!(refused, vec![(true, 1)], "the duplicate is refused");
     assert_eq!(
         seen,
@@ -1756,7 +1744,7 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
 async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending, CopyReason, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1795,10 +1783,6 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
         seen,
         vec![(true, 1)],
         "the Frame behind the KeepAlive, read in the same call"
-    );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
     );
 }
 
