@@ -8160,15 +8160,9 @@ mod reconnect_tx_tests {
         actions.link.fact_last_inbound_at(|slot| *slot = Some(43));
         actions.fact_inbound_cookie(|slot| *slot = Some(vec![1, 2]));
         actions.fact_inbound_peer_zid(|slot| *slot = Some([9; 4].into()));
-        actions
-            .link
-            .lease_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_lease_armed(true);
         #[cfg(feature = "transport-keepalive")]
-        actions
-            .link
-            .keepalive_armed
-            .store(true, core::sync::atomic::Ordering::SeqCst);
+        actions.link.set_keepalive_armed(true);
         TokioRuntime::with_mutex_mut(&actions.link.close_reason, |reason| {
             *reason = Some(wz_session_core::close_reason::CloseReason::Generic)
         });
@@ -8181,18 +8175,12 @@ mod reconnect_tx_tests {
             "reset must drop Established so declare gates hold until re-handshake"
         );
         assert!(
-            !actions
-                .link
-                .lease_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.lease_armed(),
             "no lease monitor runs over the re-dial window"
         );
         #[cfg(feature = "transport-keepalive")]
         assert!(
-            !actions
-                .link
-                .keepalive_armed
-                .load(core::sync::atomic::Ordering::SeqCst),
+            !actions.link.keepalive_armed(),
             "no keepalive worker runs over the re-dial window"
         );
         assert_eq!(
