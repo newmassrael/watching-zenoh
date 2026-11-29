@@ -1674,6 +1674,96 @@ mod tests {
         }
     }
 
+    // A face over a shared half catches up on what another face registered in the dispatch that
+    // delivers its next record: the fan reconciles before it dispatches, and every record a face
+    // delivers goes through the fan.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "interest-future",
+        feature = "declare-subscriber",
+        feature = "pubsub-put"
+    ))]
+    mod shared_half_catch_up {
+        use super::super::{ApplicationLayerObserver, HalfLock};
+        use super::fixtures::make_outcome;
+        use super::push_fixtures::push_literal;
+        use crate::network_message::NetworkMessage;
+        use crate::pubsub::SubInterestReply;
+        use crate::slot_observer::SlotObserver;
+        use alloc::{boxed::Box, sync::Arc, vec};
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Mutex;
+
+        struct TestHalf(Mutex<SlotObserver>);
+
+        // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+        unsafe impl HalfLock for TestHalf {
+            fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+                f(&mut self.0.lock().unwrap());
+            }
+        }
+
+        /// A face whose peer holds a FUTURE subscriber interest stages its answer for a
+        /// subscription another face registered no later than the dispatch that delivers the
+        /// face's next record to that subscription. Red on a fan that does not reconcile a shared
+        /// half's peer side before it dispatches (`peers.subscribers.reconcile`), which leaves the
+        /// answer unstaged after the record was delivered.
+        #[test]
+        fn a_face_catches_up_in_the_dispatch_that_delivers_its_next_record() {
+            let limits = crate::limits::SessionLimits::defaults();
+            let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+            let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+            let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+            carrier.with_parts(|app, face| {
+                face.subscribers.answer_subscriber_interest(
+                    app.subscribers,
+                    7,
+                    Some("home/temp"),
+                    false,
+                    true,
+                    true,
+                )
+            });
+            carrier.with_parts(|_app, face| {
+                let _ = face.subscribers.take_staged_sub_interest_replies();
+            });
+            let delivered = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&delivered);
+            let id = registrar
+                .subscribe("home/temp", move |_sample| {
+                    seen.store(true, Ordering::SeqCst)
+                })
+                .expect("a table of the build's bound has room");
+            let outcome = make_outcome(vec![NetworkMessage::Push(Box::new(push_literal(
+                "home/temp",
+                b"21.0",
+            )))]);
+            crate::driver_loop::deliver_frame(&outcome, |event| carrier.dispatch_event(event));
+            assert!(
+                delivered.load(Ordering::SeqCst),
+                "the carrier delivers its record"
+            );
+            let told = carrier.with_parts(|_app, face| {
+                face.subscribers
+                    .take_staged_sub_interest_replies()
+                    .iter()
+                    .any(|item| {
+                        matches!(
+                            item,
+                            SubInterestReply::Concrete {
+                                interest_id: 7,
+                                subscription_id,
+                            } if *subscription_id == id.as_u64()
+                        )
+                    })
+            });
+            assert!(
+                told,
+                "and its peer's FUTURE answer was staged in that dispatch"
+            );
+        }
+    }
+
     // R311dz — references `observer.remote_subscribers`
     // (declare-subscriber slot) + the DeclSubscriber fixture, so gate on
     // `declare-subscriber` rather than relying on the workspace default.
