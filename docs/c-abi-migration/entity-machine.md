@@ -144,6 +144,82 @@ token on a key so that one face's token does not retract another face's presence
 added to the peer's table; a token declared by its key alone (id 0, the form a broker sends) keeps
 its id above `SOURCED_ID_BASE` in the same rows.
 
+## 4a. A token's fan: every row pinned in one hold, an undeclared row passed (K4)
+
+The question E3 needs settled before code: when a liveliness subscriber's callback undeclares a
+row (its own or another's) or declares one while a peer token is being handed out, which rows does
+that token still reach?
+
+- zenoh-pico takes every subscription the key reaches under its lock, as counted references, and
+  calls each after it; a liveliness subscriber is the same row in its own list, reached by the same
+  body (`vendor/zenoh-pico/src/session/subscription.c` @
+  `return _z_trigger_subscriptions_impl(zn, _Z_SUBSCRIBER_KIND_LIVELINESS_SUBSCRIBER, &wireexpr2,`,
+  and @ `_Z_SET_IF_OK(ret, __unsafe_z_get_subscriptions_rc_by_key(zn, kind, &out->ke, out->is_remote, &out->infos));`).
+  A row a callback declares is not in the vector and is not called; a row a callback undeclares
+  stays in the vector and is still called (the same file @ `sub_info->_callback(&sample, sub_info->_arg);`).
+- wz's subscriber fan does the same shape: `SessionTables::pin_subscribers` begins a call on every
+  reaching row in one hold and `pinned::hand_row_by_row` makes them after the lock.
+- wz's token fan does not: `pinned::hand_token_row_by_row` pins one row per hold
+  (`SessionTables::pin_next_liveliness_subscriber`), from the place after the last, so a row a
+  callback declares at a later place is reached by the token under way, and a row undeclared by an
+  earlier call begins no call. A pinned row's call checks the row's latch again before it hands
+  (`crates/wz-capi-coop/src/engine/liveliness.rs` @ `if !self.latch.retired() {`).
+- The liveliness tests pin the undeclared half only: `session_tables/tests.rs` @
+  `"a row undeclared between two pins begins no call"` and the history case
+  `crates/wz-capi-coop/src/tests/liveliness.rs` @
+  `fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_declaration_returns`.
+  No test hands a token to a row a callback declared.
+
+The decision: the token fan pins every reaching row in one hold, as the subscriber fan and
+zenoh-pico do, so a row a callback declares is handed the next token and not this one (zenoh-pico's
+rule, and wz's for samples). A row a callback undeclares is still passed: its call was begun, and
+the latch check in `LivelinessRow::hand` refuses to hand to a retired row, so the guarantee wz
+gives today (no call after `z_undeclare` returns) stands where zenoh-pico's is weaker. The
+pin-at-a-time walk and its cursor go; the undeclared-row test keeps its meaning against the
+one-hold pin (a row undeclared after the pin and before its call is not handed).
+
+## 5a. The form of each send the shipped cases link (E1)
+
+`session_actions.rs` writes each of `send_declare_subscriber`, `send_declare_queryable` and
+`send_declare_token` three times (`not(alloc)`; `alloc` with `tx-lend-only`; `alloc`
+without it), and each retraction (`retract_subscriber`, `retract_queryable`, `retract_token`)
+twice (`tx-lend-only` or not). Which one each case links, read from the build the size ledger
+makes, not from a build:
+
+1. `size_ledger_gate.py` reads a case through `read_case`
+   (`scripts/lib/size_ledger_gate.py` @
+   `asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))`), and builds
+   the wz side with the capability gate's `case_build`, which passes `--no-default-features` and
+   the case's list (`scripts/lib/capability_cost_gate.py` @ `cmd += ["--no-default-features"]`).
+2. `pico-client-coop-nostd` lists `os-host,link-udp` (`capability_cost_gate.py` @
+   `Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", "os-host,link-udp",`);
+   `pico-api-coop-nostd` takes the `host-peer` profile's list
+   (`features_from=pico_windows_package.LIKE_PROFILE`, `LIKE_PROFILE = "host-peer"`), which
+   `library_features` refuses unless it names `ENGINE_FEATURE`, `os-host`
+   (`scripts/lib/pico_windows_package.py` @ `if ENGINE_FEATURE not in features:`).
+3. `os-host` turns on `wz-capi-coop/tx-lend-only` (`crates/wz-capi-pico/Cargo.toml` @
+   `"wz-capi-coop/tx-lend-only",`), which is `wz-session-core/tx-lend-only`
+   (`crates/wz-capi-coop/Cargo.toml` @ `tx-lend-only = ["wz-session-core/tx-lend-only"]`).
+4. `alloc` of the session core is on in every build of the ABI crate: its dependency line names
+   it (`crates/wz-capi-pico/Cargo.toml` @
+   `wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }`),
+   and so does the engine's (`crates/wz-capi-coop/Cargo.toml` @
+   `wz-session-core = { path = "../wz-session-core", default-features = false, features = [`).
+5. `session-reconnect` is on in neither case, so each `*_recorded` wrapper is its `emit()`.
+   `cargo tree -e features -i wz-session-core` (read only) over `os-host,link-udp` and over the
+   default list agrees: `alloc` and `tx-lend-only` on, `session-reconnect` absent.
+
+Both cases link the second form alone: `alloc` with `tx-lend-only`, each declaration
+`check_outbound` then `dispatch_declare_lent` of one `LentDeclaration`, each retraction
+`named_key_body` then `dispatch_declare_lent`. The `not(alloc)` form (an MCU without a heap)
+writes the same two calls without the recording wrapper. E1 therefore collapses the two lent forms
+into one body per direction, `SessionLinkActions::send_declare_lent_entity` and
+`send_undeclare_lent_entity`, keyed by the entity's kind as data, the recording made inside by the
+kind; the per-kind sends keep only the owned form (`alloc` without `tx-lend-only`, the tokio
+engine's) and call the one lent body otherwise. The coop engine's `told` and `Retract::tell` call
+the one body directly, so `SubscriberRow::declare`, `QueryableRow::declare`,
+`liveliness::declare_token` and their three retracts go. No fourth form is written.
+
 ## 5. The steps, what each deletes, and the target per case
 
 Bytes are the twin's explain before T2 to T6c (section 2); main's explain at each SHA replaces the
@@ -172,10 +248,8 @@ Targets, fixed before the code:
 1. E2 first (largest deletion of this lane's own, and its behaviour is now settled), then E1, E3,
    E5; E4 after twin-driver's per-face send places are on main (twin-tables section 6); E6 with
    B2.
-2. Before E1, main reads which cfg form of `send_declare_*` and `send_undeclare_*` the two
-   shipped cases build (`alloc`, `tx-lend-only`, neither: `session_actions.rs` writes each
-   send three times, and the retractions' non-lend-only form builds an owned message), so E1
-   deletes the form the cases link and does not add a fourth.
+2. The cfg form E1 replaces is read in section 5a: both shipped cases link the lent form with
+   `alloc` and `tx-lend-only`; E1 writes one lent body per direction and no fourth form.
 3. At each step's SHA: both cases' whole-library explain, the sessions area and the families of
    section 2 by name; a step that does not shrink both cases is taken back.
 
