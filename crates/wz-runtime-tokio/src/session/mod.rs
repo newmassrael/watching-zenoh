@@ -9073,70 +9073,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // inline_suffix) instead of (0, literal). The seam's
             // `SendWireError` folds into the same `SendDeclareError` projection
             // via `From` so the error mapping is shared across the build + emit
-            // halves and unchanged from the prior `send_declare_token` path.
-            fn map_decl_err(e: SendDeclareError) -> LivelinessAliasError {
-                match e {
-                    SendDeclareError::Keyexpr(inner) => LivelinessAliasError::InvalidKeyexpr(inner),
-                    // W3 — reconstructed keyexpr over MAX_KEYEXPR_BYTES is a
-                    // reachable caller-data condition projecting to the
-                    // typed public reject. The reassembly-cap refusal joins
-                    // it: both mean "too large to send; no wire bytes
-                    // emitted, and nothing cached".
-                    SendDeclareError::Codec(_) | SendDeclareError::ExceedsReassemblyCap => {
-                        LivelinessAliasError::ExceedsCapacity
-                    }
-                    // R2238 — NOT folded in above: that group's shared claim
-                    // includes "no wire bytes emitted", which this one breaks.
-                    SendDeclareError::FragmentTxBudgetExhausted => {
-                        LivelinessAliasError::FragmentChainAbandoned
-                    }
-                    // F2 — reconnect-window reject, typed through.
-                    SendDeclareError::TransportUnavailable => {
-                        LivelinessAliasError::TransportUnavailable
-                    }
-                    // B5b-2b — multicast-session declare reject (the send seam
-                    // returns UnsupportedVariant; SendDeclareError::from maps it
-                    // to RequiresUnicast), typed through to the declare surface.
-                    // R311nf — UNREACHABLE on this method: it lives on `impl
-                    // Session<R, T, Unicast>`, so the seam takes the unicast arm
-                    // (which forwards to the actions bundle and never returns
-                    // RequiresUnicast); a multicast session is a distinct type
-                    // without this method. The exhaustive arm is kept as an
-                    // honest typed projection (not `unreachable!`) so the
-                    // `From<SendDeclareError>` mapping stays total.
-                    SendDeclareError::RequiresUnicast => LivelinessAliasError::RequiresUnicast,
-                    SendDeclareError::UnknownMappingId(id) => {
-                        // Race against a concurrent send_undeclare_kexpr
-                        // between the pre-check resolve_outbound_mapping
-                        // above and the prepare reconstruct below.
-                        LivelinessAliasError::UnknownMapping(id)
-                    }
-                    // A declaration is reliable and blocking by its QoS, so no queue
-                    // profile drops it at a held conduit.
-                    SendDeclareError::ReservedMappingIdZero
-                    | SendDeclareError::MissingKeyexpr
-                    | SendDeclareError::HeldConduit => {
-                        unreachable!(
-                            "declare_token_aliased aliased-mode prepare/seam \
-                         returned {e:?} unexpectedly"
-                        )
-                    }
-                    // R311g1 — `liveliness-token = ["declare-token", ...]`
-                    // Cargo implication: this branch is reachable only
-                    // when `liveliness-token` is ON, which forces
-                    // `declare-token` ON via the implication chain. The
-                    // signature-stability contract requires the variant
-                    // exist in the enum and be matched explicitly, but
-                    // the implication chain guarantees the runtime arm
-                    // is unreachable.
-                    SendDeclareError::FeatureDisabled => unreachable!(
-                        "declare-token feature must be ON whenever \
-                         liveliness-token is ON (Cargo implication chain); \
-                         prepare_declare_token returned FeatureDisabled despite \
-                         liveliness-token-gated caller"
-                    ),
-                }
-            }
+            // halves (`liveliness::token_declare_error`).
             // As `declare_token`: admitted before it is announced, released if the
             // announce fails.
             let place = liveliness::TokenPlace::take(self, u64::from(token_id), resolved)
@@ -9145,7 +9082,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 .with_outbound_key(mapping_id, inline_suffix, |key| {
                     actions.prepare_declare_token(token_id, key)
                 })
-                .map_err(map_decl_err)?;
+                .map_err(liveliness::token_declare_error)?;
             // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`)
             // and send through the seam, as one step.
             actions
@@ -9158,7 +9095,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         /*express=*/ false,
                     )
                 })
-                .map_err(|e| map_decl_err(SendDeclareError::from(e)))?;
+                .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
             // R311mz — new_held takes the place the RESOLVED literal holds in the
             // declarer-side LocalTokenRegistry. The prior code constructed the
             // handle WITHOUT registering, so an aliased-declared token was
@@ -9175,6 +9112,96 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         #[cfg(not(feature = "liveliness-token"))]
         {
             let _ = (mapping_id, inline_suffix, options);
+            Err(LivelinessAliasError::FeatureDisabled)
+        }
+    }
+
+    /// The row of liveliness token `token_id` on the literal `keyexpr`, held in the application half
+    /// this session reaches and told to no link: [`Self::announce_token_row`] tells a link of it,
+    /// on this session or on any other session over the same half.
+    ///
+    /// The id is the caller's and not this session's counter: the node that owns the half issues
+    /// each token id once, so that every link is told a token under the one id the half answers
+    /// interests with. It is not `0`, the id a router propagates a token under. Holding an id
+    /// held already changes nothing, as [`LocalTokenRegistry::register`] says, so the caller
+    /// issues each id once.
+    ///
+    /// The one refusal is the held-token registry's ([`LivelinessAliasError::Refused`]); a build
+    /// without `liveliness-token` refuses with [`LivelinessAliasError::FeatureDisabled`].
+    ///
+    /// [`LocalTokenRegistry::register`]: wz_session_core::declare::local_token::LocalTokenRegistry::register
+    pub fn register_token_row(
+        &self,
+        token_id: wz_session_core::wire_id::EntityId,
+        keyexpr: impl Into<String>,
+        options: LivelinessOptions,
+    ) -> Result<LivelinessTokenRow<R>, LivelinessAliasError> {
+        #[cfg(feature = "liveliness-token")]
+        {
+            let keyexpr = keyexpr.into();
+            R::with_mutex_mut(&self.observer, |observer| {
+                observer.with_app(|app| app.local_tokens.register(u64::from(token_id), &keyexpr))
+            })
+            .map_err(LivelinessAliasError::Refused)?;
+            Ok(LivelinessTokenRow::new(
+                self.observer.clone(),
+                token_id,
+                keyexpr,
+                options,
+            ))
+        }
+        #[cfg(not(feature = "liveliness-token"))]
+        {
+            let _ = (token_id, keyexpr, options);
+            Err(LivelinessAliasError::FeatureDisabled)
+        }
+    }
+
+    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
+    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_token_aliased`] announces a
+    /// token it holds: recorded for the reconnect replay and sent as one step. A refusal sends
+    /// nothing and leaves the row as it was; a build without `liveliness-token` refuses with
+    /// [`LivelinessAliasError::FeatureDisabled`].
+    pub fn announce_token_row(
+        &self,
+        row: &LivelinessTokenRow<R>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> Result<LivelinessTokenAnnouncement<R, T>, LivelinessAliasError> {
+        #[cfg(feature = "liveliness-token")]
+        {
+            let suffix = if mapping_id == 0 {
+                Some(row.keyexpr())
+            } else {
+                suffix
+            };
+            let actions = self.actions();
+            let declare = actions
+                .with_outbound_key(mapping_id, suffix, |key| {
+                    actions.prepare_declare_token(row.id(), key)
+                })
+                .map_err(liveliness::token_declare_error)?;
+            actions
+                .declare_token_recorded(row.id(), mapping_id, suffix, || {
+                    self.send_network_message(
+                        wz_session_core::network_message::NetworkMessage::Declare(Box::new(
+                            declare,
+                        )),
+                        /*reliable=*/ true,
+                        /*express=*/ false,
+                    )
+                })
+                .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
+            Ok(LivelinessTokenAnnouncement::new(
+                self.downgrade(),
+                row.id(),
+                (mapping_id, suffix.unwrap_or_default().to_string()),
+                row.options().retraction_names_the_key(),
+            ))
+        }
+        #[cfg(not(feature = "liveliness-token"))]
+        {
+            let _ = (row, mapping_id, suffix);
             Err(LivelinessAliasError::FeatureDisabled)
         }
     }

@@ -10018,6 +10018,110 @@ fn a_subscriber_row_outlives_what_its_link_was_told_of_it() {
     );
 }
 
+/// A token's row and what a link was told of it go apart, under the id the caller issued: the
+/// announcement declares the row's id and its drop retracts that id, leaving the token held; the
+/// row's drop takes the token out of the registry and sends nothing. Red on an announcement under
+/// an id of the session's own counter (`announce_token_row`'s `row.id()`), on an announcement
+/// whose drop unregisters the row, or on a row whose drop sends.
+#[cfg(feature = "liveliness-token")]
+#[test]
+fn a_token_row_outlives_what_its_link_was_told_of_it() {
+    use crate::session_glue::{build_declare_token, build_undeclare_token};
+    let (session, driver) = build_session();
+    let held = |session: &TokioSession| {
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app_half| app_half.local_tokens.keyexpr_for(7).map(str::to_owned))
+    };
+    let row = session
+        .register_token_row(7, "liveliness/row", LivelinessOptions::default())
+        .expect("the registry has room for one token");
+    assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
+    assert_eq!(held(&session).as_deref(), Some("liveliness/row"));
+    let told = session
+        .announce_token_row(&row, 0, None)
+        .expect("the test link takes the declaration");
+    assert_eq!(driver.frame_count(), 1, "one declaration for the row");
+    let declared = build_declare_token(7, /*mapping_id=*/ 0, Some("liveliness/row"))
+        .unwrap()
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
+    assert!(
+        driver
+            .frame_bytes(0)
+            .windows(declared.len())
+            .any(|w| w == declared),
+        "the declaration carries the id the caller issued"
+    );
+    drop(told);
+    assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
+    let retracted = build_undeclare_token(7)
+        .try_as_borrowed()
+        .expect("test: <=N exts by construction")
+        .encode_to_vec();
+    assert!(
+        driver
+            .frame_bytes(1)
+            .windows(retracted.len())
+            .any(|w| w == retracted),
+        "the retraction names the declared id"
+    );
+    assert_eq!(
+        held(&session).as_deref(),
+        Some("liveliness/row"),
+        "the row outlives its retraction"
+    );
+    drop(row);
+    assert_eq!(held(&session), None, "the row's going unregisters it");
+    assert_eq!(driver.frame_count(), 2, "the row's going tells no link");
+}
+
+/// An announcement the link refuses sends nothing and leaves the row held: a mapping the link
+/// does not know is refused before the declaration is built. Red on an announce that sends
+/// before it resolves the mapping, or that takes the row with its refusal.
+#[cfg(feature = "liveliness-token")]
+#[test]
+fn a_token_row_announced_under_an_unknown_mapping_is_refused_and_kept() {
+    let (session, driver) = build_session();
+    let row = session
+        .register_token_row(9, "liveliness/kept", LivelinessOptions::default())
+        .expect("the registry has room for one token");
+    let refused = session.announce_token_row(&row, 99, None);
+    assert!(
+        matches!(refused, Err(LivelinessAliasError::UnknownMapping(99))),
+        "the unknown mapping is the refusal"
+    );
+    assert_eq!(
+        driver.frame_count(),
+        0,
+        "a refused announcement sends nothing"
+    );
+    let still_held = session
+        .observer()
+        .lock()
+        .unwrap()
+        .read_app(|app_half| app_half.local_tokens.len());
+    assert_eq!(still_held, 1, "the row stays registered");
+}
+
+/// A build without the token feature holds no row and tells no link. Red on a
+/// `register_token_row` whose feature-off arm answers anything but `FeatureDisabled`.
+#[cfg(not(feature = "liveliness-token"))]
+#[test]
+fn a_token_row_is_refused_without_the_token_feature() {
+    let (session, driver) = build_session();
+    let before = driver.frame_count();
+    let refused = session.register_token_row(7, "liveliness/row", LivelinessOptions::default());
+    assert!(
+        matches!(refused, Err(LivelinessAliasError::FeatureDisabled)),
+        "liveliness-token off must refuse typed"
+    );
+    assert_eq!(driver.frame_count(), before, "and send nothing");
+}
+
 /// `aggregation/subscribers`: the subscribers under one aggregate put ONE
 /// `DeclSubscriber` on the wire, naming the aggregate, where they would put one
 /// each; the declaration is retracted with the last of them; a subscriber no
