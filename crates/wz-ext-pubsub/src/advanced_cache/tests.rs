@@ -254,7 +254,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(
         out.keyed,
@@ -272,7 +272,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.keyed, vec![("demo/k".to_string(), vec![2])]);
 
@@ -285,7 +285,7 @@ fn answer_from_ring_filters_and_replies() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.keyed.len(), 3);
     assert_eq!(
@@ -344,7 +344,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
 
     assert_eq!(
@@ -375,7 +375,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(
         out.arms,
@@ -392,7 +392,7 @@ fn cached_delete_replays_on_the_del_arm() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     assert_eq!(out.arms, vec!["del", "put"], "_max counts the Del");
 }
@@ -461,7 +461,7 @@ fn recovery_reply_carries_encoding_and_attachment() {
         &mut out,
         0,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
 
     assert_eq!(out.arms, vec!["put", "put", "del"], "ring order preserved");
@@ -578,7 +578,7 @@ fn answer_from_ring_applies_time_filter() {
         &mut out,
         now,
         RepliesConfig::default(),
-        wz_session_core::time_range::core_float,
+        &TimeGrammar(wz_session_core::time_range::core_float),
     );
     // threshold = 70s -> the 80s (payload 1) + 100s (payload 2) samples;
     // the 60s (payload 0) sample is dropped.
@@ -623,7 +623,7 @@ fn answer_from_ring_reads_the_time_with_the_reader_named() {
             &mut out,
             now,
             RepliesConfig::default(),
-            read,
+            &TimeGrammar(read),
         );
         out.keyed
             .into_iter()
@@ -747,7 +747,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             &mut responder,
             0,
             configured,
-            wz_session_core::time_range::core_float,
+            &TimeGrammar(wz_session_core::time_range::core_float),
         );
         // The anti-vacuity leg, staged through the SAME responder.
         responder
@@ -796,7 +796,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             &mut responder,
             0,
             custom,
-            wz_session_core::time_range::core_float,
+            &TimeGrammar(wz_session_core::time_range::core_float),
         );
     }
     for reply in replies.iter() {

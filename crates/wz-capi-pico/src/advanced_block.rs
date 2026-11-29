@@ -42,6 +42,8 @@ use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint
 
 use crate::advanced::AdvPubState;
 use crate::last_timestamp::SessionTime;
+// The engine's operations, which the cooperative engine's own type reaches through the trait.
+#[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::pubsub::{PlainPublisher, PublisherQos};
 use crate::query::PlainQueryable;
