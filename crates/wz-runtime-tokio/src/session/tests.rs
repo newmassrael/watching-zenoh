@@ -10217,6 +10217,42 @@ fn the_links_of_one_node_take_their_ids_from_one_space() {
     assert_eq!(alone.actions().alloc_next_token_id(), Some(1));
 }
 
+/// The faces of one node opened over one shared half stage on the half's one queue and drain it:
+/// a job staged there is pending on both faces and the second face's drain runs it, once; a
+/// session alone keeps its own queue. Red on an `over_shared_half` that leaves the session's own
+/// queue in place (`inner.fires = half.fires().clone()`), where neither face sees the job.
+#[test]
+fn the_faces_over_one_half_drain_its_one_queue() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (first, _first_driver) = face(&half);
+    let (second, _second_driver) = face(&half);
+    let (alone, _alone_driver) = build_session();
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let job = Arc::clone(&ran);
+    half.fires().stage(Box::new(move || {
+        job.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert!(first.has_pending_fires());
+    assert!(second.has_pending_fires());
+    assert!(
+        !alone.has_pending_fires(),
+        "a session alone has a queue of its own"
+    );
+    assert_eq!(second.drain_deferred_fires(), 1);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert!(!first.has_pending_fires(), "the one queue was drained");
+}
+
 /// A liveliness subscriber row with history is replayed the keys alive in the half its session
 /// reaches, one `Put` per key with `token_id` `0`, through the deferred queue; a row without
 /// history is replayed nothing. The peer holds two tokens on one key, so a replay of the peer's
