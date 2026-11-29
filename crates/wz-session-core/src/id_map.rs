@@ -333,12 +333,11 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
 
 /// The lent backing of [`IdMap`]: at most `N` rows of `(id, value)`, where the session's open put
 /// them ([`crate::row_pool::RowSpace`]): in a pool the faces of the session share, the table a
-/// list of the rows it holds in the order they were bound, or in a span of the table's own laid
-/// out as [`FixedIdMap`]'s rows are. A lookup scans the table's own rows, as [`FixedIdMap`]'s
-/// does. A NEW id is refused, handed back and counted, as a full fixed table refuses it, when the
-/// table holds `N` ids, its span or its pool has no row left (which the pool counts too); a held
-/// id is replaced in place and needs no row. Made by `Default` it holds no rows and refuses every
-/// new id until it is attached to some ([`Self::attach`]).
+/// list of the rows it holds in the order they were bound. A lookup scans the table's own rows, as
+/// [`FixedIdMap`]'s does. A NEW id is refused, handed back and counted, as a full fixed table
+/// refuses it, when the table holds `N` ids, it is lent no pool, or its pool has no row left
+/// (which the pool counts too); a held id is replaced in place and needs no row. Made by `Default`
+/// it holds no rows and binds in the pool it is lent.
 ///
 /// The table is a head and no pointer: its first row and its count, two `u16`s, and the count of
 /// what it refused, the `u32` [`FixedIdMap`] keeps, so it takes no more than the room
@@ -369,12 +368,6 @@ impl<V, const N: usize> PooledIdMap<V, N> {
         }
     }
 
-    /// Bind the ids that come from here on in rows of `space`, its owner's. A table already
-    /// taking rows of a space of the same form keeps them; the refusals it counted are kept.
-    pub fn attach(&mut self, space: &crate::row_pool::RowSpace<crate::row_pool::Keyed<V>>) {
-        self.rows.attach(space);
-    }
-
     /// The declared capacity `N`: the most ids the table holds at once, whatever its rows have.
     pub const fn capacity(&self) -> usize {
         N
@@ -397,21 +390,20 @@ impl<V, const N: usize> PooledIdMap<V, N> {
 
     /// The ids the table holds, as a table of their own whose rows stay where they lie in the
     /// pool, and this one left holding none and binding ids in rows of the same pool, its refusals
-    /// kept. `None`, taking nothing, for a table whose rows lie in a span of its own
-    /// ([`PooledRows::split_off`](crate::row_pool::PooledRows::split_off)). Needs no space.
-    pub fn split_off(&mut self) -> Option<Self> {
-        self.rows.split_off().map(|rows| Self {
-            rows,
+    /// kept ([`PooledRows::split_off`](crate::row_pool::PooledRows::split_off)). Needs no space.
+    pub fn split_off(&mut self) -> Self {
+        Self {
+            rows: self.rows.split_off(),
             refused: 0,
             high: crate::pool_gauge::HighWater::new(),
-        })
+        }
     }
 
     /// The table with its rows, to bind and unbind: `space` lent to it for as long as the borrow.
     ///
     /// # Safety
-    /// `space` is the space this table was attached to ([`Self::attach`]): its owner's, which
-    /// lends each of its tables the one space it attached it to.
+    /// `space` is the pool this table's rows lie in, its owner's, which lends each of its tables
+    /// the one pool of its kind.
     #[inline]
     pub unsafe fn lend<'a>(
         &'a mut self,
@@ -482,8 +474,8 @@ pub trait PeerIds<V, H>: Default {
     /// The table lent `keys` for its slot `slot`, to bind and unbind.
     ///
     /// # Safety
-    /// `keys` is the handle of the owner that holds this table, and `slot` the one it attached the
-    /// table's rows to: the owner lends each of its tables the one space it attached it to.
+    /// `keys` is the handle of the owner that holds this table, and `slot` the one the table's
+    /// rows lie in: the owner lends each of its tables the one space of its kind.
     unsafe fn lend<'a>(&'a mut self, keys: &'a H, slot: crate::row_pool::PeerSlot)
         -> Self::Mut<'a>;
 
@@ -594,7 +586,7 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
     ) -> LentIds<'a, V, N> {
         let space = crate::row_pool::lent_space::<crate::row_pool::Keyed<V>>(keys, slot);
         // SAFETY: the caller's contract: the space the owner's handle names for the slot is the one
-        // this table was attached to.
+        // this table's rows lie in.
         unsafe { PooledIdMap::lend(self, &space) }
     }
 
@@ -917,7 +909,7 @@ impl<V, const N: usize> PeerIds<V, crate::on_use::BudgetKeys> for CountedIdMap<V
 }
 
 /// A table of values by a peer's ids beside the handle of the owner that holds it and the slot it
-/// was attached to, to read: the table is lent the handle ([`PeerIds::lend_ref`]) at each read.
+/// names, to read: the table is lent the handle ([`PeerIds::lend_ref`]) at each read.
 ///
 /// What a type that is passed on with a shorter borrow holds in place of [`PeerIds::Ref`]
 /// ([`crate::wireexpr_resolve::MappingSpaces`], handed to a resolver whose buffer lives shorter
@@ -943,7 +935,7 @@ impl<'a, T: 'a, H: 'a> PairedIds<'a, T, H> {
     ///
     /// # Safety
     /// As [`PeerIds::lend`]'s, for as long as `'a`: `keys` is the handle of the owner that holds
-    /// `table`, and `slot` the one it attached the table's rows to.
+    /// `table`, and `slot` the one the table's rows lie in.
     pub unsafe fn new(table: &'a T, keys: &'a H, slot: crate::row_pool::PeerSlot) -> Self {
         Self { table, keys, slot }
     }
@@ -1257,16 +1249,6 @@ impl<P: Storage> Default for DeclaredAliases<P> {
     }
 }
 
-#[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
-impl DeclaredAliases<crate::bounded::Lent> {
-    /// Record the aliases that come from here on in rows of `space`, the session's. Aliases held in
-    /// a space of the same form keep their rows; their owner gives back the ones held in a space of
-    /// another form first ([`LentAliases::clear`]), as only that space reaches them.
-    pub fn attach(&mut self, space: &crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>) {
-        self.0.attach(space);
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl DeclaredAliases<Static> {
     /// No aliases, of the static policy. `const`, so a session slot that holds one can be a
@@ -1282,7 +1264,7 @@ impl<P: Storage> DeclaredAliases<P> {
     ///
     /// # Safety
     /// As [`crate::row_pool::PeerSeq::lend`]'s: `keys` is the handle of the owner that holds these
-    /// aliases, and `slot` the one it attached their rows to.
+    /// aliases, and `slot` the one their rows lie in.
     #[inline]
     pub unsafe fn lend<'a>(
         &'a mut self,
@@ -1463,23 +1445,6 @@ mod tests {
             .expect("the arena is the pool's span")
     }
 
-    /// Where one table keeps `rows` rows of `K`: a shared pool's, or with `own` a span of the
-    /// table's own.
-    fn space_of<K: crate::row_pool::RowKind>(
-        rows: usize,
-        own: bool,
-    ) -> crate::row_pool::RowSpace<K> {
-        use crate::bounded::Arena;
-        use crate::row_pool::RowSpace;
-        if !own {
-            return pool_of::<K>(rows).space();
-        }
-        let bytes = Arena::span(RowSpace::<K>::own_bytes(rows).expect("fits")).expect("fits");
-        arena_of(bytes)
-            .lend_own(rows)
-            .expect("the arena is the span")
-    }
-
     /// Without `peer-row-pools` the aliases of a peer whose tables are lent are inline as the static
     /// policy's: they take an alias with no arena having lent them a row.
     #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
@@ -1502,8 +1467,7 @@ mod tests {
         let pool = pool_of::<crate::row_pool::Seq<(u64, u64)>>(2);
         let space = pool.space();
         let mut table = DeclaredAliases::<crate::bounded::Lent>::default();
-        table.attach(&space);
-        // SAFETY: the aliases were just attached to `space`, the one space this test lends them.
+        // SAFETY: `space` is the one pool this test lends the aliases.
         let mut aliases = LentAliases::<crate::bounded::Lent>(unsafe { table.0.lend(&space) });
         aliases.insert(3, 1);
         aliases.insert(3, 2);
@@ -1513,15 +1477,12 @@ mod tests {
         assert_eq!(pool.counts().used, 0, "the row went back");
     }
 
-    /// `table` attached to `space` and lent it: the one place these tests pair a table with its
-    /// space.
+    /// `table` lent `space`: the one place these tests pair a table with its space.
     fn lent_ids<'a, V, const N: usize>(
         table: &'a mut PooledIdMap<V, N>,
         space: &crate::row_pool::RowSpace<crate::row_pool::Keyed<V>>,
     ) -> LentIds<'a, V, N> {
-        table.attach(space);
-        // SAFETY: the table was just attached to `space`, and each test lends every table the one
-        // space it attached it to.
+        // SAFETY: each test lends every table the one pool its rows lie in.
         unsafe { table.lend(space) }
     }
 
@@ -1587,7 +1548,7 @@ mod tests {
 
     /// A table split off a pooled one holds its ids in the order they were bound and keeps their
     /// rows in the pool; the table it came from holds none and binds new ids in rows of the same
-    /// pool. A table of a span of its own is not split, and keeps what it holds.
+    /// pool.
     #[test]
     fn a_split_off_table_keeps_its_rows_in_the_pool() {
         let pool = pool_of::<crate::row_pool::Keyed<u32>>(3);
@@ -1597,7 +1558,7 @@ mod tests {
             let mut table = lent_ids(&mut table, &space);
             assert!(table.bind(2, 20).is_ok() && table.bind(1, 10).is_ok());
         }
-        let mut owed = table.split_off().expect("a pooled table is split");
+        let mut owed = table.split_off();
         {
             let mut owed = lent_ids(&mut owed, &space);
             assert_eq!(
@@ -1617,59 +1578,40 @@ mod tests {
         lent_ids(&mut owed, &space).reset();
         lent_ids(&mut table, &space).reset();
         assert_eq!(pool.counts().used, 0, "each gives back its own rows");
-        let own_space = space_of::<crate::row_pool::Keyed<u32>>(3, true);
-        let mut own: PooledIdMap<u32, 3> = PooledIdMap::new();
-        assert!(lent_ids(&mut own, &own_space).bind(1, 10).is_ok());
-        assert!(own.split_off().is_none(), "a span of its own is not split");
-        assert_eq!(
-            lent_ids(&mut own, &own_space).find(1),
-            Some(&10),
-            "and keeps what it holds"
-        );
     }
 
-    /// A lent table made by `Default` holds no space and refuses every new id, counted, whatever
-    /// space it is lent.
+    /// A lent table lent no pool refuses every new id, counted; made by `Default` and lent a pool,
+    /// it binds there with nothing done to it first. Turned red by a table that refuses until it
+    /// is attached to its pool.
     #[test]
-    fn a_pooled_table_handed_no_pool_refuses_and_counts() {
+    fn a_pooled_table_lent_no_pool_refuses_and_lent_one_binds_there() {
         let pool = pool_of::<crate::row_pool::Keyed<u32>>(2);
         let mut table: PooledIdMap<u32, 4> = PooledIdMap::default();
-        for space in [crate::row_pool::RowSpace::none(), pool.space()] {
-            // SAFETY: a table attached to no space holds no row in any; it is lent one to be
-            // refused.
-            assert!(unsafe { table.lend(&space) }.bind(1, 10).is_err());
-        }
-        assert_eq!(
-            (table.count(), table.refusals(), pool.counts().used),
-            (0, 2, 0)
-        );
+        assert!(lent_ids(&mut table, &crate::row_pool::RowSpace::none())
+            .bind(1, 10)
+            .is_err());
+        assert_eq!((table.count(), table.refusals()), (0, 1));
+        assert!(lent_ids(&mut table, &pool.space()).bind(1, 10).is_ok());
+        assert_eq!((table.count(), pool.counts().used), (1, 1));
+        lent_ids(&mut table, &pool.space()).reset();
     }
 
-    /// The lent backing refuses under a bound as the fixed one does, in a shared pool and in a
-    /// span of its own.
+    /// The lent backing refuses under a bound as the fixed one does.
     #[test]
     fn a_bound_refuses_a_new_id_on_the_lent_backing() {
-        for own in [false, true] {
-            let space = space_of::<crate::row_pool::Keyed<u32>>(4, own);
-            let mut table: PooledIdMap<u32, 4> = PooledIdMap::new();
-            {
-                let lent = lent_ids(&mut table, &space);
-                a_bound_refuses_a_new_id_as_a_full_table_does_in(move || lent);
-            }
-        }
+        let space = pool_of::<crate::row_pool::Keyed<u32>>(4).space();
+        let mut table: PooledIdMap<u32, 4> = PooledIdMap::new();
+        let lent = lent_ids(&mut table, &space);
+        a_bound_refuses_a_new_id_as_a_full_table_does_in(move || lent);
     }
 
-    /// A lent table and its rows in a span of its own take no more than the inline table of the
-    /// same rows, on every target: the rows are the inline table's `(id, value)`, byte for byte,
-    /// and the head is two `u16`s and the `u32` count of refusals the inline table keeps, 8 bytes,
-    /// which is the least room the inline table keeps beside its rows (a length and that count,
-    /// on i386 System V, where a `u64` aligns to 4). The head holds no pointer: its owner holds the
-    /// space once.
+    /// A lent table's head is two `u16`s and the `u32` count of refusals the inline table keeps,
+    /// 8 bytes, the least room the inline table keeps beside its rows (a length and that count, on
+    /// i386 System V, where a `u64` aligns to 4), and no pointer: its owner reaches the pool once.
     #[cfg(not(feature = "pool-monitor"))]
     #[test]
-    fn a_lent_table_of_its_own_span_is_no_larger_than_the_inline_table() {
+    fn a_lent_tables_head_holds_no_pointer() {
         use crate::key_arena::KeyRef;
-        use crate::row_pool::{Keyed, RowSpace};
         use core::mem::size_of;
         const N: usize = 16;
         assert_eq!(
@@ -1677,18 +1619,7 @@ mod tests {
             size_of::<(u16, u16, u32)>(),
             "the head is two counters and the count of refusals"
         );
-        assert_eq!(
-            RowSpace::<Keyed<KeyRef>>::own_bytes(N),
-            Some(N * size_of::<(u64, KeyRef)>()),
-            "the rows are the inline table's, byte for byte"
-        );
-        let lent = size_of::<PooledIdMap<KeyRef, N>>()
-            + RowSpace::<Keyed<KeyRef>>::own_bytes(N).expect("fits");
-        assert!(
-            lent <= size_of::<FixedIdMap<KeyRef, N>>(),
-            "{lent} against {}",
-            size_of::<FixedIdMap<KeyRef, N>>()
-        );
+        assert!(size_of::<PooledIdMap<KeyRef, N>>() < size_of::<FixedIdMap<KeyRef, N>>());
     }
 
     fn fill(table: &mut FixedIdMap<u32, 3>, from: u64, to: u64) {

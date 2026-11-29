@@ -347,31 +347,6 @@ impl RemoteDeclPeer<Static> {
     }
 }
 
-#[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-impl RemoteDeclPeer<crate::bounded::Lent> {
-    /// Keep the declarations the peer makes from here on in rows of `rows`, the session's: a pool
-    /// the faces share, or a span of this table's own. What the table held elsewhere is forgotten
-    /// first.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<PeerDeclaration<crate::bounded::Lent>>,
-        >,
-    ) {
-        self.declared.attach(&rows);
-    }
-
-    /// Keep the repeats of the declarations the peer makes from here on in rows of `repeats`, the
-    /// session's: a pool the faces share, or a span of this table's own.
-    #[cfg(feature = "alloc")]
-    pub fn keep_repeat_rows_in(
-        &mut self,
-        repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
-    ) {
-        self.aliases.attach(&repeats);
-    }
-}
-
 #[cfg(all(
     feature = "storage-profile",
     feature = "alloc",
@@ -601,10 +576,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
-        // SAFETY: the owner attaches the table only to the space its keys name for its kind's slot
-        // (`keep_rows_in`, `keep_repeat_rows_in`), is passed that kind on every call, and
-        // `keep_keys_in` gives every row back through the old keys before it changes them, so the
-        // keys lend the table the space it was attached to.
+        // SAFETY: the table's rows lie only in the space its keys name for its kind's slot, the
+        // owner is passed that kind on every call, and `keep_keys_in` gives every row back through
+        // the old keys before it changes them, so the keys lend the table the space its rows lie in.
         unsafe { PeerIds::lend(declared, keys, kind.rows()) }
     }
 

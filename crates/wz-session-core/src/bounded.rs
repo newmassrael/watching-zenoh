@@ -227,8 +227,8 @@ pub trait Storage: 'static {
 
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
-    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), handed to the
-    /// table with the session's other pools.
+    /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
+    /// session's directory of its pools.
     ///
     /// A table is lent the owner's handle to where its rows lie ([`Self::Keys`]) for each operation
     /// ([`PeerSeq::lend`](crate::row_pool::PeerSeq::lend)): the lent table is what answers
@@ -785,9 +785,9 @@ impl Storage for Static {
 /// the bytes it has, and gives them back when its row goes (`docs/c-abi-no-heap-pools.md`,
 /// section 9.4). With `peer-row-pools`, a table a peer writes, keyed by the peer's ids or not, keeps
 /// its rows where the session's open put them ([`RowSpace`](crate::row_pool::RowSpace)): in a pool
-/// every face of a session of many shares, the table a list of the rows it holds, at most its build
-/// capacity, so a face holds the rows its peer declared and not the most it could; or, for a session
-/// of one face, in a span of the table's own laid out as an inline table is (section 4.5). Without
+/// every face of the session shares, a session of one face among them, the table a list of the rows
+/// it holds, at most its build capacity, so a face holds the rows its peer declared and not the most
+/// it could (section 4.5). Without
 /// it, a build of one face, those tables are inline at their build capacity, as the static
 /// policy's are. A sequence a row holds of its own is lent from the arena by the row's maker: one
 /// made by `Default` under this policy has no rows, no pool and no key arena, as a table the arena
@@ -2867,17 +2867,6 @@ impl Arena {
         rows: usize,
     ) -> Result<crate::row_pool::RowPool<K>, LendRefused> {
         crate::row_pool::RowPool::lent(self, rows)
-    }
-
-    /// Lend a span of one table's own of `rows` rows of the kind `K`
-    /// ([`RowSpace`](crate::row_pool::RowSpace)): the next span of the arena, the rows from its
-    /// start and no state, for the one table it is moved into. Refused, taking nothing, past what
-    /// is left or past the most rows a span names.
-    pub fn lend_own<K: crate::row_pool::RowKind>(
-        &mut self,
-        rows: usize,
-    ) -> Result<crate::row_pool::RowSpace<K>, LendRefused> {
-        crate::row_pool::RowSpace::lent_own(self, rows)
     }
 
     /// The next span of the arena, of `bytes` bytes rounded up to [`ARENA_ALIGN`], for the caller
