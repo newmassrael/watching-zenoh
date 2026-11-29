@@ -101,7 +101,9 @@ use wz_session_mcu::group_drive::{
 #[cfg(feature = "connectivity")]
 use {
     super::FacePlane,
-    wz_session_core::face::{FaceEventKind, FaceLinkRow, FaceSnapshot, GroupMemberLink},
+    wz_session_core::face::{
+        FaceEventKind, FaceLinkRow, FaceSnapshot, GroupEndpoint, GroupMemberLink,
+    },
     wz_session_core::face_plane::{Announced, Untold, UntoldChange},
     wz_session_core::multicast_dispatch::RowsHeld,
 };
@@ -362,28 +364,22 @@ pub(super) type GroupStage<W, C> = GroupTxStage<
 /// What a group's dispatch hands what it answers to: the group's stage, which sends it at once.
 pub(super) type GroupReplies<W, C> = MulticastReplySink<GroupStage<W, C>>;
 
-/// How the session reports a member of a group as a transport of its own: the group's locator,
-/// which this node's end of the member's link is labelled by too (the address the program's stack
-/// sends from is the stack's to know, as on the tokio engine's group over a program's stack), the
-/// endpoint the group was joined by, and whether its transports are shared-memory ones.
+/// How the session reports a member of a group as a transport of its own: the endpoint the group
+/// was joined by, held once for every row of its members, whose locator this node's end of the
+/// member's link is labelled by too (the address the program's stack sends from is the stack's to
+/// know, as on the tokio engine's group over a program's stack), and whether its transports are
+/// shared-memory ones.
 #[cfg(feature = "connectivity")]
 struct GroupLabel {
-    group: String,
-    endpoint: String,
+    endpoint: GroupEndpoint,
     is_shm: bool,
 }
 
 #[cfg(feature = "connectivity")]
 impl GroupLabel {
     fn of(join: &GroupJoin) -> Self {
-        let group = join
-            .endpoint
-            .split(['#', '?'])
-            .next()
-            .unwrap_or(&join.endpoint);
         Self {
-            group: String::from(group),
-            endpoint: join.endpoint.clone(),
+            endpoint: GroupEndpoint::of(&join.endpoint),
             is_shm: join.is_shm,
         }
     }
@@ -391,9 +387,10 @@ impl GroupLabel {
     /// `member` as a transport: the session core's snapshot of a group member, over the link its
     /// group is.
     fn snapshot(&self, member: &MulticastMember) -> Option<FaceSnapshot> {
+        let group = self.endpoint.locator();
         FaceSnapshot::of_group_member(
             member,
-            GroupMemberLink::of_group(&self.group, member, &self.group, &self.endpoint),
+            GroupMemberLink::of_group(group, member, group, self.endpoint.as_str()),
             self.is_shm,
         )
     }
@@ -438,7 +435,7 @@ impl MemberEvents {
     /// role, which no row reports.
     fn row_of(&self, member: &MulticastMember) -> Option<FaceLinkRow> {
         let label = &self.label;
-        FaceLinkRow::of_group_member(member, &label.group, &label.endpoint, label.is_shm)
+        FaceLinkRow::of_group_member(member, &label.endpoint, label.is_shm)
     }
 }
 
@@ -1450,7 +1447,7 @@ impl<W: LinkWaits + 'static, C: ClockSource + 'static> GroupFace<W, C> {
             .filter(|member| member.whatami.is_some())
             .nth(at)?;
         let label = &self.cells().events.label;
-        FaceLinkRow::of_group_member(member, &label.group, &label.endpoint, label.is_shm)
+        FaceLinkRow::of_group_member(member, &label.endpoint, label.is_shm)
     }
 
     /// The row of the `at`-th member the session's watchers were last told stands

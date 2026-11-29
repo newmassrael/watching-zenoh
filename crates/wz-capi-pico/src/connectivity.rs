@@ -97,7 +97,7 @@ use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
-use wz_session_core::text_out::{FixedText, TextOut};
+use wz_session_core::text_out::SliceText;
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::store_owned_string;
@@ -179,17 +179,23 @@ impl ConnText {
 
     /// The text `write` writes, in an allocation of its own of the text's length: a link's end
     /// written once, where it is handed out, from the facts its row holds. Written on the stack,
-    /// and again on the heap only past the build's locator bound: a unix socket path, or an IPv6
-    /// end with its scope under a bound shorter than the longest.
-    fn written(write: impl Fn(&mut dyn TextOut)) -> Self {
-        let mut inline: FixedText<{ wz_session_core::caps::MAX_LOCATOR_LEN }> = FixedText::new();
-        write(&mut inline);
-        if let Ok(text) = inline.finish() {
-            return Self::new(text.as_bytes());
-        }
-        let mut text = String::new();
+    /// and past the build's locator bound (a unix socket path, or an IPv6 end with its scope under
+    /// a bound shorter than the longest) again, into an allocation of the length the first write
+    /// counted, through the same sink, so nothing grows and no second sink is linked.
+    fn written(write: impl Fn(&mut SliceText<'_>)) -> Self {
+        let mut inline = [0u8; wz_session_core::caps::MAX_LOCATOR_LEN];
+        let mut text = SliceText::new(&mut inline);
         write(&mut text);
-        Self::of_boxed(text.into_bytes().into_boxed_slice())
+        let needed = match text.finish() {
+            Ok(held) => return Self::new(held.as_bytes()),
+            Err(overflow) => overflow.needed,
+        };
+        let mut exact = alloc::vec![0u8; needed].into_boxed_slice();
+        let mut text = SliceText::new(&mut exact);
+        write(&mut text);
+        // The writer writes the same facts again, so the text fills the allocation it counted.
+        debug_assert_eq!(text.finish().map(str::len), Ok(needed));
+        Self::of_boxed(exact)
     }
 
     fn of_boxed(boxed: Box<[u8]>) -> Self {
@@ -539,7 +545,7 @@ impl GroupText {
 /// Each end is written here, once, into the string handed out, from the facts the row holds of
 /// it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
 fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t {
-    let group_endpoint = row.group_endpoint.as_deref();
+    let group_endpoint = row.group.as_deref();
     let raweth = group_endpoint.is_some_and(|endpoint| endpoint.starts_with("reth/"));
     let (mtu, is_streamed, is_reliable) = if raweth {
         (1514, false, false)
@@ -3210,6 +3216,23 @@ mod told_tests {
         assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
     }
 
+    /// An end's text is held whole at the bound, written on the stack, and past it, written again
+    /// into an allocation of the length the first write counted. Turned red by a second write that
+    /// cuts the text at the bound or holds it in an allocation of another length.
+    #[test]
+    fn an_end_at_or_past_the_bound_is_held_whole() {
+        use wz_session_core::text_out::TextOut;
+        let bound = wz_session_core::caps::MAX_LOCATOR_LEN;
+        for len in [0, bound, bound + 1, 2 * bound + 3] {
+            let text = "x".repeat(len);
+            let mut written = ConnText::written(|out| out.push_str(&text));
+            assert_eq!(written.as_bytes(), text.as_bytes(), "{len}");
+            // SAFETY: the text was made here and no copy of it is in use.
+            unsafe { written.release() };
+            assert!(written.is_null());
+        }
+    }
+
     /// A group member's link starts at the text the session's open wrote of the group's endpoint,
     /// and goes to the member's address; a unicast link of the same session starts at its own end.
     ///
@@ -3224,10 +3247,9 @@ mod told_tests {
         let mut member = row(2, "");
         member.is_multicast = true;
         member.ends = RowEnds::Member {
-            src: RowText::of("udp/224.0.0.224:7447"),
             at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
         };
-        member.group_endpoint = Some(wz_session_core::face::GroupRowText::of(joined));
+        member.group = Some(wz_session_core::face::GroupEndpoint::of(joined));
         let held = HeldLink(link_of_row(&member, Some(&group)));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
@@ -3261,7 +3283,7 @@ mod told_tests {
             },
             kind: None,
             mtu: 0,
-            group_endpoint: None,
+            group: None,
         }
     }
 }

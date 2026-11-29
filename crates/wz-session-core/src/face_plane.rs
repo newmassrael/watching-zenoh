@@ -559,7 +559,7 @@ mod tests {
             },
             kind: None,
             mtu: 0,
-            group_endpoint: None,
+            group: None,
         }
     }
 
