@@ -6,7 +6,8 @@
 //! says, and a handle that moved on reads the container it follows now again.
 //! The same capture lent as two containers reads as it does handed over, and
 //! the handle says which containers it still reads, and lets go of the ones
-//! the capture tool deleted when it is told so.
+//! the capture tool deleted when it is told so, a serial line's messages
+//! among them.
 //!
 //! The walk that numbers on and names sections apart is held in `wz-capture`
 //! (`CaptureCursor::next_container`); what this file holds is the door, and
@@ -652,4 +653,89 @@ fn releasing_again_takes_nothing_and_a_later_release_takes_its_own() {
     assert_eq!(drain_all(h).len(), 6, "the third container's messages");
     assert_eq!(unsafe { wz_dissect_live_lost(h) }, 0);
     unsafe { wz_dissect_live_close(h) };
+}
+
+/// A handle following a capture of a serial line with its link type declared.
+fn open_declaring_serial() -> *mut live::LiveDissection {
+    let link_types = [wz_capture::serial::FIXTURE_LINK_TYPE];
+    let options = WzDissectLiveOptions {
+        size: core::mem::size_of::<WzDissectLiveOptions>(),
+        limits: WZ_DISSECT_LIMITS_NONE,
+        serial_link_type_count: 1,
+        serial_link_types: link_types.as_ptr(),
+        ..WzDissectLiveOptions::ZERO
+    };
+    let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
+    // The handle copies the declaration before the call returns.
+    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    assert_eq!(rc, WZ_DISSECT_OK, "a declaration opens");
+    assert!(!handle.is_null(), "OK came back with no handle");
+    handle
+}
+
+/// A SERIAL LINE WRITTEN AS TWO CONTAINERS LETS GO OF THE FIRST ONE'S
+/// MESSAGES: the line's handshake and its InitSyn and InitAck are packets 0
+/// to 3, the OpenSyn, OpenAck and keep-alive packets 4 to 6. Released below 1,
+/// the InitSyn and InitAck go, counted as messages, no drain hands out a
+/// record of them and the lost count stays zero. A twin that released nothing
+/// is the control.
+#[test]
+fn releasing_a_serial_lines_first_container_lets_go_of_its_messages() {
+    let line = wz_capture::serial::line_packets(2, true);
+    let pieces = [
+        wz_capture::serial::line_container(2, &line[..4]),
+        wz_capture::serial::line_container(2, &line[4..]),
+    ];
+    let follow_both = || {
+        let h = open_declaring_serial();
+        assert_eq!(follow(h, &pieces[0]), WZ_DISSECT_OK);
+        assert_eq!(follow_next(h, &pieces[1]), (WZ_DISSECT_OK, 4));
+        h
+    };
+    let kept = follow_both();
+    let released = follow_both();
+    assert_eq!(
+        release(released, 1),
+        (WZ_DISSECT_OK, 2),
+        "the InitSyn and the InitAck"
+    );
+
+    let all = drain_all(kept);
+    assert_eq!(
+        all.iter().map(|r| r.anchor).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5, 6],
+        "anti-vacuity: the control drains the whole session"
+    );
+    let rest = drain_all(released);
+    assert_eq!(
+        rest.iter().map(|r| r.anchor).collect::<Vec<_>>(),
+        vec![4, 5, 6],
+        "no record of a released message: {rest:?}"
+    );
+    // WZ_DISSECT_KIND_OPEN and _KEEPALIVE, as literals.
+    assert_eq!(
+        rest.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        vec![2, 2, 4]
+    );
+    assert_eq!(
+        unsafe { wz_dissect_live_lost(released) },
+        0,
+        "a release is not a loss"
+    );
+
+    let doc = live_retention(released).expect("the retention document");
+    assert_eq!(in_group(&doc, "containers", "containers"), "1");
+    assert_eq!(in_group(&doc, "containers", "messages"), "2");
+    assert_eq!(
+        in_group(&doc, "serial_frames", "serial_frames"),
+        "3",
+        "{doc}"
+    );
+    assert_eq!(
+        in_group(&doc, "scout_askers", "frames"),
+        "0",
+        "dropped_by_limits does not count a release: {doc}"
+    );
+    unsafe { wz_dissect_live_close(kept) };
+    unsafe { wz_dissect_live_close(released) };
 }

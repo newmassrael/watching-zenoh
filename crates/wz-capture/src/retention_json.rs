@@ -786,6 +786,126 @@ mod tests {
         assert_eq!(d.containers_released().messages, 2, "the totals stand");
     }
 
+    /// A RELEASE TAKES THE SERIAL LINE'S MESSAGES BY WHERE THEIR FRAMES BEGAN:
+    /// the line's session, with the OpenSyn's frame cut across packets 4 and
+    /// 5. Released below packet 5, the InitSyn and InitAck go, and so does the
+    /// OpenSyn, whose frame began in packet 4 although packet 5, the first
+    /// kept, is its anchor. The OpenAck and the keep-alive stay. Counted as
+    /// messages, and no ceiling took anything.
+    #[test]
+    fn a_release_takes_the_serial_messages_whose_frames_began_before_it() {
+        use crate::serial::{line_packets, FIXTURE_LINK_TYPE};
+
+        let line = line_packets(2, true);
+        let open_syn = &line[4].2;
+        let (head, tail) = open_syn.split_at(open_syn.len() / 2);
+        // The line's own handshake (packets 0 and 1) settles the wires, so
+        // each frame is decoded as its packet lands.
+        let packets: [(u32, &[u8]); 8] = [
+            (line[0].0, line[0].2.as_slice()),
+            (line[1].0, line[1].2.as_slice()),
+            (line[2].0, line[2].2.as_slice()),
+            (line[3].0, line[3].2.as_slice()),
+            (line[4].0, head),
+            (line[4].0, tail),
+            (line[5].0, line[5].2.as_slice()),
+            (line[6].0, line[6].2.as_slice()),
+        ];
+        let mut d = Dissection::new();
+        d.declare_serial_linktypes(&[FIXTURE_LINK_TYPE]);
+        for (index, (interface, bytes)) in packets.into_iter().enumerate() {
+            d.push_packet_on(FIXTURE_LINK_TYPE, index, interface, None, bytes);
+        }
+        let anchors = |d: &Dissection| -> Vec<usize> {
+            d.serial_frames()
+                .iter()
+                .map(|row| row.stream_offset)
+                .collect()
+        };
+        assert_eq!(
+            anchors(&d),
+            [2, 3, 5, 6, 7],
+            "the fixture must hold a frame anchored at the first packet kept"
+        );
+
+        let now = d.release_containers(1, 5);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 3,
+                scouting: 0,
+            },
+            "the frame begun in packet 4 went with the two before it"
+        );
+        assert_eq!(anchors(&d), [6, 7]);
+        let held = Retention::of(&d);
+        assert_eq!((held.frames, held.serial_frames), (2, 2));
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        let doc = retention_json(&d);
+        assert_eq!(value(&scope_holding(&doc, "containers"), "messages"), "3");
+    }
+
+    /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY WHEN THEIR FIRST BYTE WAS
+    /// RECOVERED: two keep-alives and an InitSyn whose first bytes were handed
+    /// on before packet 1 was read go, the InitSyn although its last bytes came
+    /// after, and the keep-alive handed on after it stays. The stream lets go
+    /// of its plaintext before the message it still holds, and no ceiling took
+    /// anything.
+    #[test]
+    fn a_release_takes_the_quic_stream_messages_recovered_before_it() {
+        use crate::Direction;
+        let mut d = Dissection::new();
+        let quic = udp_packet([10, 0, 0, 1], 4433, [10, 0, 0, 2], 7447, &[]);
+        // A flow to hang QUIC on: one packet and no decoded message.
+        d.push_packet(LINKTYPE_ETHERNET, 0, &quic);
+        let flow = d.datagram_flows()[0].flow;
+        let keepalive = framed_keepalive();
+        // A stream unit: two little-endian length bytes, then an InitSyn.
+        let init = [0x07, 0x00, 0x01, 0x09, 0x32, 0xA1, 0xA1, 0xA1, 0xA1];
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &init[..4]);
+        // Packet 1 is the next container's first.
+        d.push_packet(LINKTYPE_ETHERNET, 1, &quic);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &init[4..]);
+        d.feed_quic_stream(flow, Direction::A, 7, false, &keepalive);
+        let held = |d: &Dissection| d.datagram_flows()[0].quic_streams[0].frames().len();
+        assert_eq!(held(&d), 4, "the fixture must frame four messages");
+
+        let now = d.release_containers(1, 1);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 3,
+                scouting: 0,
+            }
+        );
+        assert_eq!(held(&d), 1, "the keep-alive recovered after packet 1");
+        let stream = &d.datagram_flows()[0].quic_streams[0];
+        assert_eq!(
+            stream.plaintext[0].from,
+            2 * keepalive.len() + init.len(),
+            "the plaintext before the message held went"
+        );
+        assert_eq!(
+            stream.frames().iter().count(),
+            1,
+            "the message held still reads from what is kept"
+        );
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+        assert_eq!(d.containers_released().messages, 3);
+    }
+
     /// The skipped-packet list is bounded by its own ceiling and counted
     /// against it.
     #[test]

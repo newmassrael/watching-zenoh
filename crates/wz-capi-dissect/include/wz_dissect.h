@@ -7924,9 +7924,19 @@ int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
  * front of every list it keeps, of everything whose first packet came in one
  * of them: the transport messages of each stream and datagram flow (a TCP
  * message whose first byte came in one goes, and its stream's bytes from
- * those containers with it), the scouting datagrams, the segments a TCP stream
- * held behind a gap and the skipped packets. `*released` is how many
- * messages and scouting datagrams this call let go of.
+ * those containers with it), the messages of each decrypted QUIC stream whose
+ * first byte was recovered from them (with the stream's plaintext before the
+ * oldest message it keeps), the serial line's messages whose frame began in
+ * one (a frame that ends in a later container goes too) and the frames it
+ * holds undecoded from them, the scouting datagrams, the segments a TCP
+ * stream held behind a gap and the skipped packets. `*released` is how many
+ * messages and scouting datagrams this call let go of; a serial frame not yet
+ * decoded is neither.
+ *
+ * A QUIC stream's bytes are recovered once they are in order, so a byte is
+ * counted as coming from the containers read when it was recovered: a message
+ * whose first byte waited behind a lost packet until a later container filled
+ * the hole is kept with that later container.
  *
  * WHAT STAYS. Everything no list holds: the sessions and what they negotiated,
  * the keys declared, a fragment chain still open, the session table, the

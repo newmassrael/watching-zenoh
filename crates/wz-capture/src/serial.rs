@@ -132,8 +132,10 @@ pub struct SerialCensus {
 /// each other.
 #[derive(Debug, Default)]
 pub struct SerialLine {
-    /// One COBS reader per interface, in first-seen order.
-    readers: Vec<(u32, SerialFrameReader)>,
+    /// One COBS reader per interface, in first-seen order, with the capture
+    /// packet the first byte of the frame it is inside came in (read only
+    /// while the reader is inside one).
+    readers: Vec<(u32, SerialFrameReader, usize)>,
     /// The interface provisionally or measuredly holding [`Direction::A`],
     /// once one has been seen.
     a_interface: Option<u32>,
@@ -188,6 +190,9 @@ pub struct SerialFrame {
     pub interface: u32,
     /// The capture packet the bytes completing this frame arrived in.
     pub packet_index: usize,
+    /// The capture packet the frame's first byte arrived in: `packet_index`
+    /// unless the frame began in an earlier read of the line.
+    pub first_packet_index: usize,
     /// The control byte.
     pub header: u8,
     /// The zenoh transport message the frame carried, still encoded.
@@ -234,20 +239,28 @@ impl SerialLine {
     /// interface and this returns a list.
     pub fn push(&mut self, interface: u32, packet_index: usize, bytes: &[u8]) -> Vec<SerialFrame> {
         self.census.bytes += bytes.len();
-        if !self.readers.iter().any(|(id, _)| *id == interface) {
-            self.readers.push((interface, SerialFrameReader::new()));
+        if !self.readers.iter().any(|(id, ..)| *id == interface) {
+            self.readers
+                .push((interface, SerialFrameReader::new(), packet_index));
             self.census.interfaces = self.readers.len();
             self.census.direction_unattributed = self.readers.len() < 2;
             if self.a_interface.is_none() {
                 self.a_interface = Some(interface);
             }
         }
-        let reader = self
+        let (reader, began) = self
             .readers
             .iter_mut()
-            .find(|(id, _)| *id == interface)
-            .map(|(_, r)| r)
+            .find(|(id, ..)| *id == interface)
+            .map(|(_, reader, began)| (reader, began))
             .expect("just inserted");
+        // A reader already inside a frame completes it with these bytes or
+        // later, and the frame began where the reader entered it.
+        let first = if reader.mid_frame() {
+            *began
+        } else {
+            packet_index
+        };
         // A framing error is returned by `feed` at the frame it happened on,
         // and the reader has ALREADY resynchronised past it. So the loop
         // continues rather than abandoning the rest of the packet: giving up
@@ -259,10 +272,11 @@ impl SerialLine {
         loop {
             match reader.feed(rest) {
                 Ok(frames) => {
-                    for frame in frames {
+                    for (k, frame) in frames.into_iter().enumerate() {
                         out.push(SerialFrame {
                             interface,
                             packet_index,
+                            first_packet_index: if k == 0 { first } else { packet_index },
                             header: frame.header,
                             payload: frame.payload,
                         });
@@ -287,6 +301,9 @@ impl SerialLine {
                 }
             }
         }
+        // The frame the reader is inside now began here, unless no frame ended
+        // in these bytes and it is still the one it was inside before.
+        *began = if out.is_empty() { first } else { packet_index };
         self.census.frames += out.len();
         for frame in &out {
             if is_handshake(frame.header) {
@@ -314,7 +331,7 @@ impl SerialLine {
                         SerialSide::Responder => self
                             .readers
                             .iter()
-                            .map(|(id, _)| *id)
+                            .map(|(id, ..)| *id)
                             .find(|id| *id != frame.interface)
                             .unwrap_or(frame.interface),
                     });
@@ -370,6 +387,14 @@ pub const FIXTURE_LINK_TYPE: u32 = 147;
 /// messages, one per frame, the `i`th packet at `i + 1` milliseconds.
 #[cfg(any(test, feature = "fixtures"))]
 pub fn line_capture(interfaces: u32, handshake: bool) -> Vec<u8> {
+    line_container(interfaces, &line_packets(interfaces, handshake))
+}
+
+/// The packets of [`line_capture`] as `(interface, instant, bytes)`, one
+/// frame each, so a reader can cut the capture into containers with
+/// [`line_container`].
+#[cfg(any(test, feature = "fixtures"))]
+pub fn line_packets(interfaces: u32, handshake: bool) -> Vec<(u32, u64, Vec<u8>)> {
     use wz_session_core::serial_link::encode_frame;
 
     let other = if interfaces > 1 { 1 } else { 0 };
@@ -394,13 +419,24 @@ pub fn line_capture(interfaces: u32, handshake: bool) -> Vec<u8> {
     for (interface, wire) in messages {
         frames.push((interface, encode_frame(0, wire).expect("encodes")));
     }
-    let packets: Vec<(u32, u64, &[u8])> = frames
-        .iter()
+    frames
+        .into_iter()
         .zip(1u64..)
-        .map(|((interface, bytes), at)| (*interface, 1_000 * at, bytes.as_slice()))
+        .map(|((interface, bytes), at)| (interface, 1_000 * at, bytes))
+        .collect()
+}
+
+/// A pcapng of `packets` on a line of `interfaces` wires: the whole of
+/// [`line_capture`], or one container of it when `packets` is a run of
+/// [`line_packets`]. Each container declares the same interfaces.
+#[cfg(any(test, feature = "fixtures"))]
+pub fn line_container(interfaces: u32, packets: &[(u32, u64, Vec<u8>)]) -> Vec<u8> {
+    let rows: Vec<(u32, u64, &[u8])> = packets
+        .iter()
+        .map(|(interface, at, bytes)| (*interface, *at, bytes.as_slice()))
         .collect();
     let described: Vec<(u32, u8)> = (0..interfaces).map(|_| (FIXTURE_LINK_TYPE, 6)).collect();
-    crate::pcapng::write(&described, &packets)
+    crate::pcapng::write(&described, &rows)
 }
 
 /// The decoded frame type re-exported for a caller assembling its own reader.
@@ -455,6 +491,41 @@ mod tests {
             got[0].packet_index, 1,
             "anchored at the packet that COMPLETED it, which is the only \
              packet whose bytes a reader can point at for the whole frame"
+        );
+    }
+
+    /// A frame names the packet its first byte came in as well as the one
+    /// that completed it: the packet where the reader entered it, kept across
+    /// a read that completes nothing, and the completing packet itself for a
+    /// frame that began there.
+    #[test]
+    fn a_frame_names_the_packet_its_first_byte_came_in() {
+        let first = encode_frame(0, b"one").expect("encodes");
+        let second = encode_frame(0, b"two").expect("encodes");
+        let (head, tail) = first.split_at(first.len() / 2);
+        let mut line = SerialLine::default();
+        assert!(line.push(0, 3, head).is_empty(), "half a frame");
+        assert!(line.push(0, 4, &[]).is_empty(), "a read of nothing");
+        // The first frame's tail and the second frame's first two bytes.
+        let mut rest = tail.to_vec();
+        rest.extend_from_slice(&second[..2]);
+        let got = line.push(0, 5, &rest);
+        assert_eq!(got.len(), 1, "the first frame completes");
+        assert_eq!(got[0].payload, b"one");
+        assert_eq!(
+            (got[0].packet_index, got[0].first_packet_index),
+            (5, 3),
+            "completed in 5, begun in 3"
+        );
+        let got = line.push(0, 6, &second[2..]);
+        assert_eq!(got.len(), 1, "the second frame completes");
+        assert_eq!((got[0].packet_index, got[0].first_packet_index), (6, 5));
+        let got = line.push(0, 7, &encode_frame(0, b"three").expect("encodes"));
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].packet_index, got[0].first_packet_index),
+            (7, 7),
+            "a frame whole in one packet begins there"
         );
     }
 
