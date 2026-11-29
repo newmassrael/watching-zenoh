@@ -551,9 +551,9 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// // next_tx: || REPLIES.pop()
 /// ```
 ///
-/// What stays on the heap is the MESSAGE: the sink builds each owned message with a
-/// boxed owned message (the codec owned mirrors, a step of their own), and the
-/// queue's own storage is the table, not the items' bodies.
+/// What stays on the heap is the MESSAGE: each slot of the table holds the owned message
+/// boxed, so the table is a pointer per slot whatever the largest owned message is, and a
+/// message's bytes are on the heap only while it waits.
 ///
 /// Like the other tables of the profile it is `Sync` by the profile's rule (one
 /// cooperative task on one core fills and drains it), with every access inside a
@@ -569,7 +569,12 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     )
 ))]
 pub struct MulticastReplyQueue {
-    items: RefCell<heapless::Deque<OwnedSend, { wz_session_core::caps::MAX_MULTICAST_REPLIES }>>,
+    items: RefCell<
+        heapless::Deque<
+            alloc::boxed::Box<OwnedSend>,
+            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+        >,
+    >,
     dropped: core::cell::Cell<u32>,
     /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its storage:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
@@ -644,10 +649,14 @@ impl MulticastReplyQueue {
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty: the loop then keeps serving RX and the JOIN beacon.
     pub fn pop(&self) -> Option<OwnedSend> {
-        wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front())
+        // Taken out of its box outside the critical section, which frees the box.
+        wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front()).map(|item| *item)
     }
 
     fn push(&self, item: OwnedSend) {
+        // Boxed outside the critical section: the allocator has no place in an interrupt-off
+        // window.
+        let item = alloc::boxed::Box::new(item);
         let refused = wz_runtime_coop::cs::with(|_| {
             let mut items = self.items.borrow_mut();
             let refused = if self.quota.get().admits(items.len().saturating_add(1)) {
@@ -702,6 +711,44 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
         if let Some(item) = reply.owned() {
             self.push(item);
         }
+    }
+}
+
+/// The slot profile's reply queue is a table of one pointer a reply, whatever the largest owned
+/// message is: its storage lies where the image declares its `static`, so a slot as wide as an
+/// owned message would grow the image's RAM by the message's size times
+/// `MAX_MULTICAST_REPLIES`. Turned red by a table that holds its replies unboxed.
+#[cfg(all(
+    test,
+    feature = "session-slot",
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    )
+))]
+mod slot_reply_queue_tests {
+    use super::MulticastReplyQueue;
+    use wz_session_core::caps::MAX_MULTICAST_REPLIES;
+    use wz_session_core::owned_send::OwnedSend;
+
+    #[test]
+    fn the_slot_reply_table_holds_a_pointer_a_reply() {
+        let pointer = core::mem::size_of::<alloc::boxed::Box<OwnedSend>>();
+        assert!(
+            core::mem::size_of::<OwnedSend>() > pointer,
+            "CONTROL: an owned message is wider than its box"
+        );
+        // The table, its bookkeeping words, the drop count and the quota.
+        let bookkeeping = 8 * core::mem::size_of::<usize>();
+        assert!(
+            core::mem::size_of::<MulticastReplyQueue>()
+                <= MAX_MULTICAST_REPLIES * pointer + bookkeeping,
+            "{} bytes for {MAX_MULTICAST_REPLIES} replies",
+            core::mem::size_of::<MulticastReplyQueue>()
+        );
     }
 }
 
