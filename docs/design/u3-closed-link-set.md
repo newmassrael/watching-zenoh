@@ -1,0 +1,211 @@
+# U3: one closed set of concrete link types
+
+The L0 ruling of 2026-11-29: the links a build keeps are one closed set of concrete types. No
+`dyn BoxedLinkDriver` and no `Box<dyn GroupTransport>` on a release build's path; the links form an
+enum chosen by the build's features, a stream link and a datagram link differ only in their read
+and their write, and the links' storage is one cell type. This note reads where the cooperative
+engine stands against that ruling at the twin's scale, names every implementor and caller the
+change reaches, and lays the steps in the order they land. It is lane T-LINK's design
+(`docs/c-abi-migration/twin-areas.md` section 9 is its reading of the faces' links; its steps
+TL1 to TL4 are folded in below).
+
+## 1. Reading
+
+The explain report of `pico-api-coop-nostd` at the lane base `1a462b7ffa`
+(`.claude/worktrees/chk-f-1129/crates/target/size-ledger/explain-pico-api-coop-nostd.json`, twin
+612,644 B, driver 83,743 against zenoh-pico's 26,087). Bytes are whole bodies summed over every
+area.
+
+### 1.1 What the twin's links are
+
+The twin's links type, as the symbols spell it:
+
+```
+IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<PosixUdpSocket>,
+        OnLent<OneFace>, WaitedByOwner,
+        ClosedSet<GroupDriver<Box<dyn GroupTransport>, DriverPace>>>
+```
+
+So the unicast set is closed already: every link is a variant of `IpLink`
+(`crates/wz-runtime-coop/src/ip_link.rs`: `Udp`, `Tcp`, `Tls` of no size where the build has
+no secure channel, and `Added`, the group's driver), placed in a cell the session lent, read and
+sent through as `IpLink` with a tag test and no table. What is still open on the twin's path:
+
+| what | where | form |
+|---|---|---|
+| a group's transport | `GroupJoiner::join`, `SessionLinks::open_group` return `Box<dyn GroupTransport>`; the engine's `group::FaceDriver` is `GroupDriver<Box<dyn GroupTransport>, DriverPace>` | one heap box and one table a group; every call of the group loop on its transport goes through the table |
+| a group's receive half | `GroupTransport::split_receive` returns `Box<dyn GroupReceive>`; `GroupHalves::receive` | the same, for the read |
+| a listener | `SessionLinks::open_listener` returns `Box<dyn LinkListener<Pump, N>>` (`IpListener`, `IpUdpListener`, `IpTlsListener`) | one box and one table a port |
+| the read's lend | `SessionDatagramLink::recv_with(&self, f: &mut dyn FnMut(&[u8]))`, `link_storage::copied_receive(&dyn SessionDatagramLink, ..)` | the session's dispatch reached through a closure's table at each datagram; the copying receive takes the link behind its table |
+| the scouting window's runtime | `CoopRuntime<Clock, dyn BoxedLinkDriver>` as the runtime parameter of `ScoutWindow` and its engine | a type name only: 25 symbols, 2,261 B, name it; the window never reaches a sink |
+| two count kinds of cell | `hold`/`let_go` instantiated for `OnLent<OneFace>` and for `Atomic` (`CountKind::Shared` of the ports and the groups' handles) | two copies of the cell's count paths |
+
+The 1,376 symbols (204,094 B) whose names carry `dyn GroupTransport` carry it only because the
+links type above is every engine body's parameter; the dispatch through that table is the group
+loop's alone.
+
+### 1.2 The bodies of the link form
+
+| owner of the body | bodies | B | the largest |
+|---|---:|---:|---|
+| `IpLinks as SessionLinks`, the open of a link | 1 | 2,253 | `begin_initiator` |
+| `StreamDriver` (`tcp/`) | 9 | 2,637 | `recv_with` 1,076, `tx_slot_send` 828, `wait_for_room` 235, `tx_slot_abort` 131 |
+| `IpLink`, the tag tests | 26 | 2,467 | `tx_slot_send` 462, `waits_for_buffer` 385, `tx_slot_spare` 376, `wait_for_room` 232, `send_blocking` 156, `tx_slot_acquire` 145, its drop 144 |
+| `UdpDriver` (`udp/`) | 8 | 1,530 | `recv_with` 552, `tx_slot_send` 364, `admit` 267, `tx_slot_storage` 123 |
+| the dial (`dial::begin`, `dial_step`) | 2 | 1,175 | `begin` 861 |
+| `IpListener`, `LinkPlace::tcp` | 4 | 1,202 | `IpListener::accept` 687, `LinkPlace::tcp` 495 |
+| `TxLender::acquire`, `copied_receive` and its closure | 4 | 623 | `TxLender::acquire` 338 |
+| `link_cells` count paths, two kinds | 6 | 401 | `lent_head` 129 |
+| the host's sockets (`PosixUdpSocket`, `PosixTcpListener`, `PosixWaits`) | 11 | 2,798 | `drop_sent_by` 647, `open` 575 |
+| the group's transport (`HostGroupTransport`, the vtable's bodies) | 13 | 826 | `split_receive` 243 |
+| the group's receive (`HostGroupReceive`) | 9 | 2,317 | `await_input` 1,189, `receive` 873 |
+
+zenoh-pico's link job on the same build: `tcp_posix.c` 1,562, `udp_posix.c` 1,497, `link.c` 1,468,
+`endpoint.c` 3,154 (and `udp_multicast_posix.c` 3,188 for the group).
+
+Two forms stand out beside the open boxes:
+
+- **The two drivers keep the same send state twice.** `StreamDriver` and `UdpDriver` each hold a
+  `TxLender` over the same store (`TxOf<N>`), a receive buffer over `RxOf<N>`, a `keeping` flag,
+  the copying receive's drops and the owner's wait; each states `tx_slot_acquire`,
+  `tx_slot_storage`, `tx_slot_abort`, `tx_slot_spare`, `tx_slot_claimable`, `link_mtu` and
+  `link_rx_capacity` over its own copy, and `IpLink` tests the tag to reach one of them. What
+  differs is the read (a stream reassembles length-prefixed batches across reads, a datagram socket
+  hands one datagram and binds its peer) and the write (a stream seals the length and may owe the
+  rest, a datagram socket sends whole to the bound peer).
+- **The group's driver is a variant of the unicast link** (`IpLink::Added`), so each of the 26 tag
+  tests carries a third arm for it; the variant exists so that a group's session sends through the
+  same `SessionLinkActions` instance as a face's (`HoldsLink`), which stays.
+
+## 2. Every implementor and caller
+
+### 2.1 The traits
+
+| trait | crate | implementors (non-test) | callers |
+|---|---|---|---|
+| `BoxedLinkDriver` | wz-session-core `link.rs` | coop: `UdpDriver`, `StreamDriver` (`tcp/`, `tls/`, `ws/`), `IpLink`, `IpDriver` (slot profile), `NoLink`, `NoStream`, `GroupDriver` (wz-session-mcu), the serial, unixpipe and ws stacks' drivers, `EitherPump`'s sink, `AppLinks`' link; posix `stream.rs`; lwIP `LwipUdpDriver`; zephyr `ZephyrUdpDriver`; tokio's writers (`TokioLinkDriverAdapter`, `UdpWriteDriver`, `TcpWriteDriver`) | the session's actions and `TxRoute` (`R::LinkSink`), `TxLease`, `reconnect` |
+| `SessionDatagramLink` | wz-runtime-coop `session_drive.rs` | the same drivers, `ClosedLink`, the round's and the admission's gates (wz-capi-coop) | `LinkSession::take_input`, the faces' read (`faces.rs`), the direct read (`engine/direct.rs`) |
+| `SessionLinks<N>` | wz-runtime-coop `session_drive.rs` | `IpLinks`, `EitherLinks`, `SerialLinks`, `WsLinks`, `UnixpipeLinks`, `AppLinks`, `ZephyrLinks`, `LwipLinks`, `MemoryLinks` (wz-session-mcu); tests: `SimLinks`, `DialLinks`, `Refusals`, `BookRefused` (wz-capi-coop), the fuzz target's `Links`, the faces', either's, ws', serial's, unixpipe's and mcu dial's stand-ins | `faces.rs` (open, dial, listen), `transport/state.rs` (`open_group`), `dial.rs`, the engine (`CoopLinks`) |
+| `LinkSet<N>` | wz-runtime-coop `ip_link.rs` | `ClosedSet<X>`, `OpenSet` | `IpLinks` (`open_as`) |
+| `GroupTransport` | wz-runtime-coop `group_transport.rs` | `HostGroupTransport` and `GroupSockets` (wz-runtime-posix, POSIX and Windows), `ZephyrGroupTransport`, lwIP's group transport (`multicast_drive.rs`), `RawEthGroup`, `AppGroupTransport`, `GroupLink<T>` (wz-session-mcu, a wrapper), `GroupSide` (wz-capi-coop, the round form), `Box<T>` (forwarding) | `GroupDriver` and `GroupTxStage` (wz-session-mcu), the engine's group face (`engine/group.rs`), the slot profile's group (`slot_group.rs`) |
+| `GroupJoiner` | wz-runtime-coop `group_transport.rs` | `NoGroups`, `HostGroups<S>` (wz-capi-coop), `RawethJoiner<J, O>`; tests in `ip_stack.rs` | `IpLinks::open_group` |
+| `GroupReceive` | wz-runtime-coop `group_transport.rs` | `HostGroupReceive`, `RawEthReceive`, `AppGroupReceive`, `RoundReceive` (wz-capi-coop) | the engine's group pump and seat (`engine/group.rs`) |
+| `LinkListener<P, N>` | wz-runtime-coop `session_drive.rs` | `IpListener`, `IpUdpListener`, `IpTlsListener`, `EitherListener`, the serial, unixpipe, ws and app stacks' listeners | `faces.rs` (the listening face's accept) |
+
+### 2.2 Where the open forms stay, and why
+
+P5 (`docs/c-abi-architecture.md`): trait objects appear only at the edges a program supplies at
+run time. So these keep a table, and nothing on a release build of a preset reaches them:
+
+- `AppLinks` (`app_link.rs`): links a program registers at run time (`zext` link doors); its group
+  and its listener stay boxed.
+- `EitherLinks`: a choice between two stacks made at run time; its group is boxed (one table for
+  the two), its listener is its own enum already.
+- The tokio (AP) engine: its sinks are `Arc<dyn BoxedLinkDriver + Send + Sync>` by its own design
+  (`link.rs` on `BoxedLinkDriver`); out of this ruling's scope, which is the cooperative engine.
+- `OpenSet` and the round form's gates (`wz_round`): a stack another stack wraps reads its links
+  behind their tables until the wrapping stacks are variants of the set (step C3).
+
+## 3. The structure
+
+### 3.1 The closed set, by feature
+
+One enum of the links the build keeps, each variant present under the feature that keeps it:
+
+| variant | type | present where |
+|---|---|---|
+| `Udp` | `UdpDriver<..>` (a dial's, an acceptor's, a port peer's over `LinkSocket`) | `link-udp` |
+| `Tcp` | `StreamDriver<S, .., LengthPrefix>` | a stream dial (`D::CARRIED`) |
+| `Tls` | `StreamDriver<T, .., LengthPrefix>` over the secure channel | `tls-mbedtls` |
+| `Ws`, `Serial`, `Unixpipe` | the stream driver over their framing | `transport-link-ws`, `transport-link-serial`, `transport-link-unixpipe` (step C3) |
+| `Added` | the group's driver over the build's group transport (3.2) | `group` |
+
+A variant whose feature is off is a type of no value (`NoStream`, `NoDatagramOf<U>`, `NoLink`), so
+its arm drops out of every match and costs the build nothing, as `Tls` does on the twin today.
+
+### 3.2 The group set
+
+`GroupJoiner` names the transport it joins (`type Transport: GroupTransport`), `SessionLinks` names
+the group its `open_group` hands (`type Group: GroupTransport`), and the engine's group driver is
+`GroupDriver<GroupOf<L>, DriverPace>` (`GroupOf<L> = <L as SessionLinks<LinkCount>>::Group`). A
+stack that joins no group names `NoGroup`, a transport of no value. A joiner of two kinds (the host's
+UDP groups and its `reth/` groups, `RawethJoiner`) names `EitherGroup<A, B>`, an enum of the two
+transports that answers each call by its variant. `AppLinks` and `EitherLinks` name
+`Box<dyn GroupTransport>` (2.2). Step G2 does the same for the receive half
+(`GroupTransport::Receive`).
+
+### 3.3 The listener set
+
+`SessionLinks` names its listener (`type Listener: LinkListener<Self::Pump, N>`); `IpLinks`' is
+`IpListenerOf`, an enum of `Udp` (`udp-listen`), `Tcp` and `Tls` listeners; a stack that listens on
+nothing names `NoListener`. The listening face holds it by value.
+
+### 3.4 Stream and datagram: one core, two carriages
+
+One `LinkCore<Rx, Tx, W>`: the transmit lender and its hold, the receive buffer's store, the
+`keeping` flag, the copying receive's drops, the lost cause, the first error and the owner's wait.
+A carriage is the part that differs: the stream's (its framing, its owed queue, its reassembly of a
+batch across reads) and the datagram's (its socket's peer binding, its stash). The link is the core
+and one carriage of the set's; `tx_slot_acquire`, `tx_slot_storage`, `tx_slot_abort`,
+`tx_slot_spare`, `tx_slot_claimable`, `link_mtu` and `link_rx_capacity` are answered by the core
+with no tag test; `recv_with`, `tx_slot_send`, `wait_for_room` and `close_blocking` test the
+carriage. The stream's hold of its send half (`TxHalf::hold`) becomes the core's for both
+carriages: a datagram's sends are serialized by it as a stream's are, which a datagram socket's
+whole send does not need and does not mind.
+
+### 3.5 One cell type
+
+Every link of the set lies in a cell of the session's link table, counted by the session's one kind
+(`LinkCount`); the group's driver, held today on the heap by `HoldsLink` (`IpLink::Added`
+in a `HeapCells` cell), takes a cell of the same table, and a port's peers' share and a group's
+handles are counted by the same kind, so `Atomic`'s count paths leave a build whose session kind is
+`OnLent<OneFace>`. After TL1b (twin-areas 9.5) a face's link lies in the face's own place, and the
+link table's cell is the open set's alone.
+
+## 4. Steps
+
+Each step is a commit (or a few) that builds and keeps every test; each is measured on the twin and
+on `pico-client-coop-nostd` after it lands. Estimates are the twin's driver area unless noted.
+
+| step | change | crates | estimate, B | holds |
+|---|---|---|---:|---|
+| **G1** | the group's transport closed: `GroupJoiner::Transport`, `SessionLinks::Group`, `NoGroup`, `EitherGroup`; `GroupHalves<G>`; the engine's group types over `GroupOf<L>` | wz-runtime-coop, wz-capi-coop, wz-capi-pico (none: its types are projections), wz-session-mcu, wz-session-lwip, wz-runtime-zephyr, wz-fuzz (one `type Group` each) | -300 to -800 (the box and its drop, the table's 13 bodies inlined where called once) | the group tests of `engine/group.rs` and `tests/host_group.rs` unchanged; new: `EitherGroup` answers each call by its variant, `NoGroup` is refused unsupported |
+| G2 | the group's receive half closed: `GroupTransport::Receive`; `HostGroupReceive` held by value in the group's pump | wz-runtime-coop, wz-runtime-posix, wz-capi-coop | -200 to -500 | as G1 |
+| L1 | the listener closed: `SessionLinks::Listener`, `IpListenerOf`, `NoListener` | wz-runtime-coop (and one `type Listener` in each stack of 2.1) | -150 to -400 | the accept tests of `ip_stack.rs` and `faces.rs`; new: `IpListenerOf` dispatch |
+| TL1a, TL1b | a face's link in the face's place, its handle a pointer that counts nothing (twin-areas 9.5) | wz-runtime-coop (`session_drive.rs`, `transport/state.rs`, `faces.rs`), wz-capi-coop (`engine/direct.rs`) | -2,500 to -4,500 | twin-areas 9.4 |
+| C1 | one link core (3.4): `LinkCore` shared by `UdpDriver` and `StreamDriver`, `IpLink` answering the core's entries without a tag test | wz-runtime-coop | -800 to -1,500 | the drivers' tests unchanged; new: a lent slot's storage and its abort are the core's whatever the carriage |
+| TL3 | a link opened from its plan, once (`IpLink::open_in(row, plan)`), `begin_initiator` reading the plan | wz-runtime-coop (`dial.rs`, `ip_stack.rs`) | -1,500 to -3,000 | twin-areas 9.4 |
+| C2 | one cell kind (3.5): the group's driver in the link table, the port share and the group handles counted by the session's kind | wz-runtime-coop, wz-capi-coop | -200 to -400 | `link_cells` tests of each kind |
+| TL4 | a face's session as fields of its place (twin-areas 9.3) | wz-runtime-coop, wz-capi-coop | -800 to -1,500 here, more in sessions | twin-areas 9.4 |
+| C3 | the ws, serial and unixpipe stacks as variants of the set, not wrapping stacks over `OpenSet` | wz-runtime-coop, wz-capi-pico (`session.rs`' `ReadSocketLinks`) | 0 on the twin (it has none); the builds with them read their links with no table | the stacks' own tests |
+
+Together -6,450 to -12,600, which is plan 5.2's -12,000 at its upper end only with TL1, TL3 and TL4,
+the steps that change what a face holds. The closing steps alone (G1, G2, L1, C1, C2) read
+-1,650 to -3,600: the open boxes are few on the twin, and what makes the link job 2.2 times
+zenoh-pico's is the faces' holding of their links and the open's text, not dispatch.
+
+Order: G1 first (the ruling names it, it is a type change with no behaviour, and C2 needs the
+group's driver to be the build's own type); L1 and G2 beside it; TL1a before C1 (C1 moves the fields
+TL1b's place holds); TL3 and TL4 after TL1b; C3 last.
+
+## 5. What each build keeps
+
+- **POSIX and Windows hosts** (`PosixLinks`, `WindowsLinks`: `IpLinks` over the host's sockets):
+  the same closed set; their group is `HostGroups<S>`' `HostGroupTransport<S>`, with
+  `EitherGroup<_, RawEthGroup<_>>` where the build has `raweth-transport` (POSIX alone).
+- **Zephyr** (`ZephyrIpLinks`, `ZephyrStreamLinks`: `IpLinks` with `NoGroups`): the closed set,
+  `NoGroup`; `ZephyrLinks` (its own `SessionLinks`, the slot node's) names `NoGroup` and
+  `NoListener`. Its group session runs over `ZephyrGroupTransport` through wz-session-mcu's
+  `GroupDriver<T>`, generic already.
+- **lwIP** (`LwipLinks`): `NoGroup`, `NoListener`; its group drive is generic over its own
+  transport already.
+- **The slot profile** (`session-slot`, the MCU nodes): `IpDriver` is its closed enum already and
+  `SessionLinks` is absent there; nothing changes.
+- **The AP (tokio) engine**: keeps its `Arc<dyn BoxedLinkDriver + Send + Sync>` sinks (2.2).
+
+## 6. What this note does not claim
+
+No step here is measured yet. The estimates of G1, G2, L1, C1 and C2 are read off the bodies of
+section 1.2 and the arms each removes; TL1, TL3 and TL4 are twin-areas 9.3's. A step whose
+measurement on the twin or the client is above its base is paid inside the step before the next
+lands.
