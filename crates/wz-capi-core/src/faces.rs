@@ -105,11 +105,11 @@ use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 ))]
 use wz_runtime_tokio::session::{DeclEvent, DeclListener};
 use wz_runtime_tokio::session::{
-    InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListener, MatchingStatus,
-    PublishAliasError, PublishError, PublishOptions, QueryAliasError, QueryOptions,
-    QueryableAnnouncement, QueryableOptions, QueryableRow, RetractionKey, RetractionName,
-    SubscribeOptions, SubscriberAnnouncement, SubscriberRow, TokioQueryHolder, TokioSession,
-    WireProbe, WireReservation, WireRoom,
+    InterestForm, LocalDeliveryDrain, MatchingInterestHold, MatchingListenerAnnouncement,
+    MatchingListenerRow, MatchingStatus, PublishAliasError, PublishError, PublishOptions,
+    QueryAliasError, QueryOptions, QueryableAnnouncement, QueryableOptions, QueryableRow,
+    RetractionKey, RetractionName, SubscribeOptions, SubscriberAnnouncement, SubscriberRow,
+    TokioQueryHolder, TokioSession, WireProbe, WireReservation, WireRoom,
 };
 use wz_runtime_tokio::session::{
     LivelinessOptions, LivelinessSubscriberAnnouncement, LivelinessSubscriberOptions,
@@ -1360,7 +1360,7 @@ struct FaceEntry {
     /// Per-face matching listeners, keyed by the C listener id. Holding the
     /// handle is what keeps the watch installed; dropping it undeclares that
     /// face's half of one C listener.
-    matches: BTreeMap<MatchId, MatchingListener<TokioRuntime>>,
+    matches: BTreeMap<MatchId, FaceMatch>,
     /// Per-face WRITE FILTER interests. Holding one is what keeps this peer
     /// answering the filter's question; dropping it sends that face's
     /// `Interest(Final)`. Only filters that ask carry an entry.
@@ -2125,27 +2125,40 @@ fn install_matching_watch(
     keyexpr: &str,
     upstream_rule: bool,
     callback: impl FnMut(MatchingStatus) + Send + 'static,
-) -> Option<MatchingListener<TokioRuntime>> {
+) -> Option<FaceMatch> {
     // What a face's watch counts is what the peer behind the face declares: a subscriber or a
     // queryable of the session itself is also declared on the face's session, and counts through
     // the local fold of the aggregate when the listener asks for it, not here, so that a listener
     // of remote declarations alone is never told of a local one.
-    match plane {
+    let row = match plane {
         FilterPlane::Subscribers => session
             .declare_publisher(
                 keyexpr.to_owned(),
                 PublishOptions::put().with_locality(Locality::Remote),
             )
-            .declare_matching_listener(callback)
-            .ok(),
+            .register_matching_row(callback)
+            .ok()?,
         FilterPlane::Queryables { complete_required } => session
             .declare_querier(
                 keyexpr.to_owned(),
                 querier_watching_remote(complete_required, upstream_rule),
             )
-            .declare_matching_listener(callback)
-            .ok(),
-    }
+            .register_matching_row(callback)
+            .ok()?,
+    };
+    // A link that refuses the interest takes the row with it, as a refused declare did.
+    let announced = session.announce_matching_row(&row).ok()?;
+    Some(FaceMatch {
+        _row: row,
+        _announced: announced,
+    })
+}
+
+/// One face's hold of a C matching listener, as [`FaceSub`] is of a subscription: the row
+/// first, so that its watch is out before the face's interest is ended.
+struct FaceMatch {
+    _row: MatchingListenerRow<TokioRuntime>,
+    _announced: MatchingListenerAnnouncement<TokioRuntime>,
 }
 
 /// The options of the querier a queryable watch is made through: one whose target is
@@ -2215,8 +2228,8 @@ fn querier_watching_remote(complete_required: bool, upstream_rule: bool) -> Quer
 /// registry lock with only this aggregate held, and nothing takes them the other
 /// way round. A re-entrant declare allocates a NEW entry with a NEW aggregate,
 /// so it cannot block on this one; `z_undeclare_matching_listener` for this very
-/// id takes the registry lock, removes the entry and calls
-/// `MatchingListener::undeclare`, which retracts the watch without firing
+/// id takes the registry lock, removes the entry and drops each face's
+/// [`FaceMatch`], whose row takes the watch out without firing
 /// (`wz-runtime-tokio/src/session/matching_listener.rs`), so it never re-enters
 /// this function. The `state` and `sink` handles are `Arc` clones held by the
 /// caller, so that undeclare cannot free what this call is using.
@@ -7621,12 +7634,8 @@ impl SharedSession {
     }
 
     /// Drop a C matching listener: remove the SSOT entry so no future face
-    /// installs it, and undeclare every face's watch.
-    ///
-    /// The per-face `MatchingListener::undeclare` is called explicitly rather
-    /// than left to the handle's drop, because wz's handle has no `Drop` hook —
-    /// dropping it leaves the watch installed, which would keep firing the
-    /// aggregate for a listener C has already released.
+    /// installs it, and drop every face's [`FaceMatch`], whose row takes the watch
+    /// out and whose announcement ends the face's interest.
     pub fn undeclare_matching_listener(&self, id: MatchId) {
         let mut removed = Vec::new();
         let mut entry = None;
@@ -7642,11 +7651,9 @@ impl SharedSession {
                 }
             }
         }
-        // OUTSIDE the lock: `undeclare` reaches into the face session's
+        // OUTSIDE the lock: a row's drop reaches into the face session's
         // observer.
-        for listener in removed {
-            listener.undeclare();
-        }
+        drop(removed);
         // R311y535 — RETIRE the sink, which is what makes this call free the C
         // context before it returns rather than whenever the last `Arc` clone
         // happened to fall. Taking the aggregate mutex is the exclusion: a
@@ -13012,6 +13019,51 @@ mod token_id_tests {
         };
         assert_eq!(pattern(replayed).as_deref(), Some("wz/live/replayed/**"));
         assert_eq!(pattern(walked).as_deref(), Some("wz/live/walked/**"));
+    }
+}
+
+/// What a face holds of a C matching listener.
+#[cfg(test)]
+mod face_match_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::establish_capability_pair_between;
+
+    /// A face holds a C matching listener as a watch in its half for as long as the listener is
+    /// declared, whether it was declared before the face came up (its replay) or after (the walk
+    /// over the faces), and the undeclaration takes each face's watch out. Red when the drop of a
+    /// face's `FaceMatch` leaves its watch in (`MatchingListenerRow`'s drop), or a face installs
+    /// none.
+    #[tokio::test]
+    async fn a_face_holds_a_matching_watch_until_the_listener_is_undeclared() {
+        let pair = establish_capability_pair_between(0x0b, 0x0c, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let replayed = shared.declare_matching_listener(
+            "wz/match/replayed".to_owned(),
+            MatchingSink::shared(|_| {}),
+        );
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        let walked = shared
+            .declare_matching_listener("wz/match/walked".to_owned(), MatchingSink::shared(|_| {}));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let watches = || {
+            session
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.remote_subscribers.matching_listener_len())
+        };
+        assert_eq!(watches(), 2, "one watch for each listener");
+        shared.undeclare_matching_listener(walked);
+        assert_eq!(watches(), 1, "the walked listener's watch is out");
+        shared.undeclare_matching_listener(replayed);
+        assert_eq!(watches(), 0, "and the replayed one's");
     }
 }
 
