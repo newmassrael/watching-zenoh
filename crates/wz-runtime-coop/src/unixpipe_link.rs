@@ -24,21 +24,21 @@
 //! [`PipeStream`]: crate::unixpipe_link::PipeStream
 //! [`SessionLinks::begin_initiator`]: crate::session_drive::SessionLinks::begin_initiator
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use core::cell::RefCell;
 use core::ffi::c_int;
 use core::fmt::Debug;
+use core::marker::PhantomData;
 
 use wz_session_core::group_locator::GroupLocator;
 
-use crate::ip_stack::{heap_link, HeapLink};
+use crate::ip_link::{PipeKind, PlacesLink};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, RxOf, RxStore, TxOf, TxStore};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, Locator, OpenedLink, PendingDial, SessionLinks, UnixpipeLocator,
-    WaitOn,
+    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
+    UnixpipeLocator, WaitOn,
 };
 use crate::stream_link::{
     link_over_in, stream_ends_fit, StreamDriver, StreamEnds, StreamSocket, STREAM_RX_CAPACITY,
@@ -279,8 +279,12 @@ impl Reading {
     }
 }
 
-/// The link over a pair of FIFOs, as a stack of the heap profile holds it.
-type PipeDriver<F, N> = StreamDriver<PipeStream<F>, RxOf<N>, TxOf<N>>;
+/// The link over a pair of FIFOs, as a stack of the heap profile holds it: placed by the stack the
+/// unixpipe links wrap as one of its own ([`PlacesLink`]).
+pub type PipeDriver<F, N> = StreamDriver<PipeStream<F>, RxOf<N>, TxOf<N>>;
+
+/// The kind a unixpipe link over the FIFOs `F` is to the stack that places it.
+type PipeKindOf<F, N> = PipeKind<PipeDriver<F, N>>;
 
 /// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
 /// tables and cells when it lent them, the slots its frames are encoded into, and whether its
@@ -318,14 +322,17 @@ impl<N: CountKind> PipeShape<N> {
     /// The stream link over `pipe`, its handshake made: buffers claimed as every link's of the
     /// stack are, refused when the rows of the build do not name both its FIFOs, made in a cell
     /// when the stack was lent some.
-    fn link<F: Fifo + 'static>(
-        &self,
-        pipe: PipeStream<F>,
-    ) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    /// The link is placed by the stack `T` as one of its own.
+    fn link<F, T>(&self, pipe: PipeStream<F>) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+    where
+        F: Fifo + 'static,
+        T: PlacesLink<PipeKindOf<F, N>, N>,
+    {
         let (rx, tx) = self
             .lent
             .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
-        let link = heap_link::<_, N>(&self.cells, stream_ends_fit(&pipe))?.made(|place| {
+        let fits = stream_ends_fit(&pipe);
+        let placed = T::place(&self.cells, fits, |place| {
             let link =
                 link_over_in::<_, _, _, crate::session_drive::WaitsInLoop>(place, pipe, rx, tx);
             if self.owner_waits {
@@ -333,7 +340,7 @@ impl<N: CountKind> PipeShape<N> {
             }
             link
         })?;
-        Ok(OpenedLink::behind_tables(link))
+        Ok(T::opened(placed))
     }
 }
 
@@ -349,8 +356,9 @@ enum DialStep<F> {
 }
 
 /// A `unixpipe/` dial under way ([`SessionLinks::begin_initiator`]): the pair reserved, and
-/// each step of the handshake taken when it can be.
-pub struct UnixpipeDial<O: FifoOpen, N: CountKind = OneTask> {
+/// each step of the handshake taken when it can be. Its link is placed by the stack `T` the
+/// unixpipe links wrap.
+pub struct UnixpipeDial<O: FifoOpen, T, N: CountKind = OneTask> {
     opener: O,
     shape: PipeShape<N>,
     base: UnixpipeLocator,
@@ -358,9 +366,10 @@ pub struct UnixpipeDial<O: FifoOpen, N: CountKind = OneTask> {
     request: Option<O::Fifo>,
     downlink: Option<O::Fifo>,
     step: Option<DialStep<O::Fifo>>,
+    placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, N: CountKind> UnixpipeDial<O, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<O::Fifo, N>, N>, N: CountKind> UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
 {
@@ -382,12 +391,13 @@ where
             request: Some(request),
             downlink: Some(downlink),
             step: Some(DialStep::Inviting),
+            placing: PhantomData,
         })
     }
 
     /// One step of the handshake: the link once both confirmed, a refusal once a FIFO failed or
     /// the listener confirmed another pair, `None` while it waits for the peer or for room.
-    fn step_once(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn step_once(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         loop {
             let (next, advanced) = match self.step.take()? {
                 DialStep::Inviting => match send_invitation(self.request.as_ref()?, self.suffix) {
@@ -419,7 +429,7 @@ where
                             read_node: downlink_path(base, self.suffix),
                             write_node: uplink_path(base, self.suffix),
                         };
-                        return Some(self.shape.link(pipe));
+                        return Some(self.shape.link::<O::Fifo, T>(pipe));
                     }
                     Ok(false) => (DialStep::Answering(uplink), false),
                     Err(refused) => return Some(Err(refused)),
@@ -435,7 +445,7 @@ where
     /// The dial, waited out: asked again each time the downlink has something to read, until the
     /// listener confirms or [`OPEN_WAIT_US`] has passed on the opener's clock, which refuses it as
     /// an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
         let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
         loop {
             if let Some(made) = self.step_once() {
@@ -454,11 +464,12 @@ where
     }
 }
 
-impl<O: FifoOpen, N: CountKind> PendingDial<HeapLink<N>, N> for UnixpipeDial<O, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<O::Fifo, N>, N>, N: CountKind> PendingDial<T::Pump, N>
+    for UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         self.step_once()
     }
 }
@@ -497,17 +508,19 @@ struct Answering<F> {
 /// The accepting end of a `unixpipe/` path: it holds the request FIFO `<path>_uplink`, locked, so
 /// one listener holds a path, and takes the invitations written there one at a time, each into a
 /// link of its own (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @
-/// `async fn handle_incoming_connections(`).
-struct UnixpipeListener<O: FifoOpen, N: CountKind> {
+/// `async fn handle_incoming_connections(`). Its links are placed by the stack `T` the unixpipe
+/// links wrap.
+pub struct UnixpipeListener<O: FifoOpen, T, N: CountKind> {
     opener: O,
     at: UnixpipeLocator,
     shape: PipeShape<N>,
     request: O::Fifo,
     invitation: RefCell<Reading>,
     answering: RefCell<Option<Answering<O::Fifo>>>,
+    placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, N: CountKind> UnixpipeListener<O, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<O::Fifo, N>, N>, N: CountKind> UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
 {
@@ -536,7 +549,7 @@ where
     /// while it has not; one it confirmed with another suffix, or did not confirm in time, or
     /// whose FIFO failed, is dropped, its FIFOs with it. A link the session's tables have no
     /// buffers or cell left for is [`LinkOpenError::Exhausted`], and its FIFOs are let go.
-    fn step_answer(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn step_answer(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
         let mut slot = self.answering.borrow_mut();
         let Some(answering) = slot.as_mut() else {
             return Ok(None);
@@ -559,7 +572,7 @@ where
                     read_node: uplink_path(base, suffix),
                     write_node: downlink_path(base, suffix),
                 };
-                self.shape.link(pipe).map(Some)
+                self.shape.link::<O::Fifo, T>(pipe).map(Some)
             }
             Ok(Read::Partial)
                 if self.opener.now_us().saturating_sub(answering.since_us)
@@ -575,7 +588,8 @@ where
     }
 }
 
-impl<O: FifoOpen, N: CountKind> LinkListener<HeapLink<N>, N> for UnixpipeListener<O, N>
+impl<O: FifoOpen, T: PlacesLink<PipeKindOf<O::Fifo, N>, N>, N: CountKind> LinkListener<T::Pump, N>
+    for UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
 {
@@ -583,7 +597,7 @@ where
         Locator::Unixpipe(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
         loop {
             if self.answering.borrow().is_some() {
                 return self.step_answer();
@@ -615,19 +629,22 @@ where
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
 // Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
-pub enum UnixpipeLinksDial<D, O: FifoOpen, N: CountKind = OneTask> {
+pub enum UnixpipeLinksDial<D, O: FifoOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the unixpipe links stand beside.
     Links(D),
     /// A `unixpipe/` dial.
-    Unixpipe(UnixpipeDial<O, N>),
+    Unixpipe(UnixpipeDial<O, T, N>),
 }
 
-impl<D: PendingDial<HeapLink<N>, N>, O: FifoOpen, N: CountKind> PendingDial<HeapLink<N>, N>
-    for UnixpipeLinksDial<D, O, N>
+impl<D, O, T, N> PendingDial<T::Pump, N> for UnixpipeLinksDial<D, O, T, N>
 where
+    D: PendingDial<T::Pump, N>,
+    O: FifoOpen,
     O::Fifo: 'static,
+    T: PlacesLink<PipeKindOf<O::Fifo, N>, N>,
+    N: CountKind,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         match self {
             Self::Links(dial) => dial.poll(),
             Self::Unixpipe(dial) => dial.poll(),
@@ -636,18 +653,22 @@ where
 }
 
 /// A link made at once is the stack's: a unixpipe link is made by its handshake.
-impl<D: From<OpenedLink<HeapLink<N>, N>>, O: FifoOpen, N: CountKind>
-    From<OpenedLink<HeapLink<N>, N>> for UnixpipeLinksDial<D, O, N>
+impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for UnixpipeLinksDial<D, O, T, N>
+where
+    D: From<OpenedLink<T::Pump, N>>,
+    O: FifoOpen,
+    T: SessionLinks<N>,
+    N: CountKind,
 {
-    fn from(opened: OpenedLink<HeapLink<N>, N>) -> Self {
+    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
         Self::Links(D::from(opened))
     }
 }
 
 /// The links of the stack `S` and unixpipe links beside them, over the FIFOs `O` opens: a
 /// `unixpipe/` locator is dialled and listened on here, any other is the stack's. Unixpipe links
-/// take their buffers and cells from what the session lends the stack, and are placed and waited
-/// on as the stack's links of the heap profile are ([`HeapLink`]). `N` is how the sessions they
+/// take their buffers and cells from what the session lends the stack, and are placed by the stack
+/// as one of its own links ([`PlacesLink`]). `N` is how the sessions they
 /// serve count the handles on a link, as `S`'s sessions do.
 pub struct UnixpipeLinks<S, O, N: CountKind = OneTask> {
     links: S,
@@ -707,20 +728,20 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for UnixpipeLinks<S, O, N>
 where
-    S: SessionLinks<N, Pump = HeapLink<N>>,
+    S: PlacesLink<PipeKindOf<O::Fifo, N>, N>,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
 {
-    type Pump = HeapLink<N>;
+    // A unixpipe link is one of the wrapped stack's own, placed by it: its set closed over the
+    // kind reads it with no table, an open one behind the link's tables.
+    type Pump = S::Pump;
 
-    type Dial = UnixpipeLinksDial<S::Dial, O, N>;
+    type Dial = UnixpipeLinksDial<S::Dial, O, S, N>;
 
     // The groups of the stack these links wrap, which joins every group they are asked for.
     type Group = S::Group;
 
-    // A port of these links' own protocol, or the wrapped stack's, behind the listener's table:
-    // the set of links of a stack that wraps another is open.
-    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+    type Listener = ListenerBeside<S::Listener, UnixpipeListener<O, S, N>>;
 
     const IPV6: bool = S::IPV6;
 
@@ -745,15 +766,15 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         self.links.open_acceptor(port)
     }
 
     // A unixpipe link is made by its handshake, which waits for the listener: a caller that opens
     // and does not ask again is held until the listener confirms, as a waiting open is.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_unixpipe() {
-            Some(at) => UnixpipeDial::begin(self.opener.clone(), self.shape, at)?.wait(),
+            Some(at) => UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at)?.wait(),
             None => self.links.open_initiator(to),
         }
     }
@@ -787,36 +808,60 @@ where
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         match to.as_unixpipe() {
-            Some(at) => UnixpipeDial::begin(self.opener.clone(), self.shape, at)
+            Some(at) => UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at)
                 .map(UnixpipeLinksDial::Unixpipe),
             None => self.links.begin_initiator(to).map(UnixpipeLinksDial::Links),
         }
     }
 
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<HeapLink<N>, N>>, LinkOpenError> {
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_unixpipe() else {
-            return self
-                .links
-                .open_listener(at)
-                .map(|listener| -> Self::Listener { Box::new(listener) });
+            return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
         let mode = at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
         let request = self.opener.listen(&request_path(at.path.as_str()), mode)?;
-        Ok(Box::new(UnixpipeListener {
+        Ok(ListenerBeside::Own(UnixpipeListener {
             opener: self.opener.clone(),
             at,
             shape: self.shape,
             request,
             invitation: RefCell::new(Reading::default()),
             answering: RefCell::new(None),
+            placing: PhantomData,
         }))
     }
 
     fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
+    }
+}
+
+/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
+/// own.
+impl<K, S, O, N> PlacesLink<K, N> for UnixpipeLinks<S, O, N>
+where
+    K: crate::ip_link::AddedKind,
+    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<O::Fifo, N>, N>,
+    O: FifoOpen + Clone + 'static,
+    O::Fifo: 'static,
+    N: CountKind,
+{
+    type Placed = <S as PlacesLink<K, N>>::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        <S as PlacesLink<K, N>>::place(cells, fits, make)
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
+        <S as PlacesLink<K, N>>::driver(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        <S as PlacesLink<K, N>>::opened(placed)
     }
 }
 
@@ -834,6 +879,7 @@ mod tests {
     use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
+    use crate::ip_stack::HeapLink;
     use crate::session_drive::{Dialled, NoWaits, UnixpipePath};
 
     /// The bytes written into a FIFO and not read yet.
@@ -989,6 +1035,8 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
     }
+
+    crate::ip_link::places_behind_tables!(NoLinks);
 
     fn pipe(path: &str) -> Locator {
         Locator::Unixpipe(UnixpipeLocator {

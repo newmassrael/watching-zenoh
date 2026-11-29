@@ -22,17 +22,19 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ffi::c_int;
+use core::marker::PhantomData;
 
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource, WS_MTU};
-use crate::ip_stack::{heap_link, HeapLink};
+use crate::ip_link::{PlacesLink, WsKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn, WsLocator,
+    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
+    WaitOn, WsLocator,
 };
 use crate::stream_link::{stream_ends_fit, StreamDial, StreamDriver, StreamListen, StreamSocket};
 use crate::udp_link::SERVICE_WAIT_MS;
@@ -53,6 +55,14 @@ pub trait WsOpen: WsSource {
 
 /// The stream a `ws/` link of `O` runs over.
 type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
+
+/// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
+/// link under WebSocket framing, which the stack the WebSocket links wrap places as one of its own
+/// ([`PlacesLink`]).
+pub type WsDriverOf<O, N> = StreamDriver<Stream<O>, RxOf<N>, TxOf<N>, WsFraming>;
+
+/// The kind a `ws/` link of `O` is to the stack that places it.
+type WsKindOf<O, N> = WsKind<WsDriverOf<O, N>>;
 
 /// Where a WebSocket link of a [`WsLinks`] is placed once its handshake is done: in a cell of the
 /// session's when it lent them, and waited on by its owner when the stack says so.
@@ -118,28 +128,33 @@ impl<N: CountKind> WsShape<N> {
 
 impl<N: CountKind> WsPlace<N> {
     /// The link over `stream`, whose handshake left `held` bytes of its first frames at the front
-    /// of `rx`, made in a cell as the stack's links are: [`LinkOpenError::Unsupported`] when the
-    /// rows of the build cannot name its ends (a `ws/` text is shorter than the `tcp/` one the
-    /// question is asked of), [`LinkOpenError::Exhausted`] when no cell is free.
-    fn link<P: StreamSocket + 'static>(
+    /// of `rx`, placed in a cell by the stack `T` as one of its own links:
+    /// [`LinkOpenError::Unsupported`] when the rows of the build cannot name its ends (a `ws/` text
+    /// is shorter than the `tcp/` one the question is asked of), [`LinkOpenError::Exhausted`] when
+    /// no cell is free.
+    fn link<O, T>(
         &self,
-        stream: P,
+        stream: Stream<O>,
         rx: RxOf<N>,
         held: usize,
         tx: TxOf<N>,
         framing: WsFraming,
-    ) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+    where
+        O: WsOpen,
+        Stream<O>: 'static,
+        T: PlacesLink<WsKindOf<O, N>, N>,
+    {
         let owner_waits = self.owner_waits;
-        let link = heap_link::<_, N>(&self.cells, stream_ends_fit(&stream))?.made(|place| {
-            let link = StreamDriver::<_, _, _, _, crate::session_drive::WaitsInLoop>::framed_in(
-                place, stream, rx, held, tx, framing,
-            );
+        let fits = stream_ends_fit(&stream);
+        let placed = T::place(&self.cells, fits, |place| {
+            let link = WsDriverOf::<O, N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
             }
             link
         })?;
-        Ok(OpenedLink::behind_tables(link))
+        Ok(T::opened(placed))
     }
 }
 
@@ -186,17 +201,20 @@ type DialCell<O, N> = RefCell<Option<WsDialing<Stream<O>, N>>>;
 /// the server answers its request. Its handshake lies in a cell of the table its link is made in,
 /// or on the heap where the stack's links are, so a dial is a handle and its place in a face is
 /// the size of the stack's own dials.
-pub struct WsDial<O: WsOpen, N: CountKind = OneTask> {
+/// Its link is placed by the stack `T` the WebSocket links wrap.
+pub struct WsDial<O: WsOpen, T, N: CountKind = OneTask> {
     dialing: Option<CellRc<DialCell<O, N>, N>>,
     opener: O,
     place: WsPlace<N>,
+    placing: PhantomData<fn() -> T>,
 }
 
-impl<O: WsOpen, N: CountKind> PendingDial<HeapLink<N>, N> for WsDial<O, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> PendingDial<T::Pump, N>
+    for WsDial<O, T, N>
 where
     Stream<O>: 'static,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         let made = self.dialing.as_deref()?.borrow_mut().as_mut()?.step()?;
         // The dial's cell goes back before its link claims one, so the two hold one cell of the
         // table between them, as the link alone does.
@@ -205,7 +223,7 @@ where
         drop(cell);
         let dialing = dialing?;
         Some(made.and_then(|held| {
-            self.place.link(
+            self.place.link::<O, T>(
                 dialing.stream,
                 dialing.rx,
                 held,
@@ -216,14 +234,14 @@ where
     }
 }
 
-impl<O: WsOpen, N: CountKind> WsDial<O, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> WsDial<O, T, N>
 where
     Stream<O>: 'static,
 {
     /// The dial, waited out: asked again each time its connection can be written or read, until
     /// the server answers or [`OPEN_WAIT_US`] has passed on the opener's clock, which refuses it
     /// as an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
         let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
         loop {
             if let Some(made) = self.poll() {
@@ -251,20 +269,23 @@ where
     }
 }
 
-/// A dial of [`WsLinks`]: the stack's, or a WebSocket one.
-pub enum WsLinksDial<D, O: WsOpen, N: CountKind = OneTask> {
+/// A dial of [`WsLinks`] over the stack `T`: the stack's, or a WebSocket one.
+pub enum WsLinksDial<D, O: WsOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the WebSocket links stand beside.
     Links(D),
     /// A `ws/` dial.
-    Ws(WsDial<O, N>),
+    Ws(WsDial<O, T, N>),
 }
 
-impl<D: PendingDial<HeapLink<N>, N>, O: WsOpen, N: CountKind> PendingDial<HeapLink<N>, N>
-    for WsLinksDial<D, O, N>
+impl<D, O, T, N> PendingDial<T::Pump, N> for WsLinksDial<D, O, T, N>
 where
+    D: PendingDial<T::Pump, N>,
+    O: WsOpen,
+    T: PlacesLink<WsKindOf<O, N>, N>,
+    N: CountKind,
     Stream<O>: 'static,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<HeapLink<N>, N>, LinkOpenError>> {
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         match self {
             Self::Links(dial) => dial.poll(),
             Self::Ws(dial) => dial.poll(),
@@ -273,10 +294,14 @@ where
 }
 
 /// A link made at once is the stack's: a WebSocket link is made by its handshake.
-impl<D: From<OpenedLink<HeapLink<N>, N>>, O: WsOpen, N: CountKind> From<OpenedLink<HeapLink<N>, N>>
-    for WsLinksDial<D, O, N>
+impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for WsLinksDial<D, O, T, N>
+where
+    D: From<OpenedLink<T::Pump, N>>,
+    O: WsOpen,
+    T: SessionLinks<N>,
+    N: CountKind,
 {
-    fn from(opened: OpenedLink<HeapLink<N>, N>) -> Self {
+    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
         Self::Links(D::from(opened))
     }
 }
@@ -303,17 +328,18 @@ type HandshakeRow<O, N> = Option<WsAccepting<Stream<O>, N>>;
 
 /// The accepting end of a `ws/` port: the stream listener of the stack's dial, and the
 /// connections it accepted whose requests are still to be answered, in a table of rows reserved
-/// when it opened, as many as the stack's `handshakes`.
-struct WsListener<O: WsOpen, N: CountKind> {
+/// when it opened, as many as the stack's `handshakes`. Its links are placed by the stack `T`.
+pub struct WsListener<O: WsOpen, T, N: CountKind> {
     listener: Box<dyn StreamListen<Stream = Stream<O>>>,
     opener: O,
     shape: WsShape<N>,
     /// One row for each handshake that may run at once, a connection or free: its length is
     /// fixed when the listener opens, so it never grows.
     accepting: RefCell<Vec<HandshakeRow<O, N>>>,
+    placing: PhantomData<fn() -> T>,
 }
 
-impl<O: WsOpen, N: CountKind> WsListener<O, N> {
+impl<O: WsOpen, T, N: CountKind> WsListener<O, T, N> {
     /// Whether a row of the table is free for the next connection.
     fn has_room(&self) -> bool {
         self.accepting.borrow().iter().any(Option::is_none)
@@ -325,7 +351,8 @@ impl<O: WsOpen, N: CountKind> WsListener<O, N> {
     }
 }
 
-impl<O: WsOpen, N: CountKind> LinkListener<HeapLink<N>, N> for WsListener<O, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> LinkListener<T::Pump, N>
+    for WsListener<O, T, N>
 where
     Stream<O>: 'static,
 {
@@ -333,7 +360,7 @@ where
         Locator::ws(self.listener.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<HeapLink<N>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
         // A table with no row free leaves the next connection queued on the port until one is.
         let next = if self.has_room() {
             self.listener.accept()?
@@ -381,7 +408,7 @@ where
         match self
             .shape
             .place
-            .link(one.stream, one.rx, held, one.tx, WsFraming::server())
+            .link::<O, T>(one.stream, one.rx, held, one.tx, WsFraming::server())
         {
             Ok(link) => Ok(Some(link)),
             Err(LinkOpenError::Unsupported) => Ok(None),
@@ -403,8 +430,9 @@ where
 
 /// The links of the stack `S` and WebSocket links beside them, over the connections `O` opens: a
 /// `ws/` locator is dialled and listened on here, any other is the stack's. WebSocket links take
-/// their buffers and cells from what the session lends the stack, and are placed and waited on as
-/// the stack's links of the heap profile are ([`HeapLink`]). `N` is how the sessions they serve
+/// their buffers and cells from what the session lends the stack, and are placed by the stack as
+/// one of its own links ([`PlacesLink`]): its closed type's added variant where its set is closed
+/// over the kind, behind the link's tables where it is open. `N` is how the sessions they serve
 /// count the handles on a link, as `S`'s sessions do.
 pub struct WsLinks<S, O, N: CountKind = OneTask> {
     links: S,
@@ -472,7 +500,7 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
     /// claimed and the client's key and mask keys drawn, so what the server answers is read into
     /// the link's buffer. The cell is claimed first, so a dial the table has no cell for is refused
     /// before it connects.
-    fn dial_ws(&self, at: WsLocator) -> Result<WsDial<O, N>, LinkOpenError>
+    fn dial_ws(&self, at: WsLocator) -> Result<WsDial<O, S, N>, LinkOpenError>
     where
         O: Clone,
     {
@@ -502,26 +530,27 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
             dialing: Some(dialing),
             opener: self.opener.clone(),
             place: self.shape.place,
+            placing: PhantomData,
         })
     }
 }
 
 impl<S, O, N: CountKind> SessionLinks<N> for WsLinks<S, O, N>
 where
-    S: SessionLinks<N, Pump = HeapLink<N>>,
+    S: PlacesLink<WsKindOf<O, N>, N>,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
 {
-    type Pump = HeapLink<N>;
+    // A WebSocket link is one of the wrapped stack's own, placed by it: its set closed over the
+    // kind reads it with no table, an open one behind the link's tables.
+    type Pump = S::Pump;
 
-    type Dial = WsLinksDial<S::Dial, O, N>;
+    type Dial = WsLinksDial<S::Dial, O, S, N>;
 
     // The groups of the stack these links wrap, which joins every group they are asked for.
     type Group = S::Group;
 
-    // A port of these links' own protocol, or the wrapped stack's, behind the listener's table:
-    // the set of links of a stack that wraps another is open.
-    type Listener = Box<dyn LinkListener<HeapLink<N>, N>>;
+    type Listener = ListenerBeside<S::Listener, WsListener<O, S, N>>;
 
     const IPV6: bool = S::IPV6;
 
@@ -546,14 +575,14 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         self.links.open_acceptor(port)
     }
 
     // A WebSocket link is made by its handshake, which waits for the server: a caller that opens
     // and does not ask again (a node's dialer over an endpoint its config names) is held until
     // the server answers, as a waiting open of a serial line is.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<HeapLink<N>, N>, LinkOpenError> {
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_ws() {
             Some(at) => self.dial_ws(at)?.wait(),
             None => self.links.open_initiator(to),
@@ -599,18 +628,12 @@ where
         }
     }
 
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<HeapLink<N>, N>>, LinkOpenError> {
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_ws() else {
-            return self
-                .links
-                .open_listener(at)
-                .map(|listener| -> Self::Listener { Box::new(listener) });
+            return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
         let listener = self.opener.stream_dial().listen(at.at)?;
-        Ok(Box::new(WsListener {
+        Ok(ListenerBeside::Own(WsListener {
             listener,
             opener: self.opener.clone(),
             shape: self.shape,
@@ -619,11 +642,41 @@ where
                     .take(self.handshakes)
                     .collect(),
             ),
+            placing: PhantomData,
         }))
     }
 
     fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
+    }
+}
+
+/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
+/// own.
+impl<K, S, O, N> PlacesLink<K, N> for WsLinks<S, O, N>
+where
+    K: crate::ip_link::AddedKind,
+    S: PlacesLink<K, N> + PlacesLink<WsKindOf<O, N>, N>,
+    O: WsOpen + Clone + 'static,
+    Stream<O>: 'static,
+    N: CountKind,
+{
+    type Placed = <S as PlacesLink<K, N>>::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        <S as PlacesLink<K, N>>::place(cells, fits, make)
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
+        <S as PlacesLink<K, N>>::driver(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        <S as PlacesLink<K, N>>::opened(placed)
     }
 }
 

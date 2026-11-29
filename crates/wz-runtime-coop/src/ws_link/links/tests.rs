@@ -13,6 +13,7 @@ use wz_session_core::ws_link::{
 };
 
 use super::*;
+use crate::ip_stack::HeapLink;
 use crate::link_storage::{RxStore, TxStore};
 use crate::session_drive::{Dialled, LinkProto, NoWaits};
 use crate::stream_link::StreamEnds;
@@ -160,6 +161,8 @@ impl SessionLinks for NoLinks {
     }
 }
 
+crate::ip_link::places_behind_tables!(NoLinks);
+
 /// A stack with no link of its own that places its links in cells of the session's, of one
 /// arena alignment, which the WebSocket links widen to what theirs hold.
 struct CelledLinks;
@@ -185,6 +188,8 @@ impl SessionLinks for CelledLinks {
 
     const LINK_CELL_BYTES: usize = wz_session_core::bounded::ARENA_ALIGN;
 }
+
+crate::ip_link::places_behind_tables!(CelledLinks);
 
 fn stack() -> (WsLinks<NoLinks, Open>, Rc<Dial>) {
     let dial = Rc::new(Dial {

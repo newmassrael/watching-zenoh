@@ -1505,6 +1505,53 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> LinkListener<P, N> for N
     }
 }
 
+/// The listener of a stack that wraps another and adds a protocol of its own: a port of the
+/// wrapped stack's, or one of its own protocol's, each as its own type.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub enum ListenerBeside<A, B> {
+    /// A port of the wrapped stack.
+    Stack(A),
+    /// A port of the wrapping stack's own protocol.
+    Own(B),
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<P, N, A, B> LinkListener<P, N> for ListenerBeside<A, B>
+where
+    P: SharedPump<N>,
+    N: crate::link_cells::CountKind,
+    A: LinkListener<P, N>,
+    B: LinkListener<P, N>,
+{
+    fn local(&self) -> Locator {
+        match self {
+            Self::Stack(port) => port.local(),
+            Self::Own(port) => port.local(),
+        }
+    }
+
+    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+        match self {
+            Self::Stack(port) => port.accept(),
+            Self::Own(port) => port.accept(),
+        }
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Stack(port) => port.input_wait(),
+            Self::Own(port) => port.input_wait(),
+        }
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.asked_when_ready(),
+            Self::Own(port) => port.asked_when_ready(),
+        }
+    }
+}
+
 /// A listener a stack hands out boxed, behind the table of [`LinkListener`]: the ports of a stack
 /// whose listeners are a program's (`crate::app_link`), or of one that wraps another and adds a
 /// protocol of its own, whose set of links is open. Each call is the boxed listener's own.

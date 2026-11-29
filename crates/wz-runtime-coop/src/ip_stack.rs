@@ -42,8 +42,20 @@ use wz_session_core::session_slot::SlotDriver;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
+#[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
+use crate::ip_link::PipeKind;
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+use crate::ip_link::SerialKind;
+#[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
+use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{ClosedSet, IpLink, LinkSet, OpenSet};
+use crate::ip_link::{AddedKind, ClosedSet, IpLink, LinkSet, OpenSet, PlacesLink};
+#[cfg(all(
+    any(feature = "ws", feature = "serial", feature = "unixpipe"),
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+use crate::ip_link::{AddedKinds, AddedLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::TxStore;
@@ -1085,6 +1097,167 @@ where
     ) -> Result<G::Transport, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
         self.groups.join(group, rx)
+    }
+}
+
+/// A stack whose set is open places a wrapping stack's link behind its tables, in a cell of the
+/// link's own type, as every link of an open set is read.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, W: InputWaiter, K: AddedKind> PlacesLink<K, N>
+    for IpLinks<U, D, L, G, N, W, OpenSet>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    G: GroupJoiner,
+{
+    type Placed = CellRc<K::Driver, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        crate::ip_link::placed_behind_tables::<K::Driver, N>(cells, fits, make)
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
+        Some(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        OpenedLink::behind_tables(placed)
+    }
+}
+
+/// A stack whose set is closed over the `ws/` kind places that kind's link as its one type's
+/// added variant, in a cell of the session's table, read and sent through with no table.
+#[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<WsKind<K::Ws>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    G: GroupJoiner,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
+    K: AddedKinds,
+{
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Ws>) -> &mut K::Ws,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        // SAFETY: `WS` is the discriminant of the added link's variant whose field is a
+        // `K::Ws`, which `make` leaves whole, as a maker of a driver in place does.
+        unsafe {
+            IpLink::<U, D::Stream, L::Stream, N, W, AddedLink<X, K>>::place_added(
+                cells,
+                fits,
+                crate::ip_link::WS,
+                make,
+            )
+        }
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Ws> {
+        crate::ip_link::ws_of(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        crate::ip_link::closed_opened(placed)
+    }
+}
+
+/// A stack whose set is closed over the `serial/` kind places that kind's link as its one type's
+/// added variant, in a cell of the session's table, read and sent through with no table.
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<SerialKind<K::Serial>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    G: GroupJoiner,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
+    K: AddedKinds,
+{
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Serial>) -> &mut K::Serial,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        // SAFETY: `SERIAL` is the discriminant of the added link's variant whose field is a
+        // `K::Serial`, which `make` leaves whole, as a maker of a driver in place does.
+        unsafe {
+            IpLink::<U, D::Stream, L::Stream, N, W, AddedLink<X, K>>::place_added(
+                cells,
+                fits,
+                crate::ip_link::SERIAL,
+                make,
+            )
+        }
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Serial> {
+        crate::ip_link::serial_of(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        crate::ip_link::closed_opened(placed)
+    }
+}
+
+/// A stack whose set is closed over the `unixpipe/` kind places that kind's link as its one
+/// type's added variant, in a cell of the session's table, read and sent through with no table.
+#[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, W: InputWaiter, X, K> PlacesLink<PipeKind<K::Pipe>, N>
+    for IpLinks<U, D, L, G, N, W, ClosedSet<X, K>>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    G: GroupJoiner,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
+    K: AddedKinds,
+{
+    type Placed = CellRc<IpLinkOf<U, D, L, N, W, ClosedSet<X, K>>, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Pipe>) -> &mut K::Pipe,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        // SAFETY: `PIPE` is the discriminant of the added link's variant whose field is a
+        // `K::Pipe`, which `make` leaves whole, as a maker of a driver in place does.
+        unsafe {
+            IpLink::<U, D::Stream, L::Stream, N, W, AddedLink<X, K>>::place_added(
+                cells,
+                fits,
+                crate::ip_link::PIPE,
+                make,
+            )
+        }
+    }
+
+    fn driver(placed: &Self::Placed) -> Option<&K::Pipe> {
+        crate::ip_link::pipe_of(placed)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        crate::ip_link::closed_opened(placed)
     }
 }
 
@@ -3404,17 +3577,18 @@ mod tests {
         let (whole, link) =
             <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)).expect("a heap cell");
         one_type(&datagram.sink, &whole);
-        let IpLink::Added(field) = &*whole else {
-            panic!("the added link is the stack's added variant");
+        let IpLink::Added(crate::ip_link::AddedLink::Held(field)) = &*whole else {
+            panic!("the added link is the stack's added variant, the held kind");
         };
         assert!(
             core::ptr::eq(field, CellRc::as_ptr(&link)),
-            "the typed handle is on the variant's field"
+            "the typed handle is on the held kind's field"
         );
         assert_eq!(
             CellRc::as_ptr(&link) as usize - CellRc::as_ptr(&whole) as usize,
-            core::mem::align_of::<Added>(),
-            "the field lies where the variant's layout puts it"
+            core::mem::align_of::<crate::ip_link::AddedLink<Added, crate::ip_link::NoKinds>>()
+                + core::mem::align_of::<Added>(),
+            "the field lies where the two variants' layouts put it"
         );
         assert_eq!(CellRc::handles(&whole), 2, "the two handles share one cell");
         assert_eq!(
