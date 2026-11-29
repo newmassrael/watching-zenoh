@@ -96,7 +96,7 @@ fn multicast_profile_admits_peer_and_reassembles_fragmented_put_over_lwip() {
     );
     assert!(
         report.saw_push,
-        "the member's fragmented Put must be split by multicast_tx_emit, \
+        "the member's fragmented Put must be split by its transmit state, \
          multicast to the node's port, and reassembled by the node's Fragment \
          RX arm into one Push; report = {report:#?}"
     );

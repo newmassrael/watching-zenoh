@@ -38,8 +38,9 @@
 //!   per-peer SN gate + the observer fan; KeepAlive ->
 //!   [`MulticastDispatcher::refresh_by_src`]; Close ->
 //!   [`MulticastDispatcher::close_by_src`].
-//! - **PeerSweep** — evicts peers past their advertised lease via
-//!   [`MulticastDispatcher::sweep`] on the `tick_ms` cadence.
+//! - **PeerSweep** — evicts peers past their advertised lease at the group's
+//!   lease due, the first instant a member was last heard plus its lease, as a
+//!   link's lease is judged ([`MulticastDispatcher::sweep_one`]).
 //!
 //! ## Data plane (Frame -> observer)
 //!
@@ -50,16 +51,14 @@
 //! `run_session` loop and the AP `drive_multicast_session` loop fan, so one
 //! `ApplicationLayerObserver` routes both transports' data identically.
 //!
-//! ## TX publish seam (R311ly Push; R311lz variant-complete)
+//! ## TX publish seam
 //!
 //! The `next_tx` pull-seam drains application outbound items each iteration and
-//! frames them through the shared `multicast_tx_emit` SSOT — variant-complete as
-//! of R311lz: Push (`z_put`), the queryable reply chain (`Response` +
-//! `ResponseFinal`), and the liveliness `DeclareReply` all route through the one
-//! SSOT the AP loop calls, each gated by its TX body codec (the loop's TX gate is
-//! their union). The seam EMITS every variant; what remains is the *observer
-//! staging* that auto-PRODUCES the reply variants — an application that builds
-//! its own reply items publishes them today.
+//! sends them through the group's transmit state (`GroupTransmit`, or the stage its
+//! holder's producers share): Push (`z_put`), the queryable reply chain (`Response`
+//! + `ResponseFinal`) and the liveliness `DeclareReply` are numbered and framed by
+//! the walk a unicast session writes with, each gated by its TX body codec (the
+//! loop's TX gate is their union).
 //!
 //! ## Observer staging (R311ma liveliness; R311mb queryable; R311md shared SSOT)
 //!
@@ -88,15 +87,14 @@
 //! `FramePayload` `Poll` a whole Frame does), aborts a channel's chain on an
 //! out-of-order Frame, and aborts a departing/evicted peer's chains before its
 //! slot recycles — identical to the AP loop. Under `transport-fragmentation`
-//! (which implies `reassembly`) the TX seam fragments an oversize payload for
-//! free: the same `multicast_tx_emit` SSOT the loop already drives splits it via
-//! `multicast_frame_or_fragments`, so the `next_tx` drain emits the fragment
-//! datagrams with no loop change. Off both features, Fragment tails drop (pico's
-//! "fragmentation deactivated" behaviour) and the TX seam emits whole Frames.
+//! (which implies `reassembly`) the transmit state's walk cuts an oversize message
+//! into a fragment chain, as it does a unicast session's, so the `next_tx` drain
+//! sends the fragments with no loop change. Off both features, Fragment tails drop
+//! (pico's "fragmentation deactivated" behaviour) and the TX seam sends whole Frames.
 //!
 //! ## Stop (R2375)
 //!
-//! Two ways out, and [`run_multicast_session_with_shutdown`] is the second:
+//! Two ways out, and `run_multicast_session_with_shutdown` is the second:
 //! the `max_iters` budget ([`MulticastOutcome::IterationLimit`]), or the caller
 //! asking for a graceful `multicast.stop` — the §3.1 Running -> Stopped event
 //! ([`MulticastOutcome::Stopped`]). The stop arm multicasts the departing Close
@@ -109,7 +107,7 @@
 //! analogue, and a busy-poll loop has no suspension point to be woken at. A
 //! predicate composes with whatever the deploy already has — an ISR-set
 //! [`AtomicBool`](core::sync::atomic::AtomicBool), an application `Cell`, a
-//! countdown. [`run_multicast_session`] is that same body with a predicate that
+//! countdown. `run_multicast_session` is that same body with a predicate that
 //! never fires.
 //!
 //! ## Link loss (R2390)
@@ -148,8 +146,8 @@
     )
 ))]
 use alloc::rc::Rc;
+#[cfg(not(feature = "session-slot"))]
 use core::mem::MaybeUninit;
-use wz_runtime_coop::group_transport::GroupSend;
 pub use wz_runtime_coop::group_transport::GroupTransport;
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "transport-stats")]
@@ -162,37 +160,36 @@ use wz_runtime_coop::{
 };
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
-use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+#[cfg(not(feature = "reassembly"))]
+use wz_session_core::group_step::NoChains;
+use wz_session_core::group_step::{GroupHost, GroupStep, StepInput, StepParts};
 use wz_session_core::link::LostCause;
-use wz_session_core::multicast_dispatch::{
-    FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
-};
-use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
+#[cfg(not(feature = "session-slot"))]
+use wz_session_core::multicast_dispatch::MulticastConfig;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::multicast_dispatch::TablePlace;
+use wz_session_core::multicast_dispatch::{MulticastDispatcher, TableRef};
 use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
 use wz_session_core::policy::SessionPolicy;
-// R311mf/R311mh — multicast Fragment RX reassembly. The reassembly-divergent
-// tail (FrameOutOfOrder chain abort / Fragment reassembly / pre-Close peer-chain
-// abort) + the sweep tail are the shared wz_session_core multicast_rx SSOTs
-// (dispatch_multicast_inbound_reassembling / sweep_multicast_reassembling) — the
-// MCU loop owns only the Router (mcu_reassembly over the SCE buffer-pool, the
-// same one run_session drives). All `reassembly`-gated: without it the loop
-// drops Fragment tails (pico's "fragmentation deactivated") and calls the bare
-// classify + sweep. transport-fragmentation implies reassembly, so a
+// R311mf/R311mh — multicast Fragment RX reassembly: the pump owns only the Router
+// (mcu_reassembly over the SCE buffer-pool, the same one run_session drives), which the session
+// core's one step body walks a member's chains in. Without `reassembly` the step drops Fragment
+// tails (pico's "fragmentation deactivated"). transport-fragmentation implies reassembly, so a
 // fragmenting-TX node auto-reassembles inbound.
 use wz_session_core::driver_loop::EventSink;
-#[cfg(not(feature = "reassembly"))]
-use wz_session_core::multicast_rx::{dispatch_multicast_inbound, MulticastRxNext};
 #[cfg(feature = "reassembly")]
-use wz_session_core::multicast_rx::{
-    dispatch_multicast_inbound_kept, sweep_multicast_kept, GroupResume,
-};
-// R311ly/R311lz — the shared TX emit SSOT (the AP loop calls the same).
-// `MulticastTxOffer` is the unconditional pull-seam item type of the build's
-// profile (the owned `MulticastTxItem` on the heap, a borrowed `Put` with no
-// allocator; uninhabited without a TX body codec), and `multicast_tx_emit_offer`
-// frames it either way, so the drain below carries no cfg. R311lz extended the
-// seam from codec-push-only to every forwarded TX variant (Push / queryable
-// Response + ResponseFinal / liveliness DeclareReply).
+use wz_session_core::multicast_rx::GroupResume;
+// `MulticastTxOffer` is the unconditional pull-seam item type of the build's profile (an owned
+// message on the heap, a borrowed `Put` with no allocator, nothing without a TX body codec), and
+// `multicast_tx_offer_encoded` hands it to the group's transmit state either way.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+use wz_session_core::multicast_tx::multicast_tx_offer_encoded;
+use wz_session_core::multicast_tx::MulticastTxOffer;
 #[cfg(all(
     feature = "alloc",
     any(
@@ -202,13 +199,11 @@ use wz_session_core::multicast_rx::{
         feature = "liveliness-token"
     )
 ))]
-use wz_session_core::multicast_tx::MulticastTxItem;
-use wz_session_core::multicast_tx::{multicast_tx_emit_offer, MulticastTxOffer};
-use wz_session_core::sn::{self, MulticastTxConduits};
+use wz_session_core::owned_send::OwnedSend;
 // R311ma/R311mb/R311md — the no_std multicast reply backing (MulticastReplyQueue,
 // below): the observer drains its staged replies through the shared generic
 // wz_session_core::multicast_reply_sink::MulticastReplySink<MulticastReplyQueue>,
-// which constructs each MulticastTxItem and calls this backing's
+// which constructs each owned reply and calls this backing's
 // MulticastReplyEnqueue::enqueue (push_back); the loop's next_tx seam drains them
 // back out via pop(). Backed by alloc (Rc<RefCell<VecDeque>>) rather than a tokio
 // mpsc, because the busy-poll loop is single-task (no cross-thread Send). R311md
@@ -274,14 +269,30 @@ const fn quota_count(quota: wz_session_core::limit_binding::Quota) -> usize {
 ))]
 use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
 
+// A group's transmit state with its reply quota, its drops and its JOIN, one body in every profile.
+// Total functions in release code (docs/c-abi-architecture.md, P6), as in the session core.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::arithmetic_side_effects
+    )
+)]
+mod tx_state;
+pub use tx_state::{GroupTxAnswers, GroupTxCore, GroupTxPace};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
-// onto its group's pipeline: the heap profile's, over the Push items a session puts on its group.
+// onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-// Total functions in release code (docs/c-abi-architecture.md, P6), as in the session core.
 #[cfg_attr(
     not(test),
     deny(
@@ -301,26 +312,28 @@ mod stage;
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use stage::{GroupLink, GroupSender, GroupTxAnswers, GroupTxPace, GroupTxStage};
-// A group's send socket as the driver of the link its transmit state sends on, beside the link it
-// shares with the group's session task.
-#[cfg(all(
-    feature = "alloc",
-    not(feature = "session-slot"),
-    feature = "codec-push"
-))]
+pub use stage::{GroupLink, GroupLinkCell, GroupSender, GroupTxStage};
+// A group's send socket as the driver of the link its transmit state sends on: reached through the
+// link the group's face shares, or through the transport its holder lends for a call.
 mod driver;
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use driver::{GroupDriver, HeldFrame};
-// What a group's holder and its session share, made as one value where the group is joined.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub use driver::GroupDriver;
+pub use driver::{
+    FixedTx, GroupLinkDriver, GroupPort, HeldFrame, LentPort, FIXED_DATAGRAM_BYTES, FIXED_TX_BYTES,
+};
+// The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
+mod lent_tx;
+#[cfg(feature = "session-slot")]
+pub use lent_tx::TransmitPlace;
+pub use lent_tx::{AtOnce, GroupTransmit, LentDriver, LentRuntime, LentSink, LentStore};
+// What a group's holder and its session share, made as one value the holder places where the group
+// is joined.
 mod shared;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use shared::GroupShared;
+pub use shared::{GroupShared, JoinCells};
 
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
@@ -330,10 +343,10 @@ pub use shared::GroupShared;
 /// [`flush_declare_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_declare_replies)
 /// (liveliness) and/or
 /// [`flush_query_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_query_replies)
-/// (queryable) with that sink; the sink constructs each [`MulticastTxItem`] and
+/// (queryable) with that sink; the sink constructs each owned reply ([`OwnedSend`]) and
 /// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
-/// `next_tx` seam drains them back out via [`Self::pop`], framing each through
-/// the shared `multicast_tx_emit` SSOT.
+/// `next_tx` seam drains them back out via [`Self::pop`], sending each through
+/// the group's transmit state.
 ///
 /// Backed by an `Rc<RefCell<..>>` around a `VecDeque`, not the AP's tokio mpsc:
 /// the busy-poll loop is single-task, so the sink (which pushes) and `next_tx`
@@ -355,11 +368,11 @@ pub use shared::GroupShared;
 /// The storage grows on demand up to the bound and is not reserved up front.
 ///
 /// R311md: the `ResponseSink` / `DeclareReplySink` construction (which
-/// `MulticastTxItem`, the `build_*_reply` + `Box::new`) moved to the shared
+/// owned message, the `build_*_reply` + `Box::new`) moved to the shared
 /// [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 /// SSOT, so this backing names no wz_codecs type — the wz-codecs dep R311mb added
 /// here is gone, and the duplicated AP/MCU impls collapsed to one. The backing
-/// exists when any variant inhabits `MulticastTxItem` (the codec-push / codec-response /
+/// exists when the build frames an owned message a group sends (the codec-push / codec-response /
 /// codec-response-final / liveliness-token union): a host that puts its own Push items on the
 /// group queues them here beside the replies, so what it sends leaves in the order it was asked
 /// for.
@@ -402,7 +415,7 @@ pub struct MulticastReplyQueue {
 ))]
 #[derive(Default)]
 struct HeapReplies {
-    items: VecDeque<MulticastTxItem>,
+    items: VecDeque<OwnedSend>,
     dropped: u32,
 }
 
@@ -454,11 +467,11 @@ impl MulticastReplyQueue {
 
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty — the loop then keeps serving RX + the JOIN beacon.
-    pub fn pop(&self) -> Option<MulticastTxItem> {
+    pub fn pop(&self) -> Option<OwnedSend> {
         self.queue.borrow_mut().items.pop_front()
     }
 
-    fn push(&self, item: MulticastTxItem) {
+    fn push(&self, item: OwnedSend) {
         let refused = {
             let mut queue = self.queue.borrow_mut();
             if self.quota.get().admits(queue.items.len().saturating_add(1)) {
@@ -476,7 +489,7 @@ impl MulticastReplyQueue {
 }
 
 // R311md — the single enqueue backing the shared MulticastReplySink<Q> drains
-// into. The observer-drain construction (which MulticastTxItem the staged reply
+// into. The observer-drain construction (which owned message the staged reply
 // becomes, the build_*_reply + Box::new) lives ONCE in
 // wz_session_core::multicast_reply_sink; this backing owns only the bounded
 // push onto the single-task queue (the MCU analogue of the AP backing's mpsc
@@ -492,7 +505,7 @@ impl MulticastReplyQueue {
     )
 ))]
 impl MulticastReplyEnqueue for MulticastReplyQueue {
-    fn enqueue(&self, item: MulticastTxItem) {
+    fn enqueue(&self, item: OwnedSend) {
         self.push(item);
     }
 
@@ -500,7 +513,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     // the wire cannot carry is not queued.
     #[inline(always)]
     fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.to_item() {
+        if let Some(item) = reply.owned() {
             self.push(item);
         }
     }
@@ -538,9 +551,9 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// // next_tx: || REPLIES.pop()
 /// ```
 ///
-/// What stays on the heap is the ITEM: the sink builds each `MulticastTxItem` with a
-/// boxed owned message (the codec owned mirrors, a step of their own), and the
-/// queue's own storage is the table, not the items' bodies.
+/// What stays on the heap is the MESSAGE: each slot of the table holds the owned message
+/// boxed, so the table is a pointer per slot whatever the largest owned message is, and a
+/// message's bytes are on the heap only while it waits.
 ///
 /// Like the other tables of the profile it is `Sync` by the profile's rule (one
 /// cooperative task on one core fills and drains it), with every access inside a
@@ -556,8 +569,12 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     )
 ))]
 pub struct MulticastReplyQueue {
-    items:
-        RefCell<heapless::Deque<MulticastTxItem, { wz_session_core::caps::MAX_MULTICAST_REPLIES }>>,
+    items: RefCell<
+        heapless::Deque<
+            alloc::boxed::Box<OwnedSend>,
+            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+        >,
+    >,
     dropped: core::cell::Cell<u32>,
     /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its storage:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
@@ -631,11 +648,15 @@ impl MulticastReplyQueue {
 
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty: the loop then keeps serving RX and the JOIN beacon.
-    pub fn pop(&self) -> Option<MulticastTxItem> {
-        wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front())
+    pub fn pop(&self) -> Option<OwnedSend> {
+        // Taken out of its box outside the critical section, which frees the box.
+        wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front()).map(|item| *item)
     }
 
-    fn push(&self, item: MulticastTxItem) {
+    fn push(&self, item: OwnedSend) {
+        // Boxed outside the critical section: the allocator has no place in an interrupt-off
+        // window.
+        let item = alloc::boxed::Box::new(item);
         let refused = wz_runtime_coop::cs::with(|_| {
             let mut items = self.items.borrow_mut();
             let refused = if self.quota.get().admits(items.len().saturating_add(1)) {
@@ -680,16 +701,54 @@ impl Default for MulticastReplyQueue {
     )
 ))]
 impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
-    fn enqueue(&self, item: MulticastTxItem) {
+    fn enqueue(&self, item: OwnedSend) {
         self.push(item);
     }
 
     // As the heap form's: the reply lent for the call queued as its owned item.
     #[inline(always)]
     fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.to_item() {
+        if let Some(item) = reply.owned() {
             self.push(item);
         }
+    }
+}
+
+/// The slot profile's reply queue is a table of one pointer a reply, whatever the largest owned
+/// message is: its storage lies where the image declares its `static`, so a slot as wide as an
+/// owned message would grow the image's RAM by the message's size times
+/// `MAX_MULTICAST_REPLIES`. Turned red by a table that holds its replies unboxed.
+#[cfg(all(
+    test,
+    feature = "session-slot",
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    )
+))]
+mod slot_reply_queue_tests {
+    use super::MulticastReplyQueue;
+    use wz_session_core::caps::MAX_MULTICAST_REPLIES;
+    use wz_session_core::owned_send::OwnedSend;
+
+    #[test]
+    fn the_slot_reply_table_holds_a_pointer_a_reply() {
+        let pointer = core::mem::size_of::<alloc::boxed::Box<OwnedSend>>();
+        assert!(
+            core::mem::size_of::<OwnedSend>() > pointer,
+            "CONTROL: an owned message is wider than its box"
+        );
+        // The table, its bookkeeping words, the drop count and the quota.
+        let bookkeeping = 8 * core::mem::size_of::<usize>();
+        assert!(
+            core::mem::size_of::<MulticastReplyQueue>()
+                <= MAX_MULTICAST_REPLIES * pointer + bookkeeping,
+            "{} bytes for {MAX_MULTICAST_REPLIES} replies",
+            core::mem::size_of::<MulticastReplyQueue>()
+        );
     }
 }
 
@@ -720,12 +779,13 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
 /// - `next_tx` — the application TX pull-seam (R311ly; variant-complete R311lz):
 ///   each iteration the loop drains pending outbound items ([`MulticastTxOffer`]
 ///   — a `z_put` Push, a queryable `Response` / `ResponseFinal`, or a liveliness
-///   `DeclareReply`) and frames each via the shared `multicast_tx_emit` SSOT
+///   `DeclareReply`) and sends each through the group's transmit state
 ///   before the pump, so the datagrams ride the same `run_until_idle` as the
 ///   JOIN beacon. The MCU mirror of the AP loop's `outbound` mpsc receiver; the
 ///   busy-poll loop pulls rather than `select!`s. Without a TX body codec the
 ///   item is uninhabited and the seam is inert (a publish-free / RX-only node
 ///   passes `|| None`).
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session<'g, C, T, F, G, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -746,7 +806,7 @@ where
     )
 }
 
-/// R2375 — [`run_multicast_session`] plus the GRACEFUL STOP signal: the §3.1
+/// R2375 — `run_multicast_session` plus the GRACEFUL STOP signal: the §3.1
 /// `multicast.stop` event (Running -> Stopped), which the MCU loop had no way
 /// in for until this round.
 ///
@@ -765,9 +825,10 @@ where
 /// predicate cannot be "dropped" while the loop still holds it, so the only way
 /// to ask is to answer `true`.
 ///
-/// Every other parameter is [`run_multicast_session`]'s, unchanged — that entry
+/// Every other parameter is `run_multicast_session`'s, unchanged — that entry
 /// point is this one with a predicate that never fires, and both run ONE body.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_with_shutdown<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -797,7 +858,7 @@ where
     )
 }
 
-/// R2561 — [`run_multicast_session_with_shutdown`] that RE-JOINS the group
+/// R2561 — `run_multicast_session_with_shutdown` that RE-JOINS the group
 /// after a lost carrier instead of ending the face for the life of the process.
 ///
 /// # What was missing
@@ -849,8 +910,8 @@ where
 ///
 /// The AP twin races its backoff against a `watch::Receiver` in `select!`. This
 /// profile has no suspension point and takes its stop as a PREDICATE, so the
-/// wait is a DEADLINE polled beside `should_stop` — the same idiom this module
-/// already uses twice for `next_join_ms` and `next_sweep_ms`. A stop during an
+/// wait is a DEADLINE polled beside `should_stop` — the same idiom the pump uses
+/// for its beacon and its members' lease (`MulticastPump::next_due_us`). A stop during an
 /// outage is therefore observed on the next poll rather than one backoff later,
 /// which is the property the AP's `select!` buys and this loop gets from its
 /// shape. `run_until_idle` is pumped inside the wait for the same reason the
@@ -877,6 +938,7 @@ where
 /// paper over with a spin count: on a device the clock is what moves, and a
 /// deadline that never arrives is a stopped clock the face cannot fix.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 pub fn run_multicast_session_rejoining<'g, C, T, F, G, H, B, D, const MAX_PEERS: usize>(
     mut new_dispatcher: D,
     cfg: MulticastDriveConfig<'_>,
@@ -959,10 +1021,11 @@ where
 ///
 /// Open-debt item 900 — the body became [`MulticastPump::step`], so that the
 /// same sequence can also run as a task on a [`CoopLocalSet`]
-/// ([`multicast_session_task`]) beside other sessions. This loop drives that step
+/// (`multicast_session_task`) beside other sessions. This loop drives that step
 /// with the executor pass taken INLINE, at the two points this body always took
 /// it, so its behaviour is unchanged.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 fn run_multicast_session_inner<'g, C, T, F, G, const MAX_PEERS: usize>(
     dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
     cfg: MulticastDriveConfig<'_>,
@@ -980,7 +1043,7 @@ where
     G: FnMut() -> Option<MulticastTxOffer<'g>>,
 {
     let mut pump = MulticastPump::with_pass(
-        dispatcher,
+        TableRef::of(dispatcher),
         cfg,
         policy,
         runtime,
@@ -991,38 +1054,6 @@ where
         if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, should_stop.as_deref_mut()) {
             return outcome;
         }
-    }
-}
-
-/// Perform the link duties one lifecycle call of `dispatcher` returned: a
-/// release closes `transport`, and an open opens it and answers the machine
-/// with `link.ready` or `link.lost`, whose own duties are performed in turn.
-/// `false` when an open failed (the machine has heard `link.lost` and released
-/// the link). Every shell of a group's session answers its dispatcher by this one
-/// body: this loop's pump, and a host that steps the dispatcher itself.
-pub fn perform_link_duties<
-    T: GroupTransport,
-    const MAX_PEERS: usize,
-    W: wz_session_core::runtime_cell::WordCell,
->(
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS, FixedTable, W>,
-    transport: &mut T,
-    mut duties: MulticastLinkDuties,
-) -> bool {
-    let mut opened = true;
-    loop {
-        if duties.release() {
-            transport.close();
-        }
-        if !duties.open() {
-            return opened;
-        }
-        duties = if transport.open() {
-            dispatcher.notify_link_ready()
-        } else {
-            opened = false;
-            dispatcher.notify_link_lost()
-        };
     }
 }
 
@@ -1037,8 +1068,9 @@ pub fn perform_link_duties<
 /// WHETHER it is taken depends on the driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExecutorPass {
-    /// The loop owns the thread ([`run_multicast_session`] and its siblings):
+    /// The loop owns the thread (`run_multicast_session` and its siblings):
     /// nothing else drives the runtime, so the step takes the pass itself.
+    #[cfg(not(feature = "session-slot"))]
     Inline,
     /// The session is a task inside a [`CoopLocalSet`], which drives the
     /// runtime before it polls its tasks. Pumping from inside the task would
@@ -1046,104 +1078,352 @@ enum ExecutorPass {
     Hosted,
 }
 
-/// Bytes of the datagram buffer the TX drain of a build with no allocator frames
-/// into: the most a UDP datagram carries over a 1500-byte Ethernet MTU (the IPv4 and
-/// UDP headers take 28), and the group's batch is held to it, so a Put larger than
-/// that leaves as a fragment chain, a datagram at a time, through this one buffer.
-#[cfg(not(feature = "alloc"))]
-const TX_SCRATCH_BYTES: usize = 1500 - 20 - 8;
-/// The heap profile frames into vectors of its own and keeps no buffer here.
-#[cfg(feature = "alloc")]
-const TX_SCRATCH_BYTES: usize = 0;
-
-/// What the data emit of a pump could not hand its socket: on the heap profile the datagrams the
-/// socket had no room for, kept in order for the next step, as the tokio group's writer keeps
-/// what its socket has not taken; and the count of the datagrams that were lost, to a send that
-/// failed or, where nothing is kept, to a socket with no room.
-struct TxBacklog {
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    held: alloc::collections::VecDeque<alloc::vec::Vec<u8>>,
-    lost: u32,
-}
-
-impl TxBacklog {
-    const fn new() -> Self {
-        Self {
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-            held: alloc::collections::VecDeque::new(),
-            lost: 0,
-        }
-    }
-
-    /// Whether a datagram the socket had no room for is kept for the next step.
-    fn holds(&self) -> bool {
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl ExecutorPass {
+    /// Whether the step takes the executor's pass itself.
+    fn inline(self) -> bool {
+        #[cfg(not(feature = "session-slot"))]
         {
-            !self.held.is_empty()
+            self == Self::Inline
         }
-        #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+        #[cfg(feature = "session-slot")]
         {
+            let _ = self;
             false
         }
     }
+}
 
-    /// Offer the socket what it had no room for before, in order, until it has none again:
-    /// whether something is still held back.
-    fn offer_held<T: GroupTransport, R: MulticastStatsRecorder + ?Sized>(
-        &mut self,
-        transport: &mut T,
-        stats: &R,
-    ) -> bool {
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        while let Some(datagram) = self.held.front() {
-            match transport.try_send_to_group(datagram) {
-                GroupSend::Sent => stats.datagram_sent(datagram.len(), 1),
-                GroupSend::Full => return true,
-                GroupSend::Failed => self.lost = self.lost.saturating_add(1),
-            }
-            self.held.pop_front();
-        }
-        #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-        let _ = (transport, stats);
-        false
+/// The transmit state a pump sends through: its own, or the one its holder's producers share.
+/// Either is the group's `GroupTx`; the pump frames nothing itself.
+enum PumpTx<C: ClockSource> {
+    /// The pump's own, kept by value, the pump's transport lent to its driver for each call that
+    /// sends.
+    Own(GroupTransmit<C>),
+    /// The stage the holder's producers send through too (`GroupTxStage::answers`), whose driver
+    /// reaches the transport the group's face shares. The holder places the stage where it keeps
+    /// the group's row, for as long as the program runs it, so the pump borrows nothing of it.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "codec-push"
+    ))]
+    Shared(&'static dyn GroupTxAnswers),
+    /// None could be made: the heap refused the driver's buffers or its cell, or the place of
+    /// fixed size held another's. The session is lost at its open, before it sends anything.
+    Unmade,
+}
+
+impl<C: ClockSource> PumpTx<C> {
+    /// The pump's own transmit state, framed by the datagram of `transport`.
+    #[cfg(not(feature = "session-slot"))]
+    fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
+        GroupTransmit::new(params, transport.frame_budget(), &params.limits)
+            .map_or(Self::Unmade, Self::Own)
     }
 
-    /// Offer the socket one datagram of the emit, behind any held back (`full`): whether the
-    /// socket is full from here on in this step. Each datagram of the emit is one transport
-    /// message, counted into `stats` once the socket took it.
-    fn send<T: GroupTransport, R: MulticastStatsRecorder + ?Sized>(
-        &mut self,
-        transport: &mut T,
-        datagram: &[u8],
-        full: bool,
-        stats: &R,
-    ) -> bool {
-        // A socket already full is not offered more, so the datagrams leave in their order.
-        let sent = if full {
-            GroupSend::Full
-        } else {
-            transport.try_send_to_group(datagram)
-        };
-        match sent {
-            GroupSend::Sent => {
-                stats.datagram_sent(datagram.len(), 1);
-                false
-            }
-            GroupSend::Full => {
-                #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-                self.held.push_back(datagram.to_vec());
-                // Nowhere to keep it: the datagram is lost, and counted.
-                #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-                {
-                    self.lost = self.lost.saturating_add(1);
-                }
-                true
-            }
-            GroupSend::Failed => {
-                self.lost = self.lost.saturating_add(1);
-                false
-            }
+    /// [`Self::own`] with its driver in `place`.
+    #[cfg(feature = "session-slot")]
+    fn placed<T: GroupTransport>(
+        place: &'static TransmitPlace,
+        params: &MulticastParams,
+        transport: &T,
+    ) -> Self {
+        GroupTransmit::placed(place, params, transport.frame_budget(), &params.limits)
+            .map_or(Self::Unmade, Self::Own)
+    }
+
+    /// Whether a transmit state was made.
+    fn made(&self) -> bool {
+        !matches!(self, Self::Unmade)
+    }
+
+    /// Offer the frame the driver holds to the socket again: whether it is still refused.
+    fn offer_held<T: GroupTransport>(&self, transport: &mut T) -> bool {
+        match self {
+            Self::Own(own) => own.offer_held(transport),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => stage.offer_held(),
+            Self::Unmade => false,
         }
+    }
+
+    /// Whether the driver holds a frame the socket refused.
+    fn holds(&self) -> bool {
+        match self {
+            Self::Own(own) => own.holds(),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => stage.holds(),
+            Self::Unmade => false,
+        }
+    }
+
+    /// How many frames a send the stack failed lost, and how many of what was sent at once were
+    /// dropped before they took a number.
+    fn lost(&self) -> u32 {
+        match self {
+            Self::Own(own) => own.lost().saturating_add(own.dropped()),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => stage.lost().saturating_add(stage.dropped()),
+            Self::Unmade => 0,
+        }
+    }
+
+    /// The counters the group's sends and receives are counted into.
+    #[cfg(feature = "transport-stats")]
+    fn stats(&self) -> Option<&TransportStats> {
+        match self {
+            Self::Own(own) => Some(own.stats()),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => Some(stage.stats()),
+            Self::Unmade => None,
+        }
+    }
+
+    /// Send the group's JOIN on `transport` by the stack's send, which leaves whatever room the
+    /// socket has, advertising the numbers the walk handed over and on the lane of a held frame
+    /// that frame's own, and counted where the build counts.
+    fn beacon<T: GroupTransport>(&self, transport: &mut T) {
+        match self {
+            Self::Own(own) => {
+                let _ = own.beacon(transport);
+            }
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => {
+                stage.write_join(&mut |join| {
+                    transport.send_to_group(join);
+                    #[cfg(feature = "transport-stats")]
+                    stage.stats().datagram_sent(join.len(), 1);
+                    true
+                });
+            }
+            Self::Unmade => {}
+        }
+    }
+
+    /// Hand every conduit's open frame to the socket, keeping the batch window open.
+    #[cfg(feature = "transport-batching")]
+    fn batch_flush<T: GroupTransport>(&self, transport: &mut T) {
+        match self {
+            Self::Own(own) => own.batch_flush(transport),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => stage.batch_flush(),
+            Self::Unmade => {}
+        }
+    }
+
+    /// Send what `next_tx` yields at once, pulled while the state has a reply slot for it: what
+    /// stays on the seam waits for a later step.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    ))]
+    fn drain<'g, T, G>(&self, transport: &mut T, next_tx: &mut G)
+    where
+        T: GroupTransport,
+        G: FnMut() -> Option<MulticastTxOffer<'g>>,
+    {
+        match self {
+            Self::Own(own) => own.lend(transport, |state| pull(state, next_tx)),
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                feature = "codec-push"
+            ))]
+            Self::Shared(stage) => pull(&**stage, next_tx),
+            Self::Unmade => {}
+        }
+    }
+}
+
+/// Send what `next_tx` yields through `state` at once while it has a reply slot. Each offer is
+/// handed on lent, so the encoders of an owned message are compiled with this seam, and with none
+/// for a seam that yields nothing.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "liveliness-token"
+))]
+fn pull<'g, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
+    state: &dyn GroupTxAnswers,
+    next_tx: &mut G,
+) {
+    while state.has_reply_slot() {
+        let Some(offer) = next_tx() else {
+            break;
+        };
+        let _ = multicast_tx_offer_encoded(&offer, |message| state.admit_reply(message));
+    }
+}
+
+/// Where the walk of a datagram the transport keeps stopped: a build that reassembles walks one
+/// on from where it stopped, one that does not walks each whole.
+#[cfg(feature = "reassembly")]
+type PumpResume = GroupResume;
+/// See the reassembling form.
+#[cfg(not(feature = "reassembly"))]
+type PumpResume = core::convert::Infallible;
+
+/// What the session core's one step body keeps for the pump between its steps, its due in a word
+/// of its own.
+type PumpStep = GroupStep<core::cell::Cell<u64>, PumpResume>;
+
+/// A group's transport as the session core's one step body uses it.
+struct PumpLink<'a, T>(&'a mut T);
+
+impl<T: GroupTransport> wz_session_core::group_step::GroupLink for PumpLink<'_, T> {
+    fn open(&mut self) -> bool {
+        self.0.open()
+    }
+
+    fn close(&mut self) {
+        self.0.close();
+    }
+
+    fn service(&self) {
+        self.0.service();
+    }
+
+    fn carrier_up(&self) -> bool {
+        self.0.carrier_up()
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        self.0.send_to_group(datagram);
+    }
+
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], core::net::SocketAddr)) -> bool {
+        self.0.recv_with(f)
+    }
+
+    fn keeps_input(&self) -> bool {
+        self.0.keeps_input()
+    }
+
+    fn keep(&mut self) {
+        self.0.keep();
+    }
+}
+
+/// The pump as the host of the one step body: its transmit state, which offers the frame the
+/// socket refused, writes the beacon and sends what the pull seam yields; the executor's pass,
+/// taken where the synchronous loop took it; and the test budget.
+struct PumpHost<'h, 'a, C: ClockSource, G: ?Sized> {
+    tx: &'h PumpTx<C>,
+    /// The pull seam, of the type the step was handed.
+    next_tx: &'h mut G,
+    pass: ExecutorPass,
+    runtime: &'a CoopRuntime<C>,
+    iter: &'h mut usize,
+    max_iters: Option<usize>,
+}
+
+impl<'g, C, T, G> GroupHost<PumpLink<'_, T>> for PumpHost<'_, '_, C, G>
+where
+    C: ClockSource,
+    T: GroupTransport,
+    G: FnMut() -> Option<MulticastTxOffer<'g>> + ?Sized,
+{
+    fn offer_held<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut PumpLink<'_, T>,
+        _stats: &R,
+    ) -> bool {
+        self.tx.offer_held(&mut *link.0)
+    }
+
+    // The beacon advertises the numbers the transmit state handed its driver, on the lane of a
+    // frame the driver holds that frame's own, so a member that reads it still takes the frame
+    // when it leaves; it is written into an array on the stack, so it takes nothing from an
+    // allocator on either profile.
+    fn write_join<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut PumpLink<'_, T>,
+        _params: &MulticastParams,
+        _stats: &R,
+    ) {
+        self.tx.beacon(&mut *link.0);
+    }
+
+    // What the pull seam yields is sent at once while the transmit state has a reply slot for it;
+    // what stays on the seam waits for a later step. With no TX body codec the offer is
+    // uninhabited and nothing is pulled.
+    fn drain<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut PumpLink<'_, T>,
+        _full: bool,
+        _stats: &R,
+    ) {
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        ))]
+        self.tx.drain(&mut *link.0, &mut self.next_tx);
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token"
+        )))]
+        let _ = (link, &self.next_tx);
+    }
+
+    // A batch window's open frames and a frame the socket refused leave ahead of the Close, as
+    // zenoh-pico sends its batch before a transport message
+    // (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_t_msg_inner(`).
+    fn flush_before_close<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut PumpLink<'_, T>,
+        _stats: &R,
+    ) {
+        #[cfg(feature = "transport-batching")]
+        self.tx.batch_flush(&mut *link.0);
+        let _ = self.tx.offer_held(&mut *link.0);
+    }
+
+    fn pass(&mut self) {
+        if self.pass.inline() {
+            self.runtime.run_until_idle();
+        }
+    }
+
+    fn spent(&mut self) -> bool {
+        let Some(limit) = self.max_iters else {
+            return false;
+        };
+        if *self.iter >= limit {
+            return true;
+        }
+        *self.iter = self.iter.saturating_add(1);
+        false
     }
 }
 
@@ -1151,18 +1431,20 @@ impl TxBacklog {
 ///
 /// Open-debt item 900 — one program holding SEVERAL sessions (a client session
 /// towards a router plus this group session) needs every session to give the
-/// thread back between iterations. [`run_multicast_session`] never did: it is a
+/// thread back between iterations. `run_multicast_session` never did: it is a
 /// loop that returns only when the session ends, and while it ran, a unicast
 /// session spawned on a [`CoopLocalSet`] was never polled, because the loop
 /// pumped the runtime's shared pool and not the local set. The step below is
 /// that loop's body, unchanged, and the two drivers share it: the synchronous
-/// loop, and [`multicast_session_task`], the `!Send` future a local set hosts.
+/// loop, and `multicast_session_task`, the `!Send` future a local set hosts.
 ///
 /// [`Self::new`] builds the HOSTED form: its step does not pump the executor,
 /// so a caller that drives it by hand owns that pass, as with the unicast
 /// `SessionPump`.
 pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {
-    dispatcher: &'a mut MulticastDispatcher<MAX_PEERS>,
+    /// The group's member table, read while the walk hands its records out and changed only
+    /// between two hand-outs ([`TableRef`]).
+    dispatcher: TableRef<'a, MAX_PEERS>,
     params: &'a MulticastParams,
     tick_ms: u64,
     max_iters: Option<usize>,
@@ -1170,30 +1452,20 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     clock: CoopTime<C>,
     transport: &'a mut T,
     pass: ExecutorPass,
-    // The TX mint state (per-channel next SN). The JOIN beacon advertises the
-    // live values; the TX-codec drain mints from here per data frame.
-    tx_sn: MulticastTxConduits,
-    // The datagram buffer a build with no allocator frames each offer into, a
-    // datagram at a time (`multicast_tx_emit_offer`); empty on the heap profile,
-    // which frames into vectors of its own.
-    tx_scratch: [u8; TX_SCRATCH_BYTES],
-    // What the data emit could not hand the socket: the datagrams a full socket left for the
-    // next step, and the count of those that were lost.
-    tx_backlog: TxBacklog,
-    // The stage the group's producers send through, whose driver holds what the socket refused
-    // and whose numbers the JOIN advertises; `None` for a pump that frames what its pull seam
-    // yields itself.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    staged: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
-    next_join_ms: u64,
-    next_sweep_ms: u64,
+    // The group's transmit state: what the pull seam yields is sent through it, its driver holds
+    // what the socket refused, and its numbers are what the JOIN advertises.
+    tx: PumpTx<C>,
+    // What the session core's one step body keeps between steps (`GroupStep`): when the last JOIN
+    // left, the group's one due on the clock's epoch, where the walk of a datagram the transport
+    // keeps stopped, and whether the last reads ended on their bound. `None` where no transmit
+    // state was made, which leaves the session unopened.
+    step: Option<PumpStep>,
+    // The instant of the last step, which a frame the driver still holds is offered again a
+    // `tick_ms` after.
+    stepped_ms: u64,
     iter: usize,
-    // The transport could not be opened as the session's link: the session went
-    // LinkOpening -> Stopped at bring-up, and the first step reports the loss.
+    // No transmit state was made, so the session was never opened: the first step reports the
+    // loss.
     lost_at_open: bool,
     // R311mf — the per-(slot, channel) reassembly Router for inbound multicast
     // Fragment chains, dimensioned to the MCU pool (mcu_reassembly =
@@ -1201,20 +1473,10 @@ pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS:
     // built when `reassembly` is on; otherwise the Fragment arm is a drop.
     #[cfg(feature = "reassembly")]
     reasm: CoopReassembly,
-    // Where the walk of the datagram the transport keeps stopped, read on from at the next step;
-    // `None` while no datagram is kept.
-    #[cfg(feature = "reassembly")]
-    resume: Option<GroupResume>,
-    // Whether the last step's reads ended on its bound, where the socket may hold more.
-    read_to_bound: bool,
-    // The counters what the group receives and the pump sends are counted into; `None` for a
-    // holder that keeps none.
-    #[cfg(feature = "transport-stats")]
-    stats: Option<alloc::rc::Rc<TransportStats>>,
     // The cells of the join whose meter the transport messages the group receives are spaced on;
     // `None` for a holder that keeps none.
     #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    meter: Option<GroupShared>,
+    meter: Option<GroupShared<'a>>,
 }
 
 impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
@@ -1227,8 +1489,13 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// step reports [`MulticastOutcome::LinkLost`]. The step of the pump this
     /// returns does NOT take the executor pass (see [`MulticastPump`]).
     ///
+    /// The pump sends through a transmit state of its own (`GroupTransmit`), its driver in a cell
+    /// of the heap and `transport` lent to it for each step's sends; a heap that refuses the cell
+    /// is a session lost at its open, as a transport that cannot be opened is.
+    ///
     /// `policy` is the session's snapshot: the pump reads what it needs of it
     /// here, once, and keeps none of it.
+    #[cfg(not(feature = "session-slot"))]
     pub fn new(
         dispatcher: &'a mut MulticastDispatcher<MAX_PEERS>,
         cfg: MulticastDriveConfig<'a>,
@@ -1237,7 +1504,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         transport: &'a mut T,
     ) -> Self {
         Self::with_pass(
-            dispatcher,
+            TableRef::of(dispatcher),
             cfg,
             policy,
             runtime,
@@ -1246,54 +1513,120 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         )
     }
 
-    /// Make the JOIN beacon due now: the next step sends it, and the cadence runs from there, as
-    /// the AP group loop does when a JOIN is asked of it (`MulticastTxProducer::request_join`,
-    /// zenoh-pico's `zp_send_join`).
-    pub fn join_now(&mut self) {
-        self.next_join_ms = 0;
+    /// [`Self::new`] over a member table its holder shares with readers of its own
+    /// ([`TableRef::at`]): the pump changes it only between two hand-outs.
+    #[cfg(not(feature = "session-slot"))]
+    pub fn over(
+        table: TableRef<'a, MAX_PEERS>,
+        cfg: MulticastDriveConfig<'a>,
+        policy: &SessionPolicy,
+        runtime: &'a CoopRuntime<C>,
+        transport: &'a mut T,
+    ) -> Self {
+        Self::with_pass(table, cfg, policy, runtime, transport, ExecutorPass::Hosted)
     }
 
-    /// Send through `stage`, which the group's producers send through framed and numbered
-    /// ([`GroupTxStage::push_encoded`]): each JOIN advertises the numbers it handed its driver,
-    /// less a frame the driver holds, which each step offers again first; what the pull seam
-    /// yields is sent through it as a reply; and what the group sends and receives is counted
-    /// into its counters, so that one stage numbers and counts everything the group sends.
+    /// [`Self::over`] sending through `stage`, which the group's producers send through framed and
+    /// numbered (`GroupTxStage::push_encoded`): each JOIN advertises the numbers it handed its
+    /// driver, less a frame the driver holds, which each step offers again first; what the pull
+    /// seam yields is sent through it as a reply; and what the group sends and receives is counted
+    /// into its counters, so that one transmit state numbers and counts everything the group sends.
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    pub fn attach_tx_stage(&mut self, stage: alloc::rc::Rc<dyn GroupTxAnswers>) {
-        self.staged = Some(stage);
+    pub fn over_shared(
+        table: TableRef<'a, MAX_PEERS>,
+        cfg: MulticastDriveConfig<'a>,
+        policy: &SessionPolicy,
+        runtime: &'a CoopRuntime<C>,
+        transport: &'a mut T,
+        stage: &'static dyn GroupTxAnswers,
+    ) -> Self {
+        Self::made(
+            table,
+            cfg,
+            policy,
+            runtime,
+            transport,
+            ExecutorPass::Hosted,
+            PumpTx::Shared(stage),
+        )
     }
 
-    /// Count into `stats`, which the holder keeps a clone of and reads, what the group receives:
-    /// the bytes of each datagram once, however many steps its walk takes, and each transport
-    /// message and network message decoded out of it; and what the pump sends itself, its beacons,
-    /// its Close and what it frames from its pull seam, each datagram one transport message,
-    /// counted as the socket takes it. A pump given a stage counts into the stage's counters
-    /// instead ([`Self::attach_tx_stage`]).
-    #[cfg(feature = "transport-stats")]
-    pub fn attach_stats(&mut self, stats: alloc::rc::Rc<TransportStats>) {
-        self.stats = Some(stats);
-    }
-
-    /// Space on the meter of `shared` ([`GroupShared::meter`]), the cells of the join its holder
-    /// keeps and reads, each transport message the group receives, at the seam its counters count
-    /// it (`IntervalTap`), whether or not the build counts them.
-    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
-    pub fn attach_meter(&mut self, shared: GroupShared) {
-        self.meter = Some(shared);
-    }
-
-    #[cfg_attr(not(feature = "reassembly"), allow(unused_variables))]
-    fn with_pass(
+    /// [`Self::new`] on the fixed-memory profile: the driver of the pump's transmit state in
+    /// `place`, which a cell of the image's table holds beside the pump.
+    #[cfg(feature = "session-slot")]
+    fn placed(
         dispatcher: &'a mut MulticastDispatcher<MAX_PEERS>,
         cfg: MulticastDriveConfig<'a>,
         policy: &SessionPolicy,
         runtime: &'a CoopRuntime<C>,
         transport: &'a mut T,
+        place: &'static TransmitPlace,
+    ) -> Self {
+        let tx = PumpTx::placed(place, cfg.params, transport);
+        Self::made(
+            TableRef::of(dispatcher),
+            cfg,
+            policy,
+            runtime,
+            transport,
+            ExecutorPass::Hosted,
+            tx,
+        )
+    }
+
+    /// Make the JOIN beacon due now: the next step sends it, and the cadence runs from there, as
+    /// the AP group loop does when a JOIN is asked of it (`MulticastTxProducer::request_join`,
+    /// zenoh-pico's `zp_send_join`).
+    pub fn join_now(&mut self) {
+        if let Some(step) = &mut self.step {
+            step.ask_join();
+        }
+    }
+
+    /// The counters what the group receives and sends are counted into: the bytes of each
+    /// datagram received once, however many steps its walk takes, and each transport message and
+    /// network message decoded out of it; and each beacon, Close and frame the transmit state sent,
+    /// as the socket took it. `None` where no transmit state was made.
+    #[cfg(feature = "transport-stats")]
+    pub fn stats(&self) -> Option<&TransportStats> {
+        self.tx.stats()
+    }
+
+    /// Space on the meter of `shared` ([`JoinCells::meter`]), the cells of the join its holder
+    /// keeps and reads, each transport message the group receives, at the seam its counters count
+    /// it (`IntervalTap`), whether or not the build counts them.
+    #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
+    pub fn attach_meter(&mut self, shared: GroupShared<'a>) {
+        self.meter = Some(shared);
+    }
+
+    /// The pump with its own transmit state, the executor's pass taken as `pass` says.
+    #[cfg(not(feature = "session-slot"))]
+    fn with_pass(
+        dispatcher: TableRef<'a, MAX_PEERS>,
+        cfg: MulticastDriveConfig<'a>,
+        policy: &SessionPolicy,
+        runtime: &'a CoopRuntime<C>,
+        transport: &'a mut T,
         pass: ExecutorPass,
+    ) -> Self {
+        let tx = PumpTx::own(cfg.params, transport);
+        Self::made(dispatcher, cfg, policy, runtime, transport, pass, tx)
+    }
+
+    #[cfg_attr(not(feature = "reassembly"), allow(unused_variables))]
+    fn made(
+        mut dispatcher: TableRef<'a, MAX_PEERS>,
+        cfg: MulticastDriveConfig<'a>,
+        policy: &SessionPolicy,
+        runtime: &'a CoopRuntime<C>,
+        transport: &'a mut T,
+        pass: ExecutorPass,
+        tx: PumpTx<C>,
     ) -> Self {
         // The shared parameter-object SSOT (R311ls/R311lt).
         let MulticastDriveConfig {
@@ -1310,16 +1643,15 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // Idle -> LinkOpening, whose `open_multicast_link` takes the transport as
         // the session's link, and the machine hears whether it could. A
         // dispatcher already Running (a second drive of the same session) asks
-        // for nothing and keeps the link it has.
-        let created = dispatcher.create();
-        let lost_at_open = !perform_link_duties(dispatcher, transport, created);
-
-        let tx_sn = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
-        // Emit the first JOIN beacon immediately, then every join_interval_ms;
-        // the sweep runs on its own tick_ms cadence (the busy-poll equivalents
-        // of the AP loop's JOIN-due check + select! sweep tick).
-        let next_join_ms = clock.now_monotonic_ms();
-        let next_sweep_ms = clock.now_monotonic_ms();
+        // for nothing and keeps the link it has. A session with no transmit state opens nothing.
+        // The first JOIN beacon is owed at once, and the deadlines are read at the first step.
+        let step = tx.made().then(|| {
+            // SAFETY: nothing is handed out while the session is brought up.
+            let table = unsafe { dispatcher.exclusive() };
+            PumpStep::opened(table, &mut PumpLink(&mut *transport), None)
+        });
+        let lost_at_open = step.is_none();
+        let stepped_ms = clock.now_monotonic_ms();
         Self {
             dispatcher,
             params,
@@ -1329,17 +1661,9 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             clock,
             transport,
             pass,
-            tx_sn,
-            tx_scratch: [0; TX_SCRATCH_BYTES],
-            tx_backlog: TxBacklog::new(),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            staged: None,
-            next_join_ms,
-            next_sweep_ms,
+            tx,
+            step,
+            stepped_ms,
             iter: 0,
             lost_at_open,
             #[cfg(feature = "reassembly")]
@@ -1350,11 +1674,6 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 reasm.set_max_message_bytes(params.link_rx.max_message_size);
                 reasm
             },
-            #[cfg(feature = "reassembly")]
-            resume: None,
-            read_to_bound: false,
-            #[cfg(feature = "transport-stats")]
-            stats: None,
             #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
             meter: None,
         }
@@ -1362,68 +1681,60 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
 
     /// The peer table the pump drives, for a caller that reports its group.
     pub fn dispatcher(&self) -> &MulticastDispatcher<MAX_PEERS> {
-        self.dispatcher
+        self.dispatcher.get()
     }
 
     /// When the pump next has work that no datagram brings, as a reading of its runtime's clock
-    /// in microseconds: its JOIN beacon, and its sweep tick while the group holds a member or the
-    /// socket holds back a datagram of the data emit. A sweep evicts members, and each step offers
-    /// the socket what it refused; a group with neither has nothing to do on the tick. A host that
-    /// waits for the group's input waits no longer than this. A time already passed is a reading
-    /// at or before the clock's present one: the pump is due at once.
+    /// in microseconds: its held due (its JOIN beacon, its members' first lapse, its chains' first
+    /// deadline), and a tick past its last step while the socket holds back a datagram of the data
+    /// emit, which each step offers again. A host that waits for the group's input waits no longer
+    /// than this. A time already passed is a reading at or before the clock's present one: the
+    /// pump is due at once.
     pub fn next_due_us(&self) -> u64 {
-        // The datagram the transport keeps is read on at the next step, and no wait on the
-        // group's socket would see it.
-        #[cfg(feature = "reassembly")]
-        if self.resume.is_some() {
+        // A session never opened is due at once, to report its loss.
+        let due_ms = self.step.as_ref().map_or(Some(0), |step| {
+            // The datagram the transport keeps is read on at the next step, and no wait on the
+            // group's socket would see it.
+            if step.resumes() {
+                None
+            } else {
+                // `None` from the step: its deadlines are read anew at the next, due at once.
+                Some(step.held_due_ms().unwrap_or(0))
+            }
+        });
+        let Some(due_ms) = due_ms else {
             return self.runtime.clock().now_us();
-        }
-        let ticks = self.dispatcher.active_peers() > 0 || self.tx_held();
-        let due_ms = if ticks {
-            self.next_join_ms.min(self.next_sweep_ms)
+        };
+        let due_ms = if self.tx_held() {
+            due_ms.min(self.stepped_ms.saturating_add(self.tick_ms))
         } else {
-            self.next_join_ms
+            due_ms
         };
         // The deadlines are kept on the clock's epoch, so the reading they fall at is known with
         // no reading taken: a holder asks this after every step, a datagram's among them.
         self.clock.us_at_ms(due_ms)
     }
 
-    /// Whether the last step's reads ended on its bound ([`Self::step_reading`]'s `most`) and
-    /// not on a receive that found none, on the holder's gate or on a walk the holder had no room
-    /// to finish: the socket may hold more, which a holder that waits on it would not wait for.
-    /// A step that reads one datagram ([`Self::step`]) ends on its bound when it read one.
+    /// Whether the last step read its one datagram, and not ended on a receive that found none,
+    /// on the holder's gate or on a walk the holder had no room to finish: the socket may hold
+    /// more, which a holder that waits on it would not wait for.
     pub fn read_to_bound(&self) -> bool {
-        self.read_to_bound
+        self.step.as_ref().is_some_and(PumpStep::read_to_bound)
     }
 
-    /// Whether the socket had no room for a datagram of the data emit that the pump holds for its
-    /// next step.
+    /// Whether the transmit state's driver holds a frame the socket refused, which the pump offers
+    /// again first at its next step.
     pub fn tx_held(&self) -> bool {
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        if self.staged.as_ref().is_some_and(|stage| stage.holds()) {
-            return true;
-        }
-        self.tx_backlog.holds()
+        self.tx.holds()
     }
 
-    /// How many datagrams of the data emit were lost since the pump was made: to a send the stack
-    /// failed, and, on a build that keeps none back, to a socket with no room for them. With a
-    /// stage, its datagrams a failed send lost are counted too, whoever wrote them.
+    /// How many frames of the group were lost since the pump was made: to a send the stack failed,
+    /// and of what was sent at once, before it took a number, to the reply quota or a socket with
+    /// no room. A frame a full socket refused once it had its number is the transport's drop,
+    /// counted where the build counts (`transport-stats`). With a stage, its frames are counted
+    /// too, whoever wrote them.
     pub fn tx_lost(&self) -> u32 {
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        if let Some(stage) = self.staged.as_ref() {
-            return self.tx_backlog.lost.saturating_add(stage.lost());
-        }
-        self.tx_backlog.lost
+        self.tx.lost()
     }
 
     /// Advance the session by one iteration. `Some(outcome)` means the session
@@ -1434,7 +1745,15 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
     /// loop handled one per iteration. That is what bounds how long a group
     /// under a flood can keep the thread from a sibling session: one datagram,
     /// then the step returns and the task yields.
-    #[inline]
+    ///
+    /// The step is the session core's one body of a group's step (`GroupStep::step`), which
+    /// the read that steps a group where it lies takes too: the pump lends it the member table,
+    /// the transport, its transmit state as the host of what it sends beside the session's
+    /// messages (the frame the socket refused, the beacon, the pull seam, the executor's pass and
+    /// the test budget) and its members' chains. A stop asked is polled before the budget, so a
+    /// caller that asked gets `Stopped` on the iteration its request becomes visible, and a
+    /// carrier that went is the link lost (`LostCause::OsError`, as the AP loop reads a socket
+    /// that stopped working), before the budget too.
     pub fn step<'s, 'g, F, G>(
         &mut self,
         on_event: &mut F,
@@ -1445,87 +1764,22 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         F: EventSink,
         G: FnMut() -> Option<MulticastTxOffer<'g>>,
     {
-        let now_us = self.runtime.clock().now_us();
-        self.step_reading(
-            on_event,
-            next_tx,
-            should_stop,
-            core::num::NonZeroUsize::MIN,
-            now_us,
-        )
-    }
-
-    /// [`Self::step`], reading up to `most` inbound datagrams where it reads one: the stop, the
-    /// carrier, the clock, the beacon and the writes are done once for all of them, so a holder
-    /// that reads a burst of the group's datagrams on one turn pays them once a burst and not once
-    /// a datagram. The reads end at the first receive that finds none, at the holder's input gate,
-    /// which is asked before each datagram, and at a walk the holder had no room to finish. `most`
-    /// is what bounds how long a flood keeps the thread from a sibling session; the burst is one
-    /// iteration of the test budget, and the sweep runs on a step that read none, as with one.
-    /// Whether the reads ended on `most` is told by [`Self::read_to_bound`].
-    ///
-    /// `now_us` is the holder's reading of the runtime's clock, which the step's beacon, sweep
-    /// and member stamps are measured by: a holder that read the clock for its own turn hands that
-    /// reading on, so the step takes none.
-    pub fn step_reading<'s, 'g, F, G>(
-        &mut self,
-        on_event: &mut F,
-        next_tx: &mut G,
-        should_stop: Option<&mut (dyn FnMut() -> bool + 's)>,
-        most: core::num::NonZeroUsize,
-        now_us: u64,
-    ) -> Option<MulticastOutcome>
-    where
-        F: EventSink,
-        G: FnMut() -> Option<MulticastTxOffer<'g>>,
-    {
         if core::mem::take(&mut self.lost_at_open) {
-            // The open failed at bring-up and the session is already Stopped:
-            // reported once, as the lost link it is, with nothing sent.
+            // No transmit state was made, so nothing was opened: reported once, as the lost link
+            // it is, with nothing sent.
             return Some(MulticastOutcome::LinkLost(LostCause::OsError));
         }
-        // The body below is the synchronous loop's, verbatim but for these
-        // names: each is a disjoint borrow of one field.
-        let pass = self.pass;
-        let runtime = self.runtime;
-        let params = self.params;
-        let tick_ms = self.tick_ms;
-        let max_iters = self.max_iters;
-        let dispatcher = &mut *self.dispatcher;
-        let transport = &mut *self.transport;
-        let clock = &self.clock;
-        let tx_sn = &mut self.tx_sn;
-        let tx_scratch = &mut self.tx_scratch[..];
-        let tx_backlog = &mut self.tx_backlog;
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        let staged = &self.staged;
-        let next_join_ms = &mut self.next_join_ms;
-        let next_sweep_ms = &mut self.next_sweep_ms;
-        let iter = &mut self.iter;
-        #[cfg(feature = "reassembly")]
-        let reasm = &mut self.reasm;
-        #[cfg(feature = "reassembly")]
-        let resume = &mut self.resume;
-        let read_to_bound = &mut self.read_to_bound;
-        // A stage's counters are the group's: its sends are counted there by its walk.
-        #[cfg(all(
-            feature = "transport-stats",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        let stats = &match staged.as_deref() {
-            Some(stage) => Some(stage.stats()),
-            None => self.stats.as_deref(),
+        let Some(step) = self.step.as_mut() else {
+            return Some(MulticastOutcome::Stopped);
         };
-        #[cfg(all(
-            feature = "transport-stats",
-            not(all(not(feature = "session-slot"), feature = "codec-push"))
-        ))]
-        let stats = &self.stats.as_deref();
+        let clock = &self.clock;
+        let now = clock.ms_at(self.runtime.clock().now_us());
+        self.stepped_ms = now;
+        let stop = should_stop.is_some_and(|ask| ask());
+        let tx = &self.tx;
+        // The transmit state's counters are the group's: its sends are counted there by its walk.
+        #[cfg(feature = "transport-stats")]
+        let stats = &tx.stats();
         #[cfg(not(feature = "transport-stats"))]
         let stats = &();
         // The low 32 bits of the microsecond clock: the meter reads spans modulo 2^32.
@@ -1540,377 +1794,39 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         });
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-
-        if !dispatcher.is_running() {
-            return Some(MulticastOutcome::Stopped);
-        }
-        // R2375 — GRACEFUL STOP: the §3.1 Running -> Stopped event, the MCU twin
-        // of the AP loop's `select!` shutdown arm. POLLED at the top of the
-        // iteration rather than raced against RX because this is a busy-poll
-        // loop, not a `select!`: there is no concurrency here for a signal to be
-        // lost to, and a fixed position is what keeps the terminal reproducible
-        // under the frozen clock the MCU lanes drive.
-        //
-        // BEFORE the `max_iters` budget, deliberately: a caller that has asked
-        // to stop must get `Stopped` on the iteration its request becomes
-        // visible, not `IterationLimit` because the budget happened to run out
-        // on the same one. The budget stays the terminal for a caller that never
-        // asks.
-        let stop_requested = match should_stop {
-            Some(ask) => ask(),
-            None => false,
+        let mut host = PumpHost {
+            tx,
+            next_tx,
+            pass: self.pass,
+            runtime: self.runtime,
+            iter: &mut self.iter,
+            max_iters: self.max_iters,
         };
-        if stop_requested {
-            // R311y782 gave the AP loop's departure a WIRE half; until this
-            // round the MCU loop had no departure point to put one on, so an
-            // MCU member left the group silently and every peer held its entry
-            // until the lease expired. Announce first, THEN tear down — the
-            // order both upstreams use (zenoh `multicast/transport.rs:204-229`,
-            // pico `multicast/transport.c:164-171`), and the same one the AP
-            // stop arm takes.
-            //
-            // Best-effort like the JOIN beacon: multicast UDP has no
-            // acknowledgement, and a node already leaving has no recovery to
-            // take — its peers fall back to the lease sweep, which is exactly
-            // the pre-round behaviour. `send_to_group` already drops the error.
-            //
-            // What the session staged, a batch window's open frames among them, is written
-            // ahead of the Close, as zenoh-pico sends its batch before a transport message
-            // (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_t_msg_inner(`)
-            // and the tokio engine's group flushes its window before it queues one: a window
-            // the program left open is not lost with the link.
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            if let Some(stage) = staged.as_ref() {
-                #[cfg(feature = "transport-batching")]
-                stage.batch_flush();
-                let _ = stage.offer_held();
-            }
-            let mut dgram = [0u8; 2];
-            if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
-                .ok()
-                .and_then(|len| dgram.get(..len))
-            {
-                transport.send_to_group(close);
-                stats.datagram_sent(close.len(), 1);
-            }
-            // Pump before returning so the datagram actually LEAVES. The body
-            // does the same after its TX drain, and for the same reason: on a
-            // loopback netif `send_to` only queues, so without this the loop
-            // would return having stopped WITHOUT having announced — and those
-            // are different claims (the AP twin keeps its `JoinHandle` alive to
-            // tell them apart).
-            transport.service();
-            if pass == ExecutorPass::Inline {
-                runtime.run_until_idle();
-            }
-            // Drive the transition rather than just returning: its
-            // `release_multicast_link` clears the peer table and closes the
-            // transport, after the Close above has left, exactly as the
-            // link-loss path does. Returning the outcome without it would leave
-            // a Stopped session still holding peers and its socket.
-            let stopped = dispatcher.stop();
-            perform_link_duties(dispatcher, transport, stopped);
-            return Some(MulticastOutcome::Stopped);
-        }
-        // R2390 — LINK LOSS: the third way out, and the one this loop did not
-        // have. The AP twin gets `LinkEvent::Lost` from a socket recv error
-        // (`udp_pipeline.rs:595`); a busy-poll receive cannot carry it,
-        // because an empty queue is what a QUIET group looks like too. The
-        // carrier is where the two are distinguishable: lwIP's port driver
-        // reports it (`netif_set_link_up` / `_down`) and
-        // `LwipLink::any_link_is_up` reads it, so this is a real event off the
-        // stack rather than a signal the host has to supply.
-        //
-        // `notify_link_lost()` rather than `stop()`: they are different §3.1
-        // transitions with the same peer-table consequence, and the FSM half
-        // has carried the distinction since R311lt. NO departing Close is sent
-        // — the AP loop does not send one either, and it could not arrive: the
-        // interface that would carry it is the one that went away. A member's
-        // peers fall back to the lease sweep, which is what an unannounced
-        // departure has always meant.
-        //
-        // AFTER the stop poll and BEFORE the budget, for the same reason the
-        // stop poll sits where it does: a caller that asked to stop gets
-        // `Stopped` even on a dead link (its request is the older fact), while
-        // a link that dropped is a REAL terminal and must not be reported as
-        // the test guard `IterationLimit` because the budget happened to run
-        // out on the same iteration.
-        if !transport.carrier_up() {
-            let lost = dispatcher.notify_link_lost();
-            perform_link_duties(dispatcher, transport, lost);
-            // `OsError` is the AP's cause for a socket that stopped working
-            // (`udp_pipeline.rs:596`), which is what a dropped carrier is here:
-            // not a peer's announced departure (`PeerClosed`) and not a lease
-            // that ran out (`Timeout`).
-            return Some(MulticastOutcome::LinkLost(LostCause::OsError));
-        }
-        if let Some(limit) = max_iters {
-            if *iter >= limit {
-                return Some(MulticastOutcome::IterationLimit);
-            }
-            *iter = (*iter).saturating_add(1);
-        }
-
-        let now = clock.ms_at(now_us);
-        // What the socket had no room for at an earlier step goes first. A JOIN waits behind it:
-        // the beacon advertises the sequence numbers those datagrams carry as sent, and a member
-        // that read it first would drop them as stale when they came.
-        let mut full = tx_backlog.offer_held(&mut *transport, stats);
-        // A stage's driver offers first the frame the socket refused, the same way.
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        if let Some(stage) = staged.as_ref() {
-            full = stage.offer_held() || full;
-        }
-        // JoinEmit: multicast the self-advertising JOIN beacon when due.
-        if now >= *next_join_ms && !full {
-            // With a stage, a batch window's open frames are handed to its driver at the beacon, as
-            // zenoh-pico sends its batch before a transport message and the tokio engine's group
-            // flushes its window before it queues a JOIN: a window the program leaves open holds
-            // what it holds until the next beacon at the latest. The beacon then advertises the
-            // numbers the stage handed its driver, on the lane of a frame the driver holds that
-            // frame's own, so a member that reads it still takes the frame when it leaves. A pump
-            // given a stage numbers nothing itself, so the JOIN is the stage's to write
-            // (`GroupTxAnswers::write_join`), which also lets the stage's frames leave behind it.
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            ))]
-            let by_stage = match staged.as_ref() {
-                Some(stage) => {
-                    // The beacon leaves whatever room the socket has.
-                    stage.write_join(&mut |join| {
-                        transport.send_to_group(join);
-                        stats.datagram_sent(join.len(), 1);
-                        true
-                    });
-                    true
-                }
-                None => false,
-            };
-            #[cfg(not(all(
-                feature = "alloc",
-                not(feature = "session-slot"),
-                feature = "codec-push"
-            )))]
-            let by_stage = false;
-            // R311y227 — the DEFAULT conduit's live SNs (the single-conduit
-            // beacon); a qos group additionally advertises per-priority ext_qos (C2).
-            // Written into an array on the stack (`encode_join_into_slice` is the
-            // JOIN `encode_join` is, byte for byte, over a heap vector), so the
-            // beacon takes nothing from an allocator on either profile.
-            if !by_stage {
-                let mut beacon = [0u8; JOIN_MAX_BYTES];
-                if let Some(join) = encode_join_into_slice(params, tx_sn, &mut beacon)
-                    .ok()
-                    .and_then(|len| beacon.get(..len))
-                {
-                    transport.send_to_group(join);
-                    stats.datagram_sent(join.len(), 1);
-                }
-            }
-            *next_join_ms = now.saturating_add(params.join_interval_ms);
-        }
-
-        // TxData: drain the application's pending outbound items, framing each
-        // through the shared multicast_tx_emit_offer SSOT (the same the AP loop
-        // calls the heap form of) and multicasting it to the group. Drained right
-        // after the JOIN beacon so the datagrams ride THIS iteration's
-        // run_until_idle. The send is best-effort (multicast UDP); the SSOT's
-        // per-variant reliability flag is inert here (the MCU group socket takes
-        // no reliability arg). Every forwarded variant — Push, queryable
-        // Response / ResponseFinal, liveliness DeclareReply — routes through the
-        // one SSOT, so this drain is variant-agnostic (the item carries which).
-        // With no TX body codec the offer is uninhabited, so `next_tx` can only
-        // yield `None` and the loop body is never entered.
-        //
-        // A socket with no room ends the drain for this step: what it did not take waits for
-        // the next one (`TxBacklog`), and what is still queued stays queued, where a sender
-        // whose message finds the queue full waits for room as it would on the tokio group's.
-        //
-        // A stage numbers what the pull seam yields as it numbers its producers' messages, and sends
-        // it at once.
-        #[cfg(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        ))]
-        let staged_tx = match staged.as_ref() {
-            Some(stage) => {
-                // Pulled while the stage has a reply slot for it; the rest waits on the seam. Each is
-                // handed on lent, so the encoders of an owned message are compiled with this seam,
-                // and with none for a seam that yields nothing, not with the stage's methods.
-                while stage.has_reply_slot() {
-                    let Some(offer) = next_tx() else {
-                        break;
-                    };
-                    wz_session_core::multicast_tx::multicast_tx_item_encoded(&offer, |message| {
-                        stage.admit_reply(message)
-                    });
-                }
-                true
-            }
-            None => false,
-        };
-        #[cfg(not(all(
-            feature = "alloc",
-            not(feature = "session-slot"),
-            feature = "codec-push"
-        )))]
-        let staged_tx = false;
-        while !full && !staged_tx {
-            let Some(offer) = next_tx() else {
-                break;
-            };
-            multicast_tx_emit_offer(offer, tx_sn, params, tx_scratch, &mut |datagram| {
-                full = tx_backlog.send(&mut *transport, datagram, full, stats);
-            });
-        }
-
-        // Drive the stack's input path (lwIP: loopback / QEMU shape) + the runtime
-        // task pool + deadline-keyed timers. Real-NIC deploys drive netif input
-        // from the RX ISR instead.
-        transport.service();
-        if pass == ExecutorPass::Inline {
-            runtime.run_until_idle();
-        }
-
-        // Inbound datagrams? Classify + dispatch each, up to `most` of them, then loop promptly
-        // for the next (the busy-poll equivalent of the AP loop's RX select arm). A holder with no
-        // room for what the group delivers is handed nothing: the datagram waits in the transport.
-        // A transport that keeps its datagram lets the walk stop where the holder has no room,
-        // and lends the same datagram again at the next step.
         #[cfg(feature = "reassembly")]
-        let may_stop = transport.keeps_input();
-        let mut received = false;
-        let mut read: usize = 0;
-        while read < most.get() {
-            // Asked before each datagram: a transport that lends its datagram until its next
-            // receive is not asked for another while the holder still reads the one it lent.
-            // The session's sink says whether it has room for what the group delivers: before
-            // each datagram here, and before each further message and record of one the transport
-            // keeps, in the walk.
-            if !on_event.takes_another() {
-                break;
-            }
-            #[cfg(feature = "reassembly")]
-            let mut stopped = None;
-            let took = transport.recv_with(&mut |bytes, src| {
-                // R311lv/R311mf/R311mh — the shared RX dispatch SSOTs: JOIN admit /
-                // Frame admit-and-fan / KeepAlive refresh PLUS the reassembly-
-                // divergent tail (out-of-order-chain abort + Fragment reassembly +
-                // per-peer chain death at Close) all live in `wz_session_core`, so
-                // the AP + MCU loops share one home and own only the IO + clock
-                // structure. A reassembly build drives the reassembly-aware dispatch
-                // (the Router is the loop's); without it the loop calls the bare
-                // classify and acts only on Close (FrameOutOfOrder / Fragment are
-                // no-ops without a Router — pico's fragmentation-off behaviour).
-                #[cfg(feature = "reassembly")]
-                {
-                    let walked_from = resume.take();
-                    // A kept datagram walked on from where it stopped was counted at its first
-                    // walk.
-                    #[cfg(feature = "transport-stats")]
-                    if walked_from.is_none() {
-                        stats.datagram_received(bytes.len());
-                    }
-                    stopped = dispatch_multicast_inbound_kept(
-                        dispatcher,
-                        reasm,
-                        params,
-                        wz_session_core::multicast_rx::GroupDatagram {
-                            bytes,
-                            src,
-                            now_ms: now,
-                        },
-                        wz_session_core::multicast_rx::GroupWalk {
-                            resume: walked_from,
-                            may_stop,
-                        },
-                        &mut *on_event,
-                        // The holder's counters, and none on an MCU image, which builds
-                        // without `transport-stats`.
-                        stats,
-                    );
-                }
-                #[cfg(all(not(feature = "reassembly"), feature = "transport-stats"))]
-                stats.datagram_received(bytes.len());
-                #[cfg(not(feature = "reassembly"))]
-                let next = dispatch_multicast_inbound(
-                    dispatcher,
-                    params,
-                    bytes,
-                    src,
-                    now,
-                    &mut |event: IterationEvent<'_, '_>| on_event.event(event),
-                    stats,
-                );
-                #[cfg(not(feature = "reassembly"))]
-                if let MulticastRxNext::Close = next {
-                    // R311y784 — the MCU twin of the AP loop's announced departure.
-                    // Both loops fire the identical event so an application's
-                    // membership view does not depend on which profile it runs on;
-                    // that is the same argument the shared RX/TX SSOTs already make.
-                    dispatcher.close_by_src_with(src, |lost| {
-                        on_event.event(IterationEvent::MulticastPeerLost(lost));
-                    });
-                }
-            });
-            #[cfg(feature = "reassembly")]
-            if let Some(stopped) = stopped {
-                transport.keep();
-                *resume = Some(stopped);
-                received |= took;
-                break;
-            }
-            if !took {
-                break;
-            }
-            received = true;
-            read = read.saturating_add(1);
-        }
-        *read_to_bound = read == most.get();
-        if received {
-            return None;
-        }
-
-        // PeerSweep: evict peers past their advertised lease on the tick_ms
-        // cadence (idempotent; sweeping more often only sharpens eviction).
-        // R311mh — under `reassembly` the deadline-reclaim + evict-with-chain-
-        // abort tail is the shared multicast_rx sweep SSOT (the AP loop calls
-        // its whole-datagram twin), retracting what an expired member held in
-        // the form the kept walk above hands records; a non-reassembly loop
-        // calls the bare sweep.
-        if now >= *next_sweep_ms {
-            #[cfg(feature = "reassembly")]
-            sweep_multicast_kept(dispatcher, reasm, now, &mut |event: IterationEvent<
-                '_,
-                '_,
-            >| {
-                on_event.event(event)
-            });
-            #[cfg(not(feature = "reassembly"))]
-            dispatcher.sweep_with(
-                now,
-                |_| {},
-                |lost| on_event.event(IterationEvent::MulticastPeerLost(lost)),
-            );
-            *next_sweep_ms = now.saturating_add(tick_ms);
-        }
-        None
+        let chains = &mut self.reasm;
+        #[cfg(not(feature = "reassembly"))]
+        let chains = &mut NoChains;
+        step.step(
+            StepInput {
+                params: self.params,
+                now_ms: now,
+                most: core::num::NonZeroUsize::MIN,
+                stop,
+            },
+            StepParts {
+                table: &mut self.dispatcher,
+                link: &mut PumpLink(&mut *self.transport),
+                host: &mut host,
+                chains,
+            },
+            on_event,
+            stats,
+        )
     }
 }
 
 /// What a multicast session OWNS when it runs as a task: everything
-/// [`run_multicast_session_with_shutdown`] borrows from its caller's stack,
+/// `run_multicast_session_with_shutdown` borrows from its caller's stack,
 /// which a detached task cannot do.
 ///
 /// Open-debt item 900. The heap profiles hold this in the task's future, so its
@@ -1942,12 +1858,13 @@ pub struct MulticastSession<T: GroupTransport, const MAX_PEERS: usize> {
 /// [`MulticastPump::step`] once per executor pass and awaits [`yield_now`]
 /// between steps, so every other task in the set (a unicast client session,
 /// for one) gets a turn each time round. The synchronous
-/// [`run_multicast_session_with_shutdown`] runs the same step and keeps the
+/// `run_multicast_session_with_shutdown` runs the same step and keeps the
 /// thread until the session ends, which is why it cannot share a program with
 /// a second session.
 ///
 /// `should_stop` is the same graceful-stop predicate the synchronous entry
 /// takes; pass `|| false` for a session that runs until its link is lost.
+#[cfg(not(feature = "session-slot"))]
 pub async fn multicast_session_task<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
     session: MulticastSession<T, MAX_PEERS>,
@@ -1972,7 +1889,7 @@ where
     } = session;
     drive_group_session(
         runtime,
-        &mut dispatcher,
+        TableRef::of(&mut dispatcher),
         transport,
         params,
         &policy,
@@ -1993,15 +1910,16 @@ where
 /// next due, the meter), and the stage its producers push onto. Empty on the slot
 /// profile, whose image steps its group itself.
 #[derive(Default)]
+#[cfg(not(feature = "session-slot"))]
 struct GroupHolding {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    shared: Option<GroupShared>,
+    shared: Option<GroupShared<'static>>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    tx_stage: Option<alloc::rc::Rc<dyn GroupTxAnswers>>,
+    tx_stage: Option<&'static dyn GroupTxAnswers>,
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -2009,17 +1927,16 @@ struct GroupHolding {
         target_has_atomic = "ptr"
     ))]
     member_watch: Option<wz_session_core::multicast_dispatch::MemberWatch>,
-    #[cfg(feature = "transport-stats")]
-    stats: Option<alloc::rc::Rc<TransportStats>>,
 }
 
 /// The loop of a multicast session task over a dispatcher it is lent: the part of
-/// [`multicast_session_task`] and [`multicast_session_task_seeded`] that does not depend on where
+/// `multicast_session_task` and `multicast_session_task_seeded` that does not depend on where
 /// the dispatcher was built. What `holding` holds is read, and written, around each step.
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(feature = "session-slot"))]
 async fn drive_group_session<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
+    dispatcher: TableRef<'_, MAX_PEERS>,
     mut transport: T,
     params: MulticastParams,
     policy: &SessionPolicy,
@@ -2053,8 +1970,6 @@ where
             target_has_atomic = "ptr"
         ))]
         member_watch,
-        #[cfg(feature = "transport-stats")]
-        stats,
     } = holding;
     #[cfg(all(
         feature = "alloc",
@@ -2062,39 +1977,31 @@ where
         feature = "face-departures",
         target_has_atomic = "ptr"
     ))]
-    dispatcher.set_member_watch(member_watch);
-    let mut pump = MulticastPump::new(
-        dispatcher,
-        MulticastDriveConfig {
-            params: &params,
-            tick_ms,
-            max_iters,
-        },
-        policy,
-        &runtime,
-        &mut transport,
-    );
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        feature = "codec-push"
-    ))]
-    if let Some(stage) = tx_stage {
-        pump.attach_tx_stage(stage);
-    }
-    #[cfg(feature = "transport-stats")]
-    if let Some(stats) = stats {
-        pump.attach_stats(stats);
-    }
+    let dispatcher = {
+        let mut table = dispatcher;
+        // SAFETY: nothing is handed out before the pump is made.
+        unsafe { table.exclusive() }.set_member_watch(member_watch);
+        table
+    };
+    let config = MulticastDriveConfig {
+        params: &params,
+        tick_ms,
+        max_iters,
+    };
+    // A holder whose producers send through a stage of their own has the pump send through it too.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    let mut pump = match tx_stage {
+        Some(stage) => {
+            MulticastPump::over_shared(dispatcher, config, policy, &runtime, &mut transport, stage)
+        }
+        None => MulticastPump::over(dispatcher, config, policy, &runtime, &mut transport),
+    };
+    #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
+    let mut pump = MulticastPump::over(dispatcher, config, policy, &runtime, &mut transport);
     #[cfg(all(feature = "resource-snapshot", not(feature = "session-slot")))]
     if let Some(shared) = &shared {
-        pump.attach_meter(shared.clone());
+        pump.attach_meter(*shared);
     }
-    // The holder reads the members off the table between the steps, under the lock it steps the
-    // session under; the lend is withdrawn whichever way the loop ends, a drop of the task among
-    // them.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    let lent = MembersLent(shared.as_ref());
     loop {
         // A JOIN the session's holder asked for is sent at this step.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2109,38 +2016,7 @@ where
         if let Some(shared) = &shared {
             shared.publish_due(pump.next_due_us());
         }
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        lent.lend(pump.dispatcher());
         yield_now().await;
-    }
-}
-
-/// The member table a group's task lends its holder between its steps ([`GroupShared::members`]),
-/// lent again after each step and withdrawn when the task's loop ends or the task is dropped.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-struct MembersLent<'s>(Option<&'s GroupShared>);
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl MembersLent<'_> {
-    /// Lend `table`, the task's, until the next step changes it.
-    fn lend<const MAX_PEERS: usize>(&self, table: &MulticastDispatcher<MAX_PEERS>) {
-        if let Some(shared) = self.0 {
-            let table: &(dyn core::any::Any + 'static) = table;
-            // SAFETY: the table lies in the task's state, where it stays while the task lives; the
-            // next step changes it only after the holder's reads under the lock the session is
-            // stepped under, and the lend is withdrawn before the table goes (`Drop`).
-            unsafe { shared.lend_members(Some(core::ptr::NonNull::from(table))) };
-        }
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl Drop for MembersLent<'_> {
-    fn drop(&mut self) {
-        if let Some(shared) = self.0 {
-            // SAFETY: withdrawing a lend makes no table readable.
-            unsafe { shared.lend_members(None) };
-        }
     }
 }
 
@@ -2152,7 +2028,8 @@ impl Drop for MembersLent<'_> {
 /// its own stack, moves it into the session and moves the session into the task: the caller's
 /// frame held two of it at once in the two-session image (16,208 bytes against a budget of 16,384).
 /// The seed is small, so the task is spawned from a few hundred bytes and
-/// [`multicast_session_task_seeded`] builds the dispatcher where the task keeps it.
+/// `multicast_session_task_seeded` builds the dispatcher where the task keeps it.
+#[cfg(not(feature = "session-slot"))]
 pub struct MulticastSessionSeed<T: GroupTransport, const MAX_PEERS: usize> {
     config: MulticastConfig,
     transport: T,
@@ -2164,6 +2041,7 @@ pub struct MulticastSessionSeed<T: GroupTransport, const MAX_PEERS: usize> {
     holding: GroupHolding,
 }
 
+#[cfg(not(feature = "session-slot"))]
 impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEERS> {
     /// A seed over the group `transport`, with the same parameters, snapshot and cadence as the
     /// fields of [`MulticastSession`] of those names, and no test budget.
@@ -2192,14 +2070,15 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
     }
 
     /// The session shares the cells of its join with its holder, who keeps the value typed
-    /// ([`GroupShared`]): it sends its JOIN at the step after the holder asks for one
-    /// ([`GroupShared::ask_join`]), as well as on its cadence; it publishes there, after each of
-    /// its steps, when it is next due with nothing arriving on it ([`GroupShared::due_us`]), which
+    /// ([`JoinCells`], reached through a [`GroupShared`]): it sends its JOIN at the step after the
+    /// holder asks for one ([`JoinCells::ask_join`]), as well as on its cadence; it publishes there,
+    /// after each of its steps, when it is next due with nothing arriving on it
+    /// ([`JoinCells::due_us`]), which
     /// the holder waits for the group's input no longer than; and, with `resource-snapshot`, it
     /// spaces each transport message it receives on the value's meter
     /// (`MulticastPump::attach_meter`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub fn with_shared(mut self, shared: GroupShared) -> Self {
+    pub fn with_shared(mut self, shared: GroupShared<'static>) -> Self {
         self.holding.shared = Some(shared);
         self
     }
@@ -2222,23 +2101,14 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
         self
     }
 
-    /// The session counts what it receives and what it sends itself into `stats`
-    /// ([`MulticastPump::attach_stats`]): the holder keeps a clone of `stats` and reads it. A
-    /// session given a stage counts into the stage's counters instead.
-    #[cfg(feature = "transport-stats")]
-    pub fn with_stats(mut self, stats: alloc::rc::Rc<TransportStats>) -> Self {
-        self.holding.stats = Some(stats);
-        self
-    }
-
     /// The session reads `stage`, which the holder's producers send through framed and numbered
-    /// ([`MulticastPump::attach_tx_stage`]): the holder keeps the stage and sends through it.
+    /// ([`MulticastPump::over_shared`]): the holder keeps the stage and sends through it.
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
         feature = "codec-push"
     ))]
-    pub fn with_tx_stage(mut self, stage: alloc::rc::Rc<dyn GroupTxAnswers>) -> Self {
+    pub fn with_tx_stage(mut self, stage: &'static dyn GroupTxAnswers) -> Self {
         self.holding.tx_stage = Some(stage);
         self
     }
@@ -2247,8 +2117,10 @@ impl<T: GroupTransport, const MAX_PEERS: usize> MulticastSessionSeed<T, MAX_PEER
 /// A dispatcher built inside a slot its owner keeps, and dropped there: the guard that makes
 /// [`MulticastDispatcher::new_in_place`] usable for a value that must be dropped, which a bare
 /// `MaybeUninit` is not.
+#[cfg(not(feature = "session-slot"))]
 struct Placed<'s, const MAX_PEERS: usize>(&'s mut MaybeUninit<MulticastDispatcher<MAX_PEERS>>);
 
+#[cfg(not(feature = "session-slot"))]
 impl<'s, const MAX_PEERS: usize> Placed<'s, MAX_PEERS> {
     /// The dispatcher over `config`, written into `slot`, which may be uninitialised.
     fn build(
@@ -2265,6 +2137,7 @@ impl<'s, const MAX_PEERS: usize> Placed<'s, MAX_PEERS> {
     }
 }
 
+#[cfg(not(feature = "session-slot"))]
 impl<const MAX_PEERS: usize> Drop for Placed<'_, MAX_PEERS> {
     fn drop(&mut self) {
         // SAFETY: as in `get`, the slot holds a dispatcher, and nothing else drops it.
@@ -2272,8 +2145,9 @@ impl<const MAX_PEERS: usize> Drop for Placed<'_, MAX_PEERS> {
     }
 }
 
-/// [`multicast_session_task`] from a [`MulticastSessionSeed`]: the same task, with the dispatcher
+/// `multicast_session_task` from a `MulticastSessionSeed`: the same task, with the dispatcher
 /// built inside the future's own state when the task first runs, and not moved into it.
+#[cfg(not(feature = "session-slot"))]
 pub async fn multicast_session_task_seeded<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
     seed: MulticastSessionSeed<T, MAX_PEERS>,
@@ -2303,7 +2177,7 @@ where
     let mut dispatcher = Placed::<MAX_PEERS>::build(&mut slot, config);
     drive_group_session(
         runtime,
-        dispatcher.get(),
+        TableRef::of(dispatcher.get()),
         transport,
         params,
         &policy,
@@ -2318,7 +2192,7 @@ where
 }
 
 /// Spawn one MCU multicast session onto `local` and return its join handle —
-/// [`multicast_session_task`] on the local set's own runtime, so the session
+/// `multicast_session_task` on the local set's own runtime, so the session
 /// cannot ride a different runtime from the one the set pumps. The multicast
 /// twin of `spawn_session` (absent under `session-slot`).
 ///
@@ -2350,7 +2224,7 @@ where
     ))
 }
 
-/// [`spawn_multicast_session`] from a [`MulticastSessionSeed`]: the dispatcher is built in the
+/// [`spawn_multicast_session`] from a `MulticastSessionSeed`: the dispatcher is built in the
 /// task and not on the caller's stack, which is what keeps a caller's frame small when it spawns
 /// the group session beside others (absent under `session-slot`, for the reason above).
 #[cfg(not(feature = "session-slot"))]
@@ -2403,6 +2277,103 @@ where
     })
 }
 
+/// [`multicast_session_task_seeded`] over a member table its holder keeps for as long as the group
+/// lives ([`TablePlace`]) where it keeps the group's row: the task builds the table there at the
+/// group's first session and renews it at each after ([`TablePlace::prepare`]), and steps it
+/// through a handle ([`MulticastPump::over`]), so the holder reads the members, and the departures
+/// held untold, off the same table between the task's steps and once the task has ended.
+///
+/// # Safety
+///
+/// The place lies whole at `table` and neither moves nor goes while the task lives: its holder
+/// runs the task to its end, or drops it unpolled, before it lets the place go. Every other
+/// reference to the place is a shared one, made under the lock the holder runs the task's passes
+/// under (`TablePlace::read`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub async unsafe fn multicast_session_task_over<'g, C, T, F, G, H, const MAX_PEERS: usize>(
+    runtime: CoopRuntime<C>,
+    seed: MulticastSessionSeed<T, MAX_PEERS>,
+    table: core::ptr::NonNull<TablePlace<MAX_PEERS>>,
+    on_event: F,
+    next_tx: G,
+    should_stop: H,
+) -> MulticastOutcome
+where
+    C: ClockSource,
+    T: GroupTransport,
+    F: EventSink,
+    G: FnMut() -> Option<MulticastTxOffer<'g>>,
+    H: FnMut() -> bool,
+{
+    let MulticastSessionSeed {
+        config,
+        transport,
+        params,
+        policy,
+        tick_ms,
+        max_iters,
+        holding,
+    } = seed;
+    // SAFETY: the place lies whole at `table` for as long as the task lives, reached elsewhere
+    // through shared references alone (the contract of this function).
+    let table = unsafe { table.as_ref() };
+    // SAFETY: the task's first step runs where its holder runs its tasks, with no other step of
+    // the table under way (the session before ended before this one was spawned) and no reader of
+    // the holder's reaching it, as the holder reads it only between the passes of its tasks.
+    unsafe { table.prepare(config) };
+    // SAFETY: the holder reads the table only between the passes of its tasks, under the lock it
+    // runs them under, and the pump changes it only between two hand-outs.
+    let Some(handle) = (unsafe { table.handle() }) else {
+        return MulticastOutcome::Stopped;
+    };
+    drive_group_session(
+        runtime,
+        handle,
+        transport,
+        params,
+        &policy,
+        tick_ms,
+        max_iters,
+        on_event,
+        next_tx,
+        should_stop,
+        holding,
+    )
+    .await
+}
+
+/// [`try_spawn_multicast_session_seeded`] over the member table placed at `table`, which the
+/// holder keeps for as long as the group lives ([`multicast_session_task_over`]).
+///
+/// # Safety
+///
+/// As for [`multicast_session_task_over`]: the place lies whole at `table` and neither moves nor
+/// goes while the task lives (its holder runs the task to its end, or drops it unpolled, before it
+/// lets the place go), and every other reference to it is a shared one, made under the lock the
+/// holder runs the task's passes under (`TablePlace::read`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub unsafe fn try_spawn_multicast_session_over<C, T, F, G, H, const MAX_PEERS: usize>(
+    local: &CoopLocalSet<C>,
+    seed: MulticastSessionSeed<T, MAX_PEERS>,
+    table: core::ptr::NonNull<TablePlace<MAX_PEERS>>,
+    on_event: F,
+    next_tx: G,
+    should_stop: H,
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+where
+    C: ClockSource + 'static,
+    T: GroupTransport + 'static,
+    F: EventSink + 'static,
+    G: FnMut() -> Option<MulticastTxOffer<'static>> + 'static,
+    H: FnMut() -> bool + 'static,
+{
+    let runtime = local.runtime().clone();
+    local.spawn_local_with(move || {
+        // SAFETY: the caller's contract is the task's.
+        unsafe { multicast_session_task_over(runtime, seed, table, on_event, next_tx, should_stop) }
+    })
+}
+
 // ─────────── the multicast pump in a cell of a table the image declares ───────────
 //
 // Fixed-memory step S9c. The multicast session is the peer table (`MAX_PEERS`
@@ -2439,6 +2410,9 @@ struct MulticastCell<C: ClockSource + 'static, T: GroupTransport + 'static, cons
     session: core::cell::UnsafeCell<core::mem::MaybeUninit<MulticastSession<T, MAX_PEERS>>>,
     runtime: core::cell::UnsafeCell<core::mem::MaybeUninit<CoopRuntime<C>>>,
     pump: core::cell::UnsafeCell<core::mem::MaybeUninit<MulticastPump<'static, C, T, MAX_PEERS>>>,
+    /// Where the driver of the pump's transmit state lies: placed when the pump is made, and given
+    /// back when the pump, which holds the last sink of it, is dropped.
+    transmit: TransmitPlace,
 }
 
 #[cfg(feature = "session-slot")]
@@ -2452,6 +2426,7 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
             session: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             runtime: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             pump: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            transmit: TransmitPlace::new(),
         }
     }
 }
@@ -2585,7 +2560,7 @@ impl<
                 tick_ms,
                 max_iters,
             } = session_place;
-            let pump = MulticastPump::new(
+            let pump = MulticastPump::placed(
                 dispatcher,
                 MulticastDriveConfig {
                     params: &*params,
@@ -2595,6 +2570,7 @@ impl<
                 policy,
                 runtime_place,
                 transport,
+                &cell.transmit,
             );
             (*cell.pump.get()).write(pump);
         }
@@ -2646,8 +2622,7 @@ impl<C: ClockSource + 'static, T: GroupTransport + 'static, const MAX_PEERS: usi
         unsafe { (*self.cell.pump.get()).assume_init_mut() }
     }
 
-    /// How many datagrams of the session's data emit were lost ([`MulticastPump::tx_lost`]): this
-    /// profile keeps none back, so one its socket had no room for is among them.
+    /// How many frames of the session were lost ([`MulticastPump::tx_lost`]).
     pub fn tx_lost(&mut self) -> u32 {
         self.pump().tx_lost()
     }
@@ -2780,7 +2755,8 @@ mod tests {
     use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
-    use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
+    use wz_session_core::multicast_tx::multicast_put_literal;
+    use wz_session_core::owned_send::OwnedSend;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
@@ -2790,7 +2766,9 @@ mod tests {
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     use wz_session_core::qos::Priority;
 
-    use super::{GroupSend, GroupTransport, MulticastPump, MulticastReplyQueue};
+    use wz_runtime_coop::group_transport::GroupSend;
+
+    use super::{GroupTransport, MulticastPump, MulticastReplyQueue};
 
     /// A clock that never moves: the beacon, due at every step, is what moves the test.
     #[derive(Clone, Default)]
@@ -2887,7 +2865,7 @@ mod tests {
         }
     }
 
-    fn put(payload: &str) -> MulticastTxItem {
+    fn put(payload: &str) -> OwnedSend {
         multicast_put_literal("demo/backlog", payload.as_bytes()).expect("a put")
     }
 
@@ -2908,11 +2886,34 @@ mod tests {
             .collect()
     }
 
-    /// A datagram the socket has no room for is kept and offered again at the next step, ahead
-    /// of everything, and the beacon waits behind it; what is still queued is not taken while the
-    /// socket is full. A datagram whose send fails is lost and counted, and not offered again.
+    /// The pump made with `params` over `socket`.
+    fn pump<'a>(
+        dispatcher: &'a mut MulticastDispatcher<4>,
+        params: &'a MulticastParams,
+        runtime: &'a CoopRuntime<Frozen>,
+        socket: &'a mut Socket,
+    ) -> MulticastPump<'a, Frozen, Socket, 4> {
+        MulticastPump::new(
+            dispatcher,
+            MulticastDriveConfig {
+                params,
+                tick_ms: 5,
+                max_iters: None,
+            },
+            &SessionPolicy::defaults(),
+            runtime,
+            socket,
+        )
+    }
+
+    /// With the hold a frame the socket has no room for is held by the transmit state's driver
+    /// and offered again at the next step, ahead of everything, and the beacon waits behind it; a
+    /// frame whose send fails is lost and counted, and not offered again. Turned red by a pump
+    /// that frames outside its transmit state (nothing would be held), a held frame overtaken by
+    /// the beacon, or a failed send not counted.
+    #[cfg(feature = "multicast-send-hold")]
     #[test]
-    fn a_datagram_the_socket_has_no_room_for_waits_and_the_beacon_waits_behind_it() {
+    fn a_frame_the_socket_has_no_room_for_is_held_and_the_beacon_waits_behind_it() {
         let wire = Rc::new(RefCell::new(Wire {
             room: 1,
             ..Wire::default()
@@ -2921,39 +2922,30 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> =
-            RefCell::new(PAYLOADS[..3].iter().copied().map(put).collect());
+        let queue: RefCell<VecDeque<OwnedSend>> =
+            RefCell::new(PAYLOADS[..2].iter().copied().map(put).collect());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
+        let mut pump = pump(&mut dispatcher, &params, &runtime, &mut socket);
 
         // The beacon, then the first put, which takes the room there is; the second finds none
-        // and is kept, and the third stays queued.
+        // and is held.
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(taken(&wire), ["join", "first"]);
-        assert_eq!(queue.borrow().len(), 1, "what is queued stays queued");
+        assert!(pump.tx_held());
 
-        // Still no room: the beacon that is due waits behind the datagram kept.
+        // Still no room: the beacon that is due waits behind the frame held.
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(taken(&wire), ["join", "first"]);
 
-        // Room: the kept datagram leaves first, then the beacon, then what was queued.
+        // Room: the held frame leaves first, then the beacon.
         wire.borrow_mut().room = 8;
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(taken(&wire), ["join", "first", "second", "join", "third"]);
+        assert_eq!(taken(&wire), ["join", "first", "second", "join"]);
+        assert!(!pump.tx_held());
         assert_eq!(pump.tx_lost(), 0, "nothing was lost to a full socket");
 
-        // A send the stack fails loses its datagram: counted, and not offered again.
+        // A send the stack fails loses its frame: counted, and not offered again.
         queue.borrow_mut().push_back(put("fourth"));
         wire.borrow_mut().fail = true;
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
@@ -2961,8 +2953,47 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(
             taken(&wire),
-            ["join", "first", "second", "join", "third", "join", "join"]
+            ["join", "first", "second", "join", "join", "join"]
         );
+    }
+
+    /// Without the hold a frame the socket has no room for is not waited for: the pump's sends wait
+    /// for nothing, so the frame is the transport's drop once it has its number, nothing is held,
+    /// and what the seam yields is taken from it; a frame whose send fails is lost and counted.
+    /// Turned red by a pump that keeps a refused frame of its own, waits on the socket inside its
+    /// step, or leaves a failed send uncounted.
+    #[cfg(not(feature = "multicast-send-hold"))]
+    #[test]
+    fn a_frame_the_socket_has_no_room_for_is_not_waited_for() {
+        let wire = Rc::new(RefCell::new(Wire {
+            room: 1,
+            ..Wire::default()
+        }));
+        let mut socket = Socket(Rc::clone(&wire));
+        let params = params();
+        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let queue: RefCell<VecDeque<OwnedSend>> =
+            RefCell::new(PAYLOADS[..2].iter().copied().map(put).collect());
+        let mut next_tx = || queue.borrow_mut().pop_front();
+        let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let mut pump = pump(&mut dispatcher, &params, &runtime, &mut socket);
+
+        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert!(queue.borrow().is_empty(), "the seam was drained");
+        assert!(!pump.tx_held(), "nothing is held");
+
+        wire.borrow_mut().room = 8;
+        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        assert_eq!(taken(&wire), ["join", "first", "join"]);
+        assert_eq!(pump.tx_lost(), 0);
+
+        queue.borrow_mut().push_back(put("fourth"));
+        wire.borrow_mut().fail = true;
+        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        assert_eq!(pump.tx_lost(), 1);
+        assert_eq!(taken(&wire), ["join", "first", "join", "join"]);
     }
 
     /// The reply queue the loop pulls from hands its items out in the order they were queued,
@@ -2972,17 +3003,13 @@ mod tests {
     fn the_reply_queue_hands_out_its_items_in_the_order_they_were_queued() {
         let queue = MulticastReplyQueue::new();
         let mut urgent = put("second");
-        if let MulticastTxItem::Push { priority, .. } = &mut urgent {
-            *priority = Priority::RealTime;
-        }
+        urgent.priority = Priority::RealTime;
         queue.enqueue(put("first"));
         queue.enqueue(urgent);
         queue.enqueue(put("third"));
         let mut order = Vec::new();
         while let Some(item) = queue.pop() {
-            if let MulticastTxItem::Push { priority, .. } = item {
-                order.push(priority);
-            }
+            order.push(item.priority);
         }
         assert_eq!(
             order,
@@ -3015,9 +3042,7 @@ mod tests {
 
         // The reply let on once a slot is free is told apart by its band.
         let mut third = put("third");
-        if let MulticastTxItem::Push { priority, .. } = &mut third {
-            *priority = Priority::RealTime;
-        }
+        third.priority = Priority::RealTime;
         assert!(queue.pop().is_some());
         sink.enqueue(third);
         assert_eq!(
@@ -3032,29 +3057,25 @@ mod tests {
         }
         assert!(queue.is_empty());
         assert!(
-            matches!(
-                last,
-                Some(MulticastTxItem::Push {
-                    priority: Priority::RealTime,
-                    ..
-                })
-            ),
+            last.is_some_and(|send| send.priority == Priority::RealTime),
             "the reply let on after the drop is queued behind the others"
         );
     }
 
-    /// The pump is due at its beacon, and on its sweep tick only while the group holds a member
-    /// or the socket holds back a datagram of the data emit: a group with neither has nothing to
-    /// do on the tick. Read on a clock that stands at 0, so the reading is what is left.
+    /// The pump is due at its beacon, at its members' first lapse, as a link's lease is due a whole
+    /// lease after its peer was heard, and on its tick only while the socket holds back a datagram
+    /// of the data emit. Read on a clock that stands at 0, so the reading is what is left. Turned
+    /// red by a pump that sweeps on a tick of its own (`MulticastPump::next_due_us`), or that
+    /// leaves the members' lapse out of its due.
     #[test]
-    fn the_pump_is_due_at_its_beacon_and_on_its_tick_only_with_a_member_or_a_held_datagram() {
+    fn the_pump_is_due_at_its_beacon_at_its_members_lapse_and_on_its_tick_with_a_held_datagram() {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
-        params.join_interval_ms = 1_000;
+        params.join_interval_ms = 10_000;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
@@ -3072,21 +3093,25 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(
             pump.next_due_us(),
-            1_000_000,
-            "nothing to sweep: the beacon, a second on"
+            10_000_000,
+            "no member: the beacon, ten seconds on"
         );
 
-        // A put the socket has no room for is held, and the tick offers it again.
+        // With the hold a put the socket has no room for is held, and the tick offers it again;
+        // without it nothing is held and nothing is due on the tick.
         queue.borrow_mut().push_back(put("first"));
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert!(pump.tx_held());
-        assert_eq!(pump.next_due_us(), 5_000);
-        wire.borrow_mut().room = 1;
-        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            assert!(pump.tx_held());
+            assert_eq!(pump.next_due_us(), 5_000);
+            wire.borrow_mut().room = 1;
+            assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        }
         assert!(!pump.tx_held());
-        assert_eq!(pump.next_due_us(), 1_000_000, "CONTROL: nothing held");
+        assert_eq!(pump.next_due_us(), 10_000_000, "CONTROL: nothing held");
 
-        // A member's JOIN admits it, and the tick sweeps its lease.
+        // A member's JOIN admits it, and its lease is the pump's due: heard at 0, held 5 s.
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
         let mut join = [0u8; JOIN_MAX_BYTES];
@@ -3099,13 +3124,10 @@ mod tests {
         wire.borrow_mut().inbound.push_back(join[..len].to_vec());
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
-        assert_eq!(pump.next_due_us(), 5_000);
+        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
+        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
     }
 
-    /// What the group receives and sends is counted into the counters its holder attached: each
-    /// datagram's bytes and each transport message decoded out of it, the network message a
-    /// member's frame carried once the member's JOIN admitted it, and each beacon and datagram of
-    /// the emit as the socket takes it, a datagram it refused not until it leaves.
     /// Each transport message the group receives is spaced on the meter its holder attached, a
     /// build without the counters too. Turned red by a pump that leaves the meter out of the
     /// recorder its receive counts on.
@@ -3117,9 +3139,10 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
+        let cells = super::JoinCells::new(());
         let mut pump = MulticastPump::new(
             &mut dispatcher,
             MulticastDriveConfig {
@@ -3131,9 +3154,8 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let shared = super::GroupShared::new(());
-        pump.attach_meter(shared.unnamed());
-        let meter = shared.meter();
+        pump.attach_meter(super::GroupShared::of(&cells).unnamed());
+        let meter = cells.meter();
         assert_eq!(meter.reading().messages, 0, "nothing received yet");
 
         let mut theirs = params.clone();
@@ -3154,34 +3176,30 @@ mod tests {
         );
     }
 
+    /// What the group receives and sends is counted into the counters of the pump's transmit
+    /// state: each datagram's bytes and each transport message decoded out of it, the network
+    /// message a member's frame carried once the member's JOIN admitted it, and each beacon and
+    /// frame as the socket takes it. Turned red by a pump that counts its receives apart from its
+    /// sends, or a beacon or frame the counters miss.
     #[cfg(feature = "transport-stats")]
     #[test]
-    fn what_the_group_receives_and_sends_is_counted_into_the_counters_its_holder_attached() {
+    fn what_the_group_receives_and_sends_is_counted_into_the_pumps_counters() {
         use wz_session_core::frame_encode::encode_frame_with_push;
         use wz_session_core::push_build::build_push_literal;
-        use wz_session_core::stats::{StatMedium, TransportStats};
+        use wz_session_core::stats::StatMedium;
 
-        let wire = Rc::new(RefCell::new(Wire::default()));
+        let wire = Rc::new(RefCell::new(Wire {
+            room: 1,
+            ..Wire::default()
+        }));
         let mut socket = Socket(Rc::clone(&wire));
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
-        let stats = Rc::new(TransportStats::default());
-        pump.attach_stats(Rc::clone(&stats));
+        let mut pump = pump(&mut dispatcher, &params, &runtime, &mut socket);
 
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
@@ -3194,7 +3212,7 @@ mod tests {
         .expect("a JOIN");
         wire.borrow_mut().inbound.push_back(join[..len].to_vec());
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        let joined = stats.report().rx;
+        let joined = pump.stats().expect("the pump's counters").report().rx;
         assert_eq!(
             (joined.bytes, joined.t_msgs, joined.n_msgs_total()),
             (len, 1, 0),
@@ -3208,7 +3226,7 @@ mod tests {
         );
         wire.borrow_mut().inbound.push_back(frame.clone());
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        let report = stats.report();
+        let report = pump.stats().expect("the pump's counters").report();
         assert_eq!(report.rx.bytes, len + frame.len());
         assert_eq!(report.rx.t_msgs, 2);
         assert_eq!(
@@ -3217,26 +3235,16 @@ mod tests {
             "the member's put, counted once"
         );
 
-        // The counters against what the socket took: its bytes and its datagrams.
-        let matches_the_wire = || {
-            let sent = stats.report().tx;
-            let wire = wire.borrow();
-            let bytes: usize = wire.seen.iter().map(Vec::len).sum();
-            (sent.bytes, sent.t_msgs) == (bytes, wire.seen.len())
-        };
+        // The counters against what the socket took: its bytes and its datagrams, the beacons and
+        // the put the transmit state's walk handed over.
         assert_eq!(taken(&wire), ["join", "join"]);
-        assert!(matches_the_wire(), "a beacon at each step");
-
-        // The socket has no room: the put is held, and not counted.
         queue.borrow_mut().push_back(put("first"));
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(taken(&wire), ["join", "join", "join"]);
-        assert!(matches_the_wire(), "nothing refused is counted");
-
-        wire.borrow_mut().room = 1;
-        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(taken(&wire), ["join", "join", "join", "first", "join"]);
-        assert!(matches_the_wire(), "the held put once, as it left");
+        assert_eq!(taken(&wire), ["join", "join", "join", "first"]);
+        let sent = pump.stats().expect("the pump's counters").report().tx;
+        let wire = wire.borrow();
+        let bytes: usize = wire.seen.iter().map(Vec::len).sum();
+        assert_eq!((sent.bytes, sent.t_msgs), (bytes, wire.seen.len()));
     }
 
     /// A clock that stands at one reading past its zero and counts how often it is read.
@@ -3280,7 +3288,7 @@ mod tests {
         params.join_interval_ms = 1_000;
         let runtime = CoopRuntime::try_new(Counted).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
+        let mut next_tx = || None::<OwnedSend>;
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
             &mut dispatcher,
@@ -3301,23 +3309,20 @@ mod tests {
         assert_eq!(COUNTED_READS.load(Relaxed), reads, "no reading taken");
     }
 
-    /// A step that may read several datagrams reads each the socket holds, up to its bound, with
-    /// the step's fixed part done once: one beacon for the burst. It ends at the first receive
-    /// that finds none. The CONTROL is the plain step, which reads one. Turned red by a burst that
-    /// beacons per datagram, reads past its bound or stops after the first.
+    /// The pump says whether its last step read its one datagram, where the socket may hold more,
+    /// as the one step body marks it: a step that read one did, one whose receive found none did
+    /// not. The CONTROL is the pump before any step. Turned red by a `read_to_bound` that reads
+    /// anything but the step body's mark, or one set on every step.
     #[test]
-    fn a_step_reads_up_to_its_bound_of_datagrams_with_one_beacon() {
-        use core::num::NonZeroUsize;
-
+    fn the_pump_says_whether_its_step_read_its_one_datagram() {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let params = params();
         let join = their_join(&params);
-        wire.borrow_mut().inbound = core::iter::repeat_n(join, 6).collect();
-        let inbound = |wire: &RefCell<Wire>| wire.borrow().inbound.len();
+        wire.borrow_mut().inbound = core::iter::repeat_n(join, 1).collect();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
+        let mut next_tx = || None::<OwnedSend>;
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
             &mut dispatcher,
@@ -3330,209 +3335,17 @@ mod tests {
             &runtime,
             &mut socket,
         );
+        assert!(!pump.read_to_bound(), "CONTROL: no step yet");
 
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(inbound(&wire), 5, "CONTROL: the plain step reads one");
-        assert_eq!(taken(&wire), ["join"]);
-
-        let three = NonZeroUsize::new(3).expect("three is not zero");
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, three, 0)
-            .is_none());
-        assert_eq!(inbound(&wire), 2, "three read in one step");
-        assert_eq!(
-            taken(&wire),
-            ["join", "join"],
-            "with one beacon for the three"
-        );
-
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, three, 0)
-            .is_none());
-        assert_eq!(
-            inbound(&wire),
-            0,
-            "the two left, the next receive finding none"
-        );
+        assert!(pump.read_to_bound(), "the step read its one");
         assert_eq!(
             pump.dispatcher().active_peers(),
             1,
-            "every JOIN read was the one member's"
-        );
-    }
-
-    /// The session's sink is asked before each datagram of a burst: a sink with room for two ends
-    /// the burst at the third, which waits in the socket for a later step. The CONTROL is the same
-    /// burst once the sink has room again, which reads the rest. Turned red by a burst that asks
-    /// the sink once, or not at all (`MulticastPump::step_reading`'s `takes_another`).
-    #[test]
-    fn a_burst_ends_where_the_sessions_sink_has_no_room() {
-        use core::cell::Cell;
-        use core::num::NonZeroUsize;
-        use wz_session_core::driver_loop::EventSink;
-
-        /// A sink with the room its cell counts down, one a datagram or record asked.
-        struct Room(Rc<Cell<usize>>);
-
-        impl EventSink for Room {
-            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
-
-            fn takes_another(&mut self) -> bool {
-                let has = self.0.get();
-                self.0.set(has.saturating_sub(1));
-                has > 0
-            }
-        }
-
-        let wire = Rc::new(RefCell::new(Wire::default()));
-        let mut socket = Socket(Rc::clone(&wire));
-        let params = params();
-        let join = their_join(&params);
-        wire.borrow_mut().inbound = core::iter::repeat_n(join, 4).collect();
-        let inbound = |wire: &RefCell<Wire>| wire.borrow().inbound.len();
-        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
-        let room = Rc::new(Cell::new(2_usize));
-        let mut sink = Room(Rc::clone(&room));
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
-        let eight = NonZeroUsize::new(8).expect("eight is not zero");
-
-        assert!(pump
-            .step_reading(&mut sink, &mut next_tx, None, eight, 0)
-            .is_none());
-        assert_eq!(inbound(&wire), 2, "two read, the room the sink had");
-
-        room.set(8);
-        assert!(pump
-            .step_reading(&mut sink, &mut next_tx, None, eight, 0)
-            .is_none());
-        assert_eq!(inbound(&wire), 0, "CONTROL: room again, the rest read");
-    }
-
-    /// A step says whether its reads ended on its bound, where the socket may hold more: a burst
-    /// that read as many as it may did, and one that ended on a receive that found none did not.
-    /// The CONTROL is the plain step, whose bound is one datagram. Turned red by a mark set on
-    /// every datagram taken, or one never set.
-    #[test]
-    fn a_step_says_whether_its_reads_ended_on_its_bound() {
-        use core::num::NonZeroUsize;
-
-        let wire = Rc::new(RefCell::new(Wire::default()));
-        let mut socket = Socket(Rc::clone(&wire));
-        let params = params();
-        let join = their_join(&params);
-        wire.borrow_mut().inbound = core::iter::repeat_n(join, 6).collect();
-        let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
-        let mut quiet = |_event: IterationEvent<'_, '_>| {};
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
-        assert!(!pump.read_to_bound(), "no step yet");
-
-        assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert!(pump.read_to_bound(), "CONTROL: the plain step read its one");
-
-        let three = NonZeroUsize::new(3).expect("three is not zero");
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, three, 0)
-            .is_none());
-        assert!(pump.read_to_bound(), "three of the five read");
-
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, three, 0)
-            .is_none());
-        assert_eq!(wire.borrow().inbound.len(), 0, "the two left read");
-        assert!(
-            !pump.read_to_bound(),
-            "the burst ended on a receive that found none"
+            "the member's JOIN read"
         );
 
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert!(!pump.read_to_bound(), "a plain step that read none");
-    }
-
-    /// A step at the holder's reading measures by it and reads no clock of its own: on a clock
-    /// that stands still, the beacon a second after the first is sent by a step at a reading two
-    /// seconds on, and none of the steps reads the clock. The CONTROL is the step half a second
-    /// on, which sends no beacon. Turned red by a step that reads the clock, or one that measures
-    /// by a reading of its own.
-    #[test]
-    fn a_step_at_the_holders_reading_measures_by_it_and_reads_no_clock() {
-        use alloc::sync::Arc;
-        use core::num::NonZeroUsize;
-        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-        /// A clock that stands at one reading and counts how often it is read.
-        #[derive(Clone)]
-        struct Reads(Arc<AtomicUsize>);
-
-        impl ClockSource for Reads {
-            fn now_us(&self) -> u64 {
-                self.0.fetch_add(1, Relaxed);
-                7_250
-            }
-        }
-
-        let wire = Rc::new(RefCell::new(Wire::default()));
-        let mut socket = Socket(Rc::clone(&wire));
-        let mut params = params();
-        params.join_interval_ms = 1_000;
-        let reads = Arc::new(AtomicUsize::new(0));
-        let runtime = CoopRuntime::try_new(Reads(Arc::clone(&reads))).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
-        let mut quiet = |_event: IterationEvent<'_, '_>| {};
-        let mut pump = MulticastPump::new(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 5,
-                max_iters: None,
-            },
-            &SessionPolicy::defaults(),
-            &runtime,
-            &mut socket,
-        );
-        let one = NonZeroUsize::MIN;
-        let made = reads.load(Relaxed);
-
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, one, 7_250)
-            .is_none());
-        assert_eq!(taken(&wire), ["join"], "the first beacon");
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, one, 7_250 + 500_000)
-            .is_none());
-        assert_eq!(taken(&wire), ["join"], "CONTROL: none due half a second on");
-        assert!(pump
-            .step_reading(&mut quiet, &mut next_tx, None, one, 7_250 + 2_000_000)
-            .is_none());
-        assert_eq!(
-            taken(&wire),
-            ["join", "join"],
-            "the beacon due by the holder's reading"
-        );
-        assert_eq!(reads.load(Relaxed), made, "no reading of the clock taken");
+        assert!(!pump.read_to_bound(), "a step whose receive found none");
     }
 }

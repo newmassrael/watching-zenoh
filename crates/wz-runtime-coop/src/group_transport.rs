@@ -298,6 +298,60 @@ pub trait GroupReceive {
     fn close(&mut self);
 }
 
+/// A receive half a stack handed out boxed ([`SplitGroup::split_receive`]) is the half it boxes,
+/// so a holder generic over its receive half holds the boxed one as it is.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        (**self).recv_with(f)
+    }
+
+    fn keeps_input(&self) -> bool {
+        (**self).keeps_input()
+    }
+
+    fn keep(&mut self) {
+        (**self).keep();
+    }
+
+    fn lends_until_next_receive(&self) -> bool {
+        (**self).lends_until_next_receive()
+    }
+
+    fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        (**self).input_wait()
+    }
+
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        (**self).give_back_rx()
+    }
+
+    fn failed(&self) -> bool {
+        (**self).failed()
+    }
+
+    fn awaits_input(&self) -> bool {
+        (**self).awaits_input()
+    }
+
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        (**self).await_input(timeout_us, since_us, now_us)
+    }
+
+    fn close(&mut self) {
+        (**self).close();
+    }
+}
+
 /// What a group's socket did with a datagram it was offered ([`GroupTransport::try_send_to_group`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupSend {
@@ -1007,6 +1061,90 @@ mod tests {
         fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
             false
         }
+    }
+
+    /// A receive half handed out boxed answers every read as the half it boxes, those the trait
+    /// provides among them: a holder generic over its half holds the box as the half. Turned red by
+    /// a read the box leaves to the provided answer (`Box`'s `GroupReceive`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "session-unicast",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_boxed_receive_half_answers_as_the_half_it_boxes() {
+        #[derive(Default)]
+        struct Half {
+            kept: bool,
+            closed: bool,
+        }
+
+        impl GroupReceive for Half {
+            fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+                f(b"member", SocketAddr::from(([192, 0, 2, 7], 7447)));
+                true
+            }
+
+            fn keeps_input(&self) -> bool {
+                true
+            }
+
+            fn keep(&mut self) {
+                self.kept = true;
+            }
+
+            fn lends_until_next_receive(&self) -> bool {
+                true
+            }
+
+            fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+                Some(crate::session_drive::WaitOn::Socket(7))
+            }
+
+            fn failed(&self) -> bool {
+                self.closed
+            }
+
+            fn awaits_input(&self) -> bool {
+                true
+            }
+
+            fn await_input(
+                &mut self,
+                _timeout_us: u64,
+                _since_us: u64,
+                _now_us: &mut dyn FnMut() -> u64,
+            ) -> bool {
+                self.kept
+            }
+
+            fn close(&mut self) {
+                self.closed = true;
+            }
+        }
+
+        let mut boxed: alloc::boxed::Box<dyn GroupReceive> =
+            alloc::boxed::Box::new(Half::default());
+        let mut read = None;
+        assert!(GroupReceive::recv_with(&mut boxed, &mut |bytes, _| read = Some(bytes.len())));
+        assert_eq!(read, Some(6));
+        assert!(GroupReceive::keeps_input(&boxed));
+        assert!(GroupReceive::lends_until_next_receive(&boxed));
+        assert_eq!(
+            GroupReceive::input_wait(&boxed),
+            Some(crate::session_drive::WaitOn::Socket(7))
+        );
+        assert!(GroupReceive::awaits_input(&boxed));
+        assert!(
+            !GroupReceive::await_input(&mut boxed, 1, 0, &mut || 0),
+            "CONTROL: nothing kept yet"
+        );
+        GroupReceive::keep(&mut boxed);
+        assert!(GroupReceive::await_input(&mut boxed, 1, 0, &mut || 0));
+        assert!(!GroupReceive::failed(&boxed));
+        GroupReceive::close(&mut boxed);
+        assert!(GroupReceive::failed(&boxed), "the close reached the half");
+        assert!(GroupReceive::give_back_rx(&mut boxed).is_none());
     }
 
     /// A group of either kind hands out its receive half once, as the half of its own kind, and

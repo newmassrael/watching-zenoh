@@ -34,7 +34,8 @@ use wz_runtime_coop::{ClockSource, CoopLocalSet, RuntimeCell};
 use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_join::encode_join;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
-use wz_session_core::multicast_tx::MulticastTxItem;
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::sample::QosLevel;
 use wz_session_core::sn::{self, MulticastTxConduits};
 use wz_session_core::wire_id::RequestId;
@@ -85,16 +86,18 @@ fn params(zid: &[u8]) -> MulticastParams {
     }
 }
 
-fn final_for(request_id: RequestId) -> MulticastTxItem {
-    MulticastTxItem::ResponseFinal {
-        request_id,
-        qos: QosLevel::default(),
-    }
+fn final_for(request_id: RequestId) -> OwnedSend {
+    OwnedSend::reliable(NetworkMessage::ResponseFinal(
+        wz_session_core::response_final_build::build_response_final(
+            request_id,
+            QosLevel::default(),
+        ),
+    ))
 }
 
-fn id_of(item: MulticastTxItem) -> RequestId {
-    match item {
-        MulticastTxItem::ResponseFinal { request_id, .. } => request_id,
+fn id_of(item: OwnedSend) -> RequestId {
+    match item.message {
+        NetworkMessage::ResponseFinal(response_final) => response_final.request_id,
         other => panic!("only finals were queued, got {other:?}"),
     }
 }
@@ -117,7 +120,7 @@ fn the_reply_queue_refuses_the_reply_it_has_no_room_for_and_counts_it() {
     );
     // CAP to fill it, two past it, and one more once it is drained.
     let last = RequestId::try_from(CAP + 3).expect("the limit fits a request id");
-    let items: Vec<MulticastTxItem> = (1..=last).map(final_for).collect();
+    let items: Vec<OwnedSend> = (1..=last).map(final_for).collect();
     let mut items = items.into_iter();
     let m = Measurement::new();
 
@@ -184,7 +187,7 @@ fn a_reply_queue_held_to_two_by_its_session_drops_the_third() {
     REPLIES.limit_to(&limits);
     assert_eq!(REPLIES.capacity(), 2);
 
-    let items: Vec<MulticastTxItem> = (1..=3).map(final_for).collect();
+    let items: Vec<OwnedSend> = (1..=3).map(final_for).collect();
     let mut items = items.into_iter();
     let m = Measurement::new();
     let ((), n) = m.count("past the stated quota", || {

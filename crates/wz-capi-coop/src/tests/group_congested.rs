@@ -245,7 +245,7 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
 #[cfg(feature = "transport-stats")]
 #[test]
 fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
-    use wz_session_core::multicast_tx::MulticastTxItem;
+    use wz_session_core::owned_send::OwnedSend;
     const REPLIES: usize = 3;
     let (member, stack, _transport) = open_filling();
     let reply = || {
@@ -255,11 +255,7 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
             &wz_session_core::metadata::PushMetadata::default(),
         )
         .expect("a push of a short key");
-        MulticastTxItem::Push {
-            push: Box::new(push),
-            reliable: true,
-            priority: Priority::DEFAULT,
-        }
+        OwnedSend::publication(push, true, Priority::DEFAULT)
     };
     member.stage_group_replies(1, reply);
     assert_eq!(

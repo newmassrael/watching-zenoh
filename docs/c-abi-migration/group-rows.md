@@ -158,3 +158,68 @@ The order this sets:
   `read_awaited` becomes the row's turn's wait. The work form's group task then becomes the
   row's task as a link's is (`spawn_link`), which deletes `GroupRun` and `GroupPlace` there.
 - R3, R4 as section 5.
+
+## 7. The member table as the session's own: who writes it where, under what
+
+`1b360d8421` deleted the face's copy of the members (`MemberRows`) and read the dispatcher itself,
+but in the direct form the walk held the dispatcher by `&mut` across every record it hands out
+(the record's callback, the delivery that takes a member's change out, another thread under the
+session's lock the hand-out lets go of), so a read there aliased a live exclusive borrow. The
+ruling (coordinator, 2026-11-29): remove the exclusive borrow from the hand-out. Written at
+`933a9ee1bf`, `143482c030`, `decea544ee`:
+
+1. **One table, one place.** The group's dispatcher is its member table and lies in a
+   `TablePlace` (`crates/wz-session-core/src/multicast_dispatch.rs` @ `pub struct TablePlace<`),
+   counted (`Rc`) by the group's face and by what steps its session: the direct form's place
+   (`GroupPlace::table`), the work form's task (`multicast_session_task_over`). Each join's face
+   takes the place over from the join before (`Core::group_joining` @ `members: self`), so the
+   table is built at the group's first session and renewed for each after
+   (`TablePlace::prepare`, `MulticastDispatcher::renew`), its rows and their untold changes
+   kept, in both forms. No holder keeps a `&mut` of the table: each reaches it through the
+   place's own raw cell (`UnsafeCell`).
+2. **The walk holds it shared.** The stepper holds a `TableRef` (`@ pub struct TableRef<`):
+   `get()` is a shared reference, and every walk of a datagram (`multicast_rx`, the owned and
+   the lent forms, the fragment ingests) reads the table through it. What the walk writes for
+   each record is in cells: a member's gates, its heard instant, its lease and patch level are
+   `PeerRx`'s words (`WordCell`: a cell in the group's dispatcher, which is judged under the
+   session's lock), a member's declarations are a `RefCell` borrowed for the frame
+   (`PeerSlot::member`), and the admission stamp, the gone mark and the untold changes are cells
+   (`PeerSlot::admitted`, `gone`, `untold`).
+3. **Rows change between hand-outs only.** `TableRef::exclusive` is `unsafe` and borrows the
+   handle mutably, so no shared reference made through the handle is live beside it (the
+   compiler checks that); its contract is that no hand-out is made while its result is used.
+   Every change of the rows is made so, before the record that caused it is handed out: a JOIN
+   admits (`ingest_join_qos`), refuses (`turn_away_at_capacity`, `note_incompatible_join`) or
+   drops a member (`drop_by_src_evicting`) and only then is the arrival or departure handed; a
+   Close and each lapsed member (`sweep_one`, one member a call) are let go of and only then
+   handed; a departed member's declarations are taken out (`take_departed`,
+   `take_member_retractions`) and only then their retractions handed; the session's start, stop
+   and loss (`create`, `stop`, `notify_link_lost`) and the lease re-arm (`take_lapse_rearm`)
+   are made where nothing is being handed.
+4. **Readers read under the session's lock.** `TablePlace::read` answers a shared reference;
+   the face reads through it only under the session's lock and lets it go before the lock
+   (`GroupFace::table`: `member_count`, `member_zid_from`, `member_snapshots`, `member_rows`,
+   `member_row`, `announced_member_row`, `first_untold`, `take_untold`), and writes nothing
+   but cells (`take_untold` moves a member's untold changes and gone mark).
+   - Direct form: the step holds the session's lock whenever it changes the rows (the group's
+     sink takes it at its making and lets it go only while a record is handed out,
+     `DirectSink::let_go`), and the place is built and left under it. A reader during a
+     hand-out (the callback on the step's thread, or another thread that took the lock the
+     hand-out let go of) holds a shared reference beside the walk's shared reference, and the
+     lock orders every cell write against it across threads.
+   - Work form: the group's task runs in `Core::run_tasks_at`, which holds the session's state
+     whole, so no face is read while a task steps, and the task's handle is a raw place, so no
+     borrow of it is held across the task's yields while the face reads.
+5. **Tests.** `multicast_rx` `held_table_tests`: a callback the walk hands a member's arrival
+   to reads the table and finds the member
+   (`a_callback_reading_the_table_during_a_hand_out_sees_the_admitted_member`), and a second
+   thread that reads under the lock the walk lets go of while it hands the arrival out finds it
+   too (`a_second_thread_reading_under_the_lock_during_a_hand_out_sees_the_admitted_member`);
+   `engine::group` `place_tests::a_sink_reading_the_table_during_a_hand_out_sees_the_admitted_member`
+   is the same read through the direct form's place, and
+   `a_places_member_table_keeps_a_departure_across_its_sessions` the table across two joins.
+
+The due: no face of the work form is lent a row's due word (the links' halves are made with
+`due: None` outside the direct form, `TransportState::place_actions`), and the read waits on the
+tasks' own timers, so the group's task publishing its due (`GroupShared::publish_due`) is that
+form's way for every face; it moves to a lent word with the links' when that form lends them one.

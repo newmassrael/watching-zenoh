@@ -295,6 +295,29 @@ pub enum NetworkMessage {
 
 #[cfg(feature = "alloc")]
 impl NetworkMessage {
+    /// Whether the message answers what a peer asked, read off the message itself: a reply and
+    /// the final of a query's replies, and a declaration carrying the id of the interest it
+    /// answers. What a transport admits under a quota of answers reads this; a message a session
+    /// originates (a publication, a query, an announced declaration, an interest) is none.
+    pub fn is_reply(&self) -> bool {
+        #[cfg(feature = "codec-response")]
+        if let Self::Response(_) = self {
+            return true;
+        }
+        #[cfg(feature = "codec-response-final")]
+        if let Self::ResponseFinal(_) = self {
+            return true;
+        }
+        #[cfg(feature = "codec-declare")]
+        if let Self::Declare(declare) = self {
+            return declare.interest_id.is_some();
+        }
+        false
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl NetworkMessage {
     /// The word the documents print for this message: the dissection's
     /// `MessageName` word for each decoded arm, and `Unknown` for a MID this
     /// build has no envelope for, which is the word the transport walker gives

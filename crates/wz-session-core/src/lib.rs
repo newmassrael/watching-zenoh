@@ -2285,6 +2285,16 @@ pub mod session_actions;
 ))]
 pub mod transport_tx;
 
+/// An owned network message a transport sends, and the one framing of each owned kind, which a
+/// link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
+/// (`transport_tx`) whose message it frames into.
+#[cfg(all(
+    feature = "alloc",
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub mod owned_send;
+
 // The sends a sender's owner defers while it holds a lock of its own, kept in order: a unicast
 // session's and a multicast group producer's. A plain comment, not an outer doc: the module
 // documents itself with `//!`. The heap profile's, as the block-first hand-off is: a deferred
@@ -2841,6 +2851,19 @@ pub mod multicast_join;
 ))]
 pub mod multicast_rx;
 
+/// The one step of a group's session, whatever holds it (the read that steps the group where it
+/// lies, an MCU image's task): its socket, what its holder sends and runs beside the session's
+/// messages, and its members' fragment chains are parameters of one body. Gated as
+/// [`multicast_rx`], whose walks it hands each datagram to.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub mod group_step;
+
 /// R2848 — the recording seam of a multicast transport's counts: what the
 /// shared RX dispatch ([`multicast_rx`]) and both drive loops report each
 /// datagram, transport message, network message and peer change into. `()`
@@ -2854,16 +2877,10 @@ pub mod multicast_rx;
 ))]
 pub mod multicast_stats;
 
-// R311lx — the shared multicast TX emit SSOT consumed by both the AP
-// (`wz-runtime-tokio::multicast_glue`) and MCU
-// (`wz-session-lwip::multicast_drive`) drive loops, so the §3.1 TxData
-// decision (`multicast_tx::MulticastTxItem` -> mint ->
-// `encode_frame_with_*` -> `frame_encode::multicast_frame_or_fragments`)
-// has ONE home rather than a copy per loop. The TX twin of `multicast_rx`;
-// the loops own only the IO (how the next item is obtained, how each returned
-// datagram is sent). Needs codec-frame + alloc; the per-variant body codecs
-// (codec-push / codec-response / codec-response-final / liveliness-token) gate
-// the enum variants and the matching emit arms.
+// R311lx — what a multicast group's producers hand its transmit state: the pull seam's offer
+// (an owned message, or a borrowed Put with no allocator) and the messages written from their
+// parts, each handed on as the message a transport sends. The TX twin of `multicast_rx`; the
+// loops own only the IO. The per-kind body codecs gate the writers.
 #[cfg(all(
     feature = "session-multicast",
     feature = "codec-frame",
@@ -2874,8 +2891,7 @@ pub mod multicast_tx;
 // R311md — the shared observer-drain reply sink SSOT
 // (`multicast_reply_sink::MulticastReplySink<Q>` +
 // `multicast_reply_sink::MulticastReplyEnqueue`). The
-// "staged reply -> `multicast_tx::MulticastTxItem`"
-// construction has ONE home, generic over the enqueue backing, so the AP and
+// "staged reply -> owned message" construction has ONE home, generic over the enqueue backing, so the AP and
 // MCU multicast loops contribute only a backing rather than a duplicated
 // `ResponseSink` / `DeclareReplySink` impl. The TX-staging sibling of
 // `multicast_rx` / `multicast_tx`. Same gate as `multicast_tx`.

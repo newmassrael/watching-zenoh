@@ -381,9 +381,9 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
 };
-#[cfg(feature = "router-multicast-faces")]
-use wz_session_core::multicast_tx::MulticastTxItem;
 use wz_session_core::network_message::NetworkMessage;
+#[cfg(feature = "router-multicast-faces")]
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 #[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
@@ -2015,7 +2015,7 @@ impl RouterFaceState {
 /// `mcast_groups` entry (`dispatcher/tables.rs:79`) whose primitives is a
 /// `McastMux` (`mux.rs:245`). Holds the producer of a multicast drive loop's
 /// group ([`multicast_glue::drive_multicast_session`](crate::multicast_glue));
-/// the router pushes a [`MulticastTxItem::Push`] through it, which mints the
+/// the router pushes an owned publication ([`OwnedSend`]) through it, which mints the
 /// group channel SN and frames it through the `multicast_tx` SSOT onto the
 /// pipeline the (SEPARATE-task) loop attached (R2937), so this `!Send`
 /// forwarder only needs a `Send` handle (no single-task fold — that is the
@@ -9541,8 +9541,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// @ `fn egress_filter`; 1.10.0 moved it out of the router hat): a
     /// Push whose source is itself a multicast face is NOT re-broadcast to a group
     /// (`from_group` ⇒ return; mcast→mcast is the both-multicast deny). The
-    /// group sink PUSHES a [`MulticastTxItem::Relayed`] (or, for a group that is handed a message
-    /// of its own, a [`MulticastTxItem::Push`]) through the group's producer,
+    /// group sink PUSHES an owned publication ([`OwnedSend`]) through the group's producer,
     /// which mints the group channel SN on the conduit it holds and frames it (the
     /// `multicast_tx` SSOT, R2937); this forwarder mints nothing itself (a second
     /// minter would desync the group ring). The push goes under a literal key
@@ -9619,9 +9618,9 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// Hand `relay` to every attached group. A group is a downstream link with NO shared expr-id
     /// alias table (a group leaf never saw the inbound face's `DeclKexpr`), so the Push goes under
     /// a literal key (`Rewrite::LITERAL`): an ALIASED (id-only) inbound push would egress an
-    /// unresolvable wireexpr, a group blackhole. It is encoded once for every group that takes its
-    /// bytes; a group that maps shared memory, or a routing recorded on the message, is handed the
-    /// message read back from them.
+    /// unresolvable wireexpr, a group blackhole. Each group is handed the message read back from
+    /// the relay as an owned publication, which the group's transmit state frames as every owned
+    /// send is framed.
     #[cfg(feature = "router-multicast-faces")]
     fn send_to_mcast_groups(&self, reliable: bool, priority: Priority, relay: &RelayPush<'_>) {
         let groups = self.mcast_groups.read();
@@ -9644,13 +9643,6 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 return;
             }
         }
-        #[cfg(feature = "pubsub-ts-stack")]
-        let message_per_group = true;
-        #[cfg(all(not(feature = "pubsub-ts-stack"), feature = "transport-shm"))]
-        let message_per_group = relay.carries_shared_memory();
-        #[cfg(not(any(feature = "pubsub-ts-stack", feature = "transport-shm")))]
-        let message_per_group = false;
-        let encoded = (!message_per_group).then(|| relay.encode());
         for group in groups.iter() {
             // Fire-and-forget: a group with no room or no link drops it, the
             // same contract the drive loop's own reply backing carries.
@@ -9663,44 +9655,37 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // arrived with is never sent on as it came.
             #[cfg(feature = "transport-shm")]
             let mut reservations = None;
-            // R311y227 — the received routing band (the inbound frame's decoded priority)
-            // egresses to the group on its own conduit when the group negotiated is_qos;
-            // `multicast_tx_emit` clamps it back to DEFAULT on a non-qos group (byte-identical).
-            let item = match &encoded {
-                Some(encoded) => MulticastTxItem::Relayed {
-                    push: Box::new(encoded.clone()),
-                    reliable,
-                    priority,
-                },
-                #[cfg(any(feature = "transport-shm", feature = "pubsub-ts-stack"))]
-                None => {
-                    let Ok(mut push) = relay.to_push() else {
+            let Ok(push) = relay.to_push() else {
+                continue;
+            };
+            #[cfg(feature = "transport-shm")]
+            let push = {
+                let mut push = push;
+                match self.shm_relay.for_group(&mut push, group.reads_shm) {
+                    Ok(held) => reservations = Some(held),
+                    Err(_) => {
+                        self.shm_relay_dropped.bump();
                         continue;
-                    };
-                    #[cfg(feature = "transport-shm")]
-                    match self.shm_relay.for_group(&mut push, group.reads_shm) {
-                        Ok(held) => reservations = Some(held),
-                        Err(_) => {
-                            self.shm_relay_dropped.bump();
-                            continue;
-                        }
-                    }
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    wz_session_core::ts_stack::record_on_chain_stamped(
-                        &mut push.extensions,
-                        wz_session_core::ts_stack::point::ROUTE,
-                        || self.route_stamp(),
-                    );
-                    MulticastTxItem::Push {
-                        push: Box::new(push),
-                        reliable,
-                        priority,
                     }
                 }
-                #[cfg(not(any(feature = "transport-shm", feature = "pubsub-ts-stack")))]
-                None => continue,
+                push
             };
-            let pushed = group.tx.push(item);
+            #[cfg(feature = "pubsub-ts-stack")]
+            let push = {
+                let mut push = push;
+                wz_session_core::ts_stack::record_on_chain_stamped(
+                    &mut push.extensions,
+                    wz_session_core::ts_stack::point::ROUTE,
+                    || self.route_stamp(),
+                );
+                push
+            };
+            // R311y227 — the received routing band (the inbound frame's decoded priority)
+            // egresses to the group on its own conduit when the group negotiated is_qos, and on
+            // its one DEFAULT conduit otherwise (byte-identical).
+            let pushed = group
+                .tx
+                .push(OwnedSend::publication(push, reliable, priority));
             // The group's reference is kept once the frame is handed to the group; a push that
             // was refused gives it back with `reservations`.
             #[cfg(feature = "transport-shm")]
@@ -32588,7 +32573,7 @@ mod tests {
     }
 
     /// R311wt-mc slice 1 — the EGRESS-only multicast group plane: an attached
-    /// group receives a routed Put as a `MulticastTxItem::Push` (carrying the
+    /// group receives a routed Put as an owned publication (carrying the
     /// reliable flag), and the echo guard suppresses a multicast-sourced Push
     /// (zenoh's both-multicast egress deny,
     /// `zenoh/src/net/routing/dispatcher/tables.rs` @ `fn egress_filter`). The

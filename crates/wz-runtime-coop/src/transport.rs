@@ -403,6 +403,27 @@ pub trait GroupRecord {
     }
 }
 
+/// The session's table of the groups it joins (`TransportState::groups`): a row for each group its
+/// config states, made at the open where it stays for the session's life, each holding its group
+/// from the group's first join, by the place of the group's row in the face table. A row that
+/// holds no group yet is passed over by every walk.
+#[cfg(feature = "group")]
+pub trait GroupRows {
+    /// The engine's record of one group the session joined.
+    type Group: GroupRecord;
+
+    /// The groups held, in the order of their rows, each with the place of its row in the face
+    /// table.
+    fn placed(&self) -> impl Iterator<Item = (usize, &Self::Group)>;
+
+    /// The group held at the place `at` of the face table, to change it.
+    fn placed_mut(&mut self, at: usize) -> Option<&mut Self::Group>;
+
+    /// Let go of every group held, each place handed to `free` once its group went; the rows stay,
+    /// holding none.
+    fn let_go(&mut self, free: &mut dyn FnMut(usize));
+}
+
 /// A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
 // Here and not beside the state that opens it: the module that names it is where its path is, so
 // the one feature that gates it is the one that gates the path.

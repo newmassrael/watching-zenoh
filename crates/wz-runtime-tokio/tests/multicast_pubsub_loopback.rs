@@ -9,7 +9,7 @@
 //! socket targeting the group (`UdpDriver::from_socket` — the TX-only
 //! publisher shape; joining the group too would need SO_REUSEADDR on a
 //! shared host port). A's periodic JOIN beacon admits it into B's peer
-//! table; a queued `MulticastTxItem::Push` then travels A -> group -> B's
+//! table; a queued owned publication then travels A -> group -> B's
 //! SN gate -> `parse_frame_payload` -> subscriber callback. This is the
 //! real-socket leg of the in-loop unit e2e
 //! (`drive_loop_delivers_frame_push_to_subscriber_once`).
@@ -434,7 +434,7 @@ async fn qos_group_publish_qos_reaches_subscriber() {
         // Give A's qos JOIN beacons time to admit it into B's peer table.
         tokio::time::sleep(Duration::from_millis(300)).await;
         // The DIRECT multicast-Session prioritized publish (the finding's path):
-        // publish_qos stamps InteractiveHigh onto the MulticastTxItem, and A's drive
+        // publish_qos stamps InteractiveHigh onto the owned publication, and A's drive
         // loop `multicast_tx_emit` selects the per-priority conduit + frame ext_qos
         // because params_a.is_qos = true. On a non-qos group the same call would
         // clamp to DEFAULT (byte-identical); here the qos offer travelled the wire.
@@ -874,11 +874,11 @@ async fn concurrent_peers_fragment_reassemble_in_isolation() {
 
 /// R311y188 — router-multicast-faces slice 3: the run-mode egress helper
 /// `spawn_router_mcast_egress` binds + drives the group loop on a SEPARATE task;
-/// a `MulticastTxItem::Push` on its returned sender (the sender a
+/// an owned publication on its returned sender (the sender a
 /// `RouterForwarder::attach_mcast_group` holds) reaches a group subscriber. The
 /// forwarder->sender half is the non-socket unit
 /// `routed_push_broadcasts_to_attached_mcast_group`; this is the sender->group
-/// socket half — the same `MulticastTxItem` seam, closed end to end.
+/// socket half — the same owned-message seam, closed end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn router_egress_helper_reaches_group_subscriber() {

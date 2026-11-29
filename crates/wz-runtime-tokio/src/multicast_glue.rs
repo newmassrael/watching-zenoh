@@ -164,13 +164,11 @@ use wz_session_core::multicast_rx::{
 };
 // R2848 — where the loop and the RX dispatch report this transport's counts.
 pub use wz_session_core::multicast_stats::MulticastStatsRecorder;
-// R311lx — the shared TX emit SSOT: the item-variant -> mint -> encode ->
-// fragment decision the loop's outbound arm used to carry inline. The enum +
-// the `multicast_put_literal` builder are re-exported so the loop's public TX
-// API (and its tests) are unchanged by the move.
+// R311lx — the owned message a group sends, as a link's owned send takes it, and the
+// `multicast_put_literal` builder, re-exported for the loop's public TX API.
 #[cfg(feature = "codec-push")]
 pub use wz_session_core::multicast_tx::multicast_put_literal;
-pub use wz_session_core::multicast_tx::MulticastTxItem;
+pub use wz_session_core::owned_send::OwnedSend;
 #[cfg(test)]
 use wz_session_core::sn::{self, MulticastTxConduits};
 
@@ -192,16 +190,10 @@ use wz_runtime_core::TimeSource;
 use crate::runtime_pool::WzRuntime;
 use crate::LinkDriver;
 
-// R311lx — `MulticastTxItem` moved to the shared `wz_session_core::multicast_tx`
-// SSOT (the TX twin of the `multicast_rx` RX SSOT) and is re-exported above, so
-// this loop's public TX API is unchanged by the move. The per-variant
-// mint/encode/fragment orchestration the outbound arm carried inline now lives
-// in `multicast_tx_emit`.
-
 /// R311md — the AP loop's `MulticastReplyEnqueue` backing for the shared
 /// observer-drain reply sink. The shared
 /// [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
-/// constructs each [`MulticastTxItem`] and calls this backing's `enqueue`, which
+/// constructs each owned reply ([`OwnedSend`]) and calls this backing's `enqueue`, which
 /// R2937 pushes through the group's [`MulticastTxProducer`], on the caller's
 /// thread — the multicast mirror of the unicast `SessionLinkActions`. `Clone`
 /// so the `on_event` closure can hold one. Fire-and-forget: a reply that finds
@@ -255,81 +247,65 @@ impl TokioReplyBacking {
         }
     }
 
-    /// `item` when the gate admits it. Asked of a `Response` and of a `Declare` that declares;
-    /// a withdrawal by id is not asked, as the unicast session's is not: it carries no key for
-    /// an egress rule to judge, and an egress rule refuses a governed message with no key, so
-    /// asking would keep a peer holding a declaration the session has let go. A `DeclareFinal`
-    /// is asked and admitted, since no rule governs it: it ends the member's Interest.
+    /// Whether the gate admits `send`. Only an answer is asked (`NetworkMessage::is_reply`): every
+    /// other message a group session sends is judged by the session's own send. Of the answers, a
+    /// withdrawal by id is not asked, as the unicast session's is not: it carries no key for an
+    /// egress rule to judge, and an egress rule refuses a governed message with no key, so asking
+    /// would keep a peer holding a declaration the session has let go; nor is the final of a
+    /// query's replies, which no rule governs. A `DeclareFinal` is asked and admitted, since no
+    /// rule governs it: it ends the member's Interest.
     #[cfg(feature = "access-acl-multicast")]
-    fn admitted(&self, item: MulticastTxItem) -> Option<MulticastTxItem> {
+    fn admitted(&self, send: &OwnedSend) -> bool {
         use wz_session_core::network_message::NetworkMessage;
         let Some(gate) = &self.gate else {
-            return Some(item);
+            return true;
         };
-        match item {
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            MulticastTxItem::DeclareReply { declare } => {
-                use wz_codecs::declare::DeclareOwnedVariant as Body;
-                if matches!(
-                    declare.body,
-                    Body::CodecZenohUndeclKexpr(_)
-                        | Body::CodecZenohUndeclSubscriber(_)
-                        | Body::CodecZenohUndeclQueryable(_)
-                        | Body::CodecZenohUndeclToken(_)
-                ) {
-                    return Some(MulticastTxItem::DeclareReply { declare });
-                }
-                let message = NetworkMessage::Declare(declare);
-                if !gate(&message) {
-                    return None;
-                }
-                match message {
-                    NetworkMessage::Declare(declare) => {
-                        Some(MulticastTxItem::DeclareReply { declare })
-                    }
-                    _ => None,
-                }
-            }
-            #[cfg(feature = "codec-response")]
-            MulticastTxItem::Response { response } => {
-                let message = NetworkMessage::Response(response);
-                if !gate(&message) {
-                    return None;
-                }
-                match message {
-                    NetworkMessage::Response(response) => {
-                        Some(MulticastTxItem::Response { response })
-                    }
-                    _ => None,
-                }
-            }
-            other => Some(other),
+        if !send.is_reply() {
+            return true;
         }
+        #[cfg(feature = "codec-response-final")]
+        if let NetworkMessage::ResponseFinal(_) = &send.message {
+            return true;
+        }
+        #[cfg(feature = "codec-declare")]
+        if let NetworkMessage::Declare(declare) = &send.message {
+            use wz_codecs::declare::DeclareOwnedVariant as Body;
+            if matches!(
+                declare.body,
+                Body::CodecZenohUndeclKexpr(_)
+                    | Body::CodecZenohUndeclSubscriber(_)
+                    | Body::CodecZenohUndeclQueryable(_)
+                    | Body::CodecZenohUndeclToken(_)
+            ) {
+                return true;
+            }
+        }
+        gate(&send.message)
     }
 }
 
 impl TokioReplyBacking {
-    /// Push `item` through the producer, once the gate admits it.
-    fn send(&self, item: MulticastTxItem) {
+    /// Push `send` through the producer, once the gate admits it.
+    fn send(&self, send: OwnedSend) {
         #[cfg(feature = "access-acl-multicast")]
-        let Some(item) = self.admitted(item) else {
+        if !self.admitted(&send) {
             return;
-        };
-        let _ = self.producer.push(item);
+        }
+        let _ = self.producer.push(send);
     }
 }
 
 impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReplyBacking {
-    fn enqueue(&self, item: MulticastTxItem) {
-        self.send(item);
+    fn enqueue(&self, send: OwnedSend) {
+        self.send(send);
     }
 
-    // The producer carries owned items: a reply lent for the call is pushed as its owned item,
-    // and one the wire cannot carry is not pushed.
+    // The producer carries owned messages: a reply lent for the call is pushed as its owned
+    // message, and one the wire cannot carry is not pushed.
     #[inline(always)]
     fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.to_item() {
-            self.send(item);
+        if let Some(send) = reply.owned() {
+            self.send(send);
         }
     }
 }
@@ -341,7 +317,7 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
 /// queryable `Response` plus terminating `ResponseFinal` chain) and
 /// `flush_declare_replies` (the declarer-side liveliness interest-response, a held
 /// token's `Declare(DeclToken)` plus terminating `DeclFinal`) — and each
-/// constructed [`MulticastTxItem`] rides the outbound channel
+/// constructed owned reply rides the outbound channel
 /// [`drive_multicast_session`] frames + multicasts.
 ///
 /// R311md folded the per-variant `ResponseSink` / `DeclareReplySink` construction
@@ -351,11 +327,6 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
 /// lives in the shared sink.
 pub type MulticastReplySink =
     wz_session_core::multicast_reply_sink::MulticastReplySink<TokioReplyBacking>;
-
-// R311lx — `multicast_put_literal` moved to `wz_session_core::multicast_tx`
-// alongside `MulticastTxItem` (it composes the session-core `build_push_literal`
-// SSOT, so it belongs with the shared item type rather than in the AP loop) and
-// is re-exported above for API stability.
 
 // R311lt — `MulticastOutcome` moved to the shared SSOT
 // `wz_session_core::multicast_params` (consumed by both the AP and MCU
@@ -4755,7 +4726,7 @@ mod tests {
     async fn drive_publishing(
         drive: impl std::future::Future<Output = MulticastOutcome>,
         producer: &MulticastTxProducer,
-        items: Vec<MulticastTxItem>,
+        items: Vec<OwnedSend>,
     ) -> MulticastOutcome {
         let mut drive = std::pin::pin!(drive);
         tokio::select! {
@@ -4850,7 +4821,7 @@ mod tests {
         /// Push `items` from a thread of their own, as an application's
         /// publishes are made: a push that waits for room blocks its caller.
         /// Each push's answer is noted once it returns.
-        async fn push(&self, items: Vec<MulticastTxItem>) {
+        async fn push(&self, items: Vec<OwnedSend>) {
             let producer = self.producer.clone();
             let count = self.count.clone();
             tokio::task::spawn_blocking(move || {
@@ -6070,7 +6041,7 @@ mod tests {
 
     // ── A1c — TX half: queued publish -> minted SN -> framed multicast ──
 
-    /// A queued `MulticastTxItem::Push` leaves the loop as a `T_MID_FRAME`
+    /// A queued owned publication leaves the loop as a `T_MID_FRAME`
     /// whose minted SN matches the JOIN-advertised baseline (0), whose
     /// payload round-trips back to the Push, and whose emission advances
     /// the advertised `next_sn` in subsequent JOIN beacons — on the
