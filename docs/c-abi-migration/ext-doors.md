@@ -18,6 +18,11 @@ The advanced step of `size-ledger --per-feature` on `pico-api-coop-nostd` (step 
 | driver | +4,822 | +389 | +4,433 |
 | all | +94,906 | +33,748 | +61,158 |
 
+Main's run of 2026-11-29 on the integration tip `cbdfcef433` (this lane's base) reads the step at
+wz +91,270 against zenoh-pico +33,748, an excess of +57,522, of which doors +32,458, sessions
++17,564 and driver +4,531. The steps below are judged against that run; the bodies of section 2
+are read from the earlier explain run, the last one by symbol.
+
 The doors area of the step is not only this lane's files: the line tables put `wz-ext-pubsub`
 (the host, the machine, the cache ring) in it too. By owner in the explain run, the advanced
 bodies of the doors area are the host and machine (`advanced_subscriber::host` 8,570,
@@ -103,5 +108,5 @@ branch's nearest change, so the two merge without a conflict; ED3 waits for it.
 
 | step | commit | expected | measured |
 |---|---|---|---|
-| ED1 | (this lane) | see section 4 | main's run |
-| ED2 | (this lane) | see section 4 | main's run |
+| ED1 | `b8b899be0d` | -400 to -600 (est.) | main's run |
+| ED2 | `bbf185cf7a` | -150 to -300 (est.) | main's run |
