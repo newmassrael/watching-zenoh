@@ -1013,10 +1013,14 @@ pub struct MulticastDispatcher<
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
-    /// How many of [`Self::join_refusals`] the rows the host keeps for untold departures made
-    /// (`RowsHeld`): the members that stand alone were below the cap. A slow watcher of the
+    /// How many of [`Self::join_refusals`] the rows kept for untold departures made
+    /// ([`MemberWatch`]): the members that stand alone were below the cap. A slow watcher of the
     /// faces holds those rows, so this says what it costs, which the total does not.
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
     join_refusals_held: u32,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
@@ -1046,10 +1050,6 @@ pub struct MulticastDispatcher<
     /// and its undeclarations are read off it when they are handed.
     #[cfg(all(feature = "alloc", feature = "codec-declare"))]
     departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
-    /// The rows the host keeps for members that went, counted against the cap at a new member's
-    /// admission; `None` for a host that keeps none. See [`Self::set_rows_held`].
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
-    rows_held: Option<RowsHeld>,
     /// Whether a member was admitted, or restated its lease, since the host last asked
     /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
@@ -1125,28 +1125,6 @@ impl MemberWatch {
     }
 }
 
-/// The rows the host of a group keeps beside the members that stand, for members that went whose
-/// departure it has not told yet: the host writes it as its rows change and the dispatcher reads
-/// it at a new member's admission, so a member that would need one of those rows is turned away
-/// as at a full table, and a row whose departure is untold is never given to another member.
-/// One clone is the host's and one the dispatcher's; `Send + Sync` as the dispatcher is.
-#[cfg(all(feature = "face-departures", feature = "alloc"))]
-#[derive(Clone, Default)]
-pub struct RowsHeld(alloc::sync::Arc<core::sync::atomic::AtomicUsize>);
-
-#[cfg(all(feature = "face-departures", feature = "alloc"))]
-impl RowsHeld {
-    /// The host keeps `rows` rows for members that went.
-    pub fn set(&self, rows: usize) {
-        self.0.store(rows, core::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The rows the host keeps for members that went, as it last wrote them.
-    pub fn get(&self) -> usize {
-        self.0.load(core::sync::atomic::Ordering::Relaxed)
-    }
-}
-
 /// A new member's admission to a group's table ([`MulticastDispatcher::admission`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Admission {
@@ -1154,7 +1132,11 @@ enum Admission {
     Admits,
     /// The members that stand are below the cap, and the rows held for untold departures fill
     /// it.
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
     Held,
     /// The members that stand fill the cap.
     Full,
@@ -1210,7 +1192,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 config: _,
                 running: _,
                 join_refusals: _,
-                #[cfg(all(feature = "face-departures", feature = "alloc"))]
+                #[cfg(all(
+                    feature = "face-departures",
+                    feature = "alloc",
+                    target_has_atomic = "ptr"
+                ))]
                     join_refusals_held: _,
                 incompatible_joins: _,
                 #[cfg(feature = "routing-namespace")]
@@ -1221,8 +1207,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     member_tags: _,
                 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
                     departed: _,
-                #[cfg(all(feature = "face-departures", feature = "alloc"))]
-                    rows_held: _,
                 lapse_rearmed: _,
                 admissions: _,
                 #[cfg(all(
@@ -1258,15 +1242,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
-            #[cfg(all(feature = "face-departures", feature = "alloc"))]
+            #[cfg(all(
+                feature = "face-departures",
+                feature = "alloc",
+                target_has_atomic = "ptr"
+            ))]
             addr_of_mut!((*at).join_refusals_held).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
-            #[cfg(all(feature = "face-departures", feature = "alloc"))]
-            addr_of_mut!((*at).rows_held).write(None);
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             addr_of_mut!((*at).member_tags).write(
                 config
@@ -1447,15 +1433,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.ingress_gate = gate;
     }
 
-    /// Count the rows `held` says the host keeps for members that went against the cap at each
-    /// new member's admission ([`Self::turn_away_at_capacity`], [`Self::ingest_join_qos`]):
-    /// a host whose member table keeps a row until its departure is told admits no member that
-    /// table has no row for. `None`, the default, counts the members that stand alone.
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
-    pub fn set_rows_held(&mut self, held: Option<RowsHeld>) {
-        self.rows_held = held;
-    }
-
     /// Tell the watchers of the session's faces of the members through `watch`: each member
     /// admitted and each that goes is held untold in its row, and the row of one that went is
     /// kept, counted against the admission of the next ([`Self::member_cap`]), until its changes
@@ -1552,18 +1529,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         None
     }
 
-    /// Whether the table admits one more member: the members that stand, and the rows the host
-    /// keeps for members that went, are fewer than [`Self::member_cap`]; and when not, whether
-    /// the members that stand alone fill it.
+    /// Whether the table admits one more member: the members that stand, and the rows kept for
+    /// members that went whose changes are untold, are fewer than [`Self::member_cap`]; and when
+    /// not, whether the members that stand alone fill it.
     fn admission(&self) -> Admission {
         let standing = self.active_peers();
         let cap = self.member_cap();
         if standing >= cap {
             return Admission::Full;
-        }
-        #[cfg(all(feature = "face-departures", feature = "alloc"))]
-        if standing.saturating_add(self.rows_held.as_ref().map_or(0, RowsHeld::get)) >= cap {
-            return Admission::Held;
         }
         #[cfg(all(
             feature = "face-departures",
@@ -1579,11 +1552,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// Count a JOIN turned away as `admission` judged it, apart when the rows held made it.
     fn count_refusal(&mut self, admission: Admission) {
         self.join_refusals = self.join_refusals.saturating_add(1);
-        #[cfg(all(feature = "face-departures", feature = "alloc"))]
+        #[cfg(all(
+            feature = "face-departures",
+            feature = "alloc",
+            target_has_atomic = "ptr"
+        ))]
         if admission == Admission::Held {
             self.join_refusals_held = self.join_refusals_held.saturating_add(1);
         }
-        #[cfg(not(all(feature = "face-departures", feature = "alloc")))]
+        #[cfg(not(all(
+            feature = "face-departures",
+            feature = "alloc",
+            target_has_atomic = "ptr"
+        )))]
         let _ = admission;
     }
 
@@ -2300,7 +2281,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             config: held,
             running,
             join_refusals,
-            #[cfg(all(feature = "face-departures", feature = "alloc"))]
+            #[cfg(all(
+                feature = "face-departures",
+                feature = "alloc",
+                target_has_atomic = "ptr"
+            ))]
             join_refusals_held,
             incompatible_joins,
             #[cfg(feature = "routing-namespace")]
@@ -2311,8 +2296,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             member_tags,
             #[cfg(all(feature = "alloc", feature = "codec-declare"))]
             departed,
-            #[cfg(all(feature = "face-departures", feature = "alloc"))]
-                rows_held: _,
             lapse_rearmed,
             admissions: _,
             #[cfg(all(
@@ -2342,7 +2325,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         *held = config;
         *running = false;
         *join_refusals = 0;
-        #[cfg(all(feature = "face-departures", feature = "alloc"))]
+        #[cfg(all(
+            feature = "face-departures",
+            feature = "alloc",
+            target_has_atomic = "ptr"
+        ))]
         {
             *join_refusals_held = 0;
         }
@@ -2372,10 +2359,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.join_refusals
     }
 
-    /// How many of [`Self::join_refusals`] the rows the host keeps for members whose departure
-    /// it has not told made (`Self::set_rows_held`): with the members that stand alone the table
-    /// had room.
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
+    /// How many of [`Self::join_refusals`] the rows kept for members whose changes are untold
+    /// made ([`Self::set_member_watch`]): with the members that stand alone the table had room.
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
     pub const fn join_refusals_held(&self) -> u32 {
         self.join_refusals_held
     }
@@ -4179,22 +4169,32 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
     }
 
-    /// The rows the host keeps for members that went count against the cap: a new member is
-    /// turned away, in either order of judgement, while they fill it, and admitted once the host
-    /// lets one go; a member that stands is refreshed whatever the host keeps. Turned red by an
-    /// admission that counts the members that stand alone (`admits_another` without the rows).
-    #[cfg(all(feature = "face-departures", feature = "alloc"))]
+    /// A row kept for a member that went counts against the cap: a new member is turned away, in
+    /// either order of judgement, while it fills the cap, and admitted once its changes are told
+    /// and the row is let go of; a member that stands is refreshed whatever the rows keep. Turned
+    /// red by an admission that counts the members that stand alone (`Self::departures_held`).
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
     #[test]
-    fn the_rows_a_host_keeps_for_departures_count_against_the_cap() {
+    fn the_rows_kept_for_departures_count_against_the_cap() {
+        let plane = watched_plane();
         let mut d = running_with::<4>(MulticastConfig::new(5_000).with_max_sessions(Some(2)));
-        let held = RowsHeld::default();
-        d.set_rows_held(Some(held.clone()));
+        // SAFETY: the plane outlives the dispatcher, which this thread alone steps and reads.
+        d.set_member_watch(Some(unsafe { MemberWatch::of(&*plane) }));
+        let src_x = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 9);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
-        held.set(1);
+        assert_eq!(
+            d.ingest_join(SessionZid::from_array([0x99; 16]), src_x, sn0(), 0),
+            JoinOutcome::Admitted
+        );
+        assert!(d.close_by_src(src_x));
         assert_eq!(
             d.ingest_join(ZID_B, SRC_B, sn0(), 0),
             JoinOutcome::Refused(JoinRefuse::PeerTableFull),
-            "one member and one row held fill a cap of two"
+            "one member and one row kept fill a cap of two"
         );
         assert!(
             d.turn_away_at_capacity(SRC_B),
@@ -4211,9 +4211,9 @@ mod tests {
         assert_eq!(
             (d.join_refusals(), d.join_refusals_held()),
             (2, 2),
-            "both turned away by the row held"
+            "both turned away by the row kept"
         );
-        held.set(0);
+        while d.take_untold().is_some() {}
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 2), JoinOutcome::Admitted);
         assert_eq!(
             d.ingest_join(ZID_C, SRC_C, sn0(), 3),
@@ -4222,7 +4222,7 @@ mod tests {
         assert_eq!(
             (d.join_refusals(), d.join_refusals_held()),
             (3, 2),
-            "a table its standing members fill is no refusal of a row held"
+            "a table its standing members fill is no refusal of a row kept"
         );
     }
 

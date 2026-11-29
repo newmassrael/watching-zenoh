@@ -7275,9 +7275,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                         }
                     }
                     if let Some(ended) = self.transport.group_at_mut(at) {
-                        // A change of a member untold outlives the join that ended.
-                        #[cfg(feature = "connectivity")]
-                        joined.keep_untold_of(ended);
+                        // A change of a member untold outlives the join that ended in the
+                        // group's member table where the read slot keeps it, which the next
+                        // join's session renews; a task's table goes with its task.
                         #[cfg(feature = "resource-snapshot")]
                         self.retired_groups.retire(&ended.message_reading());
                         *ended = joined;
