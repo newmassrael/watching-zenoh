@@ -766,16 +766,15 @@ mod tests {
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_reply_written_where_it_lies_is_its_owned_items_message() {
-        use crate::multicast_tx::{
-            multicast_tx_item_encoded, MulticastTxEncoded, MulticastTxFraming,
-        };
-        fn read(message: &MulticastTxEncoded<'_>) -> (MulticastTxFraming, Vec<u8>) {
+        use crate::multicast_tx::{multicast_tx_item_encoded, MulticastTxEncoded};
+        use crate::transport_tx::Outbound;
+        fn read(message: &MulticastTxEncoded<'_>) -> (Outbound, Vec<u8>) {
             let mut bytes: Vec<u8> = Vec::new();
             message
                 .body
                 .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
                 .expect("the message encodes");
-            (message.framing, bytes)
+            (message.outbound, bytes)
         }
         let replies = [
             MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }),

@@ -1855,6 +1855,14 @@ pub trait EventSink {
         self.event(IterationEvent::InPlace(record));
     }
 
+    /// One inbound `Fragment`, staged into its chain where its unit lies. Defaults to the event
+    /// that carries it ([`IterationEvent::InPlaceFragment`]). A host none of whose readers takes a
+    /// fragment answers nothing here, so the staging pays nothing for telling it: the chain the
+    /// fragment completes reaches the host as records all the same.
+    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+        self.event(IterationEvent::InPlaceFragment(fragment));
+    }
+
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
     /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
@@ -2017,6 +2025,10 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.sink.record(record)
+    }
+
+    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+        self.sink.fragment(fragment)
     }
 
     fn takes_another(&mut self) -> bool {
