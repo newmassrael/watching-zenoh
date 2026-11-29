@@ -3359,7 +3359,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
                         .reevaluate_matching(&*face.remote_subscribers, &|c| {
-                            c.locality.allows_local() && subscribers.has_local_matching(&c.keyexpr)
+                            c.matches_local(subscribers)
                         });
                 });
             }
@@ -7558,9 +7558,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         let queryables = &*app.queryables;
                         app.remote_queryables
                             .reevaluate_matching(&*face.remote_queryables, &|c| {
-                                c.locality.allows_local()
-                                    && queryables
-                                        .has_local_matching(&c.keyexpr, c.complete_required)
+                                c.matches_local(queryables)
                             });
                     });
                 }

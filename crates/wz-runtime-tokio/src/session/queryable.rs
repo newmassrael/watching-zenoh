@@ -787,8 +787,7 @@ pub(super) fn retire_queryable<R: SessionRuntime>(
                 let queryables = &*app.queryables;
                 app.remote_queryables
                     .reevaluate_matching(&*face.remote_queryables, &|c| {
-                        c.locality.allows_local()
-                            && queryables.has_local_matching(&c.keyexpr, c.complete_required)
+                        c.matches_local(queryables)
                     });
             });
         }

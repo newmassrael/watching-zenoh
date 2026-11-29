@@ -732,7 +732,7 @@ impl<R: SessionRuntime> Subscriber<R> {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
                         .reevaluate_matching(&*face.remote_subscribers, &|c| {
-                            c.locality.allows_local() && subscribers.has_local_matching(&c.keyexpr)
+                            c.matches_local(subscribers)
                         });
                 });
             }

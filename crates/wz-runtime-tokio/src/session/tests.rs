@@ -10253,6 +10253,76 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert!(!first.has_pending_fires(), "the one queue was drained");
 }
 
+/// A matching row one face of a node registers hears a subscriber another face registers in the
+/// half they share, and its going: the registering face's row path re-judges the half's watches.
+/// A row that counts as zenoh's session does also hears a subscriber that hears peers alone, which
+/// the pico rule leaves out. Red on `register_subscriber_local` or `Subscriber::retire` without
+/// its `reevaluate_matching` call, or on a local half that ignores `local_any_origin`
+/// (`PublisherCriterion::matches_local`).
+#[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+#[test]
+fn a_matching_row_hears_a_subscriber_another_face_registers_in_the_half() {
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (watcher, _watcher_driver) = face(&half);
+    let (registrar, _registrar_driver) = face(&half);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let row = |any_origin: bool, name: &'static str| {
+        let told = Arc::clone(&told);
+        watcher
+            .declare_publisher("demo/m/half", PublishOptions::put())
+            .register_matching_row_counting(any_origin, move |status| {
+                told.lock().unwrap().push((name, status.matching));
+            })
+            .expect("the half has room for the watch")
+    };
+    let _pico = row(false, "pico");
+    let _upstream = row(true, "upstream");
+    assert!(told.lock().unwrap().is_empty(), "nothing matches yet");
+
+    let heard = registrar
+        .register_subscriber_row_shared("demo/m/half", SubscribeOptions::default(), |_| {})
+        .expect("the table has room for one subscriber");
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        *told.lock().unwrap(),
+        vec![("pico", true), ("upstream", true)],
+        "another face's subscriber in the half flips both rows"
+    );
+    drop(heard);
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        told.lock().unwrap()[2..],
+        [("pico", false), ("upstream", false)],
+        "its going flips them back"
+    );
+
+    let _peers_alone = registrar
+        .register_subscriber_row_shared(
+            "demo/m/half",
+            SubscribeOptions::default().with_allowed_origin(Locality::Remote),
+            |_| {},
+        )
+        .expect("the table has room for one subscriber");
+    registrar.drain_deferred_fires();
+    assert_eq!(
+        told.lock().unwrap()[4..],
+        [("upstream", true)],
+        "a subscriber that hears peers alone counts by zenoh's rule alone"
+    );
+}
+
 /// A queryable row registered through one face of a node whose faces share a half answers a query
 /// another face's link carried on that face's link, and its handler runs with that face as the one
 /// the query arrived on. Red on a deferred query sink that keeps the registering session's route
