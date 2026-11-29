@@ -104,6 +104,18 @@ pub enum MulticastTxItem {
         /// `Priority::DEFAULT` (the [`multicast_put_literal`] default).
         priority: Priority,
     },
+    /// A Push a router relays to the group, encoded once for its fan-out
+    /// ([`EncodedPush`](crate::encoded_push::EncodedPush)): framed as [`Self::Push`] is, its bytes
+    /// written as they are, so the relay makes no owned message of it.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    Relayed {
+        /// The Push's bytes and what the send reads of it, boxed to bound the enum size.
+        push: Box<crate::encoded_push::EncodedPush>,
+        /// Channel selection, as for [`Self::Push`].
+        reliable: bool,
+        /// The routing band, as for [`Self::Push`].
+        priority: Priority,
+    },
     /// A query over multicast (`z_get` / `z_querier_get` on a group): the `Request(Query)` a
     /// multicast session sends to every peer of the group, which each answers with its replies and
     /// one `ResponseFinal` (zenoh-pico's `_z_query` sends it through `_z_send_n_msg`, whose
@@ -414,6 +426,12 @@ pub fn multicast_tx_outbound(
             crate::declare_ext_qos::read_push_qos(push),
             size,
         ),
+        #[cfg(feature = "codec-push")]
+        MulticastTxItem::Relayed {
+            push,
+            reliable,
+            priority,
+        } => Outbound::publication(*priority, *reliable, push.qos(), size),
         // A query rides the reliable ring, as the unicast query does.
         #[cfg(all(feature = "codec-push", feature = "codec-request"))]
         MulticastTxItem::Request { request } => Outbound::own_band(
@@ -731,6 +749,10 @@ impl crate::tx_buf::WireWrite for ItemBody<'_> {
         match self.0 {
             #[cfg(feature = "codec-push")]
             MulticastTxItem::Push { push, .. } => push.encode(sink),
+            #[cfg(feature = "codec-push")]
+            MulticastTxItem::Relayed { push, .. } => {
+                sce_forge_runtime::codec::SceSink::write_bytes(sink, push.as_bytes())
+            }
             #[cfg(all(feature = "codec-push", feature = "codec-request"))]
             MulticastTxItem::Request { request } => request.encode(sink),
             #[cfg(feature = "codec-response")]
@@ -1431,6 +1453,8 @@ pub fn multicast_tx_bytes(item: &MulticastTxItem) -> usize {
     match item {
         #[cfg(feature = "codec-push")]
         MulticastTxItem::Push { push, .. } => crate::frame_encode::push_capacity_hint(push),
+        #[cfg(feature = "codec-push")]
+        MulticastTxItem::Relayed { push, .. } => push.as_bytes().len(),
         #[cfg(all(feature = "tx-lend-only", feature = "codec-push"))]
         _ => crate::tx_buf::encoded_len(&ItemBody(item)),
         #[cfg(all(
@@ -1599,6 +1623,8 @@ pub fn multicast_tx_stats_class(
             *priority,
             crate::network_message::push_stats_class(push, |_| None),
         ),
+        #[cfg(feature = "codec-push")]
+        MulticastTxItem::Relayed { push, priority, .. } => (*priority, push.stats_class()),
         #[cfg(all(feature = "codec-push", feature = "codec-request"))]
         MulticastTxItem::Request { request } => (
             crate::declare_ext_qos::read_request_qos(request).priority(),
@@ -2040,6 +2066,35 @@ mod qos_emit_tests {
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
         }
+    }
+
+    /// A Push a router relays as its bytes is framed into the datagram the owned Push of the same
+    /// message is framed into, on the same band, and counts the same bytes. Turned red by a
+    /// relayed item whose bytes are written other than as they are, counted other than by their
+    /// length, or framed on another band.
+    #[test]
+    fn a_relayed_push_is_framed_as_the_push_it_encodes() {
+        let params = params(true);
+        let push = crate::push_build::build_push_literal("k", b"v").unwrap();
+        let relayed = crate::encoded_push::RelayPush::leaf(&push, "k")
+            .unwrap()
+            .encode();
+        let owned = MulticastTxItem::Push {
+            push: Box::new(push),
+            reliable: true,
+            priority: Priority::RealTime,
+        };
+        let item = MulticastTxItem::Relayed {
+            push: Box::new(relayed),
+            reliable: true,
+            priority: Priority::RealTime,
+        };
+        assert_eq!(multicast_tx_bytes(&item), multicast_tx_bytes(&owned));
+        let mut owned_tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+        let mut relayed_tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+        let owned_frames = multicast_tx_emit(owned, &mut owned_tx, &params);
+        let relayed_frames = multicast_tx_emit(item, &mut relayed_tx, &params);
+        assert_eq!(relayed_frames.datagrams, owned_frames.datagrams);
     }
 
     /// On a qos group a non-DEFAULT-priority Push emits a Frame that carries the

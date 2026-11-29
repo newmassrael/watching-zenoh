@@ -385,9 +385,31 @@ pub fn apply_egress_multicast_item(
     item: &mut crate::multicast_tx::MulticastTxItem,
 ) -> Result<(), CodecError> {
     use crate::multicast_tx::MulticastTxItem as Item;
+    // A relayed Push is bytes: one this session prefixes is read back owned and prefixed as a
+    // Push the session sends is.
+    #[cfg(feature = "codec-push")]
+    if let Item::Relayed {
+        push,
+        reliable,
+        priority,
+    } = item
+    {
+        let (reliable, priority) = (*reliable, *priority);
+        let mut owned = push.to_push()?;
+        apply_egress_push(ns, &mut owned)?;
+        *item = Item::Push {
+            push: alloc::boxed::Box::new(owned),
+            reliable,
+            priority,
+        };
+        return Ok(());
+    }
     match item {
         #[cfg(feature = "codec-push")]
         Item::Push { push, .. } => apply_egress_push(ns, push)?,
+        // Read back as a Push above.
+        #[cfg(feature = "codec-push")]
+        Item::Relayed { .. } => {}
         // A query this session sends to the group: local-origin like the Push,
         // prefixed by the same rule as a unicast query.
         #[cfg(all(feature = "codec-push", feature = "codec-request"))]

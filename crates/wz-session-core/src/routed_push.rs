@@ -6,13 +6,10 @@
 //! A router reads a few facts of a Push before it knows where the Push goes: the key it names,
 //! the node it came from and the hops it has left, its timestamp, and whether its payload names
 //! shared memory. They are read here off either form, so a route is computed on what the receive
-//! lent, and the Push is made whole only for a destination that is sent the owned message
-//! ([`RoutedPush::held`]). Each fact is read by the rule the owned readers apply, so both forms
-//! of one Push answer alike.
+//! lent, and the Push is relayed from the bytes it came as
+//! ([`crate::encoded_push::RelayPush`]). Each fact is read by the rule the owned readers apply,
+//! so both forms of one Push answer alike.
 
-use alloc::borrow::Cow;
-
-use sce_forge_runtime::codec::CodecError;
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
 use wz_codecs::push::{PushView, PushViewVariant};
 
@@ -186,15 +183,6 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
             Self::Held(push) => crate::network_message::push_stats_class_under(push, keyexpr),
         }
     }
-
-    /// The Push as the owned message: the one held, or the owned form of the one lent
-    /// ([`crate::wire::push_of_view`]), made here, by the one destination that asks for it.
-    pub fn held(&self) -> Result<Cow<'a, PushOwned>, CodecError> {
-        match *self {
-            Self::Lent(push, _) => crate::wire::push_of_view(push).map(Cow::Owned),
-            Self::Held(push) => Ok(Cow::Borrowed(push)),
-        }
-    }
 }
 
 /// The bytes of `record`, one Push's whole encoding as `view` was read from it, after its key
@@ -266,14 +254,18 @@ mod tests {
         assert!(!held.is_sliced());
         assert_eq!(lent.timestamp(), held.timestamp());
         assert_eq!(lent.timestamp(), stamped.then_some(stamp));
-        let made = lent.held().expect("the lent Put is made whole");
-        assert!(matches!(made, Cow::Owned(_)));
+        let relayed = crate::encoded_push::RelayPush::of(
+            lent,
+            "demo/route",
+            None,
+            crate::encoded_push::Rewrite::LITERAL,
+        )
+        .expect("a literal key");
         assert_eq!(
-            made.encode_to_vec(),
-            wire,
-            "made whole, it is the Put that was sent"
+            relayed.encode().as_bytes(),
+            &wire[..],
+            "relayed as it came, it is the Put that was sent"
         );
-        assert!(matches!(held.held(), Ok(Cow::Borrowed(_))));
         assert_eq!(lent.qos(), held.qos());
     }
 

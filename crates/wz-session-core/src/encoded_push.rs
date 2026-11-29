@@ -54,8 +54,9 @@ pub struct Rewrite {
     /// ([`crate::push_build::reliteralize_push`]), or every key is written as the sender's literal
     /// ([`crate::push_build::set_push_keyexpr_literal`]). An alias is written as a literal either way.
     pub keeps_literal: bool,
-    /// The routing source the Push names, `0` for none ([`crate::push_routing_context::set_push_source`]).
-    pub source: u16,
+    /// The routing source the Push names, `0` for none
+    /// ([`crate::push_routing_context::set_push_source`]), `None` to leave the one it came with.
+    pub source: Option<u16>,
     /// The hop budget it carries, `None` to leave the one it came with
     /// ([`crate::push_routing_context::set_push_hoplimit`]).
     pub hop: Option<u16>,
@@ -65,7 +66,15 @@ impl Rewrite {
     /// A Push delivered to a leaf: under a literal, naming no source, its hop budget as it came.
     pub const LEAF: Self = Self {
         keeps_literal: true,
-        source: 0,
+        source: Some(0),
+        hop: None,
+    };
+
+    /// A Push only re-keyed, under a literal, as a group with no alias of its sender's is sent
+    /// one: its routing source and its hop budget as they came.
+    pub const LITERAL: Self = Self {
+        keeps_literal: true,
+        source: None,
         hop: None,
     };
 
@@ -74,7 +83,7 @@ impl Rewrite {
     pub const fn transit(source: u16, hop: u16) -> Self {
         Self {
             keeps_literal: false,
-            source,
+            source: Some(source),
             hop: Some(hop),
         }
     }
@@ -84,7 +93,7 @@ impl Rewrite {
     pub const fn originated(hop: u16) -> Self {
         Self {
             keeps_literal: true,
-            source: 0,
+            source: Some(0),
             hop: Some(hop),
         }
     }
@@ -177,7 +186,11 @@ impl<'a> RelayPush<'a> {
             Some((stamp, _)) => Some(stamp.clone()),
             None => received.timestamp(),
         };
-        let unchanged = kept && !names_source && rewrite.source == 0 && rewrite.hop.is_none();
+        let source_kept = match rewrite.source {
+            None => true,
+            Some(source) => source == 0 && !names_source,
+        };
+        let unchanged = kept && source_kept && rewrite.hop.is_none();
         let as_received = match received {
             RoutedPush::Held(push) if unchanged && stamp.is_none() => Some(push),
             _ => None,
@@ -232,13 +245,16 @@ impl<'a> RelayPush<'a> {
     /// The message relayed: the bytes [`Self::encode`] writes, read back as the owned message, for
     /// a destination that must hold one of its own.
     pub fn to_push(&self) -> Result<PushOwned, CodecError> {
-        let encoded = self.encode();
-        let view = PushView::decode(&mut SceCursor::new(encoded.as_bytes()))?;
-        crate::wire::push_of_view(&view)
+        self.encode().to_push()
+    }
+
+    /// The key the Push is relayed under.
+    pub fn keyexpr(&self) -> &'a str {
+        self.keyexpr
     }
 
     /// The bytes of the message relayed: the literal head, the received extensions but the routing
-    /// source's (and the hop budget's when it is rewritten), then the source and the hop budget the
+    /// source's and the hop budget's where the rewrite names one, then the source and the hop budget the
     /// rewrite names, appended as the owned setters append them, each entry with its chain flag set
     /// but the last's, then the received body, stamped when the router stamped it. The vector
     /// refuses no write, so the encode has no failure.
@@ -255,18 +271,16 @@ impl<'a> RelayPush<'a> {
         let mut last = None;
         for entry in chain_entries(self.tail.get(..self.chain_len).unwrap_or_default()) {
             let header = entry.first().copied().unwrap_or_default();
-            if names_the_source(header) || (self.rewrite.hop.is_some() && names_the_hop(header)) {
+            let rewritten = (self.rewrite.source.is_some() && names_the_source(header))
+                || (self.rewrite.hop.is_some() && names_the_hop(header));
+            if rewritten {
                 continue;
             }
             last = Some(append_entry(&mut bytes, entry));
         }
         let mut appended = [0u8; Z64_ENTRY_ROOM];
-        if self.rewrite.source != 0 {
-            let entry = z64_entry(
-                &mut appended,
-                NODEID_EXT_HEADER,
-                u64::from(self.rewrite.source),
-            );
+        if let Some(source) = self.rewrite.source.filter(|source| *source != 0) {
+            let entry = z64_entry(&mut appended, NODEID_EXT_HEADER, u64::from(source));
             last = Some(append_entry(&mut bytes, entry));
         }
         if let Some(hop) = self.rewrite.hop {
@@ -476,6 +490,13 @@ pub struct EncodedPush {
 }
 
 impl EncodedPush {
+    /// The message these bytes encode, read back owned, for a destination that must hold one of
+    /// its own.
+    pub fn to_push(&self) -> Result<PushOwned, CodecError> {
+        let view = PushView::decode(&mut SceCursor::new(&self.bytes))?;
+        crate::wire::push_of_view(&view)
+    }
+
     /// The whole Push, under the key form it was encoded under.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -1000,6 +1021,41 @@ mod tests {
         )
         .is_err());
     }
+    /// A Put only re-keyed for a group is encoded into the bytes of the received Put re-keyed as
+    /// a literal, its routing source and hop budget as they came; a literal held whole is lent on as
+    /// it came. Turned red by a source or hop entry dropped where the rewrite names none.
+    #[test]
+    fn a_push_only_re_keyed_keeps_its_source_and_hop_budget() {
+        use crate::push_routing_context::set_push_hoplimit;
+        for (case, mut received, keyexpr) in received_puts() {
+            set_push_hoplimit(&mut received, 3).expect("room for the hop limit");
+            let want = reliteralize_push(&received, keyexpr).expect("re-keyed");
+            let wire = received.encode_to_vec();
+            let (view, tail) = lent_of(&wire);
+            for (form, routed) in [
+                ("lent", RoutedPush::Lent(&view, tail)),
+                ("held", RoutedPush::Held(&received)),
+            ] {
+                let relay =
+                    RelayPush::of(routed, keyexpr, None, Rewrite::LITERAL).expect("a literal key");
+                assert_eq!(
+                    relay.encode().as_bytes(),
+                    &want.encode_to_vec()[..],
+                    "{case}, {form}"
+                );
+                assert_eq!(
+                    relay.encode().to_push().expect("read back"),
+                    want,
+                    "{case}, {form}"
+                );
+            }
+        }
+        let literal = build_push_literal(KEY, PAYLOAD).expect("a literal push");
+        let relay = RelayPush::of(RoutedPush::Held(&literal), KEY, None, Rewrite::LITERAL)
+            .expect("its own key");
+        assert!(relay.is_as_received());
+    }
+
     /// A Put re-forwarded on a mesh and one sent into a mesh as this node's own are encoded into
     /// the bytes the owned setters make of the received Put, whatever routing source and hop
     /// budget it came with. Turned red by a source or hop entry kept beside the one appended, an

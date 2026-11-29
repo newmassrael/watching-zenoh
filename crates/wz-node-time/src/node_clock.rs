@@ -1136,7 +1136,7 @@ impl NodeHlc {
 }
 
 /// The forward-path stamp of one Push a node routes, taken at most once, by the first route
-/// that has a destination for it ([`for_egress`](Self::for_egress)).
+/// that has a destination for it ([`for_relay`](Self::for_relay)).
 ///
 /// Upstream treats the timestamp of a routed Put only once its route is known not to be empty
 /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `if !route.is_empty() {`), so a Put routed
@@ -1150,9 +1150,8 @@ impl NodeHlc {
 /// none.
 ///
 /// The Push is held as the receive read it ([`RoutedPush`]): a route reads its facts off that, and
-/// the stamp is a verdict on those facts. A destination sent the bytes a leaf is sent has them
-/// made from the received bytes with the stamp written in ([`for_relay`](Self::for_relay)); the Push is
-/// made whole only for a destination that is sent the owned message ([`for_egress`](Self::for_egress)).
+/// the stamp is a verdict on those facts. Every destination is sent the Push relayed from the bytes
+/// it came as, with the stamp written in ([`for_relay`](Self::for_relay)).
 #[cfg(feature = "codec-push")]
 pub struct ForwardStamp<'a, 'f: 'a> {
     /// The clock that stamps, `None` for a Push whose stamp is settled already.
@@ -1161,8 +1160,6 @@ pub struct ForwardStamp<'a, 'f: 'a> {
     /// The verdict, taken once: `None` for a dropped Push, else the timestamp written into it,
     /// `None` inside for a Push sent as it came.
     verdict: core::cell::OnceCell<Option<Option<wz_session_core::sample::TimestampHint>>>,
-    /// The owned message, made once, for the destinations that are sent one.
-    held: core::cell::OnceCell<Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>>>,
 }
 
 #[cfg(feature = "codec-push")]
@@ -1173,7 +1170,6 @@ impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
             node: Some(node),
             received,
             verdict: core::cell::OnceCell::new(),
-            held: core::cell::OnceCell::new(),
         }
     }
 
@@ -1185,7 +1181,6 @@ impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
             node: None,
             received: RoutedPush::Held(push),
             verdict: core::cell::OnceCell::from(Some(None)),
-            held: core::cell::OnceCell::from(Some(alloc::borrow::Cow::Borrowed(push))),
         }
     }
 
@@ -1212,26 +1207,11 @@ impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
         })
     }
 
-    /// The Push a destination is sent as a message, stamped, or `None` when the node drops it. A
-    /// Push the receive lent is made whole here, once; one whose owned form cannot be made is sent
-    /// to no destination.
-    pub fn for_egress(&self) -> Option<&wz_session_core::wire::PushOwned> {
-        self.held
-            .get_or_init(|| {
-                let stamp = self.verdict().as_ref()?;
-                let mut held = self.received.held().ok()?;
-                if let Some(stamp) = stamp {
-                    let _ = wz_session_core::push_build::set_push_timestamp(held.to_mut(), stamp);
-                }
-                Some(held)
-            })
-            .as_deref()
-    }
-
     /// The Push as it is relayed under `keyexpr`, rewritten by `rewrite` and stamped, made from the
     /// bytes it arrived as
     /// ([`RelayPush::of`](wz_session_core::encoded_push::RelayPush::of)), or `None` when the node
-    /// drops it or no literal carries `keyexpr`. It takes the stamp as [`Self::for_egress`] does.
+    /// drops it or no literal carries `keyexpr`. The first call takes the stamp, and every later one is
+    /// given the same.
     pub fn for_relay(
         &self,
         keyexpr: &'a str,
