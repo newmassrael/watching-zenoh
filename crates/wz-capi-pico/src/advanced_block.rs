@@ -204,14 +204,14 @@ impl CacheBytes for SessionCacheBytes {
 /// reserved it at its open), so a put takes no memory; on the heap on an engine that keeps none.
 /// `None` when the ring holds no record.
 fn cache_store(engine: &EngineHold, config: CacheConfig) -> Option<CacheStore> {
+    // The tokio engine's sessions keep no ring, and its build keeps a cache's heap form
+    // (`cache-heap`); the cooperative engine's always keep one.
+    #[cfg(feature = "engine-tokio")]
     if wz_capi_port::SessionEngine::cache_bytes(&**engine).is_none() {
-        // The tokio engine's sessions keep no ring, and its build keeps a cache's heap form
-        // (`cache-heap`); the cooperative engine's always keep one.
-        #[cfg(feature = "engine-tokio")]
         return Some(CacheStore::new(config));
-        #[cfg(not(feature = "engine-tokio"))]
-        return None;
     }
+    #[cfg(not(feature = "engine-tokio"))]
+    wz_capi_port::SessionEngine::cache_bytes(&**engine)?;
     CacheStore::in_ring(
         config,
         Box::new(SessionCacheBytes(EngineHold::clone(engine))),
@@ -366,6 +366,9 @@ impl Block {
     /// that cannot keep it refuses it first, before it takes a time or a number, and a sample
     /// refused for want of a time takes no number, so no subscriber is told of a miss for a sample
     /// that was never sent.
+    // Out of line: the put and the delete are one body, as zenoh-pico's are one
+    // `_z_publisher_put_impl`; inlined, each door carried a copy of the stamps and the retention.
+    #[inline(never)]
     pub(crate) fn publish(
         &self,
         publisher: &PlainPublisher,
@@ -420,6 +423,8 @@ impl Block {
     /// publisher, the key no cached sample took, the token, the heartbeat's job and its count, the
     /// cache's queryable, its samples, and last the key a cached sample took. One body for an
     /// undeclare and for a declaration refused part way.
+    // Out of line: the undeclare and a refused declaration call this one body.
+    #[inline(never)]
     pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
         publisher.retract(engine);
         let cached_key = self.cache.as_mut().and_then(|cache| {

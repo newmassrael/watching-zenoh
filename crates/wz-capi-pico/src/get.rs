@@ -1661,17 +1661,19 @@ pub(crate) fn fan_get(
     // written there.
     let place = unsafe {
         slot.fill_in_place(|at| {
-            at.write(GetRecord::Program(GetPlace {
-                closure,
-                gate,
-                fan: cancellable.then(CancellableFan::new),
-            }));
+            at.write(GetRecord {
+                program: core::mem::ManuallyDrop::new(GetPlace {
+                    closure,
+                    gate,
+                    fan: cancellable.then(CancellableFan::new),
+                }),
+            });
         })
     };
     // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
     // here; the fan read here does not move until the place is given back, which drops it, and
     // the engine reads it only while it holds the get's callback.
-    let fan = unsafe { (*place).program() }.and_then(|get| get.fan.as_ref());
+    let fan = unsafe { (*place).program.fan.as_ref() };
     if let (Some(token), Some(fan)) = (token, fan) {
         // SAFETY: the fan lies in the place, where it stays until the place is given back, and no
         // engine has it yet.
@@ -1686,7 +1688,7 @@ pub(crate) fn fan_get(
             // made, so the C `drop(context)` still runs: the get is reported over,
             // as upstream's `_z_unregister_pending_query` rollback reports it.
             // SAFETY: no callback of the place was made: the door gives it back once, here.
-            unsafe { crate::object_slot::release_entity(place) };
+            unsafe { end_program_get(place) };
             return crate::result::Z_ERR_CANCELLED;
         }
     }
@@ -1703,7 +1705,7 @@ pub(crate) fn fan_get(
 }
 
 /// The record of one get the program issued, the program's kind of its row's
-/// ([`GetRecord::Program`]), held by the get's one callback ([`get_callback`]), whose drop at the
+/// (`GetRecord::program`), held by the get's one callback ([`get_callback`]), whose drop at the
 /// get's end gives the row back: its C `drop(context)` runs, and the get is over.
 ///
 /// R2949 — the DROP ORDER is the contract: fields drop in declaration order, so
@@ -1728,21 +1730,33 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     /// `context` is a place the callback holds.
     unsafe fn call(context: *mut c_void, view: &dyn ReplyView) {
         // SAFETY: the caller's: the place stands while the callback holds it.
-        let record = unsafe { &*context.cast::<GetRecord>() };
-        if let Some(get) = record.program() {
-            fire_reply(&get.closure, get.gate.as_ref(), view);
-        }
+        let get = unsafe { &(*context.cast::<GetRecord>()).program };
+        fire_reply(&get.closure, get.gate.as_ref(), view);
     }
     /// # Safety
     /// As `call`'s, called once, after the callback's last call.
     unsafe fn end_get(context: *mut c_void) {
         // SAFETY: the caller's: the callback gives the place back once, here.
-        unsafe { crate::object_slot::release_entity(context.cast::<GetRecord>()) };
+        unsafe { end_program_get(context.cast::<GetRecord>()) };
     }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // closure and the gate through a shared borrow, which the plane's `Sync` argument admits from
     // any thread (`CReplyClosure`), and `end_get` runs once, after the last call.
     unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
+}
+
+/// The end of a program's get: its record dropped where it lies (the C closure first, then its
+/// registration on its token) and its row given back.
+///
+/// # Safety
+/// `place` holds a filled record of the program's kind, which nothing reads again; called once.
+unsafe fn end_program_get(place: *mut GetRecord) {
+    // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
+    // and the place given back after it.
+    unsafe {
+        core::mem::ManuallyDrop::drop(&mut (*place).program);
+        crate::object_slot::release_entity(place);
+    }
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the

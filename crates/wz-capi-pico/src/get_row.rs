@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a get keeps in its row of the session's pending gets while it is in flight: one record
-//! whose kind says what finishes the get ([`GetRecord`]). A row is a place the session lends for
+//! What a get keeps in its row of the session's pending gets while it is in flight: the record of
+//! the kind of get that took the row ([`GetRecord`]). A row is a place the session lends for
 //! each get it holds pending (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), laid out for
 //! the largest kind the build has, so a build without the advanced plane lays out the program's
 //! kind alone. The record is the get's context for its life: the engine's one callback of the get
 //! reads it, and its drop gives the row back.
+
+use core::mem::ManuallyDrop;
 
 #[cfg(feature = "advanced")]
 use core::ffi::c_void;
@@ -21,30 +23,20 @@ use crate::object_slot::{Kind, Slot};
 #[cfg(feature = "advanced")]
 use crate::session::EngineHold;
 
-/// One get's record in its row, of the kind that finishes it.
-pub(crate) enum GetRecord {
+/// One get's record in its row: written and read only by the kind of get that took the row, which
+/// knows its kind, so a row carries no tag of it and no kind reads the other's record. Laid out for
+/// the larger, so a row of the session's pending gets holds either.
+pub(crate) union GetRecord {
     /// A get the program asked (`z_get`, a querier's get, a liveliness get): its closure, its
     /// reply gate and its registration on its token, whose drop is the get's end
     /// (`crate::get::GetPlace`).
     #[cfg(feature = "query")]
-    Program(crate::get::GetPlace),
+    pub(crate) program: ManuallyDrop<crate::get::GetPlace>,
     /// A get of an advanced subscriber's (its history, a late publisher's, a source's recovery): a
     /// count of the subscriber, what its end runs on the subscriber's machine, and its fan
     /// (`RecoveryGet`).
     #[cfg(feature = "advanced")]
-    Recovery(RecoveryGet),
-}
-
-impl GetRecord {
-    /// The program's get this record holds; none for an advanced subscriber's.
-    #[cfg(feature = "query")]
-    pub(crate) fn program(&self) -> Option<&crate::get::GetPlace> {
-        match self {
-            Self::Program(get) => Some(get),
-            #[cfg(feature = "advanced")]
-            Self::Recovery(_) => None,
-        }
-    }
+    pub(crate) recovery: ManuallyDrop<RecoveryGet>,
 }
 
 /// The rows an advanced subscriber's gets keep their records in: rows of its session's pending
@@ -73,21 +65,18 @@ fn take_recovery_row(
     // written there.
     let row = unsafe {
         slot.fill_in_place(|at| {
-            at.write(GetRecord::Recovery(record));
+            at.write(GetRecord {
+                recovery: ManuallyDrop::new(record),
+            });
         })
     };
-    // SAFETY: the row was filled just above and nothing else reaches it yet; a place is never
-    // null.
+    // SAFETY: the row was filled just above with a recovery get's record, which nothing else
+    // reaches yet; a place is never null.
     unsafe {
-        let at = NonNull::new_unchecked(row).cast::<c_void>();
-        match &mut *row {
-            GetRecord::Recovery(record) => Some(TakenRow {
-                record: NonNull::from(record),
-                row: at,
-            }),
-            #[cfg(feature = "query")]
-            GetRecord::Program(_) => unreachable!("the row was written as a recovery get's"),
-        }
+        Some(TakenRow {
+            record: NonNull::from(&mut *(*row).recovery),
+            row: NonNull::new_unchecked(row).cast::<c_void>(),
+        })
     }
 }
 
@@ -97,6 +86,11 @@ fn take_recovery_row(
 /// `row` is such a row, given back once, with nothing left reading it.
 #[cfg(feature = "advanced")]
 unsafe fn give_back_recovery_row(_context: *const c_void, row: NonNull<c_void>) {
-    // SAFETY: the caller's: a filled record in a place of its session's, dropped once, here.
-    unsafe { crate::object_slot::release_entity(row.as_ptr().cast::<GetRecord>()) };
+    let row = row.as_ptr().cast::<GetRecord>();
+    // SAFETY: the caller's: a recovery get's record in a place of its session's, dropped once,
+    // here, and its place given back after it.
+    unsafe {
+        ManuallyDrop::drop(&mut (*row).recovery);
+        crate::object_slot::release_entity(row);
+    }
 }

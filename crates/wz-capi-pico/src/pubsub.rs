@@ -1605,7 +1605,10 @@ impl PublisherQos {
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
     /// itself: `declare_entity_at` with a key of its own.
+    // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
+    // this one body, and each copy inlined carried the key's declaration and the filter's.
     #[cfg(feature = "advanced")]
+    #[inline(never)]
     pub(crate) fn declare(
         session: PicoSession<'_>,
         keyexpr: &str,
