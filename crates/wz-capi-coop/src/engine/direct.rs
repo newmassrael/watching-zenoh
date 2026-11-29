@@ -9,7 +9,7 @@
 //! (`CoopEngine::accept_links`). A group's session lies in the read slot of its place's row,
 //! built there by the holder of that slot from what the group's join owed the row, and stepped
 //! where it lies, with other threads under the session's lock but while a record it read is
-//! handed out (`CoopEngine::step_groups`).
+//! handed out (`CoopEngine::group_turn`).
 //!
 //! The link's session lies in the engine's face ([`DirectFace`]), apart from the session's state,
 //! in two parts as a send and a receive use it: the receive (the pump, what its steps are handed,
@@ -1984,7 +1984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
 /// the dial role's (`crate::arena::TAKES_FACES`), the rows are lent from the session's arena at the
 /// open, one for each place of the face table, the dial role's the first of them
 /// (`crate::arena::ArenaPlan::lay_direct_faces`): a port's connection or an attach takes a row past
-/// it, and a group's row holds the group's session (`CoopEngine::step_groups`).
+/// it, and a group's row holds the group's session (`CoopEngine::group_turn`).
 #[cfg(not(any(feature = "listen", feature = "group")))]
 type FaceSlots<L, C> = [DirectFace<L, C>; 1];
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
@@ -2361,7 +2361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
 
     /// Leave each group whose session a row holds, under the session's lock at its close: each
     /// row's slot tried, as that lock is held. A row a read holds is left by that read, which finds
-    /// the session closed after its step (`CoopEngine::step_groups`).
+    /// the session closed after its step (`CoopEngine::group_turn`).
     #[cfg(feature = "group")]
     pub(super) fn leave_groups(&self) {
         for face in self.iter() {
@@ -2749,10 +2749,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// thread, whose callback this read is called from, the read holding the slot of the row whose
     /// records it hands out: it reads nothing, so no record is handed out inside another's call;
     /// the read task's (`task`) finds it held by another thread's read.
-    // Out of line where the read task and a program's read both call it: one body for both
-    // readers, which differ in two branches, where a copy for each was the whole walk twice.
-    #[cfg_attr(feature = "threads", inline(never))]
-    fn read_faces(&self, task: bool, most_ms: u32) -> Result<(), SessionClosed> {
+    // Out of line where the read task and a program's read both call it, and where a group's JOIN
+    // asked of the session is sent by a read (`CoopEngine::send_join_on_groups`): one body for
+    // every reader, where a copy for each was the whole walk again.
+    #[cfg_attr(any(feature = "threads", feature = "group"), inline(never))]
+    pub(super) fn read_faces(&self, task: bool, most_ms: u32) -> Result<(), SessionClosed> {
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let (mut kept, due_us) = match self.try_read_slot(self.direct.dial()) {
             Some(held) => {
@@ -2823,11 +2824,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let mut turned = false;
         for face in self.direct.walked() {
-            // A group's row is stepped where it lies, at the reading of the face turned before it,
-            // its slot held across the records it hands out as a face's is.
+            // A group's row is turned where it lies, at the reading of the face turned before it,
+            // its slot taken as a face's is and held across the records it hands out.
             #[cfg(feature = "group")]
             if face.holds_group.load(Ordering::Acquire) {
-                if !self.step_group_row(face, read_us.get(), &mut awaited_us) {
+                let Some(mut held) = self.try_read_slot(face) else {
+                    continue;
+                };
+                if !self.group_turn(&mut held.0, read_us.get(), &mut awaited_us) {
                     break;
                 }
                 continue;
@@ -2945,7 +2949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// link the wait found ready, or which holds input, with that face's slot held alone and no
     /// look at its life, and hands out what each step left before the next face's slot is taken;
     /// where the wait found a group's input ready, the groups are stepped after the faces, each
-    /// in its row's slot (`Self::step_groups_in_run`). The faces' dues (the lease's, the
+    /// in its row's slot (`Self::group_turn`). The faces' dues (the lease's, the
     /// keep-alive's, each pump's) are read by one walk at the run's start and each step's own
     /// after it, as zenoh-pico's lease and keep-alive tasks walk their list of peers. The run is
     /// entered only where every face a read turns but those at rest was found quiet and every
@@ -2968,7 +2972,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The faces of the run, with their places, in the order of the face table.
         let mut faces = BoundedVec::<_, QUIET_RUN, Static>::new_static();
         let mut until_us = u64::MAX;
+        // The groups' rows of the run, gathered by the same walk: a group's row rests for its life,
+        // and is turned where a wait found its input ready.
+        #[cfg(feature = "group")]
+        let mut group_rows = BoundedVec::<_, QUIET_RUN, Static>::new_static();
         for (at, face) in self.direct.walked_at() {
+            #[cfg(feature = "group")]
+            if face.holds_group.load(Ordering::Acquire) {
+                if group_rows.push((at, face)).is_err() {
+                    return;
+                }
+                continue;
+            }
             if face.rests.load(Ordering::Acquire) {
                 continue;
             }
@@ -2979,6 +2994,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let count = faces.len();
         let faces: &[_] = &faces;
+        #[cfg(feature = "group")]
+        let group_rows: &[_] = &group_rows;
+        // Whether each group's row stays in the run at `now_us` (`GroupFace::in_run`), read off
+        // the face table's row at its place, `until_us` brought to the earliest of their dues.
+        #[cfg(feature = "group")]
+        let groups_stay = |core: &Core<L, C>, now_us: u64, until_us: &mut u64| {
+            group_rows.iter().all(|&(at, _)| {
+                match core
+                    .transport
+                    .group_at(at)
+                    .and_then(|group| group.in_run(now_us))
+                {
+                    Some((_, due_us)) => {
+                        *until_us = (*until_us).min(due_us);
+                        true
+                    }
+                    None => false,
+                }
+            })
+        };
         // What each group of the run receives by, which no face's row holds.
         #[cfg(feature = "group")]
         let mut groups = BoundedVec::<_, QUIET_RUN, Static>::new_static();
@@ -3024,8 +3059,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return;
             }
             #[cfg(feature = "group")]
-            for group in core.transport.groups() {
-                let Some((input, due_us)) = group.in_run(now_us) else {
+            for &(at, _) in group_rows {
+                let Some((input, due_us)) = core
+                    .transport
+                    .group_at(at)
+                    .and_then(|group| group.in_run(now_us))
+                else {
                     return;
                 };
                 until_us = until_us.min(due_us);
@@ -3151,7 +3190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 }
                 #[cfg(feature = "group")]
-                if !Self::groups_stay_in_run(core, now_us, &mut until_us) {
+                if !groups_stay(core, now_us, &mut until_us) {
                     #[cfg(test)]
                     self.takes.end_quiet(super::QuietEnd::Group);
                     return;
@@ -3206,82 +3245,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return;
                 }
             }
+            // The groups' rows are turned once a wait found a group's input ready, at the run's
+            // reading, each row's slot held across its records so a callback's read reads
+            // nothing; what the turns left is handed out, and each group is asked again whether it
+            // stays in the run, as a turn may have moved its beacon or left a write on its stage.
             #[cfg(feature = "group")]
-            if groups_ready && !self.step_groups_in_run(now_us, &mut until_us) {
-                #[cfg(test)]
-                self.takes.end_quiet(super::QuietEnd::Group);
-                return;
-            }
-        }
-    }
-
-    /// Whether every group of `core` stays in a quiet read's run at `now_us`
-    /// (`GroupFace::in_run`), `until_us` brought to the earliest of their dues.
-    #[cfg(all(feature = "threads", feature = "group"))]
-    fn groups_stay_in_run(core: &Core<L, C>, now_us: u64, until_us: &mut u64) -> bool {
-        core.transport
-            .groups()
-            .all(|group| match group.in_run(now_us) {
-                Some((_, due_us)) => {
-                    *until_us = (*until_us).min(due_us);
-                    true
+            if groups_ready {
+                for &(_, row) in group_rows {
+                    let Some(mut held) = <CoopForm as LockForm>::try_lock(&row.slot) else {
+                        continue;
+                    };
+                    if !self.group_turn(&mut held.0, Some(now_us), &mut None) {
+                        break;
+                    }
                 }
-                None => false,
-            })
-    }
-
-    /// Step the groups of a quiet read's run once a wait found a group's input ready, at the
-    /// run's reading `now_us` (`Self::step_groups`, each row's slot held across its records so a
-    /// callback's read reads nothing), and hand out what the steps left; then ask each group again
-    /// whether it stays in the run, `until_us` brought to the earliest of their dues, as a step
-    /// may have moved a group's beacon or left a write on its stage. `false` where the run ends:
-    /// a group owes a whole read, or the session closed.
-    #[cfg(all(feature = "threads", feature = "group"))]
-    fn step_groups_in_run(&self, now_us: u64, until_us: &mut u64) -> bool {
-        self.step_groups(Some(now_us));
-        self.deliver();
-        let Some(held) = self.live() else {
-            return false;
-        };
-        Self::groups_stay_in_run(&held.0, now_us, until_us)
-    }
-
-    /// Step each group's session once (`Self::step_groups`) and read what the steps left
-    /// (`Self::poll_groups`), for a call that asks the groups a step of their own outside a read.
-    /// A row a read reaches whose slot is held is a read under way, on this thread where this is
-    /// called from a callback of that read's records: nothing is stepped, and the next read steps
-    /// the groups. A session that joined no group steps none and takes nothing for them.
-    #[cfg(feature = "group")]
-    pub(super) fn read_groups(&self) {
-        if !self.joins_groups {
-            return;
-        }
-        if self
-            .direct
-            .read_rows()
-            .all(|row| <CoopForm as LockForm>::try_lock(&row.slot).is_some())
-        {
-            self.step_groups(None);
-            self.poll_groups();
-        }
-    }
-
-    /// Step each group's session where it lies, the rows the table marks the groups'
-    /// (`DirectFaces::group_rows`) walked in its order with nothing held
-    /// (`Self::step_group_row`), at `now_us`, a reading of the session's clock, where the caller
-    /// took one.
-    #[cfg(feature = "group")]
-    fn step_groups(&self, now_us: Option<u64>) {
-        for (_, row) in self.direct.group_rows() {
-            if !self.step_group_row(row, now_us, &mut None) {
-                return;
+                self.deliver();
+                if !self
+                    .live()
+                    .is_some_and(|held| groups_stay(&held.0, now_us, &mut until_us))
+                {
+                    #[cfg(test)]
+                    self.takes.end_quiet(super::QuietEnd::Group);
+                    return;
+                }
             }
         }
     }
 
-    /// Step the session of the group whose row is `row`, in the row of the group's place in the
-    /// read slots' table: the row's slot taken by a try, before the session's lock as every read
-    /// slot is, and the row passed over when another read holds it. The holder first pays what
+    /// The turn of a group's row, `slot` the row's read slot, taken by a try before the
+    /// session's lock as every read slot is: the row a walk of the rows reaches where it turns a
+    /// face's row through `Self::face_turn`. The holder first pays what
     /// the group's last join owed the row, under the session's lock: the join's session built in
     /// the row (`DirectSlot::seat_group`). Each record a step reads is dispatched under the
     /// session's lock, which is let go of before it is handed out (`DirectSink`), as a face's are,
@@ -3302,17 +3295,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// for, which it takes: it is read in its receive, with nothing of the session held while it
     /// waits, a datagram a step, until that time is out or the read owes the session a turn
     /// ([`super::group::read_awaited`]).
+    // Out of line: the read's walk, the quiet run and the open turn a group's row through this
+    // one body.
     #[cfg(feature = "group")]
-    fn step_group_row(
+    #[inline(never)]
+    fn group_turn(
         &self,
-        row: &DirectFace<L, C>,
+        slot: &mut DirectSlot<L, C>,
         now_us: Option<u64>,
         awaited_us: &mut Option<u64>,
     ) -> bool {
-        let Some(mut held_row) = <CoopForm as LockForm>::try_lock(&row.slot) else {
-            return true;
-        };
-        let slot = &mut held_row.0;
         let place = slot.at();
         let most = {
             let mut held = self.core.lock();
@@ -3450,15 +3442,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// The open's first step of each group it joined (`Self::step_groups`), which sends the
-    /// group's first JOIN. [`OpenError::Group`] for the first group whose session ended at it:
-    /// its link did not open.
+    /// The open's first turn of each group's row (`Self::group_turn`), which sends the group's
+    /// first JOIN, made while the open holds the dial role's slot, so no read of the rows can make
+    /// it. [`OpenError::Group`] for the first group whose session ended at it: its link did not
+    /// open.
     #[cfg(feature = "group")]
     fn first_group_steps(&self) -> Result<(), OpenError> {
         if !self.joins_groups {
             return Ok(());
         }
-        self.step_groups(None);
+        for (_, row) in self.direct.group_rows() {
+            let Some(mut held) = <CoopForm as LockForm>::try_lock(&row.slot) else {
+                continue;
+            };
+            if !self.group_turn(&mut held.0, None, &mut None) {
+                break;
+            }
+        }
         let held = self.live().ok_or(OpenError::NoEndpoint)?;
         // Each group names the config's row it was joined by.
         let ended = held
@@ -3508,7 +3508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`Self::wait_on_faces`] for a read that steps the groups' rows in its walk: where the one
     /// input the read would wait on is a group's, on a receive half whose receive waits, no wait
     /// is made here, and the time it would have taken is answered beside the wait, for the
-    /// group's step to wait in its receive (`Self::step_group_row`). A datagram then costs that
+    /// group's step to wait in its receive (`Self::group_turn`). A datagram then costs that
     /// receive and no wait beside it, as zenoh-pico's read task waits in its receive
     /// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
     /// `rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &replen);`).

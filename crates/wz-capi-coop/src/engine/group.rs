@@ -868,7 +868,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource> {
     link: Option<FaceLink>,
     /// What this join owes the group's read slot, the row of the group's place in the read
     /// slots' table, until the holder of that slot takes it and builds the session there
-    /// (`CoopEngine::step_groups`).
+    /// (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     seat: Option<GroupSeat<K, C>>,
     /// What a read may wait for in the group's receive itself while the session runs
@@ -1427,7 +1427,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupFace<K, C> {
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::step_groups`).
+    /// builds the join's session in its row (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C>> {
         self.seat.take()
@@ -2320,7 +2320,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupStep<'_, K, C> {
 /// it with the session let go of while each record it read is handed out, and takes the session's
 /// lock for each record it dispatches. Its values are one thread's, shared with the group's face:
 /// where other threads reach the session (`threads`) the rest of a step is made under the
-/// session's lock (`CoopEngine::step_groups`), and so is its making and its leave; its receive
+/// session's lock (`CoopEngine::group_turn`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the holder builds it there from the seat the group's first join

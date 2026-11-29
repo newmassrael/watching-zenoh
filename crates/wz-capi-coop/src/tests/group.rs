@@ -2244,7 +2244,7 @@ mod in_place {
     /// as one receive of a link's is read: a step of a group moves no face's link, and the read
     /// looks at the faces' lives once, which moves a link only where one is due or brought
     /// something. Turned red by a read that leaves the datagrams after the first to the next read
-    /// (a bound of one handed to the group's step in `CoopEngine::step_groups`), or by one that
+    /// (a bound of one handed to the group's step in `CoopEngine::group_turn`), or by one that
     /// moves the links once a datagram.
     #[test]
     fn a_burst_of_a_members_datagrams_moves_the_links_once() {
@@ -2343,7 +2343,7 @@ mod in_place {
     /// reading of the clock: each read turns the one face once and steps the group with no reading
     /// of its own, and each frame handed in is delivered by the read after it. CONTROL: the
     /// member's first put. Turned red by a walk that steps the group's row before the look in the
-    /// row before it, which reads the clock again for the group (`CoopEngine::step_group_row`
+    /// row before it, which reads the clock again for the group (`CoopEngine::group_turn`
     /// handed no reading), or by a read that makes no look while every face rests.
     #[cfg(not(wz_round))]
     #[test]
@@ -2396,6 +2396,41 @@ mod in_place {
             "the group stepped at the reading of the look before it"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
+    /// rows made at once with no wait: its walk looks at the dial role's face for the session's
+    /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
+    /// step sends the JOIN. CONTROL: the open's first turn of the row sent the first JOIN. Turned
+    /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
+    /// without its `read_faces`), or by a read whose walk passes the group's row over.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = open_member(&network, 1, config).expect("the member joins");
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "CONTROL: the open's first turn of the group's row"
+        );
+        let turns = member.takes.face_turns.load(SeqCst);
+        assert_eq!(
+            member.send_join_on_groups(),
+            Ok(1),
+            "the one group is asked"
+        );
+        assert_eq!(network.beacons_of(1), 2, "the JOIN left inside the call");
+        assert_eq!(
+            member.takes.face_turns.load(SeqCst) - turns,
+            1,
+            "by one read, whose walk looked at the dial role's face once"
+        );
+        SessionDrive::close(&*member);
     }
 
     /// A read a callback of a group's record makes reads nothing, though the read under way holds
