@@ -534,7 +534,7 @@ impl RecycledBuf {
     fn storage_mut(&mut self) -> &mut [u8] {
         match &mut self.store {
             // SAFETY: as in `storage`; the borrow is this buffer's, which holds the slot.
-            Store::Pooled(slot) => unsafe { &mut **slot.bytes.get() },
+            Store::Pooled(slot) => unsafe { &mut *slot.bytes.get() },
             Store::OneShot(bytes) => bytes,
         }
     }
