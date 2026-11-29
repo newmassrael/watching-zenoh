@@ -1453,7 +1453,7 @@ fn an_established_faces_row_holds_its_links_due() {
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
 /// (`ReservedRows` for the build's `Places`, `engine::transport`). Run under each seed of
 /// `SEEDS`.
-#[cfg(all(not(wz_round), not(wz_on_use)))]
+#[cfg(not(wz_round))]
 #[test]
 fn each_faces_record_lies_in_its_row() {
     each_seed(|seed| {

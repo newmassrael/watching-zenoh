@@ -6848,7 +6848,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// session's local set, stepped once here so that its first JOIN leaves now.
     /// [`OpenError::Group`] for the first the network joins no group for, or whose session ended
     /// at its first step (its link did not open); a build without `group` answers every group so.
-    fn join_groups(&mut self) -> Result<(), OpenError> {
+    fn join_groups(
+        &mut self,
+        mut make_row: impl FnMut(&Self, usize) -> Result<(), OpenError>,
+    ) -> Result<(), OpenError> {
+        #[cfg(not(feature = "group"))]
+        let _ = &mut make_row;
         #[cfg(feature = "group")]
         for (at, join) in self.config.groups.clone().into_iter().enumerate() {
             // The open counts a set of tables and a receive buffer for each group up to the
@@ -6866,6 +6871,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let Ok(held) = self.session.registry.add_face(id) else {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
+            // The group's row of the reads is made before its place takes the group's record.
+            if let Err(refused) = make_row(self, held.at()) {
+                self.session.registry.remove_face(held);
+                return Err(refused);
+            }
             self.session
                 .registry
                 .set_unanswerable_final(id, self.policy.query_unanswerable_final());
@@ -8157,21 +8167,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The faces' links keep the places the registry lends their tables at: one table of them.
-        #[cfg(not(all(
-            any(feature = "listen", feature = "group"),
-            not(wz_round),
-            not(wz_on_use)
-        )))]
+        #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
         let places = lent.registry.face_places();
         // Each face's record lies in the read's row of the face, one table of the faces.
-        // SAFETY: the rows were lent from the session's arena for its life, are made whole, and
-        // stay where they lie, moved into the engine as a handle; the face table alone reaches
-        // their records' places.
-        #[cfg(all(
-            any(feature = "listen", feature = "group"),
-            not(wz_round),
-            not(wz_on_use)
-        ))]
+        // SAFETY: the rows were lent from the session's arena, or are made each in an allocation of
+        // its own where the tables take their memory on use, for the session's life, and stay where
+        // they lie, the table moved into the engine whole; the face table alone reaches their
+        // records' places.
+        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
         let places = unsafe { direct::RowPlaces::over(&taken, lent.registry.face_places()) };
         // The waits a read makes at once, reserved here while the links hold nothing of what was
         // lent: none grows after.
@@ -8830,7 +8833,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut held = self.core.lock();
         let core = &mut held.0;
         core.transport.listen_on_config()?;
-        core.join_groups()?;
+        // Each group's link is a task of its own, its place apart from any read's row.
+        core.join_groups(|_, _| Ok(()))?;
         // Asked as the arena asked it, so the dial role's face dials exactly when its plan lent
         // it a link.
         if crate::arena::dials_of(

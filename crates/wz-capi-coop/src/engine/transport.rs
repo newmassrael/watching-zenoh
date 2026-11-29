@@ -16,7 +16,7 @@ pub(super) type TransportState<L, C> = wz_runtime_coop::transport::TransportStat
 /// the read steps each face itself and its rows are lent at the open (`super::direct::RowPlaces`),
 /// reserved at the open where the build takes faces beside its dial role's otherwise, the one
 /// place inline where it takes none.
-#[cfg(all(any(feature = "listen", feature = "group"), any(wz_round, wz_on_use)))]
+#[cfg(all(any(feature = "listen", feature = "group"), wz_round))]
 type FacePlaceRows<F, D> = wz_runtime_coop::faces::ReservedRows<F, D>;
 #[cfg(not(any(feature = "listen", feature = "group")))]
 type FacePlaceRows<F, D> = wz_runtime_coop::faces::OneRow<F, D>;
@@ -33,18 +33,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     // One table of the faces in every build, its places where the build keeps them: one place
     // inline where the build takes no face beside its dial role's, so its walks over the faces
     // are one face and every place a constant (`crate::arena::TAKES_FACES`).
-    #[cfg(not(all(
-        any(feature = "listen", feature = "group"),
-        not(wz_round),
-        not(wz_on_use)
-    )))]
+    #[cfg(not(all(any(feature = "listen", feature = "group"), not(wz_round))))]
     type Places = wz_runtime_coop::faces::FaceRows<FacePlaceRows<Self, L::Dial>>;
     // The record of each face is a column of the read's row of the face: one table of the faces.
-    #[cfg(all(
-        any(feature = "listen", feature = "group"),
-        not(wz_round),
-        not(wz_on_use)
-    ))]
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
     type Places = wz_runtime_coop::faces::FaceRows<
         wz_runtime_coop::faces::LentRows<super::direct::RowPlaces<L, C>>,
     >;
