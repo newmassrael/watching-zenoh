@@ -405,6 +405,70 @@ the place held four slots and buffers of its own. That is the brief's "no reserv
 group"; a deployment whose members fragment at once on more channels than that is answered by the
 session's chain bound, which the arena states.
 
+### 6.6 MC5c read to the line, and its first seam
+
+**The read figures.** The twin's explain run (`explain-pico-api-coop-nostd.json`, 2026-11-28) is of a
+build before MC4b, MC5d and MC5b' (its names are `FaceRecords`, `GroupRun`, `CoopReassembly`), so
+each body below is priced as it was read and its successor named. Bytes are whole-body sums over
+the areas the line tables split a body into (sessions, transport, driver, codec, language).
+
+| body (twin) | read | areas | what MC5c does to it |
+|---|---:|---|---|
+| `GroupRun::step` closure 2, the group's receive with `dispatch_multicast_inbound_kept`, `walk_kept`, the frame arm and the fragment ingest inlined | 12,255 | 4,895 + 5,215 + 256 + 1,647 + 242 | seam 1 makes its sink the read's type; seam 3 takes the Frame and Fragment arms out to the links' walk, leaving the JOIN, the admission, the Close and the lease |
+| `MemberRecords<dyn EventSink>::record`, the member scope with the lent Declare's codec inlined | 4,987 | 1,260 + 107 + 1,882 + 1,738 | seam 1: the wrapper goes, its body the column's (`scope_lent_record`), inlined in the record walk |
+| `MemberRecords`' other five methods (`event`, `end_records`, `holds_datagram`, `takes_another`, `end_rejoined`, `lend_rejoined`) | 141 | | seam 1: gone, each was a forward through a table |
+| `walk_lent_payload` and its record closure | 882 | 586 + 296 | seam 1: over the read's sink; seam 3: folded into `walk_records_in_place` |
+| `sweep_reassembling` over `CoopReassembly` | 1,742 | 1,084 + 525 + 98 + 35 | gone with MC5b' (its instance over `SessionReassembly` is the faces' Router type) |
+| links: `walk_records_in_place` over `LinkSink<CellRc<IpLink>, DirectSink>` | 779 | | seam 3: the one record walk, a group's records through it |
+| links: `fragment_in_place` (`OnePeer`, now `ManyPeers` in the twin since MC5b') | 3,069 | 34 + 2,748 + 287 | seam 3: a member's fragment staged through it, gated by the member's arm |
+| links: `admit_head_in_place` | 244 | | seam 3: the link's arm of the gate seam |
+| client: `walk_records_in_place` | 504 | | none: the client compiles no group, and seam 1 leaves its walk's source one body (`lent_in_place` inlined) |
+
+The group's walk is then 12,255 + 5,128 + 882 = 18,265 bytes read in the twin, of which the part
+MC5c can fold into the links' walk is the Frame and Fragment arms and the record walk; the JOIN's
+decode (1,647 of codec), the admission and the lease stay the group's.
+
+**What the code shows of the three seams**, read with the owner's ruling of 2026-11-29 (the plan
+`twin-budget.md` 3.0: one receive walk and one sink; shared state holds data only, and what
+changes per call is the call's context):
+
+- Seam 1: the member scope is per-call state, so it is a column the record
+  walk is handed (`walk_lent_payload`'s `member`, the member's `MemberDeclarations` or `None`),
+  not a sink that wraps the read's sink; the walk and the group's dispatch are generic over the
+  sink (`F: EventSink`), so the engine's group hands its `DirectSink` through
+  `GroupStep::run`, `GroupPlace::step` and `GroupRun::step` with no table. The record a walk
+  lends is made in one place (`lent_in_place`), which the links' `report_lent_record` and the
+  member's `scope_lent_record` both call.
+- Seam 2 is not the wrapper alone. `LinkSink::takes_another` answers the link's `takes_input`
+  and `holds_datagram` its `keeps_input`; a group's walk asks the read's sink
+  (`DirectSink::takes_another`, the session not closed) and takes `may_stop` from the group
+  transport's receive half (`GroupTransport::keeps_input`), while the group's driver as a link
+  holds no input (MC4b, `as_a_link_the_driver_hands_no_input`). One sink type needs the group's
+  answers in the driver's link, and the receive half is not the driver's; by the ruling those two
+  answers are the read's context, not a field of the driver's cell. Re-planned: the wrapper asks
+  what the read holds, not a link type: a gate of the read (the link's read asks its link, the
+  group's its receive half and its session's end), asked at each record as now, since a link's
+  room changes as records are handed. Open before it is written: whether that gate is one type for
+  both (an enum of the two, matched at each ask, which the client's walk would pay a compare for
+  unless the client's set names no group) or a parameter that keeps two instances of the wrapper
+  but one of the walk below it, which is what seam 3 needs.
+- Seam 3: `walk_records_in_place<R, T, F>` takes `&SessionLinkActions<R, T>`, read only for an
+  owned record (a build that strips a namespace or does not lend every record) and for
+  `transport-stats`' count; a group's walk has no actions. Since MC4c the group's runtime is the
+  links' (`LinkRuntime<C, SinkOf<L>>`, `CoopTime<C>`), so `R` and `T` agree; what differs is a
+  column: the record facts are the link's actions or the member's (its scope and its count), and
+  the Frame's and the Fragment's gate are an arm each (the link's `admit_head_in_place` on the
+  runtime's words, the member's `ingest_frame_by_src_qos` and `ingest_fragment_by_src_qos` on the
+  dispatcher's cells). It is one instance only once seam 2 makes the sink one type.
+
+**Expected, seam 1.** Twin -300 to +600: the five forwarding methods and their table go (141 B and
+a vtable), and the indirect call at each record; `DirectSink::record` may be inlined at the walk's
+two arms (the member's and the plain one) where one indirect call was. Receive Ir: a group's
+record one indirect call less; a link's none (`report_lent_record` keeps its body,
+`lent_in_place` inlined into it). The client unchanged in code. Seams 2 and 3 together: the
+group's Frame and Fragment arms and the record walk out of the 18,265, about -5,000 to -8,000,
+the estimate of 6.1's MC5 row narrowed to what the reading shows can move.
+
 ## 7. Landed in this lane, not built or measured by it
 
 | step | commit | what it did | tests that hold it | twin | receive Ir |
