@@ -1083,9 +1083,6 @@ fn sample_matches_sn(sample_sn: Option<u32>, range: Option<(Option<u32>, Option<
     }
 }
 
-/// Whether a sample's NTP64 timestamp satisfies the resolved `_time` range.
-/// No range (absent, or a value zenoh's parser rejects) matches every sample.
-
 /// A ring of cached samples over bytes of the heap for the tests, laid on a record's alignment, and
 /// lent under a lock as a session's are.
 #[cfg(test)]

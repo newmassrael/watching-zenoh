@@ -607,11 +607,16 @@ impl Block {
             keep.as_ref(),
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
             wire,
-            |mut options| match publisher.publish(engine, payload, Some(&mut options)) {
-                code if code == Z_OK => Ok(payload.len()),
-                // Dropped behind a held conduit: the same drop the plain put answers.
-                code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
-                _ => Err(PublishError::ExceedsCapacity),
+            |options| {
+                // The options the put body stamped, lent for no longer than the publisher's borrow,
+                // which its publish ties them to.
+                let mut stamped: PublishOptions<'_> = options;
+                match publisher.publish(engine, payload, Some(&mut stamped)) {
+                    code if code == Z_OK => Ok(payload.len()),
+                    // Dropped behind a held conduit: the same drop the plain put answers.
+                    code if code == Z_ERR_TRANSPORT_TX_FAILED => Err(PublishError::HeldConduit),
+                    _ => Err(PublishError::ExceedsCapacity),
+                }
             },
         )?;
         if let Some(cache) = &self.cache {
