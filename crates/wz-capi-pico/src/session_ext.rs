@@ -90,7 +90,7 @@ pub(crate) struct PicoSessionExt {
 impl PicoSessionExt {
     /// A session of role `mode` and identity `zid`, under `policy` and `limits`, the snapshots its
     /// open resolved; with the connectivity plane, over the faces of `engine`, the engine that runs
-    /// it, and the text of the endpoint it joined its `group` by, which its open wrote.
+    /// it.
     ///
     /// The clock STAMPS whatever the role, which is pico's: its timestamps come
     /// from the session's own clock and zid unconditionally
@@ -119,7 +119,6 @@ impl PicoSessionExt {
         policy: SessionPolicy,
         limits: SessionLimits,
         #[cfg(feature = "connectivity")] engine: &EngineHold,
-        #[cfg(feature = "connectivity")] group: Option<crate::connectivity::GroupText>,
     ) -> Option<Self> {
         // Shared with the advanced plane's publishers, the last time given is a block of the heap;
         // a build without the plane holds it here, in the session's own state.
@@ -145,7 +144,7 @@ impl PicoSessionExt {
         )))]
         let _ = limits;
         #[cfg(feature = "connectivity")]
-        let connectivity = Connectivity::new(lodging_place(engine)?, group);
+        let connectivity = Connectivity::new(lodging_place(engine)?);
         #[cfg(feature = "connectivity")]
         let watch_id = {
             // Weak: the engine holds the watch, and a strong hold in it would keep the engine
@@ -331,7 +330,6 @@ mod tests {
             policy,
             SessionLimits::defaults(),
             &shared.as_engine(),
-            None,
         )
         .expect("the test's heap");
         assert_eq!(
@@ -354,7 +352,6 @@ mod tests {
                 policy,
                 SessionLimits::defaults(),
                 &shared.as_engine(),
-                None,
             )
             .expect("the test's heap")
         }

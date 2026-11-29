@@ -96,8 +96,8 @@ use wz_capi_port::lodge::{Lent, Strong};
 use wz_capi_port::os::{mutex_in, CalledGuard, Mutex};
 
 use wz_capi_port::SessionEngine;
-use wz_session_core::face::{FaceEventKind, FaceLinkRow, GroupRowText, NumberedRow};
-use wz_session_core::text_out::SliceText;
+use wz_session_core::face::{FaceEventKind, FaceLinkRow, NumberedRow};
+use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::store_owned_string;
@@ -458,8 +458,8 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
     pico_transport(row.zid, row.whatami, row.is_multicast)
 }
 
-/// The text pico's `_z_endpoint_to_string` makes of a group endpoint: the locator without
-/// its metadata, then the config keys pico's link for the scheme knows
+/// Write into `out` the text pico's `_z_endpoint_to_string` makes of a group endpoint: the
+/// locator without its metadata, then the config keys pico's link for the scheme knows
 /// (`crate::endpoint::config_keys`), in its own order and joined by `;`, with NO separator
 /// between the two (`vendor/zenoh-pico/src/link/endpoint.c` @
 /// `memcpy(curr_dst, config, config_len);`), so `udp/224.0.0.224:7447#iface=lo` reads back as
@@ -472,41 +472,26 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 ///
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
-fn pico_group_endpoint_text(endpoint: &str) -> String {
+fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
     use crate::endpoint::{config_keys, scheme_of, PicoEndpoint};
     let read = PicoEndpoint::read(endpoint, config_keys(scheme_of(endpoint)).unwrap_or(&[]));
     if read.is_malformed() {
-        return read.locator.to_owned();
+        out.push_str(read.locator);
+        return;
     }
     // pico writes no separator between the locator and the config.
-    read.text("")
-}
-
-/// The text pico writes of the endpoint a session joined its group by
-/// ([`pico_group_endpoint_text`]), which each member's link starts at: written once, as the
-/// session is opened, and read by every door that hands a member's link out.
-pub(crate) struct GroupText(GroupRowText);
-
-impl GroupText {
-    /// The text of `endpoint`, the one the session joins its group by.
-    pub(crate) fn of(endpoint: &str) -> Self {
-        Self(GroupRowText::of(&pico_group_endpoint_text(endpoint)))
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
+    read.write_text("", |piece| out.push_str(piece));
 }
 
 /// The link pico reports for one link of an established face.
 ///
-/// A group member's link starts at the endpoint the session joined the group by, as pico
-/// labels it (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// A group member's link starts at the endpoint its group was joined by, as pico labels it
+/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `entry->common._link_src = _z_endpoint_to_string(&ztm->_common._link->_endpoint);`),
-/// written as pico writes an endpoint: the session's `group`, which its open wrote once
-/// ([`GroupText`]). A member of a group the session did not join by its open, which no open of
-/// this ABI makes, starts at the group's locator. Its other fields are those of the group's own
-/// link, which pico reads off the transport
+/// written as pico writes an endpoint ([`write_group_text`]) from the endpoint the member's row
+/// counts ([`FaceLinkRow::group`]): the one the session's open joined, read where it is handed
+/// out, so the session keeps no text of it beside the row. Its other fields are those of the
+/// group's own link, which pico reads off the transport
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `*mtu = transport->_link->_mtu;`):
 /// a raweth group's link is a 1514-byte frame (`vendor/zenoh-pico/src/transport/raweth/link.c`
 /// @ `static uint16_t _z_get_link_mtu_raweth(void) { return _ZP_MAX_ETH_FRAME_SIZE; }`),
@@ -519,22 +504,27 @@ impl GroupText {
 ///
 /// Each end is written here, once, into the string handed out, from the facts the row holds of
 /// it ([`FaceLinkRow::write_src`], [`FaceLinkRow::write_dst`]).
-fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t {
-    let group_endpoint = row.group.as_deref();
-    let raweth = group_endpoint.is_some_and(|endpoint| endpoint.starts_with("reth/"));
+fn link_of_row(row: &FaceLinkRow) -> z_loaned_link_t {
+    let group = row.group.as_deref();
+    let raweth = group.is_some_and(|endpoint| endpoint.starts_with("reth/"));
     let (mtu, is_streamed, is_reliable) = if raweth {
         (1514, false, false)
     } else {
         pico_link_properties(row.kind, row.mtu)
     };
-    let src = match group.filter(|_| group_endpoint.is_some()) {
-        Some(group) => ConnText::new(group.as_bytes()),
-        None => ConnText::written(|text| row.write_src(text)),
+    // Both ends through one writer, so the sink's two passes are compiled once for the link.
+    let end = |src: bool| {
+        ConnText::written(|text| match group {
+            Some(endpoint) if src => write_group_text(endpoint, text),
+            _ if src => row.write_src(text),
+            _ => row.write_dst(text),
+        })
     };
+    let src = end(true);
     let dst = if raweth {
         ConnText::new(&[])
     } else {
-        ConnText::written(|text| row.write_dst(text))
+        end(false)
     };
     z_loaned_link_t {
         zid: z_id_t { id: row.zid },
@@ -553,8 +543,9 @@ fn link_of_row(row: &FaceLinkRow, group: Option<&GroupText>) -> z_loaned_link_t 
 /// pico's closure callback shape: `void call(<loaned>*, void *context)`.
 pub type Callback<T> = Option<unsafe extern "C" fn(*mut T, *mut c_void)>;
 
-/// The listener tables of a session's hub, each with its own rows: the transport events listeners
-/// (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners (`MAX_LINK_EVENTS_LISTENERS`).
+/// The two planes of a session's listeners, which name the rows of the hub's one table: the
+/// transport events listeners (`MAX_TRANSPORT_EVENTS_LISTENERS`) and the link events listeners
+/// (`MAX_LINK_EVENTS_LISTENERS`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListenerPlane {
     Transports,
@@ -782,10 +773,11 @@ pub(crate) type ListenerPlace = Answering<ListenerState, Listener>;
 // The hub's retire takes the closure out of the delivery, so the place ends nothing of the part.
 impl crate::object_slot::KeptPast for Listener {}
 
-/// A declared listener as the hub holds it: its id, its object, and the hub's hold of its place,
-/// which keeps the place standing while a dispatch can reach it.
+/// A declared listener as the hub holds it: its id, the plane it is of, its object, and the hub's
+/// hold of its place, which keeps the place standing while a dispatch can reach it.
 struct Entry {
     id: u64,
+    plane: ListenerPlane,
     object: *mut ListenerState,
     held: HeldIn,
 }
@@ -805,47 +797,53 @@ struct ListenerRow {
     since: u64,
 }
 
-/// The first of `rows` no listener holds.
-fn free_row(rows: &[ListenerRow]) -> Option<usize> {
-    rows.iter().position(|row| row.entry.is_none())
+impl ListenerRow {
+    /// The listener of `plane` that holds the row, if one does.
+    fn of_plane(&self, plane: ListenerPlane) -> Option<&Entry> {
+        self.entry.as_ref().filter(|entry| entry.plane == plane)
+    }
 }
 
-/// A hub's listeners: for each plane a row for each listener the session's limit of the plane
-/// admits, and the id the next listener of either plane is given.
+/// The rows of a hub's listeners: one for each listener the session's limits of the two planes
+/// admit together.
+const LISTENER_ROWS: usize = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
+    + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
+
+/// How many listeners of `plane` a session holds at most: its `MAX_TRANSPORT_EVENTS_LISTENERS` or
+/// its `MAX_LINK_EVENTS_LISTENERS`.
+fn plane_limit(plane: ListenerPlane) -> usize {
+    match plane {
+        ListenerPlane::Transports => wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+        ListenerPlane::Links => wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
+    }
+}
+
+/// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, and
+/// the id the next listener of either plane is given.
 struct Table {
-    transports: [ListenerRow; wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS],
-    links: [ListenerRow; wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS],
+    rows: [ListenerRow; LISTENER_ROWS],
     last_id: u64,
 }
 
 impl Table {
     fn new() -> Self {
         Self {
-            transports: core::array::from_fn(|_| ListenerRow::default()),
-            links: core::array::from_fn(|_| ListenerRow::default()),
+            rows: core::array::from_fn(|_| ListenerRow::default()),
             last_id: 0,
         }
     }
 
-    /// The rows of `plane`'s listeners.
-    fn rows(&self, plane: ListenerPlane) -> &[ListenerRow] {
-        match plane {
-            ListenerPlane::Transports => &self.transports,
-            ListenerPlane::Links => &self.links,
+    /// A row no listener holds, while the listeners of `plane` are below its limit.
+    fn free_row(&mut self, plane: ListenerPlane) -> Option<&mut ListenerRow> {
+        let held = self
+            .rows
+            .iter()
+            .filter(|row| row.of_plane(plane).is_some())
+            .count();
+        if held >= plane_limit(plane) {
+            return None;
         }
-    }
-
-    /// The rows of `plane`'s listeners, to change.
-    fn rows_mut(&mut self, plane: ListenerPlane) -> &mut [ListenerRow] {
-        match plane {
-            ListenerPlane::Transports => &mut self.transports,
-            ListenerPlane::Links => &mut self.links,
-        }
-    }
-
-    /// Every row, of either plane.
-    fn every_row(&mut self) -> impl Iterator<Item = &mut ListenerRow> {
-        self.transports.iter_mut().chain(self.links.iter_mut())
+        self.rows.iter_mut().find(|row| row.entry.is_none())
     }
 }
 
@@ -889,13 +887,8 @@ unsafe fn count_closure(object: *const ListenerState) {
 }
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
-/// transport, or its link, a member's starting at the session's `group`.
-fn event_of_row(
-    plane: ListenerPlane,
-    kind: z_sample_kind_t,
-    row: &FaceLinkRow,
-    group: Option<&GroupText>,
-) -> ConnEvent {
+/// transport, or its link.
+fn event_of_row(plane: ListenerPlane, kind: z_sample_kind_t, row: &FaceLinkRow) -> ConnEvent {
     match plane {
         ListenerPlane::Transports => ConnEvent::Transport(z_loaned_transport_event_t {
             kind,
@@ -903,7 +896,7 @@ fn event_of_row(
         }),
         ListenerPlane::Links => ConnEvent::Link(z_loaned_link_event_t {
             kind,
-            link: link_of_row(row, group),
+            link: link_of_row(row),
         }),
     }
 }
@@ -912,17 +905,13 @@ fn event_of_row(
 /// module doc for why there is one.
 pub(crate) struct Connectivity {
     listeners: Mutex<Table>,
-    /// The text of the endpoint the session joined its group by, `None` for a session that
-    /// joined none.
-    group: Option<GroupText>,
 }
 
 impl Connectivity {
     /// A session's hub with no listener, made in `place`, which its session
-    /// lent, with its locks made there, and the text of the session's `group`, which its open
-    /// wrote; the place goes back with the last count of the hub, which a listener's handle may
-    /// hold past the session.
-    pub(crate) fn new(place: Lent<Self>, group: Option<GroupText>) -> Strong<Self> {
+    /// lent, with its locks made there; the place goes back with the last count of the hub, which
+    /// a listener's handle may hold past the session.
+    pub(crate) fn new(place: Lent<Self>) -> Strong<Self> {
         let make = |place: NonNull<Self>| {
             let at = place.as_ptr();
             // SAFETY: the place is the lent one's, valid for one hub, holding none, never moved;
@@ -932,16 +921,10 @@ impl Connectivity {
                     NonNull::new_unchecked(addr_of_mut!((*at).listeners)),
                     |table| table.write(Table::new()),
                 );
-                addr_of_mut!((*at).group).write(group);
             }
         };
         // SAFETY: `make` makes the whole hub in the place it is handed.
         unsafe { Strong::lodge_at(place, make) }
-    }
-
-    /// The text of the endpoint the session joined its group by, which a member's link starts at.
-    fn group(&self) -> Option<&GroupText> {
-        self.group.as_ref()
     }
 
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds
@@ -956,10 +939,9 @@ impl Connectivity {
         at: &mut usize,
     ) -> Option<(*mut ListenerState, HeldIn)> {
         let table = lock(&self.listeners);
-        let rows = table.rows(plane);
-        while let Some(row) = rows.get(*at) {
+        while let Some(row) = table.rows.get(*at) {
             *at = at.saturating_add(1);
-            if let Some(entry) = row.entry.as_ref().filter(|_| row.since <= change) {
+            if let Some(entry) = row.of_plane(plane).filter(|_| row.since <= change) {
                 // SAFETY: the entry's place stands while the entry holds it, which it does under
                 // the lock held here.
                 let hold = unsafe { hold_entity::<ListenerState, Listener>(entry.object) };
@@ -973,14 +955,16 @@ impl Connectivity {
     /// has that id.
     fn take(&self, id: u64) -> Option<Entry> {
         lock(&self.listeners)
-            .every_row()
+            .rows
+            .iter_mut()
             .find_map(|row| row.entry.take_if(|entry| entry.id == id))
     }
 
     /// Any entry left in the table, taken off it.
     fn take_any(&self) -> Option<Entry> {
         lock(&self.listeners)
-            .every_row()
+            .rows
+            .iter_mut()
             .find_map(|row| row.entry.take())
     }
 
@@ -1004,17 +988,20 @@ impl Connectivity {
         let held = unsafe { hold_entity::<ListenerState, Listener>(object) };
         let mut table = lock(&self.listeners);
         let id = table.last_id.wrapping_add(1);
-        let rows = table.rows_mut(plane);
-        if let Some(slot) = free_row(rows) {
-            if let Some(row) = rows.get_mut(slot) {
-                name(id);
-                row.entry = Some(Entry { id, object, held });
-                row.since = since;
-                table.last_id = id;
-                return Ok(());
-            }
-        }
-        Err(Entry { id, object, held })
+        let entry = Entry {
+            id,
+            plane,
+            object,
+            held,
+        };
+        let Some(row) = table.free_row(plane) else {
+            return Err(entry);
+        };
+        name(id);
+        row.entry = Some(entry);
+        row.since = since;
+        table.last_id = id;
+        Ok(())
     }
 
     /// A row of a face that arrived or left: tell every listener, in pico's order.
@@ -1055,9 +1042,7 @@ impl Connectivity {
             // SAFETY: `hold` keeps the place, and so its listener, standing for the call.
             let listener = unsafe { listener_at(object) };
             if listener.wants(row) {
-                listener
-                    .delivery
-                    .call(event_of_row(plane, kind, row, self.group()));
+                listener.delivery.call(event_of_row(plane, kind, row));
             }
             drop(hold);
         }
@@ -1150,7 +1135,6 @@ impl Connectivity {
         if history && refused.is_none() {
             // SAFETY: the owner holds the place for the length of the history.
             let listener = unsafe { listener_at(object) };
-            let group = hub.group();
             let mut at = 0;
             while let Some(row) = SessionEngine::announced_face_link_at(engine, at) {
                 // No engine holds a row at `usize::MAX`, so the walk ends there.
@@ -1158,7 +1142,7 @@ impl Connectivity {
                 if listener.hears(&row) {
                     listener
                         .delivery
-                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, group));
+                        .call(event_of_row(plane, Z_SAMPLE_KIND_PUT, &row));
                 }
             }
         }
@@ -2015,14 +1999,13 @@ pub unsafe extern "C" fn z_info_links(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
-        let group = handle.ext.connectivity.group();
         for row in rows(engine_ref(handle)) {
             if let Some((zid, multicast)) = filter {
                 if zid != row.zid || multicast != row.is_multicast {
                     continue;
                 }
             }
-            let mut held = HeldLink(link_of_row(&row, group));
+            let mut held = HeldLink(link_of_row(&row));
             if let Some(call) = closure.call {
                 call(&mut held.0, closure.context.0);
             }
@@ -2489,7 +2472,7 @@ pub(crate) mod tests {
 
     /// A session's hub in a box of its own.
     fn hub_in_heap() -> Strong<Connectivity> {
-        Connectivity::new(Lent::try_boxed().expect("the test's heap"), None)
+        Connectivity::new(Lent::try_boxed().expect("the test's heap"))
     }
 
     /// A transport listener of `hub`, as the door declares one.
@@ -2566,15 +2549,7 @@ pub(crate) mod tests {
             is_shm: false,
             links: vec![link.clone()],
         };
-        // The group's text, as the session's open writes it when it joins the group.
-        let group = link
-            .group
-            .as_ref()
-            .map(|group| GroupText::of(&group.endpoint));
-        link_of_row(
-            &FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link"),
-            group.as_ref(),
-        )
+        link_of_row(&FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link"))
     }
 
     fn face(first: u8, multicast: bool, src: &str) -> FaceSnapshot {
@@ -2651,7 +2626,10 @@ pub(crate) mod tests {
                 "reth/30:03:8c:c8:00:a2iface=lo;ethtype=72e0;mapping=a#aa:bb:cc:dd:ee:01#,;whitelist=30:03:8c:c8:00:a1,",
             ),
         ] {
-            assert_eq!(pico_group_endpoint_text(joined), pico, "{joined}");
+            let mut text = ConnText::written(|out| write_group_text(joined, out));
+            assert_eq!(text.as_bytes(), pico.as_bytes(), "{joined}");
+            // SAFETY: the text was made here and no copy of it is in use.
+            unsafe { text.release() };
         }
     }
 
@@ -2802,7 +2780,7 @@ pub(crate) mod tests {
         let log = log();
         let object = declare_transport(&hub, &engine, false, transport_closure(log))
             .expect("a place is free");
-        for row in lock(&hub.listeners).rows_mut(ListenerPlane::Transports) {
+        for row in lock(&hub.listeners).rows.iter_mut() {
             row.since = 3;
         }
         tell_numbered(&hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
@@ -3017,7 +2995,7 @@ pub(crate) mod tests {
     fn a_hub_keeps_its_lent_place_while_a_listener_holds_it() {
         static PLACES: wz_capi_port::lodge::StaticPlaces<Connectivity, 1> =
             wz_capi_port::lodge::StaticPlaces::new();
-        let hub = Connectivity::new(PLACES.lend().expect("CONTROL: a fresh table lends"), None);
+        let hub = Connectivity::new(PLACES.lend().expect("CONTROL: a fresh table lends"));
         let engine: Arc<Engine> = Arc::new(shared());
         let log = log();
         let transport = declare_transport(&hub, &engine, false, transport_closure(log))
@@ -3117,6 +3095,54 @@ pub(crate) mod tests {
         // SAFETY: as above.
         unsafe { release_listener(transport) };
         assert_eq!(log.released.load(Ordering::SeqCst), rows + 3);
+    }
+
+    /// The hub's one table holds each plane's listeners to that plane's limit: with every
+    /// transport listener it admits declared, one more transport listener is refused while a link
+    /// listener is still admitted. Turned red by a table that admits a listener past its plane's
+    /// limit because rows of the other plane are free, or that counts the transport listeners
+    /// against the link listeners' limit.
+    #[test]
+    fn a_plane_full_of_listeners_leaves_the_other_its_rows() {
+        let hub = hub_in_heap();
+        let engine: Arc<Engine> = Arc::new(shared());
+        let log = log();
+        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
+        let held: Vec<*mut ListenerState> = (0..rows)
+            .map(|_| {
+                declare_transport(&hub, &engine, false, transport_closure(log))
+                    .expect("a transport row is free")
+            })
+            .collect();
+        assert_eq!(
+            declare_transport(&hub, &engine, false, transport_closure(log)).err(),
+            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            "a transport listener past its plane's limit"
+        );
+        let link = declare_link(&hub, &engine, false, None, link_closure(log))
+            .expect("the link plane keeps its rows");
+        tell(&hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
+        assert_eq!(
+            seen(log)
+                .iter()
+                .filter(|line| line.starts_with("transport"))
+                .count(),
+            rows,
+            "each transport listener held is told once"
+        );
+        assert_eq!(
+            seen(log)
+                .iter()
+                .filter(|line| line.starts_with("link"))
+                .count(),
+            1,
+            "the link listener is told once"
+        );
+        for object in held.into_iter().chain([link]) {
+            // SAFETY: each listener declared above, let go of once.
+            unsafe { release_listener(object) };
+        }
+        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
     }
 
     /// The wire role becomes pico's bitmask, and an unknown role becomes
@@ -3575,7 +3601,7 @@ mod told_tests {
         ] {
             let mut told = row(1, "");
             told.ends = RowEnds::lent(Some(lent));
-            let held = HeldLink(link_of_row(&told, None));
+            let held = HeldLink(link_of_row(&told));
             let (mut src, mut dst) = (String::new(), String::new());
             lent.write_src(&mut src);
             lent.write_dst(&mut dst);
@@ -3591,7 +3617,7 @@ mod told_tests {
             src: LentEnd::Ip(local),
             dst: LentEnd::Ip(peer),
         };
-        let held = HeldLink(link_of_row(&told, None));
+        let held = HeldLink(link_of_row(&told));
         assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
     }
 
@@ -3600,7 +3626,6 @@ mod told_tests {
     /// cuts the text at the bound or holds it in an allocation of another length.
     #[test]
     fn an_end_at_or_past_the_bound_is_held_whole() {
-        use wz_session_core::text_out::TextOut;
         let bound = wz_session_core::caps::MAX_LOCATOR_LEN;
         for len in [0, bound, bound + 1, 2 * bound + 3] {
             let text = "x".repeat(len);
@@ -3612,24 +3637,20 @@ mod told_tests {
         }
     }
 
-    /// A group member's link starts at the text the session's open wrote of the group's endpoint,
-    /// and goes to the member's address; a unicast link of the same session starts at its own end.
+    /// A group member's link starts at the text pico writes of the endpoint its row counts, the one
+    /// its group was joined by, and goes to the member's address; a unicast link starts at its own
+    /// end.
     ///
     /// # Control
     ///
-    /// A door that reads the group's text for every row reds the unicast link's assertion; one
-    /// that ignores it reds the member's, which then starts at the group's locator.
+    /// A door that writes a member's `src` as the row writes it (the group's locator) reds the
+    /// member's assertion; one that writes a group's text for a row of no group reds the unicast
+    /// link's.
     #[test]
-    fn a_members_link_starts_at_the_text_the_open_wrote() {
+    fn a_members_link_starts_at_its_groups_text() {
         let joined = "udp/224.0.0.224:7447#iface=lo";
-        let group = GroupText::of(joined);
-        let mut member = row(2, "");
-        member.is_multicast = true;
-        member.ends = RowEnds::Member {
-            at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
-        };
-        member.group = Some(wz_session_core::face::GroupEndpoint::of(joined));
-        let held = HeldLink(link_of_row(&member, Some(&group)));
+        let member = member_of(joined);
+        let held = HeldLink(link_of_row(&member));
         assert_eq!(
             (held.0.src.as_bytes(), held.0.dst.as_bytes()),
             (
@@ -3637,11 +3658,35 @@ mod told_tests {
                 &b"udp/192.0.2.9:7447"[..]
             )
         );
-        let held = HeldLink(link_of_row(&member, None));
-        assert_eq!(held.0.src.as_bytes(), b"udp/224.0.0.224:7447");
         let unicast = row(3, "tcp/127.0.0.1:7447");
-        let held = HeldLink(link_of_row(&unicast, Some(&group)));
+        let held = HeldLink(link_of_row(&unicast));
         assert_eq!(held.0.src.as_bytes(), b"tcp/127.0.0.1:7447");
+    }
+
+    /// A group's text longer than the bound of a locator is handed out whole: written on the stack
+    /// and, past the bound, again at its length. Turned red by a group's text cut at the bound, or
+    /// by a writer whose second pass writes other bytes than its first.
+    #[test]
+    fn a_groups_text_past_the_bound_is_written_whole() {
+        let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
+        let joined = format!("udp/224.0.0.224:7447#iface={iface}");
+        let held = HeldLink(link_of_row(&member_of(&joined)));
+        assert_eq!(
+            held.0.src.as_bytes(),
+            format!("udp/224.0.0.224:7447iface={iface}").as_bytes()
+        );
+        assert_eq!(held.0.dst.as_bytes(), b"udp/192.0.2.9:7447");
+    }
+
+    /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`.
+    fn member_of(joined: &str) -> FaceLinkRow {
+        let mut member = row(2, "");
+        member.is_multicast = true;
+        member.ends = RowEnds::Member {
+            at: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+        };
+        member.group = Some(wz_session_core::face::GroupEndpoint::of(joined));
+        member
     }
 
     /// The row of a peer whose zid starts with `n`'s bytes, from `src`.
