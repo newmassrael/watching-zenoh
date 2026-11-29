@@ -40,14 +40,16 @@ fn two_steps_at_once_hand_each_sample_out_once() {
     let into = handed.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |sample: &dyn SampleView| {
-                into.lock().unwrap().extend_from_slice(sample.payload());
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    into.lock().unwrap().extend_from_slice(sample.payload());
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     steps_until(&engine, 0, "the router to see the subscriber", || {

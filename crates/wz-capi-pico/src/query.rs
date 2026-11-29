@@ -349,6 +349,15 @@ impl QueryText<[u8]> {
     }
 }
 
+/// What an escaped copy of a query owns of the query it was copied from
+/// ([`QueryMarshal::escaped_parts`]).
+struct EscapedParts {
+    payload: crate::bytes::ByteBuf,
+    attachment: crate::bytes::ByteBuf,
+    encoding: Option<crate::encoding::EncodingState>,
+    texts: (QueryText<str>, QueryText<[u8]>),
+}
+
 /// A query kept past its dispatch: the id of the engine's keep, released once, at the drop, and
 /// the session, held weakly as zenoh-pico's `_z_query_t` holds its session, so a copy kept past its
 /// session holds none of the session's memory. The query's key and parameters are the copy's own
@@ -455,7 +464,7 @@ pub(crate) struct QueryMarshal {
     /// session: a callback's own query cannot outlive the session it runs on.
     holder: Option<NonNull<dyn QueryHolder>>,
     /// The session a query is kept on, lent with [`Self::holder`] for the callback's call by the
-    /// queryable's place, which keeps it weakly ([`QueryableKept`]), as an escape keeps it
+    /// queryable's row, which keeps it weakly ([`queryable_sink`]), as an escape keeps it
     /// ([`Deferred`]).
     session: Option<NonNull<EngineHandle>>,
     /// R2953 — whether the session asked this query of itself: the half of
@@ -610,6 +619,23 @@ impl QueryMarshal {
         Ok(texts)
     }
 
+    /// What a copy kept past the dispatch owns of this query, each in a place of its own: its
+    /// payload and its attachment, its encoding's schema, and its key and parameters
+    /// ([`Self::kept_texts`]). Made in one body before the hold is taken, so that the want of room
+    /// for any of them holds nothing open and lets go of what was copied before it.
+    fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
+        Ok(EscapedParts {
+            payload: self.payload.try_clone()?,
+            attachment: self.attachment.try_clone()?,
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(crate::encoding::EncodingState::kept)
+                .transpose()?,
+            texts: self.kept_texts()?,
+        })
+    }
+
     /// An INDEPENDENT copy bound to a DEFERRED responder — what
     /// `z_query_take_from_loaned` hands back.
     ///
@@ -617,18 +643,15 @@ impl QueryMarshal {
     /// long as the C program keeps it; the cached views stay UNBOUND until
     /// [`Self::bind`] runs at the copy's final address (see
     /// [`crate::pubsub::SampleParts::kept`]). It holds no responder of
-    /// the dispatch: its replies go through `held`. `texts` ([`Self::kept_texts`]), `payload`
-    /// and `attachment` are the copy's own, made before the hold is taken, so that no room for
-    /// them holds nothing open.
-    fn deep_copy_deferred(
-        &self,
-        held: Deferred,
-        texts: (QueryText<str>, QueryText<[u8]>),
-        payload: crate::bytes::ByteBuf,
-        attachment: crate::bytes::ByteBuf,
-        encoding: Option<crate::encoding::EncodingState>,
-    ) -> Self {
-        let (keyexpr, parameters) = texts;
+    /// the dispatch: its replies go through `held`. `parts` ([`Self::escaped_parts`]) are the
+    /// copy's own, made before the hold is taken, so that no room for them holds nothing open.
+    fn deep_copy_deferred(&self, held: Deferred, parts: EscapedParts) -> Self {
+        let EscapedParts {
+            payload,
+            attachment,
+            encoding,
+            texts: (keyexpr, parameters),
+        } = parts;
         Self {
             keyexpr,
             parameters,
@@ -681,9 +704,10 @@ impl QueryMarshal {
     /// per-field reasoning.
     ///
     /// Sibling shapes in this crate, for orientation: `SampleMarshal`
-    /// (`pubsub.rs`) is built in the callback frame and never moved;
-    /// [`QueryableState`] binds after its `Box::new`. Both reach the same
-    /// invariant — bind at the final address.
+    /// (`pubsub.rs`) is built in the callback frame and never moved; a
+    /// queryable's state binds its loan once placed
+    /// (`crate::pubsub::settle_subscriber`). Both reach the same invariant:
+    /// bind at the final address.
     fn bind(&mut self) {
         self.loaned_keyexpr =
             z_loaned_keyexpr_t::borrowed(self.keyexpr.get().as_ptr(), self.keyexpr.get().len());
@@ -833,8 +857,6 @@ pub struct z_owned_closure_query_t {
     pub(crate) drop: crate::pubsub::z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_query_t);
-
 /// Loaned query closure (pico `z_loaned_closure_query_t`), same layout.
 #[repr(C)]
 pub struct z_loaned_closure_query_t {
@@ -860,10 +882,10 @@ impl z_owned_closure_query_t {
     }
 }
 
-/// A C queryable's closure as its row holds it: the queryable plane's instantiation of the shared
-/// [`crate::ffi::CClosure`] mechanism, kept in the queryable's place, the place's object the
-/// context of the row's raw callback ([`queryable_sink_at`]). Its `Drop` invokes the C
-/// `drop(context)` exactly once, when the engine lets the row's callback go after its last call.
+/// A C queryable's closure as its door takes it: the queryable plane's instantiation of the shared
+/// [`crate::ffi::CClosure`] mechanism, whose parts its row holds from the declaration on
+/// ([`queryable_sink`]). Its C `drop(context)` runs exactly once: when the engine lets the row's
+/// callback go after its last call, or when a refusal drops the closure before it was handed over.
 pub(crate) type CQueryClosure = FfiClosure<z_closure_query_callback_t>;
 
 // SAFETY: the responder plane's own argument, written here rather than granted
@@ -890,23 +912,20 @@ pub(crate) type CQueryClosure = FfiClosure<z_closure_query_callback_t>;
 // `drop` runs only when the engine lets the row's callback go, after its last call has returned.
 unsafe impl Sync for CQueryClosure {}
 
-/// Hand `view` to the C callback of `closure`, marshalled into the borrowed `z_loaned_query_t`
-/// it reads for the length of the call, each reply it asks for written into `out` and an escape
+/// Hand `view` to the C callback `call` with its `context`, marshalled into the borrowed
+/// `z_loaned_query_t` it reads for the length of the call, each reply it asks for written into `out` and an escape
 /// it asks for held through `holder`, the face's, which the call lends.
 ///
 /// The marshal (and so the borrowed keyexpr / payload) is valid only for the duration of that
 /// call — pico's contract, which is why the C side must copy anything it keeps.
 fn hand_query(
-    closure: &CQueryClosure,
+    call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+    context: *mut c_void,
     view: &dyn QueryView,
     out: &mut dyn ReplyOut,
     holder: &dyn QueryHolder,
     session: &EngineHandle,
 ) {
-    let call = match closure.call {
-        Some(f) => f,
-        None => return,
-    };
     // SAFETY: the marshal is dropped at the end of this call, inside the borrows of `view`,
     // `holder` and `session`.
     let mut marshal = unsafe {
@@ -924,59 +943,116 @@ fn hand_query(
         // borrowed query is valid only for its duration (pico contract).
         // A panic unwinding OUT of the C callback across this `extern "C"` boundary
         // is UB and would tear down the thread dispatching it, so it is caught here.
-        let ctx = closure.context.0;
         let Some(_in_callback) = crate::ffi::InCallback::enter() else {
             return;
         };
         let _ = crate::ffi::catch(|| unsafe {
-            call(query_ptr, ctx);
+            call(query_ptr, context);
         });
     });
 }
 
-/// A C queryable's closure as the engine holds it in the queryable's row: the closure lies in the
-/// queryable's place ([`QueryablePlace`]), whose object, at `object`, is the context of a raw
-/// callback ([`QueryableSink::raw`]). The engine calls it through a shared borrow, from any thread
-/// and from inside itself, and lets go of it once, after its last call, which takes the closure out
-/// of the place and drops it: its C `drop(context)` runs, and the place goes back if its owner let
-/// go of it first. Nothing is allocated for it.
+// The weak session a queryable's row keeps lies in the two words the port holds for it.
+const _: () = assert!(
+    core::mem::size_of::<EngineHandle>() <= core::mem::size_of::<[usize; 2]>()
+        && core::mem::align_of::<EngineHandle>() <= core::mem::align_of::<[usize; 2]>()
+);
+
+/// `session`, moved into the two words a queryable's row keeps it in
+/// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback where the handle has
+/// anything to let go of: the weak count of the tokio engine's, none of the cooperative engine's,
+/// which is plain words itself.
+fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
+    let session = core::mem::ManuallyDrop::new(session);
+    let mut words = [0_usize; 2];
+    // SAFETY: the handle fits the words and their alignment (checked above) and is moved into them
+    // bitwise, the original never dropped; `release_session_word` takes it back once, and the
+    // marshal reads it where the row keeps the words.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            core::ptr::from_ref::<EngineHandle>(&session).cast::<u8>(),
+            words.as_mut_ptr().cast::<u8>(),
+            core::mem::size_of::<EngineHandle>(),
+        );
+        let release = core::mem::needs_drop::<EngineHandle>()
+            .then_some(release_session_word as unsafe fn([usize; 2]));
+        wz_capi_port::SessionWord::new(words, release)
+    }
+}
+
+/// Let go of the handle [`session_word`] moved into `words`, by its own drop.
 ///
 /// # Safety
-/// `object` is the object of a live place filled for an
-/// `Answering<T, QueryableKept>` (`crate::object_slot::Answering`), whose kept closure is
-/// counted in it and taken out by nothing but the sink made here.
-unsafe fn queryable_sink_at<T>(object: *mut T) -> QueryableSink {
+/// `words` hold a handle `session_word` moved into them, let go of once, here.
+unsafe fn release_session_word(mut words: [usize; 2]) {
+    // SAFETY: the caller's: the words hold the handle, aligned for it, dropped in place once.
+    unsafe { core::ptr::drop_in_place(words.as_mut_ptr().cast::<EngineHandle>()) };
+}
+
+/// The C function of a queryable's closure, its first argument erased as the port holds it.
+fn erase_query_call(
+    call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+) -> wz_capi_port::CCall {
+    // SAFETY: the two differ in the pointee of the first argument alone, and pointers to sized
+    // types are passed alike, so the function is called as it was written to be.
+    unsafe {
+        core::mem::transmute::<
+            unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+            wz_capi_port::CCall,
+        >(call)
+    }
+}
+
+/// A C queryable's closure as the engine's row holds it, as a subscriber's is
+/// ([`crate::pubsub::subscriber_sink`]): its C function, context and drop, with the query
+/// marshal, `session`, the queryable's session held weakly for a query its callback keeps
+/// past the call ([`Deferred`]), and for a background queryable `then`, the hold of its session's
+/// count, let go of after the C drop, so the session's close waits for the closure as pico's does
+/// (`_z_sync_group_wait`). Nothing of it lies in the queryable's place, which goes back with its
+/// handle.
+pub(crate) fn queryable_sink(
+    closure: CQueryClosure,
+    session: EngineHandle,
+    then: Option<wz_capi_port::LetGo>,
+) -> QueryableSink {
     /// # Safety
-    /// `context` is the object of a place whose kept closure the sink's release has not taken out.
-    unsafe fn call<T>(
+    /// `call` is a query callback `erase_query_call` erased, `session` a word `session_word`
+    /// made, and the port's contract for a call of the row's callback holds.
+    unsafe fn marshal(
+        call: wz_capi_port::CCall,
         context: *mut c_void,
+        session: &wz_capi_port::SessionWord,
         view: &dyn QueryView,
         out: &mut dyn ReplyOut,
         holder: &dyn QueryHolder,
     ) {
-        // SAFETY: the caller's contract: the closure stands in the place, read through a shared
-        // borrow.
-        let kept =
-            unsafe { &*crate::object_slot::kept_at::<T, QueryableKept>(context.cast::<T>()) };
-        hand_query(&kept.closure, view, out, holder, &kept.engine);
-    }
-    /// # Safety
-    /// As `call`'s, and nothing calls either again.
-    unsafe fn release<T>(context: *mut c_void) {
-        // SAFETY: the caller's contract: what the place keeps is taken out once, here, and dropped
-        // out of it, as its closure's drop may give the place back.
-        let kept = unsafe {
-            core::ptr::read(crate::object_slot::kept_at::<T, QueryableKept>(
-                context.cast::<T>(),
-            ))
+        // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+        let call = unsafe {
+            core::mem::transmute::<
+                wz_capi_port::CCall,
+                unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+            >(call)
         };
-        drop(kept);
+        // SAFETY: the caller's: the words hold the handle `session_word` moved into them, lent for
+        // as long as the row keeps them, which outlives this call.
+        let session = unsafe { &*session.words().as_ptr().cast::<EngineHandle>() };
+        hand_query(call, context, view, out, holder, session);
     }
-    // SAFETY: `call` reads the closure in the place through a shared borrow, which a C closure
-    // admits from any thread and from inside itself (pico calls it so, and `CQueryClosure` is
-    // `Sync` for this plane); `release` takes it out once, which the engine does after the last
-    // call, and the place stands until then, as the closure is counted in it.
-    unsafe { QueryableSink::raw(call::<T>, object.cast::<c_void>(), Some(release::<T>)) }
+    let (context, call, drop) = closure.into_c_parts();
+    // SAFETY: `marshal` calls the closure's own C function with its own context, which a C query
+    // closure admits from any thread and from inside itself (`CQueryClosure` is `Sync` for this
+    // plane); the row runs the drop once, after the last call, lets `then` go after it, and the
+    // session's word last.
+    unsafe {
+        QueryableSink::c(
+            marshal,
+            call.map(erase_query_call),
+            context,
+            session_word(session),
+            drop,
+            then,
+        )
+    }
 }
 
 /// Release a [`QueryMarshal`] in its place.
@@ -998,66 +1074,53 @@ unsafe fn clone_query_marshal(src: *const z_loaned_query_t) -> Result<*mut c_voi
     let Some(marshal) = query_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // Only a marshal the DISPATCH built can be escaped: the session it must
-    // reply through comes from there. A marshal with no holder is one this
-    // crate built outside a dispatch (a unit-test fixture), and escaping it
-    // would produce an owned query with no way to answer — reported as a
-    // failure rather than silently handed back. An escaped copy is the end of
-    // the chain and is not escaped again.
+    // Only a marshal the DISPATCH built can be escaped: the session it must reply through, held
+    // weakly by the copy, and the holder the keep is taken through both come from there. A
+    // marshal with neither is one this crate built outside a dispatch (a unit-test fixture), and
+    // escaping it would produce an owned query with no way to answer, reported as a failure rather
+    // than silently handed back. An escaped copy is the end of the chain and is not escaped again.
     if marshal.deferred.is_some() {
         return Err(crate::result::Z_ERR_GENERIC);
     }
-    let Some(holder) = marshal.holder() else {
+    let (Some(holder), Some(engine)) = (marshal.holder(), marshal.session()) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    // The place is taken before the hold, so a full pool refuses the escape and holds nothing
-    // open.
+    // The place is taken before the copies and the hold, so a full pool refuses the escape and
+    // holds nothing open.
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Query) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    // The bytes the view lent are copied before the hold, so no room for them holds nothing open.
-    let (payload, attachment) = match (marshal.payload.try_clone(), marshal.attachment.try_clone())
-    {
-        (Ok(payload), Ok(attachment)) => (payload, attachment),
-        (Err(no_room), _) | (_, Err(no_room)) => return Err(no_room.code()),
+    // The copies are made before the hold, so no room for them holds nothing open; a refused hold
+    // lets the copies go with the place, at the one refusal below.
+    let escaped = match marshal.escaped_parts() {
+        Ok(parts) => keep_escaped(marshal, holder, engine).map(|held| (held, parts)),
+        Err(no_room) => Err(no_room.code()),
     };
-    // The encoding's schema is kept in a slot of the pool of encodings before the hold too.
-    let encoding = match marshal
-        .encoding
-        .as_ref()
-        .map(crate::encoding::EncodingState::kept)
-        .transpose()
-    {
-        Ok(encoding) => encoding,
-        Err(no_room) => return Err(no_room.code()),
-    };
-    // And the key and the parameters, which the copy owns.
-    let texts = match marshal.kept_texts() {
-        Ok(texts) => texts,
-        Err(no_room) => return Err(no_room.code()),
-    };
-    // R2953 — the hold is taken HERE, inside the C callback: the handler job
-    // every terminator job of its drain batch runs after, which is what makes
-    // the hold visible to the job it must suppress. One hold per escape.
-    // The escape holds its session weakly; a keep the session has no row for is pico's failed
-    // allocation of the copy, and a query the engine cannot keep is not escaped.
-    let held = {
-        let Some(engine) = marshal.session() else {
-            return Err(crate::result::Z_ERR_GENERIC);
-        };
-        match holder.keep_query(marshal) {
-            Ok(Some(id)) => Deferred {
-                engine: Clone::clone(engine),
-                id,
-            },
-            Ok(None) => return Err(crate::result::Z_ERR_GENERIC),
-            Err(wz_capi_port::Refusal::Closed) => return Err(Z_ERR_SESSION_CLOSED),
-            Err(_) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-        }
-    };
-    let owned = slot.fill(marshal.deep_copy_deferred(held, texts, payload, attachment, encoding));
+    let (held, parts) = escaped?;
+    let owned = slot.fill(marshal.deep_copy_deferred(held, parts));
     (*owned).bind();
     Ok(owned.cast::<c_void>())
+}
+
+/// The hold of `marshal`'s query an escaped copy keeps, taken through `holder` inside the C
+/// callback, the copy holding `engine` weakly. R2953: the hold is taken HERE, inside the callback,
+/// the handler job every terminator job of its drain batch runs after, which is what makes the hold
+/// visible to the job it must suppress; one hold per escape. A keep the session has no row for is
+/// pico's failed allocation of the copy, and a query the engine cannot keep is not escaped.
+fn keep_escaped(
+    marshal: &QueryMarshal,
+    holder: &dyn QueryHolder,
+    engine: &EngineHandle,
+) -> Result<Deferred, ZResult> {
+    match holder.keep_query(marshal) {
+        Ok(Some(id)) => Ok(Deferred {
+            engine: Clone::clone(engine),
+            id,
+        }),
+        Ok(None) => Err(crate::result::Z_ERR_GENERIC),
+        Err(wz_capi_port::Refusal::Closed) => Err(Z_ERR_SESSION_CLOSED),
+        Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+    }
 }
 
 crate::abi::impl_boxed_element!(
@@ -1079,75 +1142,19 @@ crate::abi::impl_boxed_element!(
 
 // --- closure_query exports -------------------------------------------------
 
-/// Build an owned query closure from a callback + drop + context (pico
-/// `z_closure_query`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query(
-    closure: *mut z_owned_closure_query_t,
-    call: z_closure_query_callback_t,
-    drop: crate::pubsub::z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_query_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Invoke a query closure directly (pico `z_closure_query_call`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_call(
-    closure: *const z_loaned_closure_query_t,
-    query: *mut z_loaned_query_t,
-) {
-    let _ = guarded(|| {
-        if closure.is_null() {
-            return Z_OK;
-        }
-        if let Some(call) = (*closure).call {
-            call(query, (*closure).context);
-        }
-        Z_OK
-    });
-}
-
-/// Zero an owned query closure (pico `z_internal_closure_query_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_query_null(closure: *mut z_owned_closure_query_t) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// `true` iff the closure holds a callback (pico
-/// `z_internal_closure_query_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_query_check(
-    closure: *const z_owned_closure_query_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned query closure (pico `z_closure_query_loan`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_loan(
-    closure: *const z_owned_closure_query_t,
-) -> *const z_loaned_closure_query_t {
-    closure as *const z_loaned_closure_query_t
-}
-
-/// Move-cast an owned query closure (pico `z_closure_query_move`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_query_move(
-    closure: *mut z_owned_closure_query_t,
-) -> *mut z_moved_closure_query_t {
-    closure as *mut z_moved_closure_query_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_query_t,
+    z_loaned_closure_query_t,
+    z_moved_closure_query_t,
+    z_closure_query_callback_t,
+    *mut z_loaned_query_t,
+    z_closure_query,
+    z_closure_query_call,
+    z_internal_closure_query_null,
+    z_internal_closure_query_check,
+    z_closure_query_loan,
+    z_closure_query_move
+);
 
 /// Take an owned query closure out of `src` into `dst` (pico
 /// `z_closure_query_take`).
@@ -1366,99 +1373,10 @@ pub unsafe extern "C" fn z_query_reply_err_options_default(
 
 // --- queryable handle ------------------------------------------------------
 
-/// Behind a `z_owned_queryable_t` handle: the C queryable's id in the session's
-/// responder SSOT. Letting go of it retracts the declaration — removing it from the
-/// SSOT (so no future face replays it) and dropping every live face's wz
-/// queryable, which emits each wire undeclare and lets the row's callback go
-/// (→ the C `drop(context)`). It lies in its place ([`QueryablePlace`]) beside the C
-/// closure the row calls, which outlives it until the row lets go of it.
-pub(crate) struct QueryableState {
-    /// The session's engine on the tokio engine, whose places are its pools' and hold none. On the
-    /// cooperative engine the place's lender holds it (`crate::object_slot::entity_engine`).
-    #[cfg(feature = "engine-tokio")]
-    engine: crate::session::EngineHold,
-    /// The declaration, once made: the place is filled before the queryable is declared, as the
-    /// closure its row calls lies in it, and one whose declaration was refused is let go of with
-    /// none.
-    declared: Option<DeclaredQueryable>,
-    /// The loan `z_queryable_keyexpr` hands back: the key as the session's record of the
-    /// queryable keeps it, with the declaration the record holds that the key begins with
-    /// ([`crate::keyexpr::record_loan`]).
-    loaned_keyexpr: z_loaned_keyexpr_t,
-}
-
-/// A queryable's declaration: its row in the session ([`EntityRow`]), whose record of the queryable
-/// keeps its key and its entity id and holds the declaration pico makes for the key's non-wild
-/// prefix, from the declaration until the queryable is retracted; the door keeps no copy of the
-/// key.
-struct DeclaredQueryable {
-    row: EntityRow,
-    /// The session and the declaration the record holds that the key begins with, as the
-    /// declaration lent it ([`wz_capi_port::Declared::key`]): what the loan of the key names, and
-    /// what a key made of the loan holds.
-    record: crate::keyexpr::RecordKey,
-}
-
-/// A queryable reaches its session's engine through its place, whose lender keeps the one count.
-impl crate::object_slot::SessionEntity for QueryableState {
-    #[cfg(not(feature = "engine-tokio"))]
-    type Placed = QueryablePlace;
-
-    #[cfg(feature = "engine-tokio")]
-    fn kept_engine(&self) -> &crate::session::EngineHold {
-        &self.engine
-    }
-}
-
-/// Point the cached loan of the queryable at `state` at `lent`, the key the session's record of
-/// the queryable keeps as its declaration answered it, once declared and placed, naming the engine
-/// where the queryable reaches it.
-///
-/// A queryable already gone when its declaration returned answers no key: no loan is bound,
-/// and `z_queryable_keyexpr` lends the empty loan it was filled with.
-///
-/// # Safety
-/// `state` is a live queryable filled in a place
-/// [`Slot::take_entity`](crate::object_slot::Slot::take_entity) took, read through the pointer it
-/// was filled at, and its owner holds it.
-unsafe fn bind_queryable(state: *mut QueryableState, lent: wz_capi_port::KeyView) {
-    if lent.is_absent() {
-        return;
-    }
-    // The record names the engine where the queryable reaches it, standing while the state does.
-    // SAFETY: the caller's.
-    let record = crate::keyexpr::RecordKey::lent(
-        unsafe { crate::object_slot::entity_engine(state) },
-        lent.own,
-    );
-    // SAFETY: the caller's: the state is live and its owner holds it.
-    let state = unsafe { &mut *state };
-    let Some(declared) = state.declared.as_mut() else {
-        return;
-    };
-    declared.record = record;
-    state.loaned_keyexpr = crate::keyexpr::record_loan(lent, &declared.record);
-}
-
-/// What a queryable's place keeps for its row past the queryable's handle: the C closure the row
-/// calls and lets go of after its last call, and for a background queryable a hold on its
-/// session's count, so the session's close waits for the closure as pico's does
-/// (`_z_sync_group_wait`). Let go of in that order, by the row's release.
-pub(crate) struct QueryableKept {
-    closure: CQueryClosure,
-    // Held for its drop, which lets the session's count go after the closure; never read.
-    _session: Option<crate::ffi::HeldIn>,
-    /// The session the queryable is declared on, which a query its callback keeps holds while the
-    /// program does: weakly here, so the row the session keeps this in holds no count of it.
-    engine: EngineHandle,
-}
-
-// The row's release takes the whole part out, so its place ends nothing of it.
-impl crate::object_slot::KeptPast for QueryableKept {}
-
-/// A queryable's place: its state, which its owner lets go of, and what its row keeps past it; the
-/// last of the owner and the row gives the place back (`crate::object_slot::Answering`).
-pub(crate) type QueryablePlace = crate::object_slot::Answering<QueryableState, QueryableKept>;
+// A queryable's handle names a subscriber's state ([`crate::pubsub::SubscriberState`]): its row
+// in the session, whose record keeps its key and its entity id and holds the declaration pico makes
+// for the key's non-wild prefix, and the loan of that key. Its C closure lies in the row
+// ([`queryable_sink`]), so its place holds the state alone and goes back with its handle.
 
 /// Owned queryable (pico `z_owned_queryable_t`). Handle model, as publisher /
 /// subscriber (see [`crate::abi`]).
@@ -1491,30 +1409,14 @@ impl z_owned_queryable_t {
     }
 }
 
-/// Let go of a queryable: its declaration is retracted, which lets its row's callback go after
-/// its last call, the release waits for the closure to be let go of (pico's `_z_sync_group_wait`)
-/// unless it is made from inside a callback; the session's record of it, and the key it keeps, go
-/// with the retraction. The place goes back with the last of the handle and the closure.
-///
-/// # Safety
-/// `h` must be a live `QueryableState` handle, let go of once.
-unsafe fn free_queryable(h: *mut c_void) {
-    let state = h as *mut QueryableState;
-    if let Some(row) = (*state).declared.as_ref().map(|declared| declared.row) {
-        wz_capi_port::SessionEngine::undeclare_queryable(
-            crate::session::EngineHold::as_ref(crate::object_slot::entity_engine(state)),
-            row,
-        );
-    }
-    crate::object_slot::closures_of::<QueryableState, QueryableKept>(state).wait_none();
-    crate::object_slot::retire_entity::<QueryableState, QueryableKept>(state);
-}
-
+// Let go of as a subscriber is (`crate::pubsub::free_subscriber`): its row is retracted, which
+// returns once the row's callback has been let go of after its last call, unless made from inside
+// a callback of this session, and the place goes back after it.
 impl_handle_ownership7!(
     z_owned_queryable_t,
     z_loaned_queryable_t,
     z_moved_queryable_t,
-    free_queryable,
+    crate::pubsub::free_subscriber,
     z_internal_queryable_null,
     z_internal_queryable_check,
     z_queryable_loan,
@@ -1526,87 +1428,60 @@ impl_handle_ownership7!(
 
 // --- declare / undeclare ---------------------------------------------------
 
-/// Shared body of `z_declare_queryable` / `z_declare_background_queryable`:
-/// consume the moved closure, put it in the queryable's place the door took, and declare the
-/// queryable on the key the door read, with its row calling the closure there.
+/// The queryable's kind of the declaration body ([`crate::door::declare`]): the moved closure
+/// taken, the session and the key read and checked, the queryable's place (a subscriber's state,
+/// whose row keeps the queryable) taken and the closure put in it, and the queryable declared on
+/// the key with its row calling the closure there. The place is taken after the key's checks and
+/// before anything is declared, so a session with no place left declares nothing.
 ///
 /// Answers the queryable's state, declared. The moved closure is consumed on EVERY path (pico's
-/// contract): `CQueryClosure` owns the C `drop(context)` from the moment it is built, so an
-/// early error drops it and frees the context, and a refused declaration lets go of the row's
-/// callback, which drops it, and of the place. A `background` queryable's closure holds its
-/// session's count open until it is let go of.
+/// contract): `CQueryClosure` owns the C `drop(context)` from the first line, so any refusal below
+/// drops it, and a refused declaration lets go of the row's callback, which drops it, and of the
+/// place. A background queryable's closure holds its session's count open until it is let go of.
 ///
 /// # Safety
-/// The pointers are null or valid values of their types; `taken` is what [`queryable_place`] read
-/// of the session `zs` names and of `keyexpr`, and took of the session.
-unsafe fn declare_queryable_in(
+/// As [`crate::door::declare`]'s, for a query closure and queryable options.
+unsafe fn declare_queryable_row(
     zs: *const z_loaned_session_t,
-    taken: QueryableTaken<'_, '_>,
     keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_query_t,
-    options: *const z_queryable_options_t,
+    callback: *mut c_void,
+    options: *const c_void,
     background: bool,
-) -> Result<*mut QueryableState, ZResult> {
-    let QueryableTaken { handle, ke, slot } = taken;
-    let owned = &mut (*callback)._this;
+) -> Result<*mut c_void, ZResult> {
+    let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
     let closure = CQueryClosure::uncounted(owned.context, owned.call, owned.drop);
     *owned = z_owned_closure_query_t::null_value();
-
+    // From here a refusal drops the closure, which runs its C drop: a closed session, a key the
+    // gate refuses, a session with no queryable place left.
+    let (handle, ke) =
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
+    let engine = crate::session::engine_held(handle);
+    let Some(slot) = crate::object_slot::Slot::<crate::pubsub::SubscriberState>::take_entity(
+        engine,
+        crate::object_slot::Kind::Queryable,
+    ) else {
+        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    let options = options.cast::<z_queryable_options_t>();
     let (complete, allowed_origin) = if options.is_null() {
         (false, crate::locality::default_locality!("local-queryable"))
     } else {
         ((*options).complete, (*options).allowed_origin())
     };
-    let session = crate::write_filter::PicoSession::of(handle);
-    let state = slot
-        .fill_answering(
-            QueryableState {
-                #[cfg(feature = "engine-tokio")]
-                engine: crate::session::EngineHold::clone(session.engine),
-                declared: None,
-                loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-            },
-            QueryableKept {
-                closure,
-                _session: background.then(|| crate::session::session_count(zs).hold()),
-                engine: crate::session::EngineHold::downgrade(session.engine),
-            },
-        )
-        .cast::<QueryableState>();
-    // The closure lies in the place now, counted there before the row can call it or let it go.
-    let kept = crate::object_slot::kept_at::<QueryableState, QueryableKept>(state);
-    crate::object_slot::count_in_entity::<QueryableState, QueryableKept, _>(
-        state,
-        &mut (*kept).closure,
-    );
-    match declare_queryable_on(
-        session,
+    // The row holds the closure, with the session held weakly for a query its callback keeps; a
+    // refusal drops the sink, which lets the closure go, and the session's hold after it.
+    let then = background.then(|| crate::session::session_let_go(zs));
+    let sink = queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then);
+    let state = crate::pubsub::fill_subscriber_place(slot, engine);
+    let declared = declare_queryable_on(
+        crate::write_filter::PicoSession::of(handle),
         ke,
         declared_of(keyexpr),
         complete,
         allowed_origin,
-        // One callback for the queryable, kept in its row and lent each face's holder per query,
-        // as the subscriber's and the liveliness subscriber's doors hand theirs.
-        queryable_sink_at(state),
-    ) {
-        Ok(declared) => {
-            (*state).declared = Some(DeclaredQueryable {
-                row: declared.id,
-                record: crate::keyexpr::RecordKey::UNLENT,
-            });
-            // The loan names the state where it lies, which is where it stays; a background
-            // queryable has no handle to lend it through.
-            if !background {
-                bind_queryable(state, declared.key);
-            }
-            Ok(state)
-        }
-        Err(code) => {
-            // The refused row let go of the closure; the place goes back with the state.
-            crate::object_slot::retire_entity::<QueryableState, QueryableKept>(state);
-            Err(code)
-        }
-    }
+        sink,
+    );
+    crate::pubsub::settle_subscriber(state, declared).map(|state| state.cast::<c_void>())
 }
 
 /// Declare a queryable the way pico's `z_declare_queryable` does, for whatever
@@ -1635,23 +1510,27 @@ pub(crate) fn declare_queryable_on(
     allowed_origin: wz_session_core::locality::Locality,
     sink: QueryableSink,
 ) -> Result<wz_capi_port::Declared<EntityRow>, ZResult> {
-    let key = crate::keyexpr::EntityKey::non_wild_prefix(session.engine, keyexpr, existing)?;
-    let declared = wz_capi_port::SessionEngine::declare_queryable_on_wire(
-        crate::session::EngineHold::as_ref(session.engine),
+    let request = wz_capi_port::DeclareRequest {
         keyexpr,
-        key.wire(),
-        complete,
-        allowed_origin,
+        own: wz_capi_port::OwnPrefix::NonWild,
+        held: existing.and_then(|existing| existing.held_on(session.engine)),
+        announced_on: None,
         // A peer or router-hat session retracts the queryable naming its key
         // (`_z_undeclare_queryable`) — the announced one, for a queryable.
-        key.retraction_naming_in(session.mode),
-        sink,
+        retracts_naming_key: crate::keyexpr::retraction_names_key(session.mode),
+        order: wz_capi_port::EntityOrder::Queryable {
+            complete,
+            allowed_origin,
+            sink,
+        },
+    };
+    // The session's record holds the declaration the wire and the retraction name from here on,
+    // by the hold the engine's key step took; the key is lent from the record.
+    wz_capi_port::SessionEngine::declare_entity(
+        crate::session::EngineHold::as_ref(session.engine),
+        request,
     )
-    .map_err(|refused| crate::refusal::refusal_code(refused, crate::refusal::Door::Entity))?;
-    // The session's record holds the declarations the wire and the retraction name from here on:
-    // the door's hold goes, and the key is lent from the record.
-    drop(key);
-    Ok(declared)
+    .map_err(|refused| crate::refusal::declare_refusal_code(refused, crate::refusal::Door::Entity))
 }
 
 /// A pico queryable with no C handle around it, for a composite that answers with something other
@@ -1690,7 +1569,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_queryable(
+        wz_capi_port::SessionEngine::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );
@@ -1698,7 +1577,8 @@ impl PlainQueryable {
 }
 
 /// Declare a queryable (pico `z_declare_queryable`). Consumes the moved
-/// closure.
+/// closure. A row of the one declaration body ([`crate::door::declare`]): the session is read
+/// and the key judged before the queryable's place is taken.
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_queryable(
     zs: *const z_loaned_session_t,
@@ -1707,69 +1587,14 @@ pub unsafe extern "C" fn z_declare_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if queryable.is_null() {
-            return Z_ERR_NULL;
-        }
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        let state = match queryable_place(zs, keyexpr, callback)
-            .and_then(|taken| declare_queryable_in(zs, taken, keyexpr, callback, options, false))
-        {
-            Ok(state) => state,
-            Err(code) => return code,
-        };
-        *queryable = z_owned_queryable_t {
-            handle: state as *mut c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        };
-        Z_OK
-    })
-}
-
-/// What a queryable's door read and took before the queryable is declared ([`queryable_place`]).
-struct QueryableTaken<'a, 'k> {
-    /// The open session the door names.
-    handle: &'a crate::session::PicoSessionHandle,
-    /// The key the door names, as the outbound gate admitted it.
-    ke: &'k str,
-    /// The queryable's place in the session.
-    slot: crate::object_slot::Slot<QueryablePlace>,
-}
-
-/// The open session `zs` names and the key `keyexpr` names, read as every declaration reads them
-/// (`crate::session::declaration_prologue`), then a place of the session's for a queryable, taken
-/// before anything is declared, so a session with no place left refuses the declaration and
-/// declares nothing, and a refused key takes no place. On every refusal the moved closure is
-/// consumed, its drop run.
-///
-/// # Safety
-/// `zs` is null or a valid loaned session; `keyexpr` null or a live loan; `callback` a non-null
-/// moved query closure.
-unsafe fn queryable_place<'a, 'k>(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_query_t,
-) -> Result<QueryableTaken<'a, 'k>, ZResult> {
-    let (handle, ke) =
-        match crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse) {
-            Ok(read) => read,
-            Err(code) => {
-                z_closure_query_drop(callback);
-                return Err(code);
-            }
-        };
-    match crate::object_slot::Slot::take_entity(
-        crate::session::engine_held(handle),
-        crate::object_slot::Kind::Queryable,
-    ) {
-        Some(slot) => Ok(QueryableTaken { handle, ke, slot }),
-        None => {
-            z_closure_query_drop(callback);
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        }
-    }
+    crate::door::declare(
+        &QUERYABLE,
+        zs,
+        queryable.cast(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
+    )
 }
 
 /// Declare a background queryable (pico `z_declare_background_queryable`): the
@@ -1789,23 +1614,34 @@ pub unsafe extern "C" fn z_declare_background_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if callback.is_null() {
-            return Z_ERR_NULL;
-        }
-        match queryable_place(zs, keyexpr, callback)
-            .and_then(|taken| declare_queryable_in(zs, taken, keyexpr, callback, options, true))
-        {
-            Ok(state) => {
-                // No handle will undeclare it: its owner lets go of it at once, with no wait, and
-                // the place stays with the row's callback until the session's close lets it go.
-                crate::object_slot::retire_entity::<QueryableState, QueryableKept>(state);
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::door::declare(
+        &BACKGROUND_QUERYABLE,
+        zs,
+        core::ptr::null_mut(),
+        keyexpr,
+        callback.cast(),
+        options.cast(),
+    )
 }
+
+/// The queryable door's row.
+static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
+    declare: declare_queryable_row,
+    background: None,
+};
+
+/// The background queryable door's row.
+static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+    takes_closure: true,
+    out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
+    declare: declare_queryable_row,
+    // A queryable's place is a subscriber's state: no handle will undeclare it, so its owner lets
+    // go of the place at once, with no wait, and the row keeps the closure until the session's
+    // close lets it go.
+    background: Some(crate::pubsub::let_go_subscriber),
+};
 
 /// Undeclare a queryable (pico `z_undeclare_queryable`): drops every face's wz
 /// queryable (undeclare on the wire) and the callback (→ C `drop(context)`).
@@ -1818,7 +1654,7 @@ pub unsafe extern "C" fn z_undeclare_queryable(queryable: *mut z_moved_queryable
         let handle = (*queryable)._this.handle;
         if !handle.is_null() {
             (*queryable)._this = z_owned_queryable_t::null_value();
-            free_queryable(handle);
+            crate::pubsub::free_subscriber(handle);
         }
         Z_OK
     })
@@ -1829,7 +1665,7 @@ pub unsafe extern "C" fn z_undeclare_queryable(queryable: *mut z_moved_queryable
 pub unsafe extern "C" fn z_queryable_keyexpr(
     queryable: *const z_loaned_queryable_t,
 ) -> *const z_loaned_keyexpr_t {
-    match handle_ref::<z_loaned_queryable_t, QueryableState>(queryable) {
+    match handle_ref::<z_loaned_queryable_t, crate::pubsub::SubscriberState>(queryable) {
         Some(state) => &state.loaned_keyexpr as *const z_loaned_keyexpr_t,
         None => core::ptr::null(),
     }
@@ -2166,8 +2002,7 @@ pub unsafe extern "C" fn z_query_encoding(
 /// [`crate::session::z_queryable_id`] (R311y559).
 ///
 /// The projection into the ABI struct lives in ONE place (`entity_id_of`), so
-/// this hands back the raw pair rather than the struct — which is also what
-/// keeps `QueryableState` private to this module.
+/// this hands back the raw pair rather than the struct.
 ///
 /// # Safety
 /// `queryable` must be null or a live loaned queryable.
@@ -2177,13 +2012,16 @@ pub(crate) unsafe fn queryable_identity(
 ) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
     // Read off the session's record of the queryable, which a closed session no longer holds: the
     // null id is answered then, as zenoh-pico answers.
-    crate::abi::handle_at::<z_loaned_queryable_t, QueryableState>(queryable).and_then(|state| {
-        // A live loaned queryable names a live state in its place, whose lender holds the engine.
-        let engine = crate::session::EngineHold::as_ref(crate::object_slot::entity_engine(state));
-        let declared = (*state).declared.as_ref()?;
-        let eid = wz_capi_port::SessionEngine::entity_id_of(engine, declared.row)?;
-        Some((wz_capi_port::SessionEngine::zid(engine), eid))
-    })
+    crate::abi::handle_at::<z_loaned_queryable_t, crate::pubsub::SubscriberState>(queryable)
+        .and_then(|state| {
+            // A live loaned queryable names a live state in its place, whose lender holds the
+            // engine.
+            let engine =
+                crate::session::EngineHold::as_ref(crate::object_slot::entity_engine(state));
+            let row = (*state).row()?;
+            let eid = wz_capi_port::SessionEngine::entity_id_of(engine, row)?;
+            Some((wz_capi_port::SessionEngine::zid(engine), eid))
+        })
 }
 
 /// Borrow a query's source info, or NULL when it carried none (pico
@@ -2224,22 +2062,12 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        *dst = z_owned_query_t::null_value();
-        if this_.is_null() {
-            return Z_ERR_NULL;
-        }
-        match clone_query_marshal(this_) {
-            Ok(handle) => {
-                (*dst).handle = handle;
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+    crate::abi::element_copy_into(
+        dst.cast(),
+        this_.cast(),
+        <z_owned_query_t>::facts(),
+        <z_owned_query_t>::keep_copy,
+    )
 }
 
 #[cfg(test)]
@@ -2936,17 +2764,8 @@ mod tests {
             marshal.attachment.as_slice().as_ptr(),
             view.attachment.as_ptr()
         );
-        let payload = marshal.payload.try_clone().expect("room for the copy");
-        let attachment = marshal.attachment.try_clone().expect("room for the copy");
-        let encoding = marshal
-            .encoding
-            .as_ref()
-            .map(crate::encoding::EncodingState::kept)
-            .transpose()
-            .expect("room for the copy");
-        let texts = marshal.kept_texts().expect("room for the copy");
-        let kept =
-            marshal.deep_copy_deferred(held_by_no_session(), texts, payload, attachment, encoding);
+        let parts = marshal.escaped_parts().expect("room for the copy");
+        let kept = marshal.deep_copy_deferred(held_by_no_session(), parts);
         drop(marshal);
         assert_ne!(kept.payload.as_slice().as_ptr(), view.payload.as_ptr());
         assert_eq!(kept.payload.as_slice(), b"in place");
@@ -2987,16 +2806,8 @@ mod tests {
         // A copy kept past the callback.
         {
             let held = held_by_no_session();
-            let payload = marshal.payload.try_clone().expect("room for the copy");
-            let attachment = marshal.attachment.try_clone().expect("room for the copy");
-            let encoding = marshal
-                .encoding
-                .as_ref()
-                .map(crate::encoding::EncodingState::kept)
-                .transpose()
-                .expect("room for the copy");
-            let texts = marshal.kept_texts().expect("room for the copy");
-            let mut kept = marshal.deep_copy_deferred(held, texts, payload, attachment, encoding);
+            let parts = marshal.escaped_parts().expect("room for the copy");
+            let mut kept = marshal.deep_copy_deferred(held, parts);
             drop(marshal);
             kept.bind();
             let kept_query = &kept as *const QueryMarshal as *const z_loaned_query_t;
@@ -3116,7 +2927,8 @@ mod tests {
             marshal = unsafe { marshal.with_session(session) };
         }
         marshal.bind();
-        let mut owned = z_owned_query_t::null_value();
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut owned: z_owned_query_t = unsafe { core::mem::zeroed() };
         let mut code = Z_OK;
         let mut tap = QosTap::default();
         marshal.answer_with(&mut tap, |marshal| {
@@ -3209,6 +3021,32 @@ mod tests {
         assert_eq!(holder.asked.load(Ordering::SeqCst), 0, "and nothing kept");
     }
 
+    /// A refused escape gives back what it took: the query's place and its copies go back at the
+    /// refusal, so refusals past any pool's size leave the next escape its place and its room.
+    /// The CONTROL is the escape granted after them. Turned red by a refusal of
+    /// `clone_query_marshal` that keeps the place or a copy.
+    #[test]
+    fn refused_escapes_leave_the_next_one_its_place() {
+        let view = FakeQuery {
+            keyexpr: "demo/kept/again".to_owned(),
+            payload: b"p".to_vec(),
+            attachment: b"a".to_vec(),
+        };
+        let session = no_session();
+        for _ in 0..256 {
+            let holder = Keeping::answering(Err(wz_capi_port::Refusal::TableFull));
+            let (code, _) = clone_in_callback(&view, &holder, Some(&session));
+            assert_eq!(code, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        }
+        let (code, mut owned) = clone_in_callback(&view, &Keeping::answering(KEPT), Some(&session));
+        assert_eq!(
+            code, Z_OK,
+            "each refusal gave its place and its copies back"
+        );
+        // SAFETY: the copy is live and owned here.
+        unsafe { z_query_drop(z_query_move(&mut owned)) };
+    }
+
     /// The context the C callback of the row test was last handed, and how many times the
     /// callback and the drop of its closure ran.
     static ROW_CONTEXT: AtomicUsize = AtomicUsize::new(0);
@@ -3227,25 +3065,14 @@ mod tests {
         ROW_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// The callback a queryable's row keeps hands each query to the C callback kept in the
-    /// queryable's place, with the program's context, through a shared borrow, and letting it go
-    /// takes the closure out and runs the C drop once. Turned red by a sink that calls nothing, or
-    /// one whose drop is not the closure's.
+    /// The callback a queryable's row keeps hands each query to the C callback with the program's
+    /// context, through a shared borrow, and letting it go runs the C drop once. Turned red by a
+    /// sink that calls nothing, or one whose drop is not the closure's.
     #[test]
     fn a_queryable_rows_callback_calls_the_c_closure_and_drops_it_once() {
         let context = 0x5a_usize as *mut c_void;
         let closure = CQueryClosure::uncounted(context, Some(row_call), Some(row_drop));
-        let mut place = crate::object_slot::Answering::keeping(
-            0_u8,
-            QueryableKept {
-                closure,
-                _session: None,
-                engine: no_session(),
-            },
-        );
-        // SAFETY: `place` holds an `Answering<u8, QueryableKept>` that outlives the sink, whose
-        // closure only the sink takes out.
-        let sink = unsafe { queryable_sink_at(core::ptr::from_mut(&mut place).cast::<u8>()) };
+        let sink = queryable_sink(closure, no_session(), None);
         let view = FakeQuery {
             keyexpr: "demo/row".to_owned(),
             payload: Vec::new(),
@@ -3262,81 +3089,45 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1);
     }
 
-    /// A queryable whose owner lets go of it while its row still holds the closure (an undeclare
-    /// from inside its own callback) leaves its place to the row: the place goes back when the row
-    /// lets the closure go, after its C drop ran. Turned red by a place given back under the
-    /// closure, or never.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    /// A query its callback keeps holds the session the queryable's row names: the row's weak
+    /// session reaches the marshal, so the escape is granted, as it is with the session a place
+    /// once kept. The CONTROL is the same callback's clone with the session lent directly.
+    /// Turned red by a row that hands its marshal no session, or another word.
     #[test]
-    fn a_queryables_place_goes_back_when_its_row_lets_go_of_the_closure() {
-        use crate::object_slot::{count_in_entity, kept_at, retire_entity, Answering, Kind, Slot};
-        use crate::session::{
-            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move,
-        };
-
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn counted_drop(_context: *mut c_void) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
+    fn a_queryable_rows_session_reaches_its_callbacks_escape() {
+        static CLONED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn cloning_call(query: *const z_loaned_query_t, _context: *mut c_void) {
+            let mut owned = z_owned_query_t::null_value();
+            // SAFETY: the callback's own loaned query, and a live destination.
+            if unsafe { z_query_clone(&mut owned, query) } == Z_OK {
+                CLONED.fetch_add(1, Ordering::SeqCst);
+                // SAFETY: the copy is live and owned here.
+                unsafe { z_query_drop(z_query_move(&mut owned)) };
+            }
         }
-
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let handle = unsafe { session_handle(z_session_loan(&session)) };
-        let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many queryable places `engine` has free: each claimed, then all given back.
-        let free = |engine: &crate::session::EngineHold| {
-            let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Queryable)).collect();
-            claimed.len()
+        let view = FakeQuery {
+            keyexpr: "demo/row/kept".to_owned(),
+            payload: Vec::new(),
+            attachment: Vec::new(),
         };
-        let places = free(&engine);
-        assert!(places > 0, "the session's limit admits queryables");
-
-        let state = Slot::<QueryablePlace>::take_entity(&engine, Kind::Queryable)
-            .expect("a queryable's place")
-            .fill(Answering::keeping(
-                QueryableState {
-                    declared: None,
-                    loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-                },
-                QueryableKept {
-                    closure: CQueryClosure::uncounted(
-                        core::ptr::null_mut(),
-                        None,
-                        Some(counted_drop),
-                    ),
-                    _session: None,
-                    engine: crate::session::EngineHold::downgrade(&engine),
-                },
-            ))
-            .cast::<QueryableState>();
-        // SAFETY: `state` was filled just above; its closure is counted in it before the sink
-        // takes it, and its owner lets go of it once.
-        let sink = unsafe {
-            let kept = kept_at::<QueryableState, QueryableKept>(state);
-            count_in_entity::<QueryableState, QueryableKept, _>(state, &mut (*kept).closure);
-            let sink = queryable_sink_at(state);
-            retire_entity::<QueryableState, QueryableKept>(state);
-            sink
-        };
+        let session = no_session();
+        let (granted, mut owned) =
+            clone_in_callback(&view, &Keeping::answering(KEPT), Some(&session));
         assert_eq!(
-            free(&engine),
-            places - 1,
-            "the row's closure holds the place"
+            granted, Z_OK,
+            "CONTROL: the session lent directly grants the escape"
         );
-        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
-        drop(sink);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
+        // SAFETY: the copy is live and owned here.
+        unsafe { z_query_drop(z_query_move(&mut owned)) };
+        let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
+        let sink = queryable_sink(closure, no_session(), None);
+        let mut tap = QosTap::default();
+        sink.call(&view, &mut tap, &Keeping::answering(KEPT));
         assert_eq!(
-            free(&engine),
-            places,
-            "the closure's drop gave the place back"
+            CLONED.load(Ordering::SeqCst),
+            1,
+            "the row's session reached the escape"
         );
-
-        drop(engine);
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
     /// What `z_queryable_keyexpr` lends is the key the session's record of the queryable keeps:
@@ -3388,16 +3179,11 @@ mod tests {
                 Z_OK
             );
         }
-        let state = queryable.handle.cast::<QueryableState>();
+        let state = queryable.handle.cast::<crate::pubsub::SubscriberState>();
         // SAFETY: the queryable is live until it is let go of below.
-        let own = unsafe {
-            (*state)
-                .declared
-                .as_ref()
-                .map(|declared| declared.record.own())
-        }
-        .expect("declared")
-        .expect("the record holds the prefix's declaration");
+        let own = unsafe { (*state).lent_own() }
+            .expect("declared")
+            .expect("the record holds the prefix's declaration");
         assert_eq!(
             KeyHolds::declared_prefix(shared, own.row, key),
             Some((own.mapping, own.prefix_len)),
@@ -3455,8 +3241,8 @@ mod tests {
     /// A queryable's door reads the session and judges the key before it takes the queryable's
     /// place, as every declaration door does: with every queryable place of the session held, no
     /// key answers the key's code and a canon key the want of a place; with the places given back
-    /// the canon key declares. Turned red by `queryable_place` taking the place before the key is
-    /// judged, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
+    /// the canon key declares. Turned red by a queryable row whose place is taken before the door's
+    /// prologue judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_queryable_judges_its_key_before_it_takes_a_place() {
@@ -3510,6 +3296,93 @@ mod tests {
         );
         drop(held);
         assert_eq!(declare(core::ptr::from_ref(&canon)), Z_OK);
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A queryable's door consumes its closure once on every path, as pico's does: a key the door
+    /// refuses and a session with no queryable place left each run its C drop once, and so does
+    /// the undeclaration of one declared. The CONTROL is the count before the first call. Turned
+    /// red by a refusal of `declare_queryable_row` that leaves the closure with the caller or
+    /// drops it twice.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_queryables_door_consumes_its_closure_once_on_every_path() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::result::{Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_drop(_context: *mut c_void) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let text = "demo/qbl/drops";
+        let canon = z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
+        let declare = |key: *const z_loaned_keyexpr_t, queryable: &mut z_owned_queryable_t| {
+            // SAFETY: every pointer is to a live value of this frame, or null; the closure calls
+            // nothing and counts its drop.
+            unsafe {
+                let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_query(&mut closure, None, Some(count_drop), core::ptr::null_mut()),
+                    Z_OK
+                );
+                z_declare_queryable(
+                    z_session_loan(&session),
+                    queryable,
+                    key,
+                    z_closure_query_move(&mut closure),
+                    core::ptr::null(),
+                )
+            }
+        };
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            0,
+            "CONTROL: no closure dropped yet"
+        );
+        let mut queryable = z_owned_queryable_t::null_value();
+        assert_eq!(declare(core::ptr::null(), &mut queryable), Z_ERR_INVALID);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            1,
+            "a refused key drops the closure"
+        );
+        let held: Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::Queryable)).collect();
+        assert_eq!(
+            declare(core::ptr::from_ref(&canon), &mut queryable),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            2,
+            "no place drops the closure"
+        );
+        drop(held);
+        assert_eq!(declare(core::ptr::from_ref(&canon), &mut queryable), Z_OK);
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            2,
+            "a declared queryable keeps its closure"
+        );
+        // SAFETY: the queryable declared above, let go of once here.
+        unsafe { z_queryable_drop(z_queryable_move(&mut queryable)) };
+        assert_eq!(
+            DROPS.load(Ordering::Relaxed),
+            3,
+            "its undeclaration drops the closure once"
+        );
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -3598,7 +3471,8 @@ mod kept_query_tests {
         if kept.is_some() {
             return;
         }
-        let mut copy = z_owned_query_t::null_value();
+        // SAFETY: an owned element's null value is all zero bits.
+        let mut copy: z_owned_query_t = unsafe { core::mem::zeroed() };
         let mut code = Z_OK;
         let cloning = allocations(|| {
             // SAFETY: the query is the callback's own, and the copy a place of this frame.

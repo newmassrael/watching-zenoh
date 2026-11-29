@@ -155,7 +155,7 @@ const MEMBER_ZID: &[u8] = &[0x01, 0x02, 0x03, 0x04];
 /// The payloads of every Put a drive event carries, in order: the owned ones of
 /// a `FramePayload`, and the one a Push lent where its frame lies carries (the
 /// `IterationEvent::InPlace` a session that reads its units in place reports
-/// for each Push, under `rx-in-place`). A log that read only the first would
+/// for each Push). A log that read only the first would
 /// miss every Put on that path.
 fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();

@@ -801,17 +801,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # reply passes through (`reply_egress_verdict`) exists in every build with the
                 # codec and admits every reply without it.
                 "reply-egress-gate",
-                # `rx-lent-control` lends the control records of a frame read in place. What it
-                # gates in public is the registries' readers of a lent declaration or interest
-                # (`dispatch_declare_view*`, `respond_to_interest_view`), each behind an `all(..)`
-                # with the codec or the storage tier, which rustc's note does not name. The
-                # record's own readers (`InPlaceRecord::declare`, `interest`, `response_final`)
-                # exist in every build with the codec and answer `None` without it.
-                "rx-lent-control",
                 # `rx-lent-only` selects the in-place receive that delivers only what it can lend.
                 # Its public trace is the record list a delivered batch carries
                 # (`driver_loop::FrameRecords` and `frame_records`): a list of no size where every
-                # record is lent, which needs `rx-lent-control` beside it and none of the tables'
+                # record is lent, which needs none of the tables'
                 # readers of owned messages, so each of those items is behind an `all(..)` or
                 # `any(..)` of several features, which rustc's note does not name. The rest it
                 # gates is private (`dispatch_owned_projection` of each in-place receive and the

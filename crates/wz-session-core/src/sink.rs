@@ -262,6 +262,9 @@ pub struct SampleRef<'a> {
     pub held: Option<&'a crate::key_arena::KeyRef>,
     /// Payload bytes. Empty for a Del sample.
     pub payload: &'a [u8],
+    /// The head of the receive buffer `payload` lies in, when it lies in one a holder that keeps
+    /// the payload may take a share of rather than copy it; `None` for every other payload.
+    pub payload_cell: Option<crate::byte_cells::PayloadCell>,
     /// Put vs Del discriminant.
     pub kind: SampleKind,
     /// Link-layer reliability classification of the carrying frame.
@@ -311,6 +314,7 @@ impl<'a> SampleRef<'a> {
             keyexpr,
             held: None,
             payload,
+            payload_cell: None,
             kind,
             reliability,
             qos: None,
@@ -335,6 +339,7 @@ impl<'a> SampleRef<'a> {
             keyexpr: view.keyexpr(),
             held: view.keyexpr_held(),
             payload: view.payload(),
+            payload_cell: None,
             kind: view.kind(),
             reliability: view.reliability(),
             qos: view.qos(),
@@ -357,6 +362,13 @@ impl<'a> SampleRef<'a> {
         }
     }
 
+    /// The same sample with its payload named in the receive buffer `cell` heads
+    /// ([`Self::payload_cell`]).
+    pub fn with_payload_cell(mut self, cell: Option<crate::byte_cells::PayloadCell>) -> Self {
+        self.payload_cell = cell;
+        self
+    }
+
     /// The same sample with its timestamp hidden: none as parts or as a hint, and every other part
     /// as it is. What a subscriber that does not see timestamps is handed
     /// (`crate::timestamp_visibility`), made in place of a view over the sample.
@@ -365,6 +377,7 @@ impl<'a> SampleRef<'a> {
             keyexpr: self.keyexpr,
             held: self.held,
             payload: self.payload,
+            payload_cell: self.payload_cell,
             kind: self.kind,
             reliability: self.reliability,
             qos: self.qos,

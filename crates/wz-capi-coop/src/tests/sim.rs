@@ -276,10 +276,11 @@ struct Listening {
 pub(super) struct StreamReset;
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
-/// on by, and what was sent to each address, bound or not; its streams: the ends of each
-/// connection, the listeners, the stream addresses held, and the peers the streams to which take
-/// no more (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds
-/// none spends.
+/// on by, what was sent to each address, bound or not, and the peers the datagram ends' writes to
+/// which are lost (`Sim::lose_writes_to`); its streams: the ends of each connection, the
+/// listeners, the stream addresses held, and the peers the streams to which take no more
+/// (`Sim::withhold_room`). It holds the world's clock, which a wait for room that finds none
+/// spends.
 #[derive(Default)]
 struct NetState {
     clock: SetClock,
@@ -294,6 +295,7 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
+    writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
     next_id: usize,
     next_port: u16,
@@ -759,6 +761,9 @@ impl BoxedLinkDriver for SimEnd {
             // An acceptor that has taken no `InitSyn` has nobody to answer.
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         };
+        if self.net.state().writes_lost.contains(&peer) {
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
         self.net.deliver(self.local, peer, bytes);
         LinkSendOutcome::Sent
     }
@@ -872,6 +877,10 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
     type Pump = CellRc<SimEnd, crate::LinkCount>;
 
     type Dial = Dialled<Self::Pump, crate::LinkCount>;
+
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -1182,6 +1191,10 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
     type Pump = SimPump;
 
     type Dial = PlannedDial;
+
+    type Group = wz_runtime_coop::group_transport::NoGroup;
+
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -2059,6 +2072,15 @@ impl Sim {
         self.net.state().withheld.remove(&peer);
     }
 
+    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
+    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
+    /// good: a session learns of it only from the drop of its first write after, which closes its
+    /// link's gate to the sends that follow.
+    #[cfg(feature = "query")]
+    pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
+        self.net.state().writes_lost.insert(peer);
+    }
+
     /// Run `beside` once, on this thread, inside the next wait for room withheld that a stream's
     /// sender makes (`StreamSocket::wait_writable`), before the wait spends its bound: what a test
     /// runs beside a blocking publish while it holds its link waiting, the one interleaving a second
@@ -2441,10 +2463,13 @@ type StandInLinks = IpLinks<SimUdpSocket, SimTcpDial>;
 /// The link a stand-in's listener takes off its port.
 type StandInPump = <StandInLinks as SessionLinks<OneTask>>::Pump;
 
+/// The port a stand-in listens on: one of its links' own ports.
+type StandInListener = <StandInLinks as SessionLinks<OneTask>>::Listener;
+
 /// A stand-in listening for the stream it starts its session over: its listener, who it is, and
 /// the draws and the clock its session takes.
 struct StandInListening {
-    listener: Box<dyn LinkListener<StandInPump, OneTask>>,
+    listener: StandInListener,
     node: StandInNode,
     entropy: SeededEntropy,
     clock: SetClock,
@@ -2497,12 +2522,9 @@ impl RunningStandIn {
     }
 
     /// Whether the session's next pass has nothing to take but what the network brings: its link
-    /// holds no input, it parked no remainder of its last unit, and nothing was asked of it from
-    /// outside its loop.
+    /// holds no input, and nothing was asked of it from outside its loop.
     fn idle(&self) -> bool {
-        !(self.link_holds_input)()
-            && !self.session.actions.holds_pending_batch()
-            && !self.session.actions.out_of_band_owed()
+        !(self.link_holds_input)() && !self.session.actions.out_of_band_owed()
     }
 }
 
@@ -2807,14 +2829,16 @@ fn counting_subscriber<L: CoopLinks + 'static>(
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     received
@@ -3630,16 +3654,18 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             "demo/q/**",
             WireKey::literal(),
-            false,
-            Locality::Remote,
             None,
-            wz_capi_port::QueryableSink::shared(move |query, out, _| {
-                out.reply_keyed(query.keyexpr(), b"one")
-                    .expect("a reply on the query's own key");
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Remote,
+                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                    out.reply_keyed(query.keyexpr(), b"one")
+                        .expect("a reply on the query's own key");
+                }),
+            },
         )
         .expect("the engine has queryables in this build");
     sim.steps_until(&engine, 0, "the stand-in to see the queryable", || {

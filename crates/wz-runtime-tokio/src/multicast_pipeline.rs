@@ -777,11 +777,12 @@ impl Link {
         item: MulticastTxItem,
     ) -> Result<Option<MulticastTxReservation>, MulticastTxRefused> {
         use wz_session_core::multicast_tx::{
-            multicast_tx_bytes, multicast_tx_frames, MulticastTxMeta,
+            multicast_tx_bytes, multicast_tx_frames, multicast_tx_outbound,
         };
         let item = self.namespaced(item)?;
+        let size = multicast_tx_bytes(&item);
         let message =
-            MulticastTxMeta::of_item(&item, &self.params).group_message(multicast_tx_bytes(&item));
+            multicast_tx_outbound(&item, wz_session_core::transport_tx::size_hint(|| size));
         let datagrams = multicast_tx_frames(&item, &self.params);
         match self.tx.try_reserve(message, datagrams) {
             Ok(Some(room)) => Ok(Some(MulticastTxReservation {
@@ -806,15 +807,16 @@ impl Link {
         item: &MulticastTxItem,
         send: impl FnOnce(
             &GroupTx<TokioRuntime>,
-            wz_session_core::transport_tx::GroupTxMessage,
+            wz_session_core::transport_tx::Outbound,
             &wz_session_core::frame_encode::BodyEncoder<'_>,
         ) -> SendAnswer,
     ) -> wz_session_core::tx_deadline::PushOutcome {
         use wz_session_core::multicast_tx::{
-            multicast_tx_bytes, multicast_tx_item_body, MulticastTxMeta,
+            multicast_tx_bytes, multicast_tx_item_body, multicast_tx_outbound,
         };
+        let size = multicast_tx_bytes(item);
         let message =
-            MulticastTxMeta::of_item(item, &self.params).group_message(multicast_tx_bytes(item));
+            multicast_tx_outbound(item, wz_session_core::transport_tx::size_hint(|| size));
         let outcome = multicast_tx_item_body(item, |body| send(&self.tx, message, body))
             .unwrap_or(wz_session_core::tx_deadline::PushOutcome::Pushed);
         #[cfg(feature = "transport-stats")]

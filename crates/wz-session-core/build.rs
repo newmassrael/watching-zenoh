@@ -72,4 +72,34 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+
+    // Whether a record lent where its frame lies (`driver_loop::InPlaceRecord`) holds a record and
+    // answers its kind: a build that reads a Push, a Request or a Response off the wire, or a
+    // control record. The condition of the record's field, stated once for the planes
+    // that take a record by its kind.
+    println!("cargo:rustc-check-cfg=cfg(wz_lent_records)");
+    let lent_records = on("CARGO_FEATURE_CODEC_PUSH")
+        || on("CARGO_FEATURE_CODEC_REQUEST")
+        || on("CARGO_FEATURE_CODEC_RESPONSE")
+        || (on("CARGO_FEATURE_CODEC_FRAME")
+            && (on("CARGO_FEATURE_RX_CONTROL")
+                || (on("CARGO_FEATURE_CODEC_RESPONSE_FINAL") && on("CARGO_FEATURE_RX_RESPONSE"))));
+    if lent_records {
+        println!("cargo:rustc-cfg=wz_lent_records");
+    }
+
+    // Whether a lent Push keeps the bytes of its extensions and body as they arrived
+    // (`network_message::PushRead::tail`), so that a router relays them without making the Push
+    // whole: a heap build that reads a Push off a unicast link. A build that only lends
+    // (`rx-lent-only`, the C library) hands no record on past its own delivery and keeps none.
+    println!("cargo:rustc-check-cfg=cfg(wz_relay_wire)");
+    let relay_wire = on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_CODEC_FRAME")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_RX_PUSH")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && !on("CARGO_FEATURE_RX_LENT_ONLY");
+    if relay_wire {
+        println!("cargo:rustc-cfg=wz_relay_wire");
+    }
 }

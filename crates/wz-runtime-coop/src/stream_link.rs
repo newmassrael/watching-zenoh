@@ -70,6 +70,7 @@ use crate::session_drive::{
     InputWaiter, LinkOpenError, LinkProto, SessionDatagramLink, WaitsInLoop,
 };
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
+use wz_session_core::byte_cells::CountCell;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
@@ -320,6 +321,14 @@ pub trait StreamLink<S, B, X>: BoxedLinkDriver + SessionDatagramLink + Sized {
     fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
         sent
     }
+
+    /// The link's receive buffer and the book of its slots, as a closed set's link asks of them
+    /// (`crate::ip_link::IpLink`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore;
 }
 
 /// Whether a stream link over `stream` names both its ends in the rows of the build
@@ -510,6 +519,15 @@ impl<B, X> StreamLink<NoStream, B, X> for NoStream {
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore,
+    {
+        match *self {}
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn wait_by_owner(&mut self) {
         match *self {}
     }
@@ -611,10 +629,6 @@ impl SessionDatagramLink for NoStream {
     }
 
     fn owes_write_if_free(&self) -> Option<bool> {
-        match *self {}
-    }
-
-    fn takes_input(&self) -> bool {
         match *self {}
     }
 
@@ -947,6 +961,10 @@ struct RxHalf<B> {
     /// How many times the receive moved bytes within its buffer, which the tests count.
     #[cfg(test)]
     moves: Cell<usize>,
+    /// How many times the receive left a buffer a payload shared for another, which the tests
+    /// count.
+    #[cfg(test)]
+    switches: Cell<usize>,
     /// Whether the session asked, while a batch is lent, to keep it
     /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
     keeping: Cell<bool>,
@@ -1047,6 +1065,16 @@ mod tx_half {
         /// Whether there is storage to lend: a fact of the store, which no hold changes.
         pub(super) fn lends(&self) -> bool {
             self.lender.lends()
+        }
+
+        /// The stores of the link whose receive buffer is `rx`, as what asks of them without
+        /// sending reads them: none of their answers is one a hold changes.
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        pub(super) fn stores<'a, B: crate::link_storage::RxStore>(
+            &'a self,
+            rx: &'a core::cell::RefCell<B>,
+        ) -> crate::link_storage::LinkStores<'a, B, T> {
+            crate::link_storage::LinkStores::of(rx, &self.lender)
         }
 
         /// The length of every slot.
@@ -1297,6 +1325,8 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                 fronts: Cell::new(0),
                 #[cfg(test)]
                 moves: Cell::new(0),
+                #[cfg(test)]
+                switches: Cell::new(0),
                 keeping: Cell::new(false),
                 #[cfg(feature = "alloc")]
                 drops: crate::link_storage::RxDrops::new(),
@@ -1346,9 +1376,18 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         self.lost.end(cause);
     }
 
-    /// Whether a whole batch lies in the buffer for the next receive, which then needs no read.
-    fn batch_held(&self) -> bool {
-        self.rx.behind.get() == Behind::Whole
+    /// Whether the next receive takes input without a wait for the stream: a whole batch in the
+    /// buffer, which needs no read, or a buffer the last read filled to its end, behind which the
+    /// stream may hold the rest of what its peer sent (the next fragment of a message longer than
+    /// a batch), which the next receive reads at once. A read that finds nothing there leaves the
+    /// buffer short of its end, so a wait follows it; a pooled buffer spent to its end is given
+    /// back empty, and its link waits.
+    fn input_held(&self) -> bool {
+        match self.rx.behind.get() {
+            Behind::Whole => true,
+            Behind::Part => self.rx.held.get() == self.rx.len,
+            Behind::Unread => false,
+        }
     }
 
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
@@ -1368,7 +1407,9 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         };
         // A link of a pool that holds no buffer and finds none free reads nothing: what its peer
         // sent waits in the stack (`SessionDatagramLink::waits_for_buffer`).
-        let Some(bytes) = buf.bytes() else {
+        // The count of the buffer's holders is read beside its bytes, so a payload that shares the
+        // buffer is seen where the link would write below where it has read to.
+        let Some((mut bytes, mut holders)) = buf.bytes_watched() else {
             return false;
         };
         let mut start = self.rx.spent.get();
@@ -1429,10 +1470,33 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                     // Nothing before the part of a batch is lent any more: it moves to the front,
                     // so the rest is read behind it and the whole batch fits where it lies.
                     if start > 0 {
+                        // A payload may keep bytes of a lent batch below `start`, which a move
+                        // or a start-over at the front would write: the part goes to another
+                        // buffer of the pool instead, read where it was asked again once one is
+                        // free. Asked here alone, where the front is written.
+                        // Refused, the link reads the front again at its next receive and asks
+                        // again; meanwhile it holds no input to take, so it waits for a buffer as a
+                        // link the pool has none for does (`SessionDatagramLink::waits_for_buffer`)
+                        // rather than turn on a part it cannot read.
+                        let shared = B::POOLED
+                            && holders.is_some_and(|count| {
+                                count.get(core::sync::atomic::Ordering::Acquire) > 1
+                            });
+                        if shared {
+                            if !buf.leave(start, held) {
+                                break Behind::Unread;
+                            }
+                            (bytes, holders) = match buf.bytes_watched() {
+                                Some(view) => view,
+                                None => break Behind::Unread,
+                            };
+                            #[cfg(test)]
+                            self.rx.switches.set(self.rx.switches.get() + 1);
+                        }
                         // A buffer handed over whole has nothing behind its spent bytes, and
                         // starts over at its front with no move: what a stream that cuts its
                         // batches where they end finds at every read.
-                        if start < held {
+                        if !shared && start < held {
                             // `start < part.len()` is the one check `copy_within` makes of a
                             // range from `start` to a front it moves to, so it is decided here.
                             if let Some(part) = bytes.get_mut(..held) {
@@ -1976,10 +2040,11 @@ where
                 self.write_owed(&tx);
             }
         }
-        // A whole batch already held (the last read brought two) is read without waiting, and a
-        // link its owner waits on does not wait here. A link that still owes the stream waits its
+        // A whole batch already held (the last read brought two), or the rest behind a buffer the
+        // last read filled, is read without waiting, and a link its owner waits on does not wait
+        // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
-        if self.lost.get().is_none() && !self.batch_held() && !self.owner_waits_input() {
+        if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
             if !self.owes() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
@@ -1991,7 +2056,7 @@ where
     }
 
     fn holds_input(&self) -> bool {
-        self.batch_held()
+        self.input_held()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2094,6 +2159,15 @@ where
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn wait_by_owner(&mut self) {
         StreamDriver::wait_by_owner(self);
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn stores(&self) -> crate::link_storage::LinkStores<'_, B, X>
+    where
+        B: RxStore,
+        X: TxStore,
+    {
+        self.tx.stores(&self.rx.buf)
     }
 }
 
@@ -2558,14 +2632,14 @@ mod tests {
     /// A pool of `buffers` receive buffers of 34 bytes, lent from an arena of its own that the test
     /// process leaks, as a session's arena lends its links' pool.
     #[cfg(feature = "session-unicast-accept")]
-    fn pool(buffers: usize) -> wz_session_core::byte_cells::LentByteCells {
+    fn pool(buffers: usize) -> wz_session_core::byte_cells::CountedByteCells {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         #[derive(Clone, Copy)]
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let bytes = Arena::byte_cells_bytes(34, buffers).expect("a test's pool fits");
+        let bytes = Arena::counted_cells_bytes(34, buffers).expect("a test's pool fits");
         let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
@@ -2577,17 +2651,136 @@ mod tests {
             )
         };
         arena
-            .lend_byte_cells(34, buffers)
+            .lend_counted_cells_of(34, buffers)
             .expect("the arena holds the pool")
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pooled(pool: wz_session_core::byte_cells::LentByteCells) -> Pooled {
+    fn pooled(pool: wz_session_core::byte_cells::CountedByteCells) -> Pooled {
         StreamDriver::over(
             Pipe::default(),
             crate::link_storage::PooledRx::of(pool),
             Slots(UnsafeCell::new([0; 64])),
         )
+    }
+
+    /// Read the first batch of what `link` holds and take a share of its buffer, as a payload a
+    /// callback keeps does: the batch's bytes and its buffer's head.
+    #[cfg(feature = "session-unicast-accept")]
+    fn received_and_shared(
+        link: &Pooled,
+        pool: wz_session_core::byte_cells::CountedByteCells,
+    ) -> (
+        Vec<u8>,
+        *const u8,
+        core::ptr::NonNull<wz_session_core::byte_cells::CellHead<Cell<usize>>>,
+    ) {
+        use wz_session_core::byte_cells::CountCell;
+        let mut got = None;
+        assert!(link.recv_with(&mut |bytes| {
+            let head = pool
+                .head_of(bytes.as_ptr())
+                .expect("the batch lies in the pool");
+            // SAFETY: the head lies in the test's leaked arena, which outlives every holder.
+            unsafe { head.as_ref() }.refs.add();
+            got = Some((bytes.to_vec(), bytes.as_ptr(), head));
+        }));
+        got.expect("a batch")
+    }
+
+    /// A link whose buffer holds a lent batch a payload keeps reads the rest of the next batch
+    /// into another buffer of the pool, its part carried there whole, and the kept bytes stay as
+    /// they lie; the shared buffer goes back to the pool when the share goes. CONTROL: with no
+    /// share the part is moved to the front of the same buffer. Turned red by a receive that
+    /// moves the part to the front of a shared buffer (`RxStore::shared` not asked), which writes
+    /// over the kept bytes, or a switch that loses the part (`PooledRx::leave` not carrying it).
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_reads_into_another_buffer_while_one_is_held() {
+        use wz_session_core::byte_cells::CountCell;
+        let next = batch(b"second!");
+
+        let control_pool = pool(2);
+        let control = pooled(control_pool);
+        queue(&control, &[batch(b"first").as_slice(), &next[..4]].concat());
+        assert_eq!(received(&control).as_deref(), Some(&b"first"[..]));
+        queue(&control, &next[4..]);
+        assert_eq!(received(&control).as_deref(), Some(&b"second!"[..]));
+        assert_eq!(
+            (control.rx.moves.get(), control.rx.switches.get()),
+            (1, 0),
+            "CONTROL: the part moves to the front of its own buffer"
+        );
+
+        let pool = pool(2);
+        let link = pooled(pool);
+        queue(&link, &[batch(b"first").as_slice(), &next[..4]].concat());
+        let (first, kept_at, head) = received_and_shared(&link, pool);
+        assert_eq!(first, b"first");
+        queue(&link, &next[4..]);
+        let mut second_at = core::ptr::null();
+        let mut second = None;
+        assert!(link.recv_with(&mut |bytes| {
+            second_at = bytes.as_ptr();
+            second = Some(bytes.to_vec());
+        }));
+        assert_eq!(
+            second.as_deref(),
+            Some(&b"second!"[..]),
+            "the part arrived whole"
+        );
+        assert_ne!(
+            pool.head_of(second_at),
+            Some(head),
+            "read in another buffer"
+        );
+        // SAFETY: the share keeps the buffer the kept bytes lie in, in the test's leaked arena.
+        let kept = unsafe { core::slice::from_raw_parts(kept_at, 5) };
+        assert_eq!(kept, b"first", "the kept bytes stay as they lie");
+        assert_eq!((link.rx.moves.get(), link.rx.switches.get()), (0, 1));
+        assert_eq!(
+            pool.in_use(),
+            1,
+            "the shared buffer, its link holding nothing now"
+        );
+        // SAFETY: as above.
+        unsafe { head.as_ref() }.refs.sub();
+        assert_eq!(pool.in_use(), 0, "the last share gives the buffer back");
+    }
+
+    /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it
+    /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
+    /// buffer even where its part fills the buffer to its end; once the share goes it reads the
+    /// batch where the buffer lies. Turned red by a receive that, finding no buffer free, moves the
+    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::Part`), which
+    /// the full buffer answers as input to take at once.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_with_no_other_buffer_waits_for_the_share_to_go() {
+        use wz_session_core::byte_cells::CountCell;
+        // The first batch and the part of the next fill the buffer of 34 bytes to its end, which
+        // a link otherwise reads on at once.
+        let payload = [b'n'; 30];
+        let next = batch(&payload);
+        let pool = pool(1);
+        let link = pooled(pool);
+        let filled = [batch(b"first").as_slice(), &next[..27]].concat();
+        assert_eq!(filled.len(), 34, "CONTROL: the buffer is filled to its end");
+        queue(&link, &filled);
+        let (_, kept_at, head) = received_and_shared(&link, pool);
+        queue(&link, &next[27..]);
+        assert_eq!(received(&link), None, "no buffer to carry the part to");
+        assert!(
+            !link.holds_input() && link.waits_for_buffer(),
+            "the link waits for a buffer rather than turn on a part it cannot read"
+        );
+        // SAFETY: the share keeps the buffer, in the test's leaked arena.
+        let kept = unsafe { core::slice::from_raw_parts(kept_at, 5) };
+        assert_eq!(kept, b"first");
+        assert_eq!(link.rx.switches.get(), 0);
+        // SAFETY: as above.
+        unsafe { head.as_ref() }.refs.sub();
+        assert_eq!(received(&link).as_deref(), Some(&payload[..]));
     }
 
     /// Two stream links over one pool, each sent its batch in parts that alternate with the
@@ -2921,6 +3114,56 @@ mod tests {
         assert_eq!(link.socket.waits.get(), 1, "part of a batch is not one");
         queue(&link, &batch(b"three")[3..]);
         assert_eq!(received(&link).as_deref(), Some(&b"three"[..]));
+    }
+
+    /// A read that fills the buffer to its end leaves input held: the stream may hold the rest of
+    /// what its peer sent (the next fragment of a message longer than a batch), so the next receive
+    /// reads it without a wait, and a loop that runs while its link holds input takes it in the
+    /// same turn. A read that finds nothing there leaves no input held, so the loop waits.
+    /// CONTROL: a batch short of the buffer's end leaves none. Turned red by `input_held`
+    /// answering the part of a batch without asking whether the buffer was filled to its end.
+    #[test]
+    fn a_read_that_filled_the_buffer_leaves_the_rest_to_be_read_without_a_wait() {
+        let link = link();
+        let mut wire = batch(&[7; 32]);
+        wire.extend(batch(b"two"));
+        queue(&link, &wire);
+        assert_eq!(received(&link), Some(std::vec![7; 32]));
+        assert_eq!(
+            link.rx.held.get(),
+            link.rx.len,
+            "the read filled the buffer"
+        );
+        assert!(link.holds_input(), "the stream may hold what followed");
+        link.service();
+        assert_eq!(link.socket.waits.get(), 0, "read without a wait");
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        assert!(
+            !link.holds_input(),
+            "CONTROL: a batch short of the buffer's end"
+        );
+        let reads = link.socket.reads.get();
+        assert_eq!(received(&link), None, "nothing more was sent");
+        assert_eq!(
+            link.socket.reads.get(),
+            reads + 1,
+            "the stream is read once"
+        );
+
+        let full = self::link();
+        queue(&full, &batch(&[9; 32]));
+        assert_eq!(received(&full), Some(std::vec![9; 32]));
+        assert!(
+            full.holds_input(),
+            "a filled buffer may have more behind it"
+        );
+        assert_eq!(received(&full), None, "the stream held nothing more");
+        assert!(
+            !full.holds_input(),
+            "the read that found nothing leaves none held"
+        );
+        full.service();
+        assert_eq!(full.socket.waits.get(), 1, "so the loop waits");
     }
 
     /// The copying receive hands over the batch the lending one would, past an empty batch, and
@@ -3510,10 +3753,11 @@ mod tests {
         #[repr(C, align(16))]
         struct Block([u8; ARENA_ALIGN]);
 
-        let bytes = [(34, 1), (32, slots), (0, places)]
-            .iter()
-            .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
-            .sum::<usize>();
+        let bytes = Arena::counted_cells_bytes(34, 1).expect("fits")
+            + [(32, slots), (0, places)]
+                .iter()
+                .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
+                .sum::<usize>();
         let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
         let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
@@ -3524,7 +3768,9 @@ mod tests {
                 blocks * ARENA_ALIGN,
             )
         };
-        let rx = arena.lend_byte_cells(34, 1).expect("the receive pool");
+        let rx = arena
+            .lend_counted_cells_of(34, 1)
+            .expect("the receive pool");
         let tx = arena.lend_byte_cells(32, slots).expect("the slot pool");
         let at = arena.lend_byte_cells(0, places).expect("the places");
         let tables = crate::link_storage::LinkTables::pooled(rx, tx, at);

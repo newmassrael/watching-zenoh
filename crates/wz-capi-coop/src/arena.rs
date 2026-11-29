@@ -32,11 +32,9 @@
 //!   fewer of the session's value of its limit and what the faces could hold at the bound of each
 //!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), each row
 //!   the place of its key in the key arena below. A face holds the rows its peer wrote and not the
-//!   most it could, as zenoh-pico takes each from its heap as it comes. A session of one face
-//!   shares with no one: its tables take spans of their own of that face's bounds instead, laid
-//!   out as inline tables are, with no link and no pool state. Either way one span more names
-//!   where each kind's rows lie, which every face's tables reach them through by the session's key
-//!   arena;
+//!   most it could, as zenoh-pico takes each from its heap as it comes; a session of one face is
+//!   the same pools with one face's tables in them. One span more names where each kind's rows
+//!   lie, which every face's tables reach them through by the session's key arena;
 //! - the buffers of the links the session may hold: a pool of receive buffers of the batch the
 //!   session advertises, a streamed batch's length counted inside it, as many as
 //!   `RX_POOL_BUFFERS` and no more than the links, which a link holds only while it holds part of
@@ -164,6 +162,8 @@ use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(wz_lent)]
 use wz_session_core::bounded::{RowCount, RowCounts};
+#[cfg(not(wz_on_use))]
+use wz_session_core::byte_cells::CountedByteCells;
 #[cfg(wz_on_use)]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
@@ -285,6 +285,7 @@ pub enum ArenaPart {
     RegistryLend,
     RouterLend,
     DirectFaces,
+    FacePlaces,
     LinkRooms,
     RoomPlaces,
     ReassemblyFlags,
@@ -391,6 +392,7 @@ impl ArenaPart {
             Self::RegistryLend => ("registry lend", ""),
             Self::RouterLend => ("router lend", ""),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
+            Self::FacePlaces => ("face places", "MAX_FACES"),
             Self::LinkRooms => ("link rooms", ""),
             Self::RoomPlaces => ("room places", "MAX_FACES + 1"),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
@@ -527,6 +529,11 @@ const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// alone, whose one row lies inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
+/// The places of the face table where the links are tasks of the session (`wz_round`) and the
+/// session has places past the dial role's (`TAKES_FACES`): the record of each face is the only
+/// row it has there, so the table keeps its places in rows of its own. None where the tables take
+/// their memory on use, whose table takes its rows of the allocator at its making.
+const FACE_PLACE_ROWS: usize = (cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -611,6 +618,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + STEP_LEND_ROWS
     + REASSEMBLY_ROWS
     + DIRECT_FACE_ROWS
+    + FACE_PLACE_ROWS
     + GROUP_RX_ROWS
     + PORT_RX_ROWS
     + HANDED_ROWS
@@ -1479,9 +1487,9 @@ impl FacePeers {
     /// The rows of the table of what the faces that went still owe the liveliness subscribers
     /// (the registry's tokens owed): one for each row of the session's token pool, as a face owes
     /// apart only while its tokens hold a row of the pool at least, so the faces owing at once
-    /// are never more. None for a session of one face, whose one face never goes.
+    /// are never more. None for a session of its dial role's face alone, which never goes.
     pub const fn owed_tokens(&self) -> usize {
-        if self.pools.shared {
+        if self.sets() > 1 {
             self.pools.remote_decls
         } else {
             0
@@ -1621,7 +1629,7 @@ pub struct TransportRows {
 /// The flag of a cell of the links' tables: the session's lock kind's
 /// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
 #[cfg(not(wz_on_use))]
-type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
+pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
 
 /// The flag of the count of the outbound slots a listening session's links share where the tables
 /// take their memory on use: the links' kind's (`TransportRows::bound_links`).
@@ -1794,7 +1802,7 @@ impl TransportRows {
     /// session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
-        let rx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
+        let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
         let tx = lend.byte_cells_of::<LinkCellFlag>(self.link_bytes, self.tx_slots);
         #[cfg(feature = "listen")]
         {
@@ -2377,10 +2385,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // takes its own as it opens, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
+            // Each receive buffer lies behind the head that counts its holders, as the table is
+            // lent (`Arena::counted_cells_bytes`): a cell is the head and the buffer.
             self.put_table(
                 [ArenaPart::LinkReceiveFlags, ArenaPart::LinkReceiveBuffers],
                 self.transport.rx_buffers,
-                link_bytes,
+                match CountedByteCells::<core::cell::Cell<bool>>::stride_for(link_bytes) {
+                    Some(cell) => cell,
+                    None => usize::MAX,
+                },
             );
             self.put_table(
                 [ArenaPart::LinkTransmitFlags, ArenaPart::LinkTransmitSlots],
@@ -2655,9 +2668,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let peer_bytes = self.sized(set_peer_bytes(self.session.peers.rows));
             self.put(ArenaPart::PeerTables, self.session.peers.tables, peer_bytes);
         }
-        // Each kind one area: a pool the faces share, or for a session of one face a span of its
-        // tables' own (`pool_rows`); none in a build whose faces keep those rows inline, as a
-        // build of the region's form does.
+        // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
+        // keep those rows inline, as a build of the region's form does.
         #[cfg(wz_lent)]
         if SHARES_ROWS {
             let pools = self.session.peers.pools;
@@ -2672,7 +2684,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 let interests = self.sized(pools.interest_bytes());
                 self.put(ArenaPart::PeerInterestPool, 1, interests);
             }
-            // `PeerPools::lent` lends one span past the three, the directory the session's key
+            // `lend_peer_pools` lends one span past the three, the directory the session's key
             // arena names them by: a plan without it leaves the arena a span short of the open's
             // last place.
             let directory = self.sized(pools.directory_bytes());
@@ -2780,7 +2792,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn put_entities(&mut self) {
         // The session's one table set, holding the kinds moved onto it so far: the write filters,
         // the matching listeners and the Interests they hold among them.
-        let tables = self.sized(registry_bytes(&self.tables().counts()));
+        let tables = self.sized(registry_bytes(&crate::engine::CoopTables::row_counts(
+            &self.tables(),
+        )));
         self.put(ArenaPart::SessionTables, 1, tables);
         // The keys of those rows and of every other keyed row of the session, in one area that a
         // key takes a block of as long as it is held (`TableLender::keys`), not a row of
@@ -3182,6 +3196,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
+    /// Lay out the places of the face table where the links are tasks of the session, a row of
+    /// `bytes` for each place, the dial role's first: there the session's record of a face is the
+    /// only row it has, so the table keeps its places in rows of its own, which the open lends
+    /// (`crate::engine::transport::FacePlaceRow`). Laid out once, at the open, the plan not settled.
+    #[cfg(all(any(feature = "listen", feature = "group"), wz_round, not(wz_on_use)))]
+    pub(crate) const fn lay_face_places(&mut self, bytes: usize) {
+        self.put(ArenaPart::FacePlaces, self.session.peers.sets(), bytes);
+    }
+
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
     /// session's state owns and its links' leases reach by handles that count nothing. Laid out
     /// once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
@@ -3489,17 +3512,13 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
 
 /// The rows of each kind of what the peers of a session of `faces` faces write, under `limits`.
 ///
-/// A session of many faces lends a pool of each kind the faces share: the session's value of the
-/// kind's limit under the build's, and no more than the faces could hold together, each at the
-/// bound of one peer the session resolved, and `groups` of them, the faces of groups whose
-/// members' keyexprs are each their own, at `GROUP_FACE_ALIASES` aliases. A session of one face
-/// has no one to share with: its tables take spans of their own of that face's bounds, with no
-/// link and no pool state, as many rows as its inline tables held (and fewer where the session's
-/// limit is lower).
+/// A session lends a pool of each kind its faces share, a session of one face among them: the
+/// session's value of the kind's limit under the build's, and no more than the faces could hold
+/// together, each at the bound of one peer the session resolved, and `groups` of them, the faces
+/// of groups whose members' keyexprs are each their own, at `GROUP_FACE_ALIASES` aliases.
 ///
-/// A pool or a span names its rows by `u16`, so a count past [`MAX_POOL_ROWS`] refuses the open
-/// by the limit that set it: the session's limit for a pool, the face's for a span. Refused too
-/// when a limit is over the build's value.
+/// A pool names its rows by `u16`, so a count past [`MAX_POOL_ROWS`] refuses the open by the limit
+/// that set it. Refused too when a limit is over the build's value.
 const fn pool_rows(
     limits: &SessionLimits,
     faces: usize,
@@ -3545,7 +3564,6 @@ const fn pool_rows(
                 limits.session_max_inbound_sub_interests(),
             )),
         )),
-        shared: faces > 1,
     })
 }
 
@@ -3620,7 +3638,7 @@ const INTEREST_LIMITS: PoolLimit = PoolLimit {
 /// The rows of one kind of what the peers of a session of `faces` faces write: the fewer of the
 /// session's limit and the faces' bounds together, `face` and `session` each a limit's id and the
 /// value the open resolved of it. Refused, by the id of the limit that set the count, past the
-/// most rows a pool or a span names ([`MAX_POOL_ROWS`]): a session's limit for a session of many
+/// most rows a pool names ([`MAX_POOL_ROWS`]): a session's limit for a session of many
 /// faces, the face's for one of one face, unless the session's is the lower.
 pub(crate) const fn kind_rows(
     faces: usize,
@@ -4057,7 +4075,6 @@ const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     aliases: 0,
     remote_decls: 0,
     interests: 0,
-    shared: false,
 };
 
 /// Where a session's arena is reserved from.

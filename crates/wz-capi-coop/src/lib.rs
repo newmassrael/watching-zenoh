@@ -278,6 +278,9 @@ pub use wz_runtime_coop::app_link;
 /// opens this engine with, so the engine it reaches is one type (`either_links::EitherLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::either_links;
+/// The kinds of link a closed set adds beside the host's (`ComposedLinks::ClosedOver`), each
+/// `NoLink` where the build wraps the host's links in no stack that makes that kind.
+pub use wz_runtime_coop::ip_link::{Kinds, NoLink};
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
 #[cfg(feature = "raweth")]

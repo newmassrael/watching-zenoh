@@ -38,13 +38,16 @@ use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
+use crate::declare_request::{
+    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilteredRequest,
+};
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
-    HoldRefused, KeyHold, LinksNotHonoured, LivelinessSink, MatchId, MatchingSink, QueryableSink,
-    Refusal, ReplyCallback, SubscriberSink, Tick, TickerId, WireKey,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal, ReplyCallback, Tick,
+    TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -90,9 +93,10 @@ pub trait KeyHolds: Send + Sync {
     ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
 
     /// Told of a hold taken (`1`) or given back (`-1`) at its row's address
-    /// ([`KeyHold::placed_at`](crate::KeyHold::placed_at)), which reaches the session no other
-    /// way: for an engine that keeps a tally of the holds it handed out. Nothing, the provided
-    /// answer, for one that keeps none.
+    /// ([`KeyHold::placed_at`](crate::KeyHold::placed_at)), or handed to the session's record of
+    /// an entity ([`KeyHold::handed_over`](crate::KeyHold::handed_over), `-1`), which reaches
+    /// the session no other way: for an engine that keeps a tally of the holds it handed out.
+    /// Nothing, the provided answer, for one that keeps none.
     fn counted_at_row(&self, change: isize) {
         let _ = change;
     }
@@ -122,16 +126,6 @@ pub trait Tickers: Send + Sync {
     fn stop_ticker(&self, id: TickerId) {
         let _ = id;
     }
-}
-
-/// Who a declaration is reachable by: the localities its origin may be (`allowed_origin`) and the
-/// links it is declared on (`links`).
-#[derive(Debug, Clone, Copy)]
-pub struct DeclarationReach {
-    /// The localities a matching message may come from.
-    pub allowed_origin: Locality,
-    /// The links the declaration is made on.
-    pub links: LinkRestriction,
 }
 
 /// What a liveliness get is asked with ([`SessionEngine::liveliness_get_on_wire`]), built by the
@@ -414,38 +408,91 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.publish_on_wire_all(keyexpr, wire, payload.bytes(), opts)
     }
 
-    /// Declare a subscriber on `keyexpr`, announced as `wire`, receiving what `allowed_origin`
-    /// admits through the callback `sink`, which the engine lets go of once it is done with it,
-    /// after its last call has returned. `retraction` is the key its undeclaration names beside
-    /// its id, when the declaring ABI's reference library names one.
+    /// Declare the entity `request` names on its own key, in one body for every kind: the key's
+    /// own declaration first, whole or up to its non-wild prefix as the request states (none for
+    /// an empty prefix, and the caller's own when its key is that declaration already), then the
+    /// entity, announced and recorded by [`Self::declare_entity_on_wire`], its row taking over the
+    /// hold the key's declaration took, so no hold is taken twice and none is given back while the
+    /// entity stands.
     ///
-    /// Refused, with `sink` let go of, nothing declared and nothing sent, as every declaration
-    /// of the port is: [`Refusal::NoEntityId`] once the session has handed out every declaration
-    /// id it can put on the wire, rather than an id a live declaration may still hold being
-    /// handed out again; a full table, a key the session cannot hold, or a closed session.
+    /// Refused with nothing held and nothing left declared, the request's callback let go of: at
+    /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
+    /// before anything is sent, or a declaration the session refuses; at the entity
+    /// ([`DeclareRefusal::Entity`]) as [`Self::declare_entity_on_wire`] refuses it, the key's
+    /// declaration given back. Every engine carries it out with its own declaration of entities and
+    /// its own count of a declaration's holders, so none overrides it.
+    ///
+    /// Out of line: every declaring door of an ABI calls it with its own kind, and each copy
+    /// inlined there would carry the key step again.
+    #[inline(never)]
+    fn declare_entity(
+        &self,
+        request: DeclareRequest<'_>,
+    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
+        crate::declare_request::declare(self, request)
+    }
+
+    /// Declare the entity that writes through a write filter `request` names (a publisher, a
+    /// querier), in zenoh-pico's order: the declaration of its whole key, as
+    /// [`Self::declare_entity`] makes it, then its own id ([`Self::next_entity_id`]), then its
+    /// write filter ([`Self::declare_write_filter`]), named by that declaration, asking the peers
+    /// as the request's [`InterestRule`](crate::InterestRule) says on this session now, and whose
+    /// record takes over the hold the key's declaration took.
+    ///
+    /// Refused with nothing held and nothing left declared: at the key
+    /// ([`DeclareRefusal::Key`]) as [`Self::declare_entity`] is; for want of an id
+    /// ([`DeclareRefusal::Id`]); at the filter ([`DeclareRefusal::Entity`]) as
+    /// [`Self::declare_write_filter`] refuses it, the key's declaration given back. Every engine
+    /// carries it out with its own write filter, so none overrides it.
+    ///
+    /// Out of line, as [`Self::declare_entity`] is.
+    #[inline(never)]
+    fn declare_filtered(
+        &self,
+        request: FilteredRequest<'_>,
+    ) -> Result<DeclaredFiltered, DeclareRefusal> {
+        crate::declare_request::declare_filtered(self, request)
+    }
+
+    /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
+    /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as
+    /// data. `retraction` is the key its undeclaration names beside its id, when the declaring
+    /// ABI's reference library names one: a token's names the key it was announced on whenever
+    /// one is given, and a liveliness subscriber's Interest ends by its id alone whatever is given.
+    ///
+    /// Refused, with what the order handed let go of, nothing declared and nothing sent:
+    /// [`Refusal::NoEntityId`] once the session has handed out every declaration id it can put
+    /// on the wire, rather than an id a live declaration may still hold being handed out again; a
+    /// full table, a key the session cannot hold, or a closed session; [`Refusal::NotBuilt`] for
+    /// a kind the engine keeps no row of in this build.
     ///
     /// Declared, it answers its row ([`EntityRow`]) with its key as the engine keeps it
-    /// ([`Declared::key`]): its text where the engine's record of the subscription holds it, and
-    /// the declaration the record holds that the key begins with, when it holds one; valid until
-    /// the subscriber is retracted. A liveliness subscriber's declaration answers the same.
-    fn declare_subscriber_on_wire(
+    /// ([`Declared::key`]): its text where the engine's record of the entity holds it, and the
+    /// declaration the record holds that the key begins with, when it holds one; valid until the
+    /// entity is retracted. A token answers no key ([`KeyView::ABSENT`](crate::KeyView::ABSENT)):
+    /// no door lends a token's key. The record holds the declarations `wire` and `retraction`
+    /// name until the entity is retracted, so the entity keeps none of its own. A callback the
+    /// order hands is let go of by the engine once it is done with it, after its last call has
+    /// returned; a queryable's is called with the holder of the face each query came in on, and
+    /// a liveliness subscriber with `history` is handed the tokens already alive first.
+    fn declare_entity_on_wire(
         &self,
         keyexpr: &str,
         wire: WireKey,
-        allowed_origin: Locality,
         retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
+        order: EntityOrder,
     ) -> Result<Declared<EntityRow>, Refusal>;
 
-    /// Retract the subscriber `row` names, a liveliness subscriber too, whose row names its own
-    /// table. Returns once the callback the declaration was given has been let go of, its drop
-    /// run, as zenoh-pico's undeclare waits for the callbacks in flight (`_z_sync_group_wait`),
-    /// unless this thread delivers for this engine now
+    /// Retract the entity `row` names, of whichever kind, which the engine reads off its own
+    /// record of the row. Returns once the callback the declaration was given has been let go of,
+    /// its drop run, as zenoh-pico's undeclare waits for the callbacks in flight
+    /// (`_z_sync_group_wait`), unless this thread delivers for this engine now
     /// ([`crate::EngineDeliveries::delivers_here`]: inside any callback of this session), which
     /// returns at once and leaves the callback to the call that ends last. From inside a callback of
-    /// another session it waits. The engine keeps this, so every ABI over it means the same.
-    /// Retracting one already retracted, or naming the row of another kind, does nothing.
-    fn undeclare_subscriber(&self, row: EntityRow);
+    /// another session it waits. The engine keeps this, so every ABI over it means the same. A
+    /// token's retraction tells the peers' liveliness subscribers it is gone. Retracting one
+    /// already retracted, or one never declared, does nothing.
+    fn undeclare_entity(&self, row: EntityRow);
 
     /// The id the wire names the entity `row` names by, read off the engine's record of it: what
     /// zenoh-pico's `z_subscriber_id` and `z_queryable_id` answer, and an advanced subscriber's
@@ -484,6 +531,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// reserves one at its open. `None`, the provided answer, from an engine whose sessions keep
     /// none, whose caches keep their samples on the heap.
     fn cache_bytes(&self) -> Option<&dyn CacheBytes> {
+        None
+    }
+
+    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
+    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
+    /// answer, from an engine built without them, whose ABI declares no such listener.
+    #[cfg(feature = "ext-listeners")]
+    fn ext_listeners(&self) -> Option<&crate::ext_listeners::ExtListenerRows> {
         None
     }
 
@@ -566,7 +621,10 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// copy of its key and lends it from the record, as the declaration answers it with the id
     /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
     /// by, when it holds one. The caller holds that declaration through the call; a count with no
-    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
+    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
+    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
+    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
+    /// full count for it; a refused filter leaves the hold with the caller.
     fn declare_write_filter(
         &self,
         plane: FilterPlane,
@@ -639,36 +697,6 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// walk of the links for the three steps.
     fn batch_all(&self, step: BatchStep) -> usize;
 
-    /// Declare a queryable on `keyexpr`, announced as `wire` (`complete` as its declaration says),
-    /// answering the queries `allowed_origin` admits through `sink`, which the queryable's row keeps
-    /// and calls with the holder of the face each query came in on. `retraction`
-    /// is the key its undeclaration names beside its id, when the declaring ABI's reference
-    /// library names one. Refused as [`Self::declare_subscriber_on_wire`] is, and with
-    /// [`Refusal::NotBuilt`] by an engine with no queryable in this build, which is the provided
-    /// answer.
-    ///
-    /// The record of the queryable keeps `keyexpr` and holds the declarations `wire` and
-    /// `retraction` name until the queryable is retracted: the entity keeps no copy of its key and
-    /// lends it from the record, as the declaration answers it with the row ([`Declared::key`]).
-    fn declare_queryable_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        complete: bool,
-        allowed_origin: Locality,
-        retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        let _ = (keyexpr, wire, complete, allowed_origin, retraction, sink);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Retract the queryable `row` names. Retracting one already retracted, one never declared,
-    /// or naming the row of another kind, does nothing.
-    fn undeclare_queryable(&self, row: EntityRow) {
-        let _ = row;
-    }
-
     /// Answer the kept query `id` ([`crate::QueryHolder::keep_query`]) now, with what `answer`
     /// writes into a responder built as its handler's was (the replies its parameters accept and
     /// its QoS, which the engine keeps, and `key`, the query's key, which the caller keeps), on
@@ -700,48 +728,6 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let _ = (ask, fan, callback);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Declare a liveliness token on `keyexpr`, announced as `wire`, to every peer the session
-    /// reaches now and later. `retraction` is the key its undeclaration names beside its id,
-    /// when the declaring ABI's reference library names one. Refused as
-    /// [`Self::declare_subscriber_on_wire`] is, and with [`Refusal::NotBuilt`] by an engine with
-    /// no liveliness in this build, which is the provided answer.
-    ///
-    /// The record of the token holds the declarations `wire` and `retraction` name until the
-    /// token is retracted, so the entity keeps none of its own.
-    fn declare_liveliness_token_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        let _ = (keyexpr, wire, retraction);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Retract the token `row` names, which tells the peers' liveliness subscribers it is gone.
-    /// Retracting one already retracted, one never declared, or naming the row of another kind,
-    /// does nothing.
-    fn undeclare_liveliness_token(&self, row: EntityRow) {
-        let _ = row;
-    }
-
-    /// Subscribe to the liveliness tokens the peers hold on `keyexpr`, asking for them as `wire`
-    /// names it, through the callback `sink`; with `history`, the tokens already alive are
-    /// delivered first. It is a subscriber like any other to retract
-    /// ([`Self::undeclare_subscriber`]), by the row it answers. Refused as
-    /// [`Self::declare_subscriber_on_wire`] is, and with [`Refusal::NotBuilt`] by an engine with
-    /// no liveliness in this build, which is the provided answer.
-    fn declare_liveliness_subscriber_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        history: bool,
-        sink: LivelinessSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        let _ = (keyexpr, wire, history, sink);
         Err(Refusal::NotBuilt)
     }
 
@@ -807,68 +793,21 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     // to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set reaches an
     // engine.
 
-    /// [`Self::declare_subscriber_on_wire`] limited to the links of `links`: declared to the nodes
-    /// behind those links only. A set the engine cannot honour is refused as that statement
-    /// ([`Refusal::NotHonoured`]), and nothing is declared.
-    fn declare_subscriber_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        allowed_origin: Locality,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-        sink: SubscriberSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.declare_subscriber_on_wire(keyexpr, wire, allowed_origin, retraction, sink)
-    }
-
-    /// [`Self::declare_queryable_on_wire`] limited to the links of `reach.links`, as
-    /// [`Self::declare_subscriber_on_link_set`] limits a subscriber.
-    fn declare_queryable_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        complete: bool,
-        reach: DeclarationReach,
-        retraction: Option<RetractionKey>,
-        sink: QueryableSink,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        let DeclarationReach {
-            allowed_origin,
-            links,
-        } = reach;
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.declare_queryable_on_wire(keyexpr, wire, complete, allowed_origin, retraction, sink)
-    }
-
-    /// [`Self::declare_liveliness_token_on_wire`] limited to the links of `links`: announced to
-    /// the nodes behind those links only.
-    fn declare_liveliness_token_on_link_set(
+    /// [`Self::declare_entity_on_wire`] limited to the links of `links`: declared to the nodes
+    /// behind those links only, a liveliness subscriber's Interest asked of them only. A set the
+    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
+    /// is declared.
+    fn declare_entity_on_link_set(
         &self,
         keyexpr: &str,
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-    ) -> Result<EntityRow, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        self.declare_liveliness_token_on_wire(keyexpr, wire, retraction)
-    }
-
-    /// [`Self::declare_liveliness_subscriber_on_wire`] limited to the links of `links`: its
-    /// interest is declared to the nodes behind those links only.
-    fn declare_liveliness_subscriber_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        history: bool,
-        links: LinkRestriction,
-        sink: LivelinessSink,
+        order: EntityOrder,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.declare_liveliness_subscriber_on_wire(keyexpr, wire, history, sink)
+        self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
-
     /// [`Self::liveliness_get_on_wire`] limited to the links of `links`: asked of the nodes behind
     /// those links only. A set the engine cannot honour is refused as that statement
     /// ([`Refusal::NotHonoured`]), no leg is issued and `callback` is dropped.

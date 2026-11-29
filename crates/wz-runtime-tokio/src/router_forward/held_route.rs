@@ -24,7 +24,7 @@ use std::sync::Weak;
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::*;
-use wz_session_core::encoded_push::{EncodedPush, LeafPush};
+use wz_session_core::encoded_push::{EncodedPush, RelayPush};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// One face of a client leg's route: what the router holds of it that is fixed while it is up.
@@ -125,57 +125,54 @@ impl<'a> LiteralPush<'a> {
     }
 }
 
-/// The carrier of one fan-out to the client faces: the Put the router received, as a client is
-/// sent it, under its key as a literal and naming no routing source, since a client is a leaf and
-/// refuses a Push that names a source (`deliver_to_client_subscribers`).
+/// The carrier of one fan-out of a Put the router relays: to the client faces, under its key as a
+/// literal and naming no routing source, since a client is a leaf and refuses a Push that names a
+/// source (`deliver_to_client_subscribers`); or to the faces of a mesh, naming the source and the
+/// hops left the mesh's route gives it (`forward_push_tier`, `self_publish_into_tier`).
 ///
-/// It is made of the received Put without a copy. The bytes every face that can be sent them is
-/// sent are written from it once, however many faces the fan-out reaches, re-keyed and without
-/// the source as they are written ([`LeafPush::encode`]); upstream builds each destination's Push
-/// from the key form of the route's direction and a reference to the payload
-/// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `payload: msg.payload.clone(),`). The message is
-/// made only for a face that must hold it, send it another way, or have it read by an
-/// interceptor: the Put itself, lent, for a literal that names no source, and otherwise a copy,
-/// re-keyed and its source reset, made once for the fan-out.
+/// It is made of the bytes the Put arrived as, without making the Put whole. The bytes every face
+/// that can be sent them is sent are written from them once, however many faces the fan-out
+/// reaches, re-keyed, rewritten and stamped as they are written ([`RelayPush::encode`]);
+/// upstream builds each destination's Push from the key form of the route's direction and a
+/// reference to the payload (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+/// `payload: msg.payload.clone(),`). The message is made only for a face that must hold it, send
+/// it another way, or have it read by an interceptor: the Put itself, lent, when it was held whole
+/// and is already what it is relayed as, and otherwise the bytes read back, once for the fan-out.
 ///
 /// What it holds of its own has no lifetime, so that a carrier made for a longer borrow can be
 /// lent for a shorter one, as a fan-out lends it to one region's faces at a time.
 pub(super) struct SharedCarrier<'a> {
-    leaf: LeafPush<'a>,
-    as_received: bool,
+    relay: RelayPush<'a>,
     copy: OnceCell<Option<LiteralPush<'static>>>,
     encoded: OnceCell<EncodedPush>,
 }
 
 impl<'a> SharedCarrier<'a> {
-    /// The fan-out of `received` under `keyexpr`, the key the router resolved it to. `None` for a
-    /// key no literal carries, which drops the Put for every client.
-    pub(super) fn new(received: &'a PushOwned, keyexpr: &'a str) -> Option<Self> {
-        let leaf = LeafPush::new(received, keyexpr).ok()?;
-        Some(Self {
-            leaf,
-            as_received: leaf.is_as_received(),
+    /// The fan-out of `leaf`, the received Put as a leaf is sent it.
+    pub(super) fn new(relay: RelayPush<'a>) -> Self {
+        Self {
+            relay,
             copy: OnceCell::new(),
             encoded: OnceCell::new(),
-        })
+        }
     }
 
-    /// The Put as the router received it: what a send reads of the carrier besides its key and
-    /// its source, which the carrier keeps of it (its QoS, its payload, its timestamp).
-    pub(super) fn received(&self) -> &'a PushOwned {
-        self.leaf.received()
+    /// What a send reads of the carrier besides its bytes: its QoS, whether its payload may name
+    /// shared memory, its timestamp.
+    pub(super) fn relay(&self) -> &RelayPush<'a> {
+        &self.relay
     }
 
     /// The carrier as a message, lent, for a face that is sent one of its own: the received Put,
     /// or the copy made on the first call, when `on_copy` runs, and lent on every later one.
-    /// `None` when the copy cannot be made, which the key [`Self::new`] took leaves no cause for.
+    /// `None` when the copy cannot be made, which bytes the carrier was made of leave no cause for.
     pub(super) fn message(&self, on_copy: impl FnOnce()) -> Option<LiteralPush<'_>> {
-        if self.as_received {
-            return LiteralPush::lent(self.leaf.received());
+        if let Some(received) = self.relay.as_received() {
+            return LiteralPush::lent(received);
         }
         let copy = self.copy.get_or_init(|| {
             on_copy();
-            let made = self.leaf.to_push();
+            let made = self.relay.to_push();
             if let Err(err) = &made {
                 log::debug!("forward: DROP a Push for a client face, its copy failed: {err:?}");
             }
@@ -188,7 +185,7 @@ impl<'a> SharedCarrier<'a> {
     pub(super) fn encoded(&self, on_encode: impl FnOnce()) -> &EncodedPush {
         self.encoded.get_or_init(|| {
             on_encode();
-            self.leaf.encode()
+            self.relay.encode()
         })
     }
 }
@@ -285,9 +282,12 @@ impl InterceptorContext for HeldFaceContext<'_> {
 
     /// A literal Push's key, and `None` for anything else, which a governed kind is denied on: no
     /// alias table is read, because none of this face's aliases can name what a held route sends.
-    fn full_keyexpr(&self, msg: MessageRef<'_>) -> Option<String> {
-        match msg {
-            MessageRef::Push(push) => literal_key(push).map(str::to_owned),
+    fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
+        use wz_session_core::judged::{JudgedKey, JudgedKind};
+        match (facts.kind(), facts.key()) {
+            (JudgedKind::Push(_), Some(JudgedKey::Wire { id: 0, suffix, .. })) => {
+                suffix.map(str::to_owned)
+            }
             _ => None,
         }
     }
@@ -332,10 +332,15 @@ mod tests {
         let literal = message(build_push_literal("demo/a", b"x").expect("build literal push"));
         let aliased = message(build_push_aliased(5, None, b"x").expect("build aliased push"));
         assert_eq!(
-            context.full_keyexpr(literal.view()).as_deref(),
+            context
+                .full_keyexpr(&JudgedFacts::of_message(&literal, true))
+                .as_deref(),
             Some("demo/a")
         );
-        assert_eq!(context.full_keyexpr(aliased.view()), None);
+        assert_eq!(
+            context.full_keyexpr(&JudgedFacts::of_message(&aliased, true)),
+            None
+        );
         assert_eq!(context.subject(), Some(peer));
     }
 
@@ -402,7 +407,7 @@ mod tests {
     #[test]
     fn a_shared_carrier_is_encoded_once_however_often_it_is_asked() {
         let push = build_push_literal("demo/a", b"x").expect("build literal push");
-        let carrier = SharedCarrier::new(&push, "demo/a").expect("a literal key");
+        let carrier = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
         let encodes = std::cell::Cell::new(0usize);
         for _ in 0..3 {
             assert_eq!(
@@ -424,7 +429,8 @@ mod tests {
     fn an_aliased_carrier_is_copied_only_for_a_face_sent_a_message_of_its_own() {
         let aliased = build_push_aliased(5, None, b"x").expect("build aliased push");
         let expected = build_push_literal("demo/a", b"x").expect("build literal push");
-        let carrier = SharedCarrier::new(&aliased, "demo/a").expect("a literal key");
+        let carrier =
+            SharedCarrier::new(RelayPush::leaf(&aliased, "demo/a").expect("a literal key"));
         let copies = std::cell::Cell::new(0usize);
         assert_eq!(
             carrier.encoded(|| {}).as_bytes(),
@@ -441,7 +447,7 @@ mod tests {
         }
         assert_eq!(copies.get(), 1, "one copy for three faces");
         let literal = build_push_literal("demo/a", b"x").expect("build literal push");
-        let lent = SharedCarrier::new(&literal, "demo/a").expect("a literal key");
+        let lent = SharedCarrier::new(RelayPush::leaf(&literal, "demo/a").expect("a literal key"));
         let message = lent
             .message(|| copies.set(copies.get() + 1))
             .expect("a message");

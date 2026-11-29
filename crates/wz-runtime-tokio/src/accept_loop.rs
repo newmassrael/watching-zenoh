@@ -103,9 +103,12 @@ use crate::retry_period::RetryPeriod;
 use crate::retry_period::RetryPolicy;
 use crate::runtime_impl::TokioTime;
 use crate::session_glue::{
-    drive_session_dyn, drive_session_dyn_send, DriveClosures, DriverOutcome, HostStage,
-    IterationEvent, SendHostStage, SessionInitParams, SessionLinkActions, SessionTimeouts,
+    drive_session_dyn, drive_session_dyn_send, DriveClosures, DriverOutcome, HostSink, HostStage,
+    IterationEvent, RecordIntake, SendHostStage, SessionInitParams, SessionLinkActions,
+    SessionTimeouts,
 };
+use wz_session_core::driver_loop::{Admission, EventSink};
+use wz_session_core::judged::JudgedFacts;
 // R311y296 — the plain (no-extra-deadline) drive is reached only by this module's
 // own tests: every drive of the node runs through the type-erased loop. `drive_face`
 // — the registered-face path, and the only one a `FaceForwarder` hook can key on —
@@ -989,7 +992,7 @@ pub trait FaceForwarder {
     }
 
     /// Held face `id` as its drive calls it, resolved once when the drive starts. A forwarder
-    /// that answers [`forward`](Self::forward), [`ingress`](Self::ingress) and
+    /// that answers [`forward`](Self::forward), [`admit_record`](Self::admit_record) and
     /// [`next_extra_deadline_ms`](Self::next_extra_deadline_ms) by looking the face up in a
     /// table of its own, under that table's lock, hands the face over here instead, and every
     /// event and every wake of the drive reaches it with no lookup. `None` (the default) has
@@ -1105,17 +1108,37 @@ pub trait FaceForwarder {
         None
     }
 
-    /// The §5.16 INGRESS admission of the owned frame the face `id` just decoded, run before it
-    /// is reported: `outcome` may be edited in place (a denied message is dropped from the
-    /// batch). Called for a whole frame and again for a fragment chain that completes, so a
-    /// policy cannot be stepped around by sending something too big for one frame.
+    /// Whether the node judges the records face `id`'s receive reads, so that the receive's one
+    /// walk asks [`Self::admit_record`] of each. Asked of every record of a frame and of a
+    /// fragment chain that completes alike, so a policy cannot be stepped around by sending
+    /// something too big for one frame.
     ///
-    /// The default does nothing, and that is a scope statement about the routing forwarders:
-    /// they admit inbound at the top of [`Self::forward`] (`admit_inbound`) on the message they
-    /// route, and running a chain here as well would run it twice. A forwarder that has no
-    /// admission of its own, like the C API's, which hands a message to a subscriber and
-    /// routes nothing, implements this instead.
-    fn ingress(&self, _id: FaceId, _outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome) {
+    /// The default (no) is a scope statement about the routing forwarders: they admit inbound in
+    /// [`Self::forward`] (`admit_inbound`) on the message they route, and running a chain here
+    /// as well would run it twice. A forwarder that has no admission of its own, like the C
+    /// API's, which hands a message to a subscriber and routes nothing, answers here instead.
+    fn judges_records(&self, _id: FaceId) -> bool {
+        false
+    }
+
+    /// The §5.16 INGRESS answer for one record face `id`'s receive read, by its facts: handed,
+    /// handed with the QoS a rule gives it, or handed nowhere. Asked only where
+    /// [`Self::judges_records`] says yes.
+    fn admit_record(&self, _id: FaceId, _facts: &JudgedFacts<'_>) -> Admission {
+        Admission::Deliver
+    }
+
+    /// One read of face `id`'s link: `read` is handed, once, the sink every event of the unit goes
+    /// to. The default is `host`, the drive's own (the face's hooks joined with its intake); a
+    /// forwarder whose routing keeps state over a frame's records (the router's one run of the
+    /// tables for a frame) hands a sink of its own around `host`, made for the read.
+    fn read_unit(
+        &self,
+        _id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        read(host);
     }
 
     /// Whether face `id` must stop taking inbound frames until a destination it feeds has room
@@ -1234,8 +1257,10 @@ pub trait FaceForwarder {
 pub trait HeldFace: Send + Sync {
     /// [`FaceForwarder::forward`] of this face.
     fn forward(&self, event: IterationEvent<'_, '_>);
-    /// [`FaceForwarder::ingress`] of this face.
-    fn ingress(&self, outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome);
+    /// [`FaceForwarder::judges_records`] of this face.
+    fn judges_records(&self) -> bool;
+    /// [`FaceForwarder::admit_record`] of this face.
+    fn admit_record(&self, facts: &JudgedFacts<'_>) -> Admission;
     /// [`FaceForwarder::next_extra_deadline_ms`] of this face.
     fn next_extra_deadline_ms(&self) -> Option<u64>;
 }
@@ -2039,9 +2064,9 @@ async fn drive_face(
 /// R2702/R2703 — no session-owned stages here, and that is a scope statement rather than an
 /// omission: this loop drives a FACE of a routing node, whose §5.16 ingress admission already
 /// happens at the forwarder (`admit_inbound`, consulted at the top of `forward`), and whose
-/// samples go to the routing tables rather than to a buffered subscription. Adding the decorator
-/// here would run the chain twice, which is why the forwarder is ASKED
-/// ([`FaceForwarder::ingress`]) and the routing ones answer nothing.
+/// samples go to the routing tables rather than to a buffered subscription. Judging here as well
+/// would run the chain twice, which is why the forwarder is ASKED
+/// ([`FaceForwarder::judges_records`]) and the routing ones answer no.
 #[allow(clippy::type_complexity)]
 fn face_hooks<'f, F, S>(
     forwarder: &'f F,
@@ -2050,7 +2075,7 @@ fn face_hooks<'f, F, S>(
 ) -> DriveClosures<
     impl FnMut(IterationEvent<'_, '_>) + 'f,
     impl FnMut() -> Option<u64> + 'f,
-    impl FnMut(&mut wz_session_core::driver_loop::DriverLoopOutcome) + 'f,
+    FaceIntake<'f, F>,
     impl FnMut() -> Option<S> + 'f,
 >
 where
@@ -2059,7 +2084,7 @@ where
 {
     // The face the forwarder hands over, when it does, is one handle for the three hooks.
     let held = forwarder.held_face(id);
-    let (on_event, on_wake, on_ingress) = (held.clone(), held.clone(), held);
+    let (on_event, on_wake) = (held.clone(), held.clone());
     DriveClosures {
         on_event: move |event: IterationEvent<'_, '_>| match &on_event {
             Some(face) => face.forward(event),
@@ -2069,13 +2094,45 @@ where
             Some(face) => face.next_extra_deadline_ms(),
             None => forwarder.next_extra_deadline_ms(id),
         },
-        ingress: move |outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome| {
-            match &on_ingress {
-                Some(face) => face.ingress(outcome),
-                None => forwarder.ingress(id, outcome),
-            }
+        intake: FaceIntake {
+            forwarder,
+            id,
+            held,
         },
         after_dispatch: move || gated(forwarder, id),
+    }
+}
+
+/// The intake of face `id`'s drive ([`RecordIntake`]): the forwarder's answers for the face,
+/// through the face it handed over when it did ([`FaceForwarder::held_face`]).
+struct FaceIntake<'f, F: ?Sized> {
+    forwarder: &'f F,
+    id: FaceId,
+    held: Option<Arc<dyn HeldFace>>,
+}
+
+impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
+    fn judges(&self) -> bool {
+        match &self.held {
+            Some(face) => face.judges_records(),
+            None => self.forwarder.judges_records(self.id),
+        }
+    }
+
+    fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
+        match &self.held {
+            Some(face) => face.admit_record(facts),
+            None => self.forwarder.admit_record(self.id, facts),
+        }
+    }
+
+    fn read_unit(
+        &mut self,
+        on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        let (forwarder, id) = (self.forwarder, self.id);
+        forwarder.read_unit(id, &mut HostSink::new(on_event, self), read);
     }
 }
 
@@ -2119,12 +2176,16 @@ async fn drive_joined_face(
     forwarder: &dyn FaceForwarder,
 ) -> (Face, DriverOutcome) {
     let timeouts = SessionTimeouts::from_build();
-    // Through the node's one loop ([`drive_session_dyn`]); a joined link has no stage, no
-    // deadline of its own and no decorator.
+    // Through the node's one loop ([`drive_session_dyn`]); a joined link has no stage and no
+    // deadline of its own. Its records are judged and read as the face's are.
     let mut hooks = DriveClosures {
         on_event: |event: IterationEvent<'_, '_>| forwarder.forward(face.id, event),
         next_extra_deadline: || None,
-        ingress: |_: &mut wz_session_core::driver_loop::DriverLoopOutcome| {},
+        intake: FaceIntake {
+            forwarder,
+            id: face.id,
+            held: None,
+        },
         after_dispatch: || None::<HostStage<'_>>,
     };
     let outcome = drive_session_dyn(
@@ -5600,8 +5661,13 @@ mod tests {
             fn forward(&self, _event: IterationEvent<'_, '_>) {
                 self.0.by_face.fetch_add(1, SeqCst);
             }
-            fn ingress(&self, _outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome) {
+            fn judges_records(&self) -> bool {
                 self.0.by_face.fetch_add(1, SeqCst);
+                true
+            }
+            fn admit_record(&self, _facts: &JudgedFacts<'_>) -> Admission {
+                self.0.by_face.fetch_add(1, SeqCst);
+                Admission::Deliver
             }
             fn next_extra_deadline_ms(&self) -> Option<u64> {
                 self.0.by_face.fetch_add(1, SeqCst);
@@ -5618,12 +5684,13 @@ mod tests {
             fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {
                 self.calls.by_id.fetch_add(1, SeqCst);
             }
-            fn ingress(
-                &self,
-                _id: FaceId,
-                _outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome,
-            ) {
+            fn judges_records(&self, _id: FaceId) -> bool {
                 self.calls.by_id.fetch_add(1, SeqCst);
+                true
+            }
+            fn admit_record(&self, _id: FaceId, _facts: &JudgedFacts<'_>) -> Admission {
+                self.calls.by_id.fetch_add(1, SeqCst);
+                Admission::Deliver
             }
             fn next_extra_deadline_ms(&self, _id: FaceId) -> Option<u64> {
                 self.calls.by_id.fetch_add(1, SeqCst);
@@ -5645,19 +5712,24 @@ mod tests {
                 crate::session_glue::LeaseCheckOutcome::NotMonitored,
             ));
             let wake = (hooks.next_extra_deadline)();
-            let mut outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
-            (hooks.ingress)(&mut outcome);
+            assert!(hooks.intake.judges(), "both answers judge");
+            let message = wz_session_core::network_message::NetworkMessage::Unknown {
+                mid: 0,
+                body: Vec::new(),
+            };
+            let facts = JudgedFacts::of_message(&message, true);
+            assert_eq!(hooks.intake.admit(&facts), Admission::Deliver);
             let seen = (calls.by_face.load(SeqCst), calls.by_id.load(SeqCst), wake);
             if hands {
                 assert_eq!(
                     seen,
-                    (3, 0, Some(7)),
+                    (4, 0, Some(7)),
                     "the face handed over takes every call"
                 );
             } else {
                 assert_eq!(
                     seen,
-                    (0, 3, Some(9)),
+                    (0, 4, Some(9)),
                     "with no face handed over, the id does"
                 );
             }

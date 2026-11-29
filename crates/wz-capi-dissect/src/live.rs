@@ -427,6 +427,57 @@ pub enum ReassembledBytes<'a> {
     NotReassembled,
 }
 
+/// The number the first packet of each container not yet released took, oldest
+/// first, from the container numbered `base` to the one followed now.
+///
+/// Bookkeeping of where the containers began and not evidence read from them:
+/// the one way an entry leaves is the release of its container, which moves
+/// the base past it by the entries let go of, so the base is always the number
+/// of the container at the front and the count of containers released.
+#[derive(Debug)]
+struct ContainerStarts {
+    /// The number of the container at the front of `starts`.
+    base: usize,
+    starts: VecDeque<usize>,
+}
+
+impl ContainerStarts {
+    /// Container 0, whose first packet is packet 0.
+    fn new() -> Self {
+        Self {
+            base: 0,
+            starts: VecDeque::from([0]),
+        }
+    }
+
+    /// The container after the newest one noted began at `first_packet`.
+    fn push(&mut self, first_packet: usize) {
+        self.starts.push_back(first_packet);
+    }
+
+    /// How many containers were released: every one numbered below this.
+    fn released(&self) -> usize {
+        self.base
+    }
+
+    /// The number the first packet of container `number` took, or `None`
+    /// for a container released or not begun.
+    fn first_packet(&self, number: usize) -> Option<usize> {
+        self.starts.get(number.checked_sub(self.base)?).copied()
+    }
+
+    /// The containers numbered below `below` are released. The container
+    /// followed now is never let go of: its entry is the one the next
+    /// container's is pushed after.
+    fn release_below(&mut self, below: usize) {
+        let went = below
+            .saturating_sub(self.base)
+            .min(self.starts.len().saturating_sub(1));
+        self.starts.drain(..went);
+        self.base += went;
+    }
+}
+
 /// R2102 (open-debt item 524) — a dissection that outlives the call that made
 /// it, fed incrementally and drained into the caller's buffer.
 ///
@@ -501,6 +552,10 @@ pub struct LiveDissection {
     /// [`Self::from_capture`] leaves it at the end of the file it read, which
     /// is what lets a replayed handle be followed as the writer appends more.
     cursor: CaptureCursor,
+    /// Where each container not yet released began, which
+    /// [`Self::release_containers`] turns a container's number into, since the
+    /// dissection lets go of what it keeps by packet.
+    container_starts: ContainerStarts,
     /// The keys this handle decrypts TLS and QUIC with (the capture's own
     /// Decryption Secrets Blocks as the feed meets them, and every key log
     /// [`Self::add_keylog`] was handed) and one opener per flow it began. Shown
@@ -712,10 +767,66 @@ impl LiveDissection {
         let first_packet = self.dissection.next_packet_index();
         if self.cursor.consumed() > 0 {
             self.cursor = self.cursor.next_container(first_packet);
+            self.container_starts.push(first_packet);
             self.fields_memory.forget_container();
             self.facts_memory.forget_container();
         }
         first_packet
+    }
+
+    /// THE CONTAINERS NUMBERED BELOW `below` ARE GONE: the tool writing the
+    /// capture deleted them. The handle lets go of everything it kept from them
+    /// and returns how many messages and scouting datagrams went, or `None`,
+    /// changing nothing, when `below` is past the container followed now.
+    ///
+    /// Containers are numbered as [`Self::oldest_container`] numbers them, and
+    /// what goes is what came in a packet numbered below the first packet of
+    /// container `below` (see [`wz_capture::Dissection::release_containers`]).
+    /// A `below` at or under what was released before lets go of nothing.
+    ///
+    /// To every other door it is a front trim, as a ceiling's is: a drain hands
+    /// out no record of a message that went, and the documents read what is
+    /// held. It is not a loss by this reader, so [`Self::lost`] does not move:
+    /// every list is settled first, so what a ceiling took before this call is
+    /// counted there, and the drain's watermarks then step over what this call
+    /// took. Afterwards the handle reads no container numbered below `below`.
+    pub fn release_containers(&mut self, below: usize) -> Option<u64> {
+        if below > self.cursor.container() {
+            return None;
+        }
+        if below <= self.container_starts.released() {
+            return Some(0);
+        }
+        let first_packet = self.container_starts.first_packet(below)?;
+        self.drain(&mut []);
+        let now = self.dissection.release_containers(below, first_packet);
+        self.step_over_released();
+        self.container_starts.release_below(below);
+        Some(now.messages + now.scouting)
+    }
+
+    /// Bring every drain watermark up to the oldest message its list still
+    /// holds, counting nothing as lost: the step [`Self::release_containers`]
+    /// takes after the lists were settled, so the next drain neither hands out
+    /// what went nor reads it as taken by a ceiling.
+    fn step_over_released(&mut self) {
+        let Self {
+            dissection,
+            marks,
+            scouting_marks,
+            ..
+        } = self;
+        for (flow, origin, list) in dissection.message_lists_with_origin() {
+            if let Some(mark) = marks.get_mut(&(flow, origin)) {
+                mark.drained = mark.drained.max(list.produced() - list.len() as u64);
+            }
+        }
+        for flow in dissection.datagram_flows() {
+            if let Some(mark) = scouting_marks.get_mut(&flow.flow) {
+                let list = flow.scouting();
+                mark.drained = mark.drained.max(list.produced() - list.len() as u64);
+            }
+        }
     }
 
     /// WHICH CONTAINERS THE HANDLE STILL NEEDS: `(oldest, current)`, where
@@ -728,8 +839,9 @@ impl LiveDissection {
     /// A container numbered below `oldest` is never read again: a message is
     /// kept where the container being followed holds it, so no later message
     /// can be kept in an earlier one. A handle that copied a container reads
-    /// nothing from it, and its number never holds `oldest` back. The answer
-    /// is a pass over the places the handle keeps.
+    /// nothing from it, and its number never holds `oldest` back. After
+    /// [`Self::release_containers`], `oldest` is never below the number it was
+    /// given. The answer is a pass over the places the handle keeps.
     pub fn oldest_container(&self) -> (usize, usize) {
         let current = self.cursor.container();
         let oldest = self
@@ -770,6 +882,7 @@ impl LiveDissection {
             progress: None,
             lost: 0,
             cursor: CaptureCursor::new(),
+            container_starts: ContainerStarts::new(),
             keys: wz_tls_record::pass::LiveDecryptor::new(),
         }
     }
@@ -2505,5 +2618,40 @@ mod numbering_tests {
             }],
             "only the successor's run remains"
         );
+    }
+}
+
+#[cfg(test)]
+mod container_starts_tests {
+    use super::ContainerStarts;
+
+    /// The table answers a container's first packet by its number, a release
+    /// moves the front past the containers released and no further, a release
+    /// at or under the last one changes nothing, and the container followed
+    /// now stays whatever number a release is handed.
+    #[test]
+    fn a_release_moves_the_front_by_the_containers_released() {
+        let mut starts = ContainerStarts::new();
+        assert_eq!(starts.first_packet(0), Some(0));
+        assert_eq!(starts.first_packet(1), None, "not begun");
+        starts.push(4);
+        starts.push(7);
+        assert_eq!(starts.first_packet(2), Some(7));
+
+        starts.release_below(2);
+        assert_eq!(starts.released(), 2);
+        assert_eq!(starts.first_packet(1), None, "released");
+        assert_eq!(starts.first_packet(2), Some(7));
+
+        starts.release_below(1);
+        assert_eq!(starts.released(), 2, "a release under the last one");
+        starts.release_below(9);
+        assert_eq!(starts.released(), 2, "the container followed now stays");
+        assert_eq!(starts.first_packet(2), Some(7));
+
+        starts.push(12);
+        starts.release_below(3);
+        assert_eq!(starts.released(), 3);
+        assert_eq!(starts.first_packet(3), Some(12));
     }
 }

@@ -271,6 +271,41 @@ fn iter_mut_changes_the_live_rows_only() {
     assert_eq!(map.unpin(pinned), Some(2));
 }
 
+/// A lent table's walks are the one walk every table shares, a call for each row: `iter`,
+/// `iter_mut` and the walks of places hand each live row once, in slot order, and pass a retired
+/// row. Turned red by a walk that hands out a retired row, skips a live one, or hands one twice.
+#[test]
+fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
+    let bytes = SlotMap::<Test, u32, 4, Lent>::arena_bytes(4).unwrap();
+    let mut arena = arena(bytes);
+    let mut map = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 4).unwrap();
+    let a = map.insert(1).unwrap();
+    let b = map.insert(2).unwrap();
+    let c = map.insert(3).unwrap();
+    let pinned = map.pin(b).unwrap();
+    let _ = map.remove(b);
+    for (_, row) in map.iter_mut() {
+        *row += 10;
+    }
+    assert_eq!(
+        map.iter()
+            .map(|(handle, row)| (handle, *row))
+            .collect::<std::vec::Vec<_>>(),
+        [(a, 11), (c, 13)]
+    );
+    assert_eq!(
+        map.live_handles_mut()
+            .map(|(place, handle, _)| (place, handle))
+            .collect::<std::vec::Vec<_>>(),
+        [(a.place(), a), (c.place(), c)]
+    );
+    assert_eq!(
+        map.unpin(pinned),
+        Some(2),
+        "the retired row was passed, untouched"
+    );
+}
+
 #[test]
 fn a_handle_survives_its_word() {
     let mut map = Map::<4>::new();
@@ -1024,9 +1059,9 @@ fn a_region_table_of_zero_bytes_placed_by_its_lines_holds_n_rows() {
 /// A table keyed by a peer's ids, of all zero bytes, holds no id and takes one.
 #[test]
 fn a_fixed_id_map_of_zero_bytes_is_empty() {
-    use crate::id_map::{FixedIdMap, IdMap};
-    // SAFETY: `FixedIdMap` is `ZeroEmpty`.
-    let mut ids: FixedIdMap<u32, 2> = unsafe { core::mem::zeroed() };
+    use crate::id_map::IdMap;
+    // SAFETY: the static policy's id table is `ZeroEmpty`.
+    let mut ids: <Static as Storage>::Ids<u32, 2> = unsafe { core::mem::zeroed() };
     assert!(ids.find(7).is_none());
     assert!(matches!(ids.bind(7, 70), Ok(None)));
     assert_eq!(ids.find(7), Some(&70));

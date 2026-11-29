@@ -7,17 +7,11 @@
 //! keeps the entries the delivery reads from the one decode of each. Every walk that reads a Push
 //! reads it here: the walks that lend a record where its frame lies (`lend_push`), and the owned
 //! parse (`decode_one_record`), which projects the view into its owned message.
-//!
-//! The lane of a data stream (`crate::plain_push`) reads the envelope alone
-//! (`read_envelope`): what it keeps of a record's prefix ends at the body's header, where no
-//! generated read stops.
 
 use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::push::PushView;
 
-#[cfg(feature = "alloc")]
-use super::body_read::{self, Judge, FLAG_Z};
 use super::PushExts;
 use crate::ext_admit::{ChainAdmission, ExtAdmission};
 #[cfg(feature = "alloc")]
@@ -78,28 +72,6 @@ pub(crate) fn read_push<'f>(
     Ok(hook.verdict())
 }
 
-/// The envelope of the Push at the cursor, read into `out`: its header, its key and its own
-/// chain, and the verdict on that chain. The cursor is at the body's header after it. The plain
-/// lane reads the envelope alone: what it keeps of a record's prefix ends at that header, and the
-/// body of a plain Put is the header and the payload `body_read::read_payload` reads.
-#[cfg(feature = "alloc")]
-#[inline(always)]
-pub(crate) fn read_envelope<'f>(
-    cursor: &mut SceCursor<'f>,
-    out: &mut PushView<'f>,
-) -> Result<ExtAdmission, CodecError> {
-    let header = body_read::byte(cursor)?;
-    body_read::read_key(cursor, header, &mut out.keyexpr.body)?;
-    let mut own = Judge::new(ExtCarrier::Network(NetworkEnvelope::Push));
-    out.extensions = if header & FLAG_Z != 0 {
-        Some(body_read::read_chain(cursor, &mut own)?)
-    } else {
-        None
-    };
-    out.header = header;
-    Ok(own.verdict)
-}
-
 /// The lent record at the heap's capacity, which the owned parse projects its owned message from.
 #[cfg(feature = "alloc")]
 type Kept<'f> = super::LentHeap<'f>;
@@ -128,8 +100,6 @@ mod tests {
     use wz_codecs::ext_entry::ExtEntryWalk;
     use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
     use wz_codecs::push::PushViewVariant;
-    #[cfg(feature = "alloc")]
-    use wz_codecs::wireexpr::WireexprViewVariant;
 
     /// What the reader reads from `bytes`: the view, how far it read and the verdict.
     fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
@@ -238,84 +208,6 @@ mod tests {
         let verdict = super::super::NetworkMessage::Push(alloc::boxed::Box::new(owned.clone()))
             .ext_admission();
         Ok((owned, consumed, verdict))
-    }
-
-    /// What the plain lane is held to over a frame: the codec's reading of each record, every one a
-    /// Push whose own chain is the QoS entry alone or none and whose body is a Put with no
-    /// timestamp, encoding or chain, kept as the places of its parts, each said to repeat the key
-    /// of the record before it when its id, its mapping and its suffix's bytes are that record's;
-    /// `None` when any record is another, or the codec refuses one, and for an empty frame.
-    #[cfg(feature = "alloc")]
-    fn plain_through_the_codec(
-        frame: &[u8],
-    ) -> Option<alloc::vec::Vec<crate::plain_push::PlainPut>> {
-        use wz_codecs::ext_entry::ExtEntryViewVariant;
-        let place = |part: &[u8]| {
-            let start = part.as_ptr() as usize - frame.as_ptr() as usize;
-            (start as u32, (start + part.len()) as u32)
-        };
-        let mut cursor = SceCursor::new(frame);
-        let mut puts: alloc::vec::Vec<crate::plain_push::PlainPut> = alloc::vec::Vec::new();
-        let mut last_suffix: Option<&[u8]> = None;
-        while cursor.remaining() > 0 {
-            if cursor.peek_u8().ok()? & 0x1f != wz_codecs::wire_const::N_MID_PUSH {
-                return None;
-            }
-            let view = PushView::decode(&mut cursor).ok()?;
-            let qos = match &view.extensions {
-                None => None,
-                Some(chain) => {
-                    let mut entries = crate::ext_view::walked(Some(chain));
-                    let entry = entries.next()?;
-                    if entries.next().is_some() || entry.header != 0x21 {
-                        return None;
-                    }
-                    match entry.body {
-                        ExtEntryViewVariant::CodecZenohExtZint(value) => Some(value.value as u8),
-                        _ => return None,
-                    }
-                }
-            };
-            let PushViewVariant::CodecZenohMsgPut(put) = &view.body else {
-                return None;
-            };
-            let MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } = &put.extensions_has_0x12
-            else {
-                return None;
-            };
-            if put.header != 0x01 {
-                return None;
-            }
-            let (id, sender_mapping, suffix) = match &view.keyexpr.body {
-                WireexprViewVariant::WireexprLocal(key) => (
-                    key.id,
-                    true,
-                    key.suffix.map(|text| text.into_inner().as_bytes()),
-                ),
-                WireexprViewVariant::WireexprNonlocal(key) => (
-                    key.id,
-                    false,
-                    key.suffix.map(|text| text.into_inner().as_bytes()),
-                ),
-            };
-            let repeats_key = puts.last().is_some_and(|last| {
-                last.id == id && last.sender_mapping == sender_mapping && last_suffix == suffix
-            });
-            puts.push(crate::plain_push::PlainPut {
-                id,
-                sender_mapping,
-                suffix: suffix.map(place),
-                payload: place(payload.into_inner()),
-                qos,
-                repeats_key,
-            });
-            last_suffix = suffix;
-        }
-        if puts.is_empty() {
-            None
-        } else {
-            Some(puts)
-        }
     }
 
     /// What a test compares of the extensions a delivery reads: the QoS entry and whether a
@@ -433,8 +325,7 @@ mod tests {
     /// codec's view, and with an allocator the owned read's record against the codec's decode at
     /// the heap's capacity; with an allocator also the owned parse against the codec's owned
     /// decode where the first record is a Push (the verdict it judged as it read against the owned
-    /// message's own), and the plain lane over the whole of `bytes` as a frame against the codec's
-    /// reading of each record: what each case below is held to.
+    /// message's own): what each case below is held to.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
         assert_eq!(reading(bytes), through_the_codec(bytes), "{case:?}");
         if let Some((kept, walked)) = delivery_exts(bytes) {
@@ -449,11 +340,6 @@ mod tests {
             {
                 assert_eq!(owned(bytes), owned_through_the_codec(bytes), "{case:?}");
             }
-            assert_eq!(
-                crate::plain_push::read_plain_puts(bytes),
-                plain_through_the_codec(bytes),
-                "{case:?}"
-            );
         }
     }
 
@@ -578,14 +464,12 @@ mod tests {
 
     /// Over every shape, the reader reads what the codec reads and judges it as the rule judges
     /// the codec's view: the same view, the same end, the same verdict; the owned parse decodes it
-    /// as the codec's owned decode does, and the plain lane keeps of it what the codec reads; and
-    /// with other records around it, as a frame holds them, the same.
+    /// as the codec's owned decode does; and with other records around it, as a frame holds them,
+    /// the same.
     #[test]
     fn every_shape_reads_as_the_codec_reads_it() {
         let behind = [0x9du8, 3, 0x21, 0x1a, 0x01, 1, b'n'];
         let mut refused = 0usize;
-        #[cfg(feature = "alloc")]
-        let mut plain = 0usize;
         for shape in shapes() {
             let read = reading(&shape);
             assert!(read.is_ok(), "{shape:02x?}: {read:?}");
@@ -596,21 +480,14 @@ mod tests {
             }
             let frame = [&shape[..], &behind[..]].concat();
             agree(&frame, &frame);
-            // A run of the same record around another, as a stream's frame holds them: the plain
-            // lane reads a record whose prefix repeats the one before it from that one's reading.
+            // A run of the same record around another, as a stream's frame holds them.
             let run = [&shape[..], &shape[..], &behind[..], &behind[..], &shape[..]].concat();
             agree(&run, &run);
-            #[cfg(feature = "alloc")]
-            if crate::plain_push::read_plain_puts(&run).is_some() {
-                plain += 1;
-            }
         }
         assert!(
             refused >= 3,
             "the corpus holds chains the rule refuses: {refused}"
         );
-        #[cfg(feature = "alloc")]
-        assert!(plain >= 3, "the corpus holds frames of plain Puts: {plain}");
     }
 
     /// A binding that held a Push read before is read into as it is, and reads each Push as a

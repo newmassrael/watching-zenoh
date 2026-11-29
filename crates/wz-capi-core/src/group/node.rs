@@ -130,8 +130,8 @@ impl Drop for Held {
         // The jobs stop first: a beacon or a sweep must not run against what is being retracted.
         drop(self.keep_alive.take());
         drop(self.watchdog.take());
-        self.engine.undeclare_subscriber(self.subscriber);
-        self.engine.undeclare_queryable(self.queryable);
+        self.engine.undeclare_entity(self.subscriber);
+        self.engine.undeclare_entity(self.queryable);
     }
 }
 
@@ -184,7 +184,15 @@ impl NodeGroup {
             }
         });
         let subscriber = engine
-            .declare_subscriber_on_wire(&event_key, WireKey::literal(), Locality::Any, None, sink)
+            .declare_entity_on_wire(
+                &event_key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink,
+                },
+            )
             .map_err(|_| NodeGroupError::Refused("the event subscriber was refused"))?
             .id;
 
@@ -199,15 +207,17 @@ impl NodeGroup {
                 let _ = out.reply_keyed(&served, &record);
             },
         );
-        let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_queryable_on_wire(
+        let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(
             &record_key,
             WireKey::literal(),
-            true,
-            Locality::Any,
             None,
-            answer,
+            wz_capi_port::EntityOrder::Queryable {
+                complete: true,
+                allowed_origin: Locality::Any,
+                sink: answer,
+            },
         ) else {
-            engine.undeclare_subscriber(subscriber);
+            engine.undeclare_entity(subscriber);
             return Err(NodeGroupError::Refused(
                 "the member's queryable was refused",
             ));

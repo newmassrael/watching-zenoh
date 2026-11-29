@@ -575,13 +575,6 @@ impl SourceState {
             pending_queries: 0,
         }
     }
-
-    /// Whether this source, in `slot`, may give its row to a new one: it holds no sample back
-    /// and waits on no get.
-    #[cfg(feature = "advanced-recovery")]
-    fn idle(&self, slot: usize, out: &Outlet<'_>) -> bool {
-        self.pending_queries == 0 && out.held(sequenced_owner(slot)) == 0
-    }
 }
 
 /// R2553 — per-TIMESTAMPED-source state: the sibling of [`SourceState`] for a
@@ -648,6 +641,11 @@ impl TimestampedState {
             pending_queries: 0,
         }
     }
+
+    /// How many of this source's history gets are in flight: 0 or 1.
+    fn queries_in_flight(&self) -> u32 {
+        self.pending_queries
+    }
 }
 
 /// The timestamped ordering state when the history feature is OFF: the `uhlc`
@@ -679,28 +677,64 @@ impl TimestampedState {
             last_delivered: None,
         }
     }
+
+    /// How many of this source's history gets are in flight: none, as a build without history
+    /// asks for none.
+    #[cfg(feature = "advanced-recovery")]
+    fn queries_in_flight(&self) -> u32 {
+        0
+    }
 }
 
-/// Whether the timestamped source in `slot` may give its row to a new one: it holds no sample
-/// back and waits on no get.
-#[cfg(feature = "advanced-history")]
-fn timestamped_idle(slot: usize, state: &TimestampedState, out: &Outlet<'_>) -> bool {
-    state.pending_queries == 0 && out.held(timestamped_owner(slot)) == 0
+/// The name a source is ordered under, which is also its kind: the subscriber keeps both kinds in
+/// one table ([`State::sources`]), a row of each kind keyed by its own name.
+#[derive(Clone, PartialEq)]
+enum SourceKey {
+    /// A publisher that numbers its samples, by the `(zid, eid)` its samples' `source_info`
+    /// names.
+    Sequenced(EntityGlobalId),
+    /// R2522 — a publisher that orders by its clock, by its TIMESTAMP's id and not by a
+    /// `source_info` zid: its samples carry none, and upstream keys on `*timestamp.get_id()`, so
+    /// two publishers sharing a zid share a state exactly as they do upstream.
+    Timestamped(TimestampZid),
 }
 
-/// The owner the records of the sequenced source in `slot` carry in the ring. No record carries
+/// What a source's row holds, of its kind: the kind is a column of the row, written with it from
+/// the key, and a row read as the other kind is no row of the source asked for.
+enum SourceRow {
+    /// A sequenced source's state ([`SourceState`]).
+    Sequenced(SourceState),
+    /// A timestamped source's state ([`TimestampedState`]).
+    Timestamped(TimestampedState),
+}
+
+impl SourceRow {
+    /// Whether this source, in `slot`, may give its row to a new one: it holds no sample back
+    /// and waits on no get.
+    #[cfg(feature = "advanced-recovery")]
+    fn idle(&self, slot: usize, out: &Outlet<'_>) -> bool {
+        let in_flight = match self {
+            Self::Sequenced(state) => state.pending_queries,
+            Self::Timestamped(state) => state.queries_in_flight(),
+        };
+        in_flight == 0 && out.held(owner(slot)) == 0
+    }
+
+    /// The source's retention, whatever its kind.
+    #[cfg(feature = "advanced-retention")]
+    fn retention(&mut self) -> &mut Retention {
+        match self {
+            Self::Sequenced(state) => &mut state.retention,
+            Self::Timestamped(state) => &mut state.retention,
+        }
+    }
+}
+
+/// The owner the records the source in `slot` holds back carry in the ring. No record carries
 /// owner zero, which the ring keeps for a record let go.
 #[cfg(feature = "advanced-recovery")]
-fn sequenced_owner(slot: usize) -> u32 {
+fn owner(slot: usize) -> u32 {
     u32::try_from(slot).map_or(u32::MAX, |slot| slot.saturating_add(1))
-}
-
-/// The owner the records of the timestamped source in `slot` carry: past every sequenced one.
-/// Read where a timestamped source holds samples back (`advanced-history`) or lets go of them
-/// (`advanced-retention`).
-#[cfg(any(feature = "advanced-history", feature = "advanced-retention"))]
-fn timestamped_owner(slot: usize) -> u32 {
-    sequenced_owner(caps::MAX_ADVANCED_SOURCES.saturating_add(slot))
 }
 
 /// The bytes the samples a subscriber's sources hold back lie in, as the records of one ring
@@ -866,8 +900,14 @@ pub fn owned_samples(
 /// GET is deliberately deferred OUTSIDE the lock (the `RecoveryRequest` return +
 /// the host's `issue_recovery_get`) for exactly this reason.
 pub struct State {
-    /// `(zid, eid)` -> per-source ordering state.
-    sequenced: Sources<EntityGlobalId, SourceState>,
+    /// Every source the subscriber orders, of both kinds, in one table of
+    /// `MAX_ADVANCED_SOURCES` rows keyed by the source's name ([`SourceKey`]), each row's kind a
+    /// column of it ([`SourceRow`]): a sequenced source by its `(zid, eid)`, a timestamped one by
+    /// its timestamp's id. Both kinds share the rows, so a subscriber that hears both orders as
+    /// many sources as one that hears one kind.
+    ///
+    /// # The timestamped kind
+    ///
     /// R2522 — TIMESTAMP-mode ordering: the newest instant delivered per
     /// timestamp-id, which is the second of upstream's three `handle_sample`
     /// arms (`zenoh-ext/src/advanced_subscriber.rs` @ `} else if let Some(timestamp) = sample.timestamp() {`).
@@ -920,7 +960,7 @@ pub struct State {
     /// gate) now pulls `pubsub-timestamp`, so a `#[cfg]` here would be
     /// vacuously true — a condition that can never be false reads as coverage
     /// while grading nothing.
-    timestamped: Sources<TimestampZid, TimestampedState>,
+    sources: Sources<SourceKey, SourceRow>,
     /// The samples the sources hold back until they may go on: records of one ring in the
     /// subscriber's own bytes, each carrying its source's row as its owner. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
@@ -986,8 +1026,7 @@ impl State {
     /// [`Self::new`] over a sample callback in either of its forms.
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
         Self {
-            sequenced: Sources::new(),
-            timestamped: Sources::new(),
+            sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
             pending: PendingSpan::empty(),
             on_sample,
@@ -1036,8 +1075,7 @@ impl State {
         // the sources hold samples back in is written as zeroes, the empty ring
         // `PendingSpan::empty` is.
         unsafe {
-            core::ptr::addr_of_mut!((*at).sequenced).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).timestamped).write(Sources::new());
+            core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
             core::ptr::addr_of_mut!((*at).pending).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*at).on_sample).write(on_sample);
             core::ptr::addr_of_mut!((*at).miss_handlers).write(miss_handlers);
@@ -1049,8 +1087,7 @@ impl State {
         // to compile rather than leaving its place unwritten.
         let _every_field_written = |state: &Self| {
             let Self {
-                sequenced: _,
-                timestamped: _,
+                sources: _,
                 pending: _,
                 on_sample: _,
                 miss_handlers: _,
@@ -1068,17 +1105,10 @@ impl State {
         &mut self.miss_handlers
     }
 
-    /// The two tables of the sources, and what their samples go on through.
-    fn parts(
-        &mut self,
-    ) -> (
-        &mut Sources<EntityGlobalId, SourceState>,
-        &mut Sources<TimestampZid, TimestampedState>,
-        Outlet<'_>,
-    ) {
+    /// The table of the sources, and what their samples go on through.
+    fn parts(&mut self) -> (&mut Sources<SourceKey, SourceRow>, Outlet<'_>) {
         (
-            &mut self.sequenced,
-            &mut self.timestamped,
+            &mut self.sources,
             Outlet {
                 #[cfg(feature = "advanced-recovery")]
                 ring: self.pending.ring(),
@@ -1132,14 +1162,14 @@ impl State {
         let history_pending = self.global_pending_queries != 0;
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
-        let (_, timestamped, mut out) = self.parts();
-        #[cfg(feature = "advanced-history")]
-        let may_go = |slot: usize, state: &TimestampedState| timestamped_idle(slot, state, &out);
-        #[cfg(not(feature = "advanced-history"))]
-        let may_go = |_: usize, _: &TimestampedState| true;
-        let Some((slot, state)) =
-            timestamped.entry(&ts.zid, || TimestampedState::new(now_ms), may_go)
-        else {
+        let (sources, mut out) = self.parts();
+        #[cfg(feature = "advanced-recovery")]
+        let may_go = |slot: usize, row: &SourceRow| row.idle(slot, &out);
+        #[cfg(not(feature = "advanced-recovery"))]
+        let may_go = |_: usize, _: &SourceRow| true;
+        let key = SourceKey::Timestamped(ts.zid.clone());
+        let made = || SourceRow::Timestamped(TimestampedState::new(now_ms));
+        let Some((slot, SourceRow::Timestamped(state))) = sources.entry(&key, made, may_go) else {
             // A source the table has no row for goes on as it came, ordered by nothing.
             out.deliver(sample);
             return;
@@ -1160,14 +1190,7 @@ impl State {
 
         #[cfg(feature = "advanced-history")]
         if (history_pending || state.pending_queries != 0) && max_history_depth != 1 {
-            hold_timestamped(
-                state,
-                timestamped_owner(slot),
-                &ts,
-                sample,
-                max_history_depth,
-                &mut out,
-            );
+            hold_timestamped(state, owner(slot), &ts, sample, max_history_depth, &mut out);
             return;
         }
 
@@ -1331,10 +1354,11 @@ impl State {
         let Some((source, sn, sample)) = self.route_sample(Delivery::Lent(view), now_ms) else {
             return;
         };
-        let (sequenced, _, mut out) = self.parts();
+        let (sources, mut out) = self.parts();
         // With nothing held back and no get, every row may go to a new source.
-        let Some((_, state)) = sequenced.entry(&source, || SourceState::new(now_ms), |_, _| true)
-        else {
+        let key = SourceKey::Sequenced(source);
+        let made = || SourceRow::Sequenced(SourceState::new(now_ms));
+        let Some((_, SourceRow::Sequenced(state))) = sources.entry(&key, made, |_, _| true) else {
             // A table of no rows orders nothing.
             out.deliver(sample);
             return;
@@ -1433,18 +1457,18 @@ impl State {
         // With no history config there is no bound, which is upstream's answer (below).
         #[cfg(not(feature = "advanced-history"))]
         let max_history_depth = usize::MAX;
-        let (sequenced, _, mut out) = self.parts();
-        let Some((slot, state)) = sequenced.entry(
-            &source,
-            || SourceState::new(now_ms),
-            |slot, state| state.idle(slot, &out),
+        let (sources, mut out) = self.parts();
+        let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
+            &SourceKey::Sequenced(source),
+            || SourceRow::Sequenced(SourceState::new(now_ms)),
+            |slot, row| row.idle(slot, &out),
         ) else {
             // Every row holds samples back or waits on a get: a source with none goes on as it
             // came, ordered by nothing.
             out.deliver(sample);
             return None;
         };
-        let owner = sequenced_owner(slot);
+        let owner = owner(slot);
         // R2621 — delivery is activity, as on the two paths above.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
@@ -1533,7 +1557,7 @@ impl State {
             let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
             Some(RecoveryRequest {
                 source,
-                tag: sequenced.tag(slot),
+                tag: sources.tag(slot),
                 from_sn,
                 to_sn: None,
             })
@@ -1558,14 +1582,16 @@ impl State {
         // advanced_subscriber.rs:1368).
         #[cfg(feature = "advanced-history")]
         let history_pending = self.global_pending_queries != 0;
-        let (sequenced, _, mut out) = self.parts();
-        if let Some((source, state)) = sequenced.tagged_mut(tag) {
+        let (sources, mut out) = self.parts();
+        if let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
+            sources.tagged_mut(tag)
+        {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             let may_flush = state.pending_queries == 0;
             #[cfg(feature = "advanced-history")]
             let may_flush = may_flush && !history_pending;
             if may_flush {
-                flush_sequenced(state, *source, sequenced_owner(tag.slot()), &mut out);
+                flush_sequenced(state, *source, owner(tag.slot()), &mut out);
             }
         }
     }
@@ -1600,19 +1626,25 @@ impl State {
         if self.global_pending_queries != 0 {
             return;
         }
-        let (sequenced, timestamped, mut out) = self.parts();
-        for (tag, source, state) in sequenced.iter_mut() {
-            if state.pending_queries == 0 {
-                flush_sequenced(state, *source, sequenced_owner(tag.slot()), &mut out);
+        let (sources, mut out) = self.parts();
+        // The sequenced sources first, then the timestamped ones, as upstream's handler drains
+        // its two maps.
+        for (tag, key, row) in sources.iter_mut() {
+            if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
+                if state.pending_queries == 0 {
+                    flush_sequenced(state, *source, owner(tag.slot()), &mut out);
+                }
             }
         }
-        for (tag, _, state) in timestamped.iter_mut() {
-            flush_timestamped(state, timestamped_owner(tag.slot()), &mut out);
+        for (tag, _, row) in sources.iter_mut() {
+            if let SourceRow::Timestamped(state) = row {
+                flush_timestamped(state, owner(tag.slot()), &mut out);
+            }
         }
     }
 
     /// R2621 — RECLAIM SOURCE STATES NOBODY HAS HEARD FROM, the sweep wz had
-    /// none of. Returns how many entries were dropped, across BOTH maps.
+    /// none of. Returns how many sources were dropped, of both kinds.
     ///
     /// This is the deterministic core; the background task is thin timer glue
     /// over it, the same split the periodic job uses over
@@ -1630,11 +1662,11 @@ impl State {
     /// ⚠ A FULL SCAN WHERE UPSTREAM POPS AN LRU, and the cost is stated rather
     /// than hidden: upstream holds an `LruCache` and walks from the
     /// least-recently-accessed end, stopping at the first entry young enough,
-    /// so it touches only what it reclaims. wz holds plain hash maps, so this
-    /// is O(sources) per tick. That is a deliberate trade — an LRU here would
-    /// be a second index to keep coherent with two maps that are otherwise
-    /// keyed lookups — and it is bounded by the same retention period, which is
-    /// hours by default rather than milliseconds.
+    /// so it touches only what it reclaims. wz holds one fixed table of the
+    /// sources, so this is O(sources) per tick. That is a deliberate trade — an
+    /// LRU here would be a second index to keep coherent with a table that is
+    /// otherwise keyed lookups — and it is bounded by the same retention period,
+    /// which is hours by default rather than milliseconds.
     #[cfg(feature = "advanced-retention")]
     pub fn reclaim_expired_sources(&mut self, now_ms: u64, retention_period: Duration) -> usize {
         /// Whether the source whose retention is `retention` stays.
@@ -1652,7 +1684,7 @@ impl State {
         }
 
         let retention_period_ms = u64::try_from(retention_period.as_millis()).unwrap_or(u64::MAX);
-        let (sequenced, timestamped, mut out) = self.parts();
+        let (sources, mut out) = self.parts();
         // A source that goes lets go of what it holds back with it, as upstream's state takes its
         // buffer when it is popped.
         let mut sweep = |owner: u32, retention: &mut Retention| {
@@ -1664,8 +1696,7 @@ impl State {
             }
             keep
         };
-        let gone = sequenced.retain(|slot, s| sweep(sequenced_owner(slot), &mut s.retention));
-        gone + timestamped.retain(|slot, s| sweep(timestamped_owner(slot), &mut s.retention))
+        sources.retain(|slot, row| sweep(owner(slot), row.retention()))
     }
 
     /// R2621 — the liveliness token's writer for the retention's `alive` flag, both
@@ -1685,13 +1716,17 @@ impl State {
     /// is the dead code this module already refuses.
     #[cfg(all(feature = "advanced-history", feature = "advanced-retention"))]
     pub fn set_source_alive(&mut self, zid: &[u8], eid: Option<u32>, alive: bool) {
-        for (_, source, state) in self.sequenced.iter_mut() {
-            if source.zid() == zid && eid.is_none_or(|e| e == source.eid()) {
-                state.retention.alive = alive;
+        for (_, key, row) in self.sources.iter_mut() {
+            if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
+                if source.zid() == zid && eid.is_none_or(|e| e == source.eid()) {
+                    state.retention.alive = alive;
+                }
             }
         }
-        let timestamped = &mut self.timestamped;
-        if let Some((_, state)) = TimestampZid::new(zid).and_then(|id| timestamped.get_mut(&id)) {
+        let sources = &mut self.sources;
+        if let Some((_, SourceRow::Timestamped(state))) =
+            TimestampZid::new(zid).and_then(|id| sources.get_mut(&SourceKey::Timestamped(id)))
+        {
             state.retention.alive = alive;
         }
     }
@@ -1719,7 +1754,10 @@ impl State {
             return Vec::new();
         }
         let mut requests = Vec::new();
-        for (tag, source, state) in self.sequenced.iter_mut() {
+        for (tag, key, row) in self.sources.iter_mut() {
+            let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
+                continue;
+            };
             if state.pending_queries == 0 {
                 state.pending_queries += 1;
                 requests.push(RecoveryRequest {
@@ -1740,7 +1778,7 @@ impl State {
     /// advanced_subscriber.rs:1095-1118). No-op when retransmission is off.
     pub fn handle_heartbeat(
         &mut self,
-        zid: Vec<u8>,
+        zid: &[u8],
         eid: u32,
         hb_sn: u32,
         now_ms: u64,
@@ -1749,7 +1787,7 @@ impl State {
             return None;
         }
         // A beacon's zid is one a token decoded, 1..=16 bytes: no other names a source.
-        let source = EntityGlobalId::new(&zid, eid)?;
+        let source = EntityGlobalId::new(zid, eid)?;
         // R2617 — SKIP THE HEARTBEAT FOR A SOURCE THIS SUBSCRIBER HAS JUST MET
         // WHILE A GLOBAL PULL IS STILL RUNNING. Upstream's guard, on the arm it
         // takes only for a newly-inserted source:
@@ -1773,14 +1811,17 @@ impl State {
         let global_pull_in_flight = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let global_pull_in_flight = false;
-        let newly_seen = !self.sequenced.contains_key(&source);
-        let (sequenced, _, out) = self.parts();
+        let key = SourceKey::Sequenced(source);
+        let newly_seen = !self.sources.contains_key(&key);
+        let (sources, out) = self.parts();
         // A beacon from a source the table has no row for asks nothing: every row is busy.
-        let (slot, state) = sequenced.entry(
-            &source,
-            || SourceState::new(now_ms),
-            |slot, state| state.idle(slot, &out),
-        )?;
+        let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
+            &key,
+            || SourceRow::Sequenced(SourceState::new(now_ms)),
+            |slot, row| row.idle(slot, &out),
+        ) else {
+            return None;
+        };
         // R2621 — a beacon is the publisher saying it is still there, which is
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
@@ -1797,7 +1838,7 @@ impl State {
             let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
             Some(RecoveryRequest {
                 source,
-                tag: sequenced.tag(slot),
+                tag: sources.tag(slot),
                 from_sn,
                 to_sn: Some(hb_sn),
             })
@@ -1827,11 +1868,11 @@ impl State {
     ) -> Option<SourceTag> {
         // A token's zid is 1..=16 bytes; no other names a source to recover.
         let source = EntityGlobalId::new(zid, eid)?;
-        let (sequenced, _, out) = self.parts();
-        let Some((slot, state)) = sequenced.entry(
-            &source,
-            || SourceState::new(now_ms),
-            |slot, state| state.idle(slot, &out),
+        let (sources, out) = self.parts();
+        let Some((slot, SourceRow::Sequenced(state))) = sources.entry(
+            &SourceKey::Sequenced(source),
+            || SourceRow::Sequenced(SourceState::new(now_ms)),
+            |slot, row| row.idle(slot, &out),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
             return None;
@@ -1840,7 +1881,7 @@ impl State {
             return None;
         }
         state.pending_queries += 1;
-        Some(sequenced.tag(slot))
+        Some(sources.tag(slot))
     }
 
     /// R2553 — the same trigger for a TIMESTAMPED publisher, keyed by zid
@@ -1868,11 +1909,11 @@ impl State {
         now_ms: u64,
     ) -> Option<SourceTag> {
         let id = TimestampZid::new(zid)?;
-        let (_, timestamped, out) = self.parts();
-        let Some((slot, state)) = timestamped.entry(
-            &id,
-            || TimestampedState::new(now_ms),
-            |slot, state| timestamped_idle(slot, state, &out),
+        let (sources, out) = self.parts();
+        let Some((slot, SourceRow::Timestamped(state))) = sources.entry(
+            &SourceKey::Timestamped(id),
+            || SourceRow::Timestamped(TimestampedState::new(now_ms)),
+            |slot, row| row.idle(slot, &out),
         ) else {
             // Every row is busy: the history of a source with none is not asked for.
             return None;
@@ -1881,7 +1922,7 @@ impl State {
             return None;
         }
         state.pending_queries += 1;
-        Some(timestamped.tag(slot))
+        Some(sources.tag(slot))
     }
 
     /// R2555 — open a GLOBAL history slot for a publisher with no readable
@@ -1919,11 +1960,11 @@ impl State {
     #[cfg(feature = "advanced-history")]
     pub fn finish_timestamped_recovery(&mut self, tag: SourceTag) {
         let history_pending = self.global_pending_queries != 0;
-        let (_, timestamped, mut out) = self.parts();
-        if let Some((_, state)) = timestamped.tagged_mut(tag) {
+        let (sources, mut out) = self.parts();
+        if let Some((_, SourceRow::Timestamped(state))) = sources.tagged_mut(tag) {
             state.pending_queries = state.pending_queries.saturating_sub(1);
             if !history_pending {
-                flush_timestamped(state, timestamped_owner(tag.slot()), &mut out);
+                flush_timestamped(state, owner(tag.slot()), &mut out);
             }
         }
     }

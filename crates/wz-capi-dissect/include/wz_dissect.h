@@ -1824,7 +1824,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":87,"key":"kind","values":[...],
+ *     {"name":"fields","revision":88,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2260,7 +2260,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 67
+#define WZ_DISSECT_ABI_REVISION 68
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -2849,6 +2849,18 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *       different". A record whose message the plane could not walk (its bytes
  *       not held whole) is UNDECIDED for every path, as for any fact the
  *       capture does not carry.
+ *     - (selector_fields revision 9) A DEFAULT THE PROTOCOL FIXES IS SHOWN. A
+ *       DeclareQueryable whose chain does not carry the queryable_info
+ *       extension is read by every zenoh receiver as an incomplete queryable
+ *       at distance 0, and its tree says so: `queryable_info` stands under
+ *       the declaration with `complete` false, `distance` 0 and
+ *       `from_default` true, spanning no bytes at the declaration's end, so
+ *       len() of it reads 0. `complete` and `distance` are the paths the sent
+ *       extension has, at the same kinds, and one term reads a queryable
+ *       whether its sender wrote the extension or left it out.
+ *       `from_default` is written only for the default: where the extension
+ *       was on the wire it is absent, and
+ *       `queryable_info.from_default == yes` answers `no`.
  *     - A path that occurs more than once in a message (a repeated extension,
  *       a slice) answers `yes` when ANY occurrence satisfies the term.
  *     - The planes judge a record by ITS OWN message's tree. A Request and the
@@ -4277,7 +4289,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":8},
+ *     {"document":{"name":"selector_fields","revision":9},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},
@@ -4992,10 +5004,13 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * `answers` key (since revision 51), with the round trip on the first reply:
  *
  *     "answers":{"request_kind":"query","request_seq":41,"request_record":0,
- *                "first_reply":true,"round_trip_ns":575000}      the first reply
- *     "answers":{...,"first_reply":false,"round_trip_ns":null}    a later reply
+ *                "first_reply":true,"round_trip_ns":575000,
+ *                "since_request_ns":575000}                 the first reply
+ *     "answers":{...,"first_reply":false,"round_trip_ns":null,
+ *                "since_request_ns":612000}                 a later reply
  *     "answers":{"request_kind":null,"request_seq":null,"request_record":null,
- *                "first_reply":null,"round_trip_ns":null}   not in this capture
+ *                "first_reply":null,"round_trip_ns":null,
+ *                "since_request_ns":null}               not in this capture
  *     "answers":null                          the entry is not a Response
  *
  * The first reply is the exchange's first Response (a Reply or an Err), with a
@@ -5007,6 +5022,15 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * `completion.total_ns`. A row says its interval as soon as it is read and
  * whatever the selector says; the census counts the completed exchanges the
  * selector admits.
+ *
+ * `since_request_ns` (since field-document revision 88, row_facts 28) is the
+ * request to THIS response in nanoseconds, on every paired response, first or
+ * later, a Reply or an Err: on the first it equals `round_trip_ns`, and on a
+ * later one, where `round_trip_ns` is null, it says how far into the exchange
+ * the response arrived. It is null as `round_trip_ns` is: on the orphan, and
+ * when an end had no clock or the two read backwards. The final's
+ * `completion_ns` is the request to the final, so a reader holds both ends of
+ * the exchange and where each response fell between them.
  *
  * It is on the ENTRY and not the row because a row is a transport message that can
  * batch several records, and `carried` has an entry for each: two finals in one
@@ -7014,7 +7038,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":87,"key":"state",
+ *     "value_families":[{"name":"fields","revision":88,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -7845,7 +7869,9 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * `oldest` moves as the handle lets go of what it kept: a frame ceiling taking
  * a flow's oldest messages, a byte ceiling trimming a stream, a flow evicted. A
  * handle opened with no ceiling keeps every message, and every lent container
- * stays needed until the handle is closed.
+ * stays needed until the handle is closed -- or until you tell it, with
+ * wz_dissect_live_release_containers (ABI 68), that the capture tool deleted
+ * the oldest ones.
  *
  * A SEQUENCE OF CLOSED FILES is read the same way, as one capture: follow the
  * first, follow_next each one after it, then wz_dissect_live_end once the last
@@ -7902,6 +7928,69 @@ int wz_dissect_live_follow_next_lent(wz_dissect_live *h,
  * WZ_DISSECT_ERR_INVALID_ARG for a null argument. */
 int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
                                      uint64_t *current);
+
+/* (ABI 68) -- THE CAPTURE TOOL DELETED THE OLDEST CONTAINERS: let the handle go
+ * of what it kept from them.
+ *
+ * A capture helper that rotates its output keeps a ring of files and deletes
+ * the oldest when it opens a new one. A handle that follows the capture keeps
+ * what the ceilings let it keep, and some of that came in the deleted files.
+ * This door says they are gone:
+ *
+ *     uint64_t first, oldest, current, released;
+ *     wz_dissect_live_follow_next(h, piece, piece_len, &first);
+ *     wz_dissect_live_oldest_container(h, &oldest, &current);
+ *     if (current >= k)                       // the tool keeps k files
+ *         wz_dissect_live_release_containers(h, current - k + 1, &released);
+ *
+ * Number the containers as wz_dissect_live_oldest_container does. Every
+ * container numbered below `below` is gone, and the handle lets go, from the
+ * front of every list it keeps, of everything whose first packet came in one
+ * of them: the transport messages of each stream and datagram flow (a TCP
+ * message whose first byte came in one goes, and its stream's bytes from
+ * those containers with it), the messages of each decrypted QUIC stream whose
+ * first byte came in one (with the stream's plaintext before the oldest
+ * message it keeps), the serial line's messages whose frame began in
+ * one (a frame that ends in a later container goes too) and the frames it
+ * holds undecoded from them, the scouting datagrams, the segments a TCP
+ * stream held behind a gap and the skipped packets. `*released` is how many
+ * messages and scouting datagrams this call let go of; a serial frame not yet
+ * decoded is neither.
+ *
+ * A QUIC stream's byte came in the packet whose STREAM frame carried it, as a
+ * TCP stream's byte came in its segment: a message whose first byte waited
+ * behind a lost packet until a later container filled the hole goes with the
+ * container that carried that byte, not with the later one.
+ *
+ * WHAT STAYS. Everything no list holds: the sessions and what they negotiated,
+ * the keys declared, a fragment chain still open, the session table, the
+ * census of what it already folded, the packet numbers and the decryption
+ * keys.
+ *
+ * A FRONT TRIM AND NOT A LOSS. To every other door this is what a frame
+ * ceiling's trim is: wz_dissect_live_drain hands out no record of a message
+ * that went, wz_dissect_live_fields_since keeps its history as it does AFTER
+ * A FRONT TRIM (see that door), and the whole-document doors render what is
+ * held. It is not a loss by this reader: wz_dissect_live_lost and
+ * `dropped_by_limits` do not move -- what a ceiling took before the call is
+ * still counted there. The retention document (wz_dissect_live_retention)
+ * counts what went under `released_with_containers`: the messages and
+ * scouting datagrams, and from retention revision 8 the held segments, the
+ * kept records and the stream and plaintext bytes that went with them.
+ *
+ * AFTERWARDS no call on the handle reads a container numbered below `below`,
+ * a lent one included, and wz_dissect_live_oldest_container answers an
+ * `oldest` of at least `below`. A lent container below it is yours again when
+ * the call returns.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a NULL argument, and for a `below` past
+ * `current`: the container followed now cannot be released (to keep only it,
+ * pass `current`). Nothing changes and `*released` is not written. A `below`
+ * at or under what was released before is WZ_DISSECT_OK with `*released` 0. A
+ * handle fed only by wz_dissect_live_push has read no container and follows
+ * container 0: a `below` of 0 releases nothing and 1 is refused. */
+int wz_dissect_live_release_containers(wz_dissect_live *h, uint64_t below,
+                                       uint64_t *released);
 
 /* Take the messages decoded since the last drain into `out`, which holds
  * `cap` records; `*written` receives how many were filled.
@@ -9767,6 +9856,9 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *              "stream_bytes":B,"stream_flows":N,"datagram_flows":M,
  *              "fullest_window":{"messages":W,"stream_bytes":X},
  *              "oldest_ts_ns":T},
+ *      "released_with_containers":{"containers":C,"messages":G,"scouting":H,
+ *              "segments":Q,"segment_bytes":U,"records":V,"stream_bytes":Y,
+ *              "plaintext_bytes":Z},
  *      "dropped_by_limits":{...}}
  *
  * T is nanoseconds since 1970, about 1.7e18 on a real clock: past 2^53, so from
@@ -9808,6 +9900,22 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *     ceiling bounds it, so it is left out of fullest_window: a caption that
  *     sees frames far above fullest_window.messages has a serial line to thank.
  *   - held.skipped is the skipped-packet list, against caps.skipped_packets.
+ *   - released_with_containers (retention revision 7) is what the handle let
+ *     go of when wz_dissect_live_release_containers told it the oldest
+ *     containers of its capture are gone: `containers` is how many were
+ *     released so far, `messages` and `scouting` the transport messages and
+ *     scouting datagrams that went with them, cumulative. Not held, and not a
+ *     loss by this reader, so in neither held nor dropped_by_limits. All zero
+ *     on a handle never told so.
+ *     From retention revision 8 the group also counts what went that is not a
+ *     message, cumulative and zero on a handle never told so: `segments` and
+ *     `segment_bytes`, the segments a TCP stream held behind a gap and the
+ *     bytes they carried; `records`, the encrypted records a TCP flow kept
+ *     for a decryptor; `stream_bytes`, the reassembled bytes the TCP
+ *     streams let go of, those records' bytes among them; and
+ *     `plaintext_bytes`, what a decrypted TLS flow or a recovered QUIC
+ *     stream kept to read its messages from. Each is counted by the list that
+ *     let it go, so the group is the whole of what the release took.
  *
  * oldest_ts_ns is the capture instant of the oldest retained message or
  * scouting datagram, in the unit and on the clock a drained record's ts_ns
@@ -10062,8 +10170,9 @@ int wz_dissect_pcap_replay(const unsigned char *bytes, size_t len, int limits,
  *
  * WHAT YOU PROMISE. The `len` bytes at `bytes` stay readable and unchanged
  * until the handle is closed, until a later wz_dissect_live_follow_lent names
- * the container where it then is, or until wz_dissect_live_oldest_container
- * answers an `oldest` above this container's number. The handle keeps the pointer and reads
+ * the container where it then is, until wz_dissect_live_oldest_container
+ * answers an `oldest` above this container's number, or until
+ * wz_dissect_live_release_containers was handed a number above it. The handle keeps the pointer and reads
  * through it during ANY later call on it, so it is a promise about the life of
  * the handle, not of this call -- which is why these are doors of their own and
  * not a flag on the copying ones.

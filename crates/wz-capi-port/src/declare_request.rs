@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! One request for the declaration of an entity on its own key: [`DeclareRequest`], which a
+//! declaring door reads its arguments into and [`SessionEngine::declare_entity`] carries out, and
+//! [`FilteredRequest`] for an entity that writes through a write filter (a publisher, a querier),
+//! which [`SessionEngine::declare_filtered`] carries out with the same key step.
+//!
+//! A door states what its ABI's reference library states of an entity: its kind, its key, how
+//! much of the key the entity's own declaration covers, the declaration the caller holds when its
+//! key is one, and the kind's own facts. The engine does the declaration's work in one body for
+//! every kind: the key's declaration, whole or up to its non-wild prefix, then the entity's row,
+//! which takes over the hold the key's declaration took. So no door declares a key, hands a hold
+//! or gives one back, and no hold of the declaration is taken twice.
+
+use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::session_tables::KeyexprRef;
+use wz_session_core::wire_id::EntityId;
+
+use crate::{
+    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, LivelinessSink, QueryableSink,
+    Refusal, SessionEngine, SubscriberSink, WireKey,
+};
+
+/// How much of an entity's key the entity's own declaration covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnPrefix {
+    /// The whole key (zenoh-pico's `_z_declared_keyexpr_declare`).
+    Whole,
+    /// The key up to its first wild chunk (zenoh-pico's
+    /// `_z_declared_keyexpr_declare_non_wild_prefix`).
+    NonWild,
+}
+
+impl OwnPrefix {
+    /// `key` cut where the declaration ends: the part it covers and the rest.
+    pub fn split(self, key: &str) -> (&str, &str) {
+        match self {
+            Self::Whole => (key, ""),
+            // A cut that is no boundary of the text covers nothing, as `non_wild_prefix` does.
+            Self::NonWild => key.split_at_checked(non_wild_len(key)).unwrap_or(("", key)),
+        }
+    }
+}
+
+/// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, as the prefix itself: the key up to the `/`
+/// before the first `*`, the whole key when there is none, empty when the key opens wild.
+///
+/// The prefix ends at an ASCII byte or at the key's end, both boundaries of the text, so `get`
+/// always answers it; taking it by `get` rather than by index leaves the declaration no path
+/// to the formatter of a failed slice.
+pub fn non_wild_prefix(key: &str) -> &str {
+    key.get(..non_wild_len(key)).unwrap_or_default()
+}
+
+/// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
+fn non_wild_len(key: &str) -> usize {
+    let bytes = key.as_bytes();
+    match bytes.iter().position(|&b| b == b'*') {
+        Some(star) => bytes
+            .get(..star)
+            .and_then(|head| head.iter().rposition(|&b| b == b'/'))
+            .unwrap_or(0),
+        None => bytes.len(),
+    }
+}
+
+/// A declaration the caller holds on the session through the call, which the entity names as its
+/// own when it covers exactly what the entity's own declaration would: the caller's key is that
+/// declaration already, so none is made and the entity's row takes a hold of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldDeclaration {
+    /// The declaration, with the row its holder found it at.
+    pub declaration: KeyexprRef,
+    /// How many bytes of the key it covers.
+    pub prefix_len: usize,
+}
+
+/// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
+/// the facts only that kind states: what a door states of the entity past its key
+/// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
+pub enum EntityOrder {
+    /// A subscriber.
+    Subscriber {
+        /// Whose publications it receives.
+        allowed_origin: Locality,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: SubscriberSink,
+    },
+    /// A queryable.
+    Queryable {
+        /// Whether its declaration says it answers completely.
+        complete: bool,
+        /// Whose queries it answers.
+        allowed_origin: Locality,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: QueryableSink,
+    },
+    /// A liveliness token.
+    Token,
+    /// A liveliness subscriber.
+    LivelinessSubscriber {
+        /// Whether the tokens already alive are delivered first.
+        history: bool,
+        /// Its callback, let go of with its row, or with the refusal.
+        sink: LivelinessSink,
+    },
+}
+
+/// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
+pub struct DeclareRequest<'a> {
+    /// The entity's key, read where the caller keeps it for the call.
+    pub keyexpr: &'a str,
+    /// How much of the key the entity's own declaration covers.
+    pub own: OwnPrefix,
+    /// The declaration the caller's key is on this session, when it is one.
+    pub held: Option<HeldDeclaration>,
+    /// The key the entity is announced on when its own declaration is not: the caller's key, as
+    /// zenoh-pico announces a subscriber. `None` announces it on its own declaration, as
+    /// zenoh-pico announces a queryable, a token and a liveliness subscriber's Interest.
+    pub announced_on: Option<WireKey>,
+    /// Whether its undeclaration names its own key beside its id. A token's names the key it was
+    /// announced on, and a liveliness subscriber's Interest ends by its id alone whatever this says.
+    pub retracts_naming_key: bool,
+    /// The kind of entity, and what it alone states; its callback goes with its row, or with the
+    /// refusal.
+    pub order: EntityOrder,
+}
+
+/// Why [`SessionEngine::declare_entity`] declared nothing, by the step that refused: an ABI
+/// answers a refused declaration of the key at the key's own door, and a refused entity at the
+/// entity's. Either way nothing is held and nothing stays declared, and the callback the request
+/// carried has been let go of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclareRefusal {
+    /// The declaration of the entity's own key: a key longer than a row of the session holds
+    /// ([`Refusal::KeyTooLong`]), or one the session refused to declare.
+    Key(Refusal),
+    /// The entity itself, its key's declaration given back.
+    Entity(Refusal),
+    /// The entity's own id, which an entity numbered apart from its row takes between its key
+    /// and its write filter ([`SessionEngine::declare_filtered`]): the session has handed out
+    /// every one. Its key's declaration given back.
+    Id,
+}
+
+/// When a write filter asks the peers, through an Interest on its entity's key, whether anything
+/// there would receive what the entity sends: the declaring ABI's reference library's rule by the
+/// session's role, which the door knows and the engine does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterestRule {
+    /// Always, for one answer aggregated over the key: zenoh-pico's client.
+    Aggregated,
+    /// Only while some peer of the session is a router, for answers one by one: zenoh-pico's
+    /// peer, which otherwise learns what its peers volunteer.
+    WhileRouterPeer,
+}
+
+impl InterestRule {
+    /// The Interest asked on `keyexpr` named as `wire` names it, or `None` for none (zenoh-pico's
+    /// `_z_add_interest` and the flags `_z_write_filter_create` gives it). `router_peer` is read
+    /// only where the rule asks it.
+    fn ask<'k>(
+        self,
+        router_peer: impl FnOnce() -> bool,
+        keyexpr: &'k str,
+        wire: &'k WireKey,
+    ) -> Option<InterestAsk<'k>> {
+        let aggregate = match self {
+            Self::Aggregated => true,
+            Self::WhileRouterPeer if router_peer() => false,
+            Self::WhileRouterPeer => return None,
+        };
+        let (mapping_id, suffix) = wire.names_in(keyexpr);
+        Some(InterestAsk {
+            mapping_id,
+            suffix,
+            aggregate,
+        })
+    }
+}
+
+/// What a door declaring an entity that writes through a write filter asks of the engine
+/// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
+/// `_z_declare_querier`, whose entity's own declaration covers the whole key.
+pub struct FilteredRequest<'a> {
+    /// The entity's key, read where the caller keeps it for the call.
+    pub keyexpr: &'a str,
+    /// The declaration the caller's key is on this session, when it is one.
+    pub held: Option<HeldDeclaration>,
+    /// What the filter counts: subscribers for a publisher, queryables for a querier.
+    pub plane: FilterPlane,
+    /// When the filter asks the peers.
+    pub interest: InterestRule,
+    /// Whether the session's own entities count too.
+    pub count_local: bool,
+}
+
+/// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
+/// entity's own id, and its key as the filter's record keeps it and as the wire names it.
+///
+/// The filter and the id are two facts, as zenoh-pico's entity keeps its `_filter` and its `_id`:
+/// a write reaches the filter's row by its handle, which the id, a number the wire carries, is
+/// not.
+pub struct DeclaredFiltered {
+    /// The write filter, by which every write of the entity and its undeclaration reach the
+    /// filter's row.
+    pub filter: FilterId,
+    /// The entity's own id, taken after its key's declaration and before its filter's Interest.
+    pub entity: EntityId,
+    /// The entity's key, where the filter's record keeps it ([`Declared::key`]).
+    pub key: KeyView,
+    /// The entity's key as every write of it names it on the wire: its own declaration's id, or
+    /// the literal when nothing covers it. It holds nothing: the filter's record holds the
+    /// declaration.
+    pub wire: WireKey,
+}
+
+/// The declaration of an entity's own key, as the request's key step left it.
+struct OwnDeclaration<'k> {
+    /// The declaration, the id `0` for none.
+    declaration: KeyexprRef,
+    /// The key past what the declaration covers, cut once by the key step so that naming it on
+    /// the wire and in the retraction reads no boundary of the text again.
+    rest: &'k str,
+    /// The hold the key step took, which the entity's row takes over; `None` where the caller's
+    /// key holds the declaration for the call or nothing is declared.
+    taken: Option<KeyHold>,
+}
+
+impl<'k> OwnDeclaration<'k> {
+    /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
+    /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
+    /// nothing, for a key longer than a row of the session holds, which is checked before
+    /// anything is declared so that no declaration is sent for an entity the session cannot keep.
+    // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
+    // one body, which each would otherwise carry a copy of.
+    #[inline(never)]
+    fn take<E: SessionEngine + ?Sized>(
+        engine: &E,
+        keyexpr: &'k str,
+        own: OwnPrefix,
+        held: Option<HeldDeclaration>,
+    ) -> Result<Self, Refusal> {
+        if keyexpr.len() > wz_session_core::caps::MAX_KEYEXPR_BYTES {
+            return Err(Refusal::KeyTooLong);
+        }
+        let (prefix, rest) = own.split(keyexpr);
+        let named = |declaration| Self {
+            declaration,
+            rest,
+            taken: None,
+        };
+        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing.
+        if prefix.is_empty() {
+            return Ok(named(KeyexprRef::by_id(0)));
+        }
+        // zenoh-pico's `_z_declared_keyexpr_is_fully_optimized` and
+        // `_is_non_wild_prefix_optimized` arms: the caller's key is the declaration already.
+        if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
+            return Ok(named(held.declaration));
+        }
+        let hold = engine.acquire_keyexpr(prefix)?;
+        Ok(Self {
+            declaration: KeyexprRef {
+                id: hold.mapping_id(),
+                row: hold.row(),
+            },
+            rest,
+            taken: Some(hold),
+        })
+    }
+
+    /// `wire`, stating this declaration as the entity's own at its row: handing the entity's row
+    /// the hold the key step took, or naming the caller's, of which the row takes a hold of its
+    /// own.
+    fn owning_in(&self, wire: WireKey) -> WireKey {
+        match &self.taken {
+            Some(hold) => wire.handing_own(hold),
+            None => wire.with_own(self.declaration),
+        }
+    }
+
+    /// zenoh-pico's `_z_declared_keyexpr_alias_to_wire` of the entity's own key: the
+    /// declaration's id and the rest of the key, named by its length, or the literal when
+    /// nothing covers it.
+    fn wire(&self) -> WireKey {
+        if self.declaration.id == 0 {
+            return WireKey::literal();
+        }
+        WireKey::aliased_tail(self.declaration.id, self.rest.len()).at_row(self.declaration.row)
+    }
+
+    /// The entity's own key as its retraction names it: the declaration and the rest of the
+    /// key, or the literal when nothing covers it.
+    fn retraction(&self) -> RetractionKey {
+        if self.declaration.id == 0 {
+            return RetractionKey::literal();
+        }
+        RetractionKey::declared(self.declaration.id, self.rest)
+    }
+
+    /// The entity's key as the engine is handed it: announced on `announced_on`, or on this
+    /// declaration when that is `None`, stating this declaration as the entity's own
+    /// ([`Self::owning_in`]), and its retraction naming its own key when `retracts_naming_key`.
+    fn naming(
+        &self,
+        announced_on: Option<WireKey>,
+        retracts_naming_key: bool,
+    ) -> (WireKey, Option<RetractionKey>) {
+        let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire()));
+        (wire, retracts_naming_key.then(|| self.retraction()))
+    }
+
+    /// The entity declared or refused: a row that stands took over the hold the key step took,
+    /// which leaves its holders unreturned; a refusal gives it back.
+    // Out of line for the reason `take` is: both declarations end with it.
+    #[inline(never)]
+    fn settle<E: SessionEngine + ?Sized>(self, engine: &E, recorded: bool) {
+        match self.taken {
+            Some(hold) if recorded => hold.handed_over(engine),
+            Some(hold) => hold.release(engine),
+            None => {}
+        }
+    }
+}
+
+/// [`SessionEngine::declare_entity`]'s body, one for every kind.
+pub(crate) fn declare<E: SessionEngine + ?Sized>(
+    engine: &E,
+    request: DeclareRequest<'_>,
+) -> Result<Declared<EntityRow>, DeclareRefusal> {
+    let DeclareRequest {
+        keyexpr,
+        own,
+        held,
+        announced_on,
+        retracts_naming_key,
+        order,
+    } = request;
+    let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
+    // No match on the kind here: the engine's one declaration reads it.
+    let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
+    let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
+    own.settle(engine, declared.is_ok());
+    declared.map_err(DeclareRefusal::Entity)
+}
+
+/// [`SessionEngine::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
+/// the entity's id, then its write filter, whose record takes over the key step's hold.
+pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
+    engine: &E,
+    request: FilteredRequest<'_>,
+) -> Result<DeclaredFiltered, DeclareRefusal> {
+    let FilteredRequest {
+        keyexpr,
+        held,
+        plane,
+        interest,
+        count_local,
+    } = request;
+    let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
+        .map_err(DeclareRefusal::Key)?;
+    // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
+    // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+    let declared = match engine.next_entity_id() {
+        Some(entity) => {
+            let owning = own.owning_in(own.wire());
+            let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
+            engine
+                .declare_write_filter(plane, keyexpr, &owning, ask, count_local)
+                .map(|declared| DeclaredFiltered {
+                    filter: declared.id,
+                    entity,
+                    key: declared.key,
+                    wire: own.wire(),
+                })
+                .map_err(DeclareRefusal::Entity)
+        }
+        None => Err(DeclareRefusal::Id),
+    };
+    own.settle(engine, declared.is_ok());
+    declared
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{non_wild_prefix, InterestRule, OwnDeclaration, OwnPrefix};
+    use crate::WireKey;
+    use wz_session_core::session_tables::KeyexprRef;
+
+    /// zenoh-pico's rule for a write filter's Interest: a client asks always, for an aggregated
+    /// answer, and reads nothing of its peers to decide; a peer asks for answers one by one, and
+    /// only while a router is among its peers. Both name the key as the entity's wire names it.
+    /// Turned red by an aggregate read the other way, a peer that asks with no router peer, or a
+    /// client that reads the peers.
+    #[test]
+    fn a_filters_interest_is_asked_by_the_rule_of_the_sessions_role() {
+        let key = "demo/pub";
+        let wire = WireKey::aliased_tail(5, 0);
+        let fields = |rule: InterestRule, router: bool| {
+            rule.ask(|| router, key, &wire)
+                .map(|ask| (ask.mapping_id, ask.suffix, ask.aggregate))
+        };
+        assert_eq!(
+            fields(InterestRule::Aggregated, false),
+            Some((5, None, true))
+        );
+        assert_eq!(
+            fields(InterestRule::WhileRouterPeer, true),
+            Some((5, None, false))
+        );
+        assert_eq!(fields(InterestRule::WhileRouterPeer, false), None);
+        let client = InterestRule::Aggregated.ask(
+            || panic!("a client asks whatever its peers are"),
+            key,
+            &wire,
+        );
+        assert!(client.is_some());
+        let literal = WireKey::literal();
+        let named = InterestRule::Aggregated
+            .ask(|| false, key, &literal)
+            .map(|ask| (ask.mapping_id, ask.suffix));
+        assert_eq!(named, Some((0, Some(key))), "no declaration: the key whole");
+    }
+
+    /// The entity's own key names the rest past its declaration by its length, on the wire and in
+    /// its retraction, so nothing of the key is copied; with nothing declared it is named whole.
+    /// Turned red by a rest cut at another length than the declaration covers, or a declaration
+    /// of id `0` named on the wire.
+    #[test]
+    fn the_own_declaration_names_the_rest_of_the_key_by_its_length() {
+        let key = "demo/kd/ret/**";
+        let (_, rest) = OwnPrefix::NonWild.split(key);
+        let own = OwnDeclaration {
+            declaration: KeyexprRef::by_id(5),
+            rest,
+            taken: None,
+        };
+        assert_eq!(own.retraction().names(key), (5, "/**"));
+        assert_eq!(own.wire().names_in(key), (5, Some("/**")));
+        let whole = OwnDeclaration {
+            declaration: KeyexprRef::by_id(0),
+            rest: key,
+            taken: None,
+        };
+        assert_eq!(whole.retraction().names(key), (0, key));
+        assert!(whole.wire().is_literal());
+    }
+
+    /// A request's key is announced on its own declaration unless it names another, and its
+    /// retraction names its own key only when it asks to; either way the declaration is the
+    /// entity's own. Turned red by a key step that announces on its own declaration whatever the
+    /// request names, or that names the key in every retraction.
+    #[test]
+    fn a_request_names_its_announcement_and_its_retraction_as_it_states() {
+        let key = "demo/kd/ret/**";
+        let own = OwnDeclaration {
+            declaration: KeyexprRef::by_id(5),
+            rest: "/**",
+            taken: None,
+        };
+        let (wire, retraction) = own.naming(None, true);
+        assert_eq!(
+            wire.names_in(key),
+            (5, Some("/**")),
+            "on its own declaration"
+        );
+        assert_eq!(retraction.map(|named| named.names(key)), Some((5, "/**")));
+        assert_eq!(wire.own_declared().id, 5, "the declaration is its own");
+        let (wire, retraction) = own.naming(Some(WireKey::literal()), false);
+        assert!(wire.is_literal(), "on the key the request names");
+        assert!(retraction.is_none(), "a retraction by its id alone");
+        assert_eq!(
+            wire.own_declared().id,
+            5,
+            "the declaration is still its own"
+        );
+    }
+
+    /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the
+    /// first `*`, the whole key without one, nothing when the key opens wild.
+    #[test]
+    fn the_non_wild_prefix_stops_at_the_chunk_before_the_first_star() {
+        assert_eq!(non_wild_prefix("demo/kd/sub/**"), "demo/kd/sub");
+        assert_eq!(non_wild_prefix("demo/kd/qbl/*/x"), "demo/kd/qbl");
+        assert_eq!(non_wild_prefix("demo/kd/pub"), "demo/kd/pub");
+        assert_eq!(non_wild_prefix("**"), "");
+        assert_eq!(non_wild_prefix("a/b$*/c"), "a");
+    }
+
+    /// The non-wild prefix is cut at the `/` before the first `*` whatever the chunks before
+    /// it hold, multi-byte characters included, and is the whole key or nothing at the two ends.
+    #[test]
+    fn the_non_wild_prefix_is_cut_at_a_boundary_of_the_text() {
+        assert_eq!(
+            non_wild_prefix("d\u{e9}mo/\u{d55c}/sub/**"),
+            "d\u{e9}mo/\u{d55c}/sub"
+        );
+        assert_eq!(non_wild_prefix("\u{d55c}/*"), "\u{d55c}");
+        assert_eq!(non_wild_prefix("\u{d55c}\u{ae00}"), "\u{d55c}\u{ae00}");
+        assert_eq!(non_wild_prefix("*/a"), "");
+        assert_eq!(non_wild_prefix("a*/b"), "");
+        assert_eq!(non_wild_prefix(""), "");
+    }
+
+    /// The whole key's declaration covers the whole key, wild chunks and all; the non-wild one
+    /// stops before them, and the rest is what it leaves, so the two parts make the key. Turned
+    /// red by a `split` that reads the two the same, or a rest that is not the key's end.
+    #[test]
+    fn a_whole_declaration_covers_the_wild_chunks_and_a_non_wild_one_stops_before_them() {
+        assert_eq!(OwnPrefix::Whole.split("demo/a/**"), ("demo/a/**", ""));
+        assert_eq!(OwnPrefix::NonWild.split("demo/a/**"), ("demo/a", "/**"));
+        assert_eq!(OwnPrefix::NonWild.split("demo/a"), ("demo/a", ""));
+        assert_eq!(OwnPrefix::NonWild.split("**"), ("", "**"));
+        assert_eq!(
+            OwnPrefix::NonWild.split("d\u{e9}mo/\u{d55c}/*"),
+            ("d\u{e9}mo/\u{d55c}", "/*")
+        );
+    }
+}

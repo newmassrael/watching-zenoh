@@ -597,10 +597,12 @@ pub(crate) fn write_outside(
 }
 
 /// Whether the engine this build links lends the bytes of every parameter bound at the open
-/// (`binding_fixed = "open"`) from a session's arena under the build's value, whatever the policy of
-/// this crate's own tables (`limits-lent-at-open`). Where it does, the [`LimitSpec::CAPACITY`] of
-/// such a parameter is the build's value, so its domain stops there and a stage after the build only
-/// lowers it: a document that states more is refused by name, not by the open's arena.
+/// (`binding_fixed = "open"`), and the rows of every bound an open counts (`open_count`), from a
+/// session's arena under the build's value, whatever the policy of this crate's own tables
+/// (`limits-lent-at-open`). Where it does, the [`LimitSpec::CAPACITY`] of such a limit is the
+/// build's value, so its domain stops there and a stage after the build only lowers it: a document
+/// that states more is refused by name, not by the open's arena, and a preset laid out when the
+/// build is compiled keeps the build's value where it states more.
 pub const LIMITS_LENT_AT_OPEN: bool = cfg!(feature = "limits-lent-at-open");
 
 /// Whether a limit's domain keeps only the build's value: what `WZ_LIMIT_DOMAINS` states (`full`
@@ -1218,6 +1220,59 @@ mod tests {
     // SAFETY: as above.
     unsafe impl LimitField<Snapshot> for Pinned4 {
         const WORD: usize = word_after::<Range64, Snapshot>();
+    }
+
+    /// A bound an open counts whose arena the build sizes for 4 rows (`lent_capacity` of the
+    /// generated module).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Lent4;
+
+    impl LimitSpec for Lent4 {
+        type Value = Quota;
+        const LIMIT: &'static str = "TEST_LENT";
+        const DRIVEN: Option<Driven> = Some(Driven::Local);
+        const READ_FROM_SNAPSHOT: bool = true;
+        const CAPACITY: Option<usize> = Some(4);
+        const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+        const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+    }
+
+    /// The same bound where the build sizes nothing by it: a heap's table that grows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Grown;
+
+    impl LimitSpec for Grown {
+        type Value = Quota;
+        const LIMIT: &'static str = "TEST_GROWN";
+        const DRIVEN: Option<Driven> = Some(Driven::Local);
+        const READ_FROM_SNAPSHOT: bool = true;
+        const CAPACITY: Option<usize> = None;
+        const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+        const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+    }
+
+    /// A preset laid out when the build is compiled keeps its value where the build's capacity
+    /// holds it and the build's value where the preset states more, so a build sized for fewer
+    /// rows than a preset opens at its own and never past the rows its arena lends. The CONTROL is
+    /// a bound the build sizes nothing by, which keeps the preset whole. Turned red by a preset
+    /// that keeps a value outside the domain (`preset_or_build`).
+    #[test]
+    fn a_preset_past_the_builds_capacity_keeps_the_builds_value() {
+        let preset = |value: usize| {
+            Limited::<Lent4, { Lent4::HELD }>::preset_or_build(
+                Quota::at_most(value),
+                LimitValue::Integer(value),
+            )
+            .get()
+        };
+        assert_eq!(preset(2), Quota::at_most(2));
+        assert_eq!(preset(4), Quota::at_most(4));
+        assert_eq!(preset(8), Quota::at_most(4));
+        let grown = Limited::<Grown, { Grown::HELD }>::preset_or_build(
+            Quota::at_most(8),
+            LimitValue::Integer(8),
+        );
+        assert_eq!(grown.get(), Quota::at_most(8), "CONTROL: nothing sized");
     }
 
     /// A count's domain is every count up to the build's value, whatever the build keeps of its

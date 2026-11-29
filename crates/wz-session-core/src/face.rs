@@ -736,6 +736,22 @@ impl FaceLinkRow {
         })
     }
 
+    /// The first row of the face `actions` is the end of, the one [`Self::each_of_actions`] tells
+    /// first: its first link's, counting every link, or the one row of the face alone when it has
+    /// none; `None` for a half-open face. The links are walked once and no row is built for a link
+    /// past the first, so an engine whose face keeps one row reads it with nothing cloned.
+    pub fn first_of_actions<R: SessionRuntime, T: TimeSource>(
+        actions: &SessionLinkActions<R, T>,
+    ) -> Option<Self> {
+        let face = Self::face_of_actions(actions)?;
+        let mut first = FirstLink::default();
+        actions.visit_link_ends(|link| {
+            first.see(link);
+            true
+        });
+        Some(first.row_of(face))
+    }
+
     /// Hand `tell` each row of the face `actions` is the end of, read as [`Self::of_actions`]
     /// reads one, its links in order, or the one row of the face alone when it has none; none for
     /// a half-open face. What a watcher of the faces' rows is told of a face that came up or went,
@@ -805,6 +821,45 @@ impl FaceLinkRow {
             mtu,
             group: None,
         })
+    }
+}
+
+/// What the first row of a face keeps as its links are walked: the first link's ends, and how
+/// many links the face has.
+#[cfg(feature = "session-unicast")]
+#[derive(Default)]
+struct FirstLink {
+    ends: Option<RowEnds>,
+    links: usize,
+}
+
+#[cfg(feature = "session-unicast")]
+impl FirstLink {
+    /// The next link of the walk, whose driver lent `link`.
+    fn see(&mut self, link: Option<LinkEnds<'_>>) {
+        if self.ends.is_none() {
+            self.ends = Some(RowEnds::lent(link));
+        }
+        // A count of the links a face holds, each a link the session admitted: it cannot reach
+        // the width of the count, and a saturated one would still be a bound.
+        self.links = self.links.saturating_add(1);
+    }
+
+    /// The first row of the face whose facts `face` holds, a row of no link: the first link's,
+    /// or, with none seen, the face alone, with no kind and no MTU.
+    fn row_of(self, face: FaceLinkRow) -> FaceLinkRow {
+        match self.ends {
+            Some(ends) => FaceLinkRow {
+                links: self.links,
+                ends,
+                ..face
+            },
+            None => FaceLinkRow {
+                kind: None,
+                mtu: 0,
+                ..face
+            },
+        }
     }
 }
 
@@ -1656,6 +1711,45 @@ mod tests {
             RowEnds::None,
             "a driver that lends no ends"
         );
+    }
+
+    /// The first row of a face is its first link's, counting every link the walk saw, and a face
+    /// whose walk saw no link is the face alone, with no kind and no MTU. Turned red by a first row
+    /// that keeps a later link's ends, counts only the links up to the one it keeps, or keeps the
+    /// face's kind and MTU for a face with no link.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_faces_first_row_is_its_first_link_counting_every_link() {
+        let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
+        let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
+        let other = core::net::SocketAddr::from(([10, 0, 0, 3], 7448));
+        let face = FaceLinkRow {
+            kind: Some(LinkKind::Tcp),
+            mtu: 2048,
+            ..FaceLinkRow::of_face_alone(&face_of("a", "b"))
+        };
+        let mut first = FirstLink::default();
+        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)));
+        first.see(Some(LinkEnds::ip(LinkKind::Tcp, local, other)));
+        first.see(None);
+        let row = first.row_of(face.clone());
+        assert_eq!((row.link, row.links), (0, 3));
+        assert_eq!(
+            row.ends,
+            RowEnds::lent(Some(LinkEnds::ip(LinkKind::Tcp, local, peer)))
+        );
+        assert_eq!(
+            (row.kind, row.mtu, row.zid),
+            (Some(LinkKind::Tcp), 2048, face.zid)
+        );
+        let alone = FirstLink::default().row_of(face.clone());
+        assert_eq!((alone.link, alone.links), (0, 0));
+        assert_eq!(alone.ends, RowEnds::None);
+        assert_eq!((alone.kind, alone.mtu, alone.zid), (None, 0, face.zid));
+        let mut unlent = FirstLink::default();
+        unlent.see(None);
+        let row = unlent.row_of(face);
+        assert_eq!((row.links, row.ends, row.mtu), (1, RowEnds::None, 2048));
     }
 
     #[cfg(feature = "session-multicast")]

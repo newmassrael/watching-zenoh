@@ -697,8 +697,8 @@ mod tests {
         let (mut lent, lent_log) = recording();
         let decoded = ResponseView::decode(&mut SceCursor::new(&wire)).expect("the record decodes");
         lent.dispatch_iteration_event(
-            IterationEvent::InPlace(InPlaceRecord::response_of_frame(
-                &decoded,
+            IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Response(&decoded),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,

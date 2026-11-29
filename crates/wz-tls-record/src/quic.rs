@@ -1234,8 +1234,13 @@ pub mod frames {
         /// How many delivered bytes were let go of ([`Self::release`]): the
         /// stream offset of `ready`'s first byte.
         released: u64,
-        /// Pieces held for a hole ahead of them, keyed by their offset.
-        held: BTreeMap<u64, Vec<u8>>,
+        /// Which capture packet carried the delivered bytes: `(stream offset,
+        /// packet)`, oldest first, each from its offset to the next one's (to
+        /// [`Self::delivered`] for the last), over the bytes of `ready`.
+        carriers: Vec<(u64, usize)>,
+        /// Pieces held for a hole ahead of them, keyed by their offset, each
+        /// with the capture packet that carried it.
+        held: BTreeMap<u64, (usize, Vec<u8>)>,
         /// How many bytes are held.
         held_bytes: usize,
         /// The ceiling on held bytes; `None` is unbounded.
@@ -1255,8 +1260,8 @@ pub mod frames {
             }
         }
 
-        /// Offer one piece's ORDERING FACTS. Returns how many bytes became
-        /// deliverable.
+        /// Offer one piece's ORDERING FACTS, and the capture packet that
+        /// carried it. Returns how many bytes became deliverable.
         ///
         /// R311y698 — takes the offset, the bytes and the FIN rather than a
         /// [`StreamPiece`], and that is a prevention rather than a style. A
@@ -1265,7 +1270,11 @@ pub mod frames {
         /// like a retransmission of the stream's first bytes and be silently
         /// dropped. Asking for the three facts an ordering needs means a caller
         /// with a datagram in hand has nothing to pass.
-        pub fn push(&mut self, offset: u64, data: &[u8], fin: bool) -> usize {
+        ///
+        /// `carrier` stays with the bytes, so a piece held behind a hole is
+        /// still named by the packet that carried it once a later packet fills
+        /// the hole ([`Self::carriers_from`]).
+        pub fn push(&mut self, offset: u64, data: &[u8], fin: bool, carrier: usize) -> usize {
             if fin {
                 self.finished = true;
             }
@@ -1279,6 +1288,7 @@ pub mod frames {
             }
             if start <= before {
                 let skip = (before - start) as usize;
+                self.note_carrier(before, carrier);
                 self.ready.extend_from_slice(&data[skip..]);
                 self.drain_held();
             } else if self
@@ -1286,7 +1296,7 @@ pub mod frames {
                 .is_none_or(|cap| self.held_bytes + data.len() <= cap)
             {
                 self.held_bytes += data.len();
-                self.held.insert(start, data.to_vec());
+                self.held.insert(start, (carrier, data.to_vec()));
             } else {
                 self.dropped += data.len();
             }
@@ -1300,14 +1310,47 @@ pub mod frames {
                 if offset > at {
                     break;
                 }
-                let piece = self.held.remove(&offset).expect("just seen");
+                let (carrier, piece) = self.held.remove(&offset).expect("just seen");
                 self.held_bytes -= piece.len();
                 let end = offset + piece.len() as u64;
                 if end > at {
                     let skip = (at - offset) as usize;
+                    self.note_carrier(at, carrier);
                     self.ready.extend_from_slice(&piece[skip..]);
                 }
             }
+        }
+
+        /// Say the bytes delivered from stream offset `at` on came in packet
+        /// `carrier`; a packet that carried the bytes before them too goes on
+        /// with its entry.
+        fn note_carrier(&mut self, at: u64, carrier: usize) {
+            if self.carriers.last().map(|&(_, last)| last) != Some(carrier) {
+                self.carriers.push((at, carrier));
+            }
+        }
+
+        /// Which capture packet carried each delivered byte from stream offset
+        /// `from` on, as `(stream offset, packet)`, oldest first: from that
+        /// offset to the next one's (to [`Self::delivered`] for the last) every
+        /// byte came in that packet. The first entry is the one in force at
+        /// `from`, starting at `from`; nothing for an offset past the delivered
+        /// bytes or before [`Self::start`].
+        ///
+        /// A byte is named by the packet whose frame carried it, not by the one
+        /// that made it deliverable: a piece that waited behind a hole keeps its
+        /// own packet when a later one fills the hole.
+        pub fn carriers_from(&self, from: u64) -> impl Iterator<Item = (u64, usize)> + '_ {
+            let in_reach = from >= self.start() && from < self.delivered();
+            let begun = self.carriers.partition_point(|&(offset, _)| offset <= from);
+            let first = if in_reach {
+                begun.saturating_sub(1)
+            } else {
+                self.carriers.len()
+            };
+            self.carriers[first..]
+                .iter()
+                .map(move |&(offset, carrier)| (offset.max(from), carrier))
         }
 
         /// The contiguous bytes delivered and not yet released, which begin at
@@ -1334,6 +1377,7 @@ pub mod frames {
         pub fn release(&mut self) {
             self.released = self.delivered();
             self.ready = Vec::new();
+            self.carriers = Vec::new();
         }
 
         /// Bytes held for a hole ahead of them.
@@ -1548,7 +1592,7 @@ mod frame_tests {
         let mut r = StreamReassembler::new(None);
 
         assert_eq!(
-            r.push(5, b" world", false),
+            r.push(5, b" world", false, 1),
             0,
             "a piece behind a hole delivers nothing"
         );
@@ -1556,7 +1600,7 @@ mod frame_tests {
         assert_eq!(r.stream(), b"", "nothing is delivered early");
 
         assert_eq!(
-            r.push(0, b"hello", true),
+            r.push(0, b"hello", true, 2),
             11,
             "the hole filling releases both"
         );
@@ -1569,7 +1613,7 @@ mod frame_tests {
 
         // A RETRANSMISSION adds nothing: QUIC may resend, and a reader that
         // appended it again would invent bytes nobody sent.
-        assert_eq!(r.push(0, b"hello", true), 0);
+        assert_eq!(r.push(0, b"hello", true, 3), 0);
         assert_eq!(r.stream(), b"hello world");
     }
 
@@ -1582,7 +1626,7 @@ mod frame_tests {
     #[test]
     fn the_hold_is_bounded_and_says_what_it_refused() {
         let mut r = StreamReassembler::new(Some(4));
-        assert_eq!(r.push(100, b"12345", false), 0);
+        assert_eq!(r.push(100, b"12345", false, 1), 0);
         // ANTI-VACUITY: nothing was held, so the drop is the bound biting and
         // not an empty hold reporting itself.
         assert_eq!(r.buffered(), 0, "the piece did not fit");
@@ -1595,18 +1639,59 @@ mod frame_tests {
     #[test]
     fn a_released_prefix_leaves_the_coordinates_where_they_were() {
         let mut r = StreamReassembler::new(None);
-        assert_eq!(r.push(0, b"hello", false), 5);
+        assert_eq!(r.push(0, b"hello", false, 1), 5);
         r.release();
         assert_eq!(r.stream(), b"", "the released bytes are let go of");
         assert_eq!((r.start(), r.delivered()), (5, 5));
 
-        assert_eq!(r.push(0, b"hello", false), 0, "a resend is still one");
-        assert_eq!(r.push(3, b"lo, w", false), 3, "an overlap adds its tail");
+        assert_eq!(r.push(0, b"hello", false, 2), 0, "a resend is still one");
+        assert_eq!(r.push(3, b"lo, w", false, 3), 3, "an overlap adds its tail");
         assert_eq!(r.stream(), b", w");
-        assert_eq!(r.push(10, b"ld", false), 0, "a hole holds what follows");
-        assert_eq!(r.push(8, b"or", false), 4, "and filling it delivers both");
+        assert_eq!(r.push(10, b"ld", false, 4), 0, "a hole holds what follows");
+        assert_eq!(
+            r.push(8, b"or", false, 5),
+            4,
+            "and filling it delivers both"
+        );
         assert_eq!(r.stream(), b", world");
         assert_eq!((r.start(), r.delivered()), (5, 12));
+    }
+
+    /// EACH DELIVERED BYTE IS NAMED BY THE PACKET THAT CARRIED IT, and not by
+    /// the one that made it deliverable: "ld", carried in packet 4 and held
+    /// behind a hole, keeps packet 4 when packet 5 fills the hole ahead of it.
+    /// A resend adds no entry, a packet that carried the bytes before it too
+    /// goes on with its entry, a read from inside an entry starts there, and a
+    /// release lets the entries go with the bytes.
+    #[test]
+    fn a_byte_held_behind_a_hole_keeps_the_packet_that_carried_it() {
+        let collect = |r: &StreamReassembler, from: u64| r.carriers_from(from).collect::<Vec<_>>();
+        let mut r = StreamReassembler::new(None);
+        assert_eq!(r.push(0, b"hel", false, 1), 3);
+        assert_eq!(r.push(3, b"lo", false, 1), 2, "one packet, two frames");
+        assert_eq!(r.push(10, b"ld", false, 4), 0, "held behind a hole");
+        assert_eq!(r.push(0, b"hello", false, 6), 0, "a resend");
+        assert_eq!(r.push(3, b"lo, wor", false, 5), 7, "fills the hole");
+        assert_eq!(r.stream(), b"hello, world");
+        assert_eq!(
+            collect(&r, 0),
+            [(0, 1), (5, 5), (10, 4)],
+            "the held bytes keep packet 4, the resend names nothing"
+        );
+        assert_eq!(collect(&r, 7), [(7, 5), (10, 4)], "read from inside one");
+        assert!(
+            collect(&r, 12).is_empty(),
+            "nothing past the delivered bytes"
+        );
+
+        r.release();
+        assert!(collect(&r, 0).is_empty(), "released with the bytes");
+        assert_eq!(r.push(12, b"!", true, 7), 1);
+        assert_eq!(collect(&r, 12), [(12, 7)]);
+        assert!(
+            collect(&r, 5).is_empty(),
+            "nothing before the first byte kept"
+        );
     }
 }
 

@@ -161,14 +161,16 @@ mod watched {
         let order: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = Arc::clone(&order);
         engine
-            .declare_subscriber_on_wire(
+            .declare_entity_on_wire(
                 "demo/w/push",
                 WireKey::literal(),
-                Locality::Any,
                 None,
-                SubscriberSink::shared(move |_: &dyn SampleView| {
-                    into.lock().unwrap().push("sample".to_owned());
-                }),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                        into.lock().unwrap().push("sample".to_owned());
+                    }),
+                },
             )
             .expect("the session declares the subscriber");
         let early = Log::new();
@@ -516,12 +518,20 @@ mod watched {
             .declare_decl_watch(DeclPlane::Subscribers, DeclWatchSink::Shared(watched))
             .expect("a watch of subscribers");
         engine
-            .declare_subscriber_on_wire("demo/**", WireKey::literal(), Locality::Any, None, {
-                let order = Arc::clone(&order);
-                SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                    order.lock().unwrap().push("sample");
-                })
-            })
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: {
+                        let order = Arc::clone(&order);
+                        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                            order.lock().unwrap().push("sample");
+                        })
+                    },
+                },
+            )
             .expect("declared");
         router.send(Command::DeclareSubscriber(3, "demo/w/order"));
         router.send(Command::Push("demo/w/order", b"x"));

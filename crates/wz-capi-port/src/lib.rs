@@ -79,10 +79,13 @@ use wz_session_core::sink::{SampleRef, SampleView};
 
 pub mod cancellation;
 pub mod decl_watch;
+mod declare_request;
 mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
@@ -138,13 +141,16 @@ pub mod sync;
 pub mod time_base;
 pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+pub use declare_request::{
+    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
+};
 pub use deliveries::EngineDeliveries;
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    DeclarationReach, EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
-    Tickers,
+    EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine, Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -153,8 +159,8 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    HeldQueryId, QblId, QueryHolder, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback,
-    SharedQueryFn,
+    CQueryCallback, CQueryMarshal, HeldQueryId, QblId, QueryHolder, QueryableSink,
+    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
@@ -471,11 +477,15 @@ pub type TickerId = u64;
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
-    /// A Rust program's closure, shared ([`Self::shared`]).
+    /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
+    /// subscriber's: a C library over the cooperative engine hands its jobs as plain functions
+    /// alone, so its table's run and drop of a job carry no shared arm.
+    #[cfg(feature = "shared-sinks")]
     Shared(Arc<SharedTickFn>),
 }
 
-/// A Rust program's periodic job, as [`Tick::Shared`] shares it.
+/// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
+/// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
 
 /// The parts of a job given as a plain function ([`Tick::Raw`]).
@@ -514,6 +524,7 @@ impl Tick {
     }
 
     /// A Rust program's closure, shared.
+    #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self::Shared(Arc::new(call))
     }
@@ -524,6 +535,7 @@ impl Tick {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now, and the engine
             // makes one at a time.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context) },
+            #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(),
         }
     }
@@ -531,6 +543,7 @@ impl Tick {
     /// The job as a shared closure, for an engine that runs it in a task of its own: a raw job is
     /// let go of with the last count of the closure.
     pub fn into_shared(self) -> Arc<SharedTickFn> {
+        #[cfg(feature = "shared-sinks")]
         if let Self::Shared(call) = &self {
             return Arc::clone(call);
         }
@@ -1040,9 +1053,11 @@ pub struct WireKey {
     keeps: Keeps,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
     /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
-    /// ([`Self::with_own`]). Named with the row its holder holds it at, so an engine reads it
-    /// there rather than search the declarations for the id.
+    /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
+    /// an engine reads it there rather than search the declarations for the id.
     own: wz_session_core::session_tables::KeyexprRef,
+    /// Whether the caller hands the record the hold it took of `own` ([`Self::handing_own`]).
+    own_handed: bool,
     /// The row of the session's tables the declaration `mapping_id` was found at, by the holder
     /// that made the key ([`Self::at_row`]): an engine reads the declaration there while the row
     /// still holds the id, and searches for the id otherwise.
@@ -1123,7 +1138,10 @@ impl core::fmt::Debug for WireKey {
             .field("suffix", &self.suffix);
         #[cfg(feature = "key-anchors")]
         key.field("keeps", &!matches!(self.keeps, Keeps::Nothing));
-        key.field("own", &self.own).field("row", &self.row).finish()
+        key.field("own", &self.own)
+            .field("own_handed", &self.own_handed)
+            .field("row", &self.row)
+            .finish()
     }
 }
 
@@ -1314,6 +1332,20 @@ impl KeyHold {
             row: _,
             head: _,
         } = self;
+    }
+
+    /// Let go of a hold `session`'s record of an entity took over: the key the entity was declared
+    /// with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so the record
+    /// gives it back with its row, and this holder gives it back to no one. A session that tallies
+    /// the holds it handed out is told this one left its holders
+    /// ([`KeyHolds::counted_at_row`]).
+    pub fn handed_over<H: KeyHolds + ?Sized>(self, session: &H) {
+        let Self {
+            mapping_id: _,
+            row: _,
+            head: _,
+        } = self;
+        session.counted_at_row(-1);
     }
 }
 
@@ -1549,6 +1581,7 @@ impl WireKey {
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
+            own_handed: false,
             row: None,
         }
     }
@@ -1578,6 +1611,7 @@ impl WireKey {
             suffix,
             keeps: Keeps::Anchor { _held: kept },
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
+            own_handed: false,
             row: None,
         }
     }
@@ -1604,6 +1638,7 @@ impl WireKey {
             #[cfg(feature = "key-anchors")]
             keeps: Keeps::Nothing,
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
+            own_handed: false,
             row: None,
         }
     }
@@ -1654,10 +1689,26 @@ impl WireKey {
 
     /// This key, naming besides what goes on the wire `mapping_id`, the declaration of the key of
     /// the entity it announces, which the entity's record holds for as long as it stands, as
-    /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself.
-    /// `own` names it with the row its holder holds it at, or by its id alone where none knows one.
+    /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself,
+    /// and the record takes one of its own. `own` names it with the row its holder holds it at,
+    /// or by its id alone where none knows one.
     pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
         self.own = own;
+        self.own_handed = false;
+        self
+    }
+
+    /// This key, naming as the declaration of the key of the entity it announces the one `hold`
+    /// holds, and handing the entity's record that hold: an engine whose declaration of the entity
+    /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
+    /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
+    /// it back. A hold that holds nothing names the declaration and hands nothing.
+    pub fn handing_own(mut self, hold: &KeyHold) -> Self {
+        self.own = wz_session_core::session_tables::KeyexprRef {
+            id: hold.mapping_id,
+            row: hold.row,
+        };
+        self.own_handed = hold.row.is_some();
         self
     }
 
@@ -1686,6 +1737,12 @@ impl WireKey {
     /// holds it at ([`Self::with_own`]): what an engine reads it by.
     pub fn own_declared(&self) -> wz_session_core::session_tables::KeyexprRef {
         self.own
+    }
+
+    /// Whether the caller hands the entity's record the hold it took of the declaration of the
+    /// entity's own key ([`Self::handing_own`]).
+    pub fn hands_own(&self) -> bool {
+        self.own_handed
     }
 
     /// What the key kept alive, the key let go of: the one place an anchor leaves a key, so the
@@ -2333,6 +2390,45 @@ mod tests {
         }
     }
 
+    /// A key that hands its entity's record a hold names the hold's declaration at its row and
+    /// says it hands it; one named by `with_own` hands nothing, and neither does a hold that holds
+    /// nothing.
+    ///
+    /// # Control
+    ///
+    /// A `handing_own` that leaves `own_handed` unset reds the first `hands_own`; a `with_own`
+    /// after it that keeps the mark reds the second; one that marks a hold of no row reds the last.
+    #[test]
+    fn a_key_hands_its_record_the_hold_it_names_and_only_a_hold_that_holds() {
+        use wz_session_core::session_tables::KeyexprRef;
+        let row = wz_session_core::slot_map::Handle::from_bits(
+            core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
+        )
+        .expect("a row's bits");
+        let hold = KeyHold::taken(5, row);
+        let key = WireKey::literal().handing_own(&hold);
+        assert!(key.hands_own(), "the hold is handed");
+        assert_eq!(
+            key.own_declared(),
+            KeyexprRef {
+                id: 5,
+                row: Some(row)
+            }
+        );
+        let named = key.with_own(KeyexprRef::by_id(5));
+        assert!(
+            !named.hands_own(),
+            "a declaration named alone is not handed"
+        );
+        hold.outlived_its_session();
+        let empty = KeyHold::taken(6, row).unheld();
+        assert!(!WireKey::literal().handing_own(&empty).hands_own());
+        assert_eq!(
+            WireKey::literal().handing_own(&empty).own_declared(),
+            KeyexprRef::by_id(6)
+        );
+    }
+
     /// A key names its declaration with the row its holder gave, kept through `keeping` and
     /// `with_own`, and with none when no holder gave one. Turned red by a key that drops the row
     /// it was given, or by a `declared` that names another id than the wire's.
@@ -2678,7 +2774,8 @@ mod tests {
     fn a_job_on_an_engine_of_its_own_type_stops_with_its_handle() {
         use core::sync::atomic::Ordering;
         let jobs = Arc::new(CountedJobs::default());
-        let job = || Tick::shared(|| true);
+        // SAFETY: the job's function reads no context and lets nothing go.
+        let job = || unsafe { Tick::raw(goes_on, core::ptr::null_mut(), None) };
         let held: Ticker<Arc<CountedJobs>> =
             Ticker::start_on(Arc::clone(&jobs), 5, job()).expect("started");
         assert_eq!(Arc::strong_count(&jobs), 2, "the handle keeps the engine");
@@ -2715,6 +2812,11 @@ mod tests {
     struct RawRuns {
         runs: core::sync::atomic::AtomicUsize,
         drops: core::sync::atomic::AtomicUsize,
+    }
+
+    /// A raw job's run that reads nothing and goes on.
+    unsafe fn goes_on(_context: *mut core::ffi::c_void) -> bool {
+        true
     }
 
     /// A raw job's run: counted, and it goes on for its first two.

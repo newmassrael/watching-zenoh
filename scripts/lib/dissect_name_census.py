@@ -326,6 +326,11 @@ OWN_VOCABULARY = {
     "distance": "the hop distance to that queryable, bits 8..24 of the same "
     "z64 -- upstream's own field name, and the ordering key a BestMatching "
     "route is chosen by",
+    "from_default": "set on a reading the wire did not carry: the "
+    "`queryable_info` a DeclareQueryable shows when its chain omits the "
+    "extension, read from the protocol's default as every receiver reads the "
+    "omission. Not a codec field: the codec decodes what was sent, and an "
+    "omission has no field. Absent wherever the reading came off the wire",
 }
 
 # AWAITING: codec fields no walker emits yet, each with WHY. Rule 3 makes closing

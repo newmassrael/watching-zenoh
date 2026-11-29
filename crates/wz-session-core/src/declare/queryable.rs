@@ -18,12 +18,8 @@ use crate::bounded::{Profile, Static, Storage};
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use wz_codecs::lent::DeclareVariant;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "alloc")]
 use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
@@ -117,6 +113,12 @@ pub struct QuerierCriterion {
     /// ordinary target; pico's rule is intersection for both. A consumer that answers to
     /// zenoh's rule sets it; the default is the pico rule.
     pub remote_includes: bool,
+    /// Whether the session's own queryables count whatever origin each accepts, as zenoh's
+    /// session counts them (`zenoh/src/api/session.rs` @ `fn matching_status_local`), and
+    /// not only those that answer the session itself, as zenoh-pico does. Kept only where a
+    /// half is shared, as the publisher's criterion keeps it.
+    #[cfg(feature = "shared-application-half")]
+    pub local_any_origin: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -138,7 +140,32 @@ impl QuerierCriterion {
             locality,
             complete_required,
             remote_includes: false,
+            #[cfg(feature = "shared-application-half")]
+            local_any_origin: false,
         })
+    }
+
+    /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
+    #[cfg(feature = "shared-application-half")]
+    pub fn with_local_any_origin(mut self, any_origin: bool) -> Self {
+        self.local_any_origin = any_origin;
+        self
+    }
+
+    /// The local half of the verdict: whether the querier admits a local destination and one of
+    /// the session's own queryables in `tables` answers it under its target, counted by the rule
+    /// the criterion names.
+    #[inline]
+    pub fn matches_local<T: crate::query::LocalQueryables>(&self, tables: &T) -> bool {
+        if !self.locality.allows_local() {
+            return false;
+        }
+        #[cfg(feature = "shared-application-half")]
+        if self.local_any_origin {
+            return tables
+                .has_local_queryable_any_origin(self.keyexpr.as_str(), self.complete_required);
+        }
+        tables.has_local_queryable(self.keyexpr.as_str(), self.complete_required)
     }
 
     /// This criterion with the rule of [`Self::remote_includes`] set as `includes` says.
@@ -254,31 +281,6 @@ impl RemoteQueryablePeer<Profile> {
     #[cfg(all(feature = "alloc", not(feature = "bounded-heapless")))]
     pub fn new() -> Self {
         Self::default()
-    }
-}
-
-#[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-impl RemoteQueryablePeer<crate::bounded::Lent> {
-    /// Keep the queryables the peer declares from here on in rows of `rows`, the session's: a pool
-    /// the faces share, or a span of this table's own. What the table held elsewhere is forgotten
-    /// first.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<crate::id_map::PeerDeclaration<crate::bounded::Lent>>,
-        >,
-    ) {
-        self.0.keep_rows_in(rows);
-    }
-
-    /// Keep the repeats of the queryables the peer declares from here on in rows of `repeats`, the
-    /// session's: a pool the faces share, or a span of this table's own.
-    #[cfg(feature = "alloc")]
-    pub fn keep_repeat_rows_in(
-        &mut self,
-        repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
-    ) {
-        self.0.keep_repeat_rows_in(repeats);
     }
 }
 
@@ -927,11 +929,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration
     /// as it is decoded where its frame lies.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
@@ -1055,6 +1053,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             peer_keyexpr_table,
             local,
         );
+    }
+
+    /// [`Self::dispatch_iteration_event_of_kind`] for one record lent where its frame lies, what
+    /// a dispatch that tells the record's kind hands a Declare to.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0
+            .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
     }
 }
 

@@ -1104,6 +1104,18 @@ ONLY_CAPI = {
         "no container and has nothing to release.",
         (),
     ),
+    # An open handle letting go of the containers its capture tool deleted.
+    # Filed in the round that added the symbol.
+    "an OPEN handle letting go of the containers its capture tool deleted": (
+        "wz_dissect_live_release_containers",
+        "DELIBERATE, for the reason the row for a handle going on into the next "
+        "container gives: the door exists for a linking consumer that follows a "
+        "capture written as rotating files and keeps one dissection across them, "
+        "so when the tool deletes the oldest files the handle must let go of what "
+        "it kept from them. The command line reads files that stay and holds no "
+        "handle across a rotation.",
+        (),
+    ),
     # What an open handle holds now, beside its ceilings. Filed in the round
     # that added the symbol.
     "what an OPEN handle still HOLDS, beside its ceilings": (

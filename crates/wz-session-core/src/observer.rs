@@ -207,6 +207,12 @@ impl AppHalf {
         Self::Own(SlotObserver::new())
     }
 
+    /// Whether the half is the one the faces of a node share.
+    #[cfg(all(feature = "interest-future", feature = "declare-subscriber"))]
+    fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
     /// Run `f` over the half, held for the call where it is shared.
     fn with<R>(&mut self, f: impl FnOnce(&mut SlotObserver) -> R) -> R {
         match self {
@@ -560,19 +566,33 @@ impl ApplicationLayerObserver {
     /// A face's observer over `half`, the application half the faces of one node share, its own
     /// tables held to `limits` as [`Self::with_limits`] holds them: what each face of the node is
     /// opened with, so a program's entity is registered once for all of them. The half is taken
-    /// after this observer whenever both are held.
+    /// after this observer whenever both are held. The half keeps the limits it was made with: a
+    /// face opened later does not hold what the node already registered to its own.
     #[cfg(feature = "shared-application-half")]
     pub fn sharing(
         half: alloc::sync::Arc<dyn HalfLock>,
         limits: &crate::limits::SessionLimits,
     ) -> Self {
-        Self::over(AppHalf::Shared(half)).limited(limits)
+        Self::over(AppHalf::Shared(half)).limited_own(limits)
+    }
+
+    /// Say which link this face came in on: the rows of the shared half hear its peer, and are
+    /// told to it, by their links ([`crate::link_restriction::RowLinks::admits`]).
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
+        self.peers.set_face_link(face);
     }
 
     /// This observer, each of its tables held to `limits`.
     fn limited(self, limits: &crate::limits::SessionLimits) -> Self {
         let mut observer = self;
         observer.app.with(|app| app.limit_to(limits));
+        observer.limited_own(limits)
+    }
+
+    /// This observer, the tables it holds apart from the application half held to `limits`.
+    fn limited_own(self, limits: &crate::limits::SessionLimits) -> Self {
+        let mut observer = self;
         observer.peers.limit_to(limits);
         observer.requesters.limit_to(limits);
         observer.querier_max_pending_queries = limits.querier_max_pending_queries_held();
@@ -719,11 +739,33 @@ impl ApplicationLayerObserver {
         allowed_origin: crate::locality::Locality,
         sink: crate::sink::BoxedSink,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
+        self.register_subscriber_linked(
+            keyexpr_pattern,
+            allowed_origin,
+            crate::link_restriction::RowLinks::ANY,
+            sink,
+        )
+    }
+
+    /// [`Self::register_subscriber`] of a subscriber that hears, and is told to, only the faces
+    /// whose links `links` admits: what a host that opens several faces over one shared half
+    /// registers an entity restricted to some links with.
+    pub fn register_subscriber_linked(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: crate::link_restriction::RowLinks,
+        sink: crate::sink::BoxedSink,
+    ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
         let peers = &mut self.peers.subscribers;
         self.app.with(|app| {
-            app.tables
-                .subscribers
-                .register_sink_for(peers, keyexpr_pattern, allowed_origin, sink)
+            app.tables.subscribers.register_sink_for_linked(
+                peers,
+                keyexpr_pattern,
+                allowed_origin,
+                links,
+                sink,
+            )
         })
     }
 
@@ -814,6 +856,7 @@ impl ApplicationLayerObserver {
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         interest: &crate::transport_profile::owned::InterestOwned,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        to: crate::link_restriction::FaceLink,
     ) {
         if !interest.c() {
             return;
@@ -836,6 +879,7 @@ impl ApplicationLayerObserver {
             pattern.as_deref(),
             body.ag(),
             staged,
+            to,
         );
     }
 
@@ -844,7 +888,6 @@ impl ApplicationLayerObserver {
     /// mapping drops), its key resolved by the rule both forms share
     /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed`]).
     #[cfg(all(
-        feature = "rx-lent-control",
         feature = "query-queryable",
         feature = "declare-queryable",
         any(feature = "liveliness-token", feature = "declare-subscriber"),
@@ -855,6 +898,7 @@ impl ApplicationLayerObserver {
         staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         interest: &wz_codecs::interest::InterestView<'_>,
         peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        to: crate::link_restriction::FaceLink,
     ) {
         if !interest.c() {
             return;
@@ -879,7 +923,13 @@ impl ApplicationLayerObserver {
             },
             None => None,
         };
-        queryables.respond_to_queryable_interest(interest.interest_id, pattern, body.ag(), staged);
+        queryables.respond_to_queryable_interest(
+            interest.interest_id,
+            pattern,
+            body.ag(),
+            staged,
+            to,
+        );
     }
 
     /// How many inbound liveliness-token Interests had their reply chain
@@ -928,8 +978,26 @@ impl ApplicationLayerObserver {
         event: IterationEvent<'_, '_>,
         then: impl FnOnce(&mut PeerTables) -> Rt,
     ) -> Rt {
+        #[cfg(all(
+            feature = "shared-application-half",
+            feature = "interest-future",
+            feature = "declare-subscriber"
+        ))]
+        let shared = self.app.is_shared();
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
         let out = self.app.with(|app| {
+            // The subscriptions another face registered in a shared half since this face last
+            // looked owe its peer the FUTURE half of its interests: a registration stages them
+            // for the registering face's peer alone. A half of one face is reconciled as it is
+            // registered in.
+            #[cfg(all(
+                feature = "shared-application-half",
+                feature = "interest-future",
+                feature = "declare-subscriber"
+            ))]
+            if shared {
+                peers.subscribers.reconcile(&app.tables.subscribers);
+            }
             app.dispatch_event(&mut (), &mut *peers, requesters, event);
             then(peers)
         });
@@ -951,6 +1019,7 @@ impl ApplicationLayerObserver {
         {
             for message in crate::driver_loop::owned_records(messages).unwrap_or_default() {
                 if let crate::network_message::NetworkMessage::Interest(interest) = message {
+                    let to = self.peers.queries.face_link();
                     let staged = &mut self.pending_queryable_replies;
                     let spaces = self.peers.subscribers.mapping_spaces();
                     self.app.read(|app| {
@@ -959,6 +1028,7 @@ impl ApplicationLayerObserver {
                             staged,
                             interest,
                             spaces,
+                            to,
                         )
                     });
                 }
@@ -966,7 +1036,6 @@ impl ApplicationLayerObserver {
         }
         // The same Interest lent where its frame lies, on a build that lends control records.
         #[cfg(all(
-            feature = "rx-lent-control",
             feature = "query-queryable",
             feature = "declare-queryable",
             any(feature = "liveliness-token", feature = "declare-subscriber"),
@@ -974,6 +1043,7 @@ impl ApplicationLayerObserver {
         ))]
         if let IterationEvent::InPlace(record) = event {
             if let Some(interest) = record.interest() {
+                let to = self.peers.queries.face_link();
                 let staged = &mut self.pending_queryable_replies;
                 let spaces = self
                     .peers
@@ -986,6 +1056,7 @@ impl ApplicationLayerObserver {
                         staged,
                         interest,
                         spaces,
+                        to,
                     )
                 });
             }
@@ -1036,6 +1107,19 @@ impl ApplicationLayerObserver {
         let peers = &mut self.peers;
         self.app
             .with(|app| app.flush_declarations_on_link_loss(peers))
+    }
+
+    /// The link of this face is lost: [`Self::flush_declarations_on_link_loss`] and
+    /// [`Self::flush_liveliness_on_link_loss`] in one hold of the application half. In a half the
+    /// faces share, a matching watch loses this face's peer's vote in the step that retracts what
+    /// the peer declared, so a watch that only this peer held flips to `false` and fires, and no
+    /// other face reads the half between the two. Returns the declarations and tokens retracted.
+    pub fn flush_on_link_loss(&mut self) -> usize {
+        let peers = &mut self.peers;
+        self.app.with(|app| {
+            let declarations = app.flush_declarations_on_link_loss(&mut *peers);
+            declarations.saturating_add(app.flush_liveliness_on_link_loss(&mut (), &mut *peers))
+        })
     }
 
     /// R311gi gc-2c — fan an [`IterationEvent`] into the statechart
@@ -1606,6 +1690,180 @@ mod tests {
             )))]);
             crate::driver_loop::deliver_frame(&outcome, |event| observer.dispatch_event(event));
             assert_eq!(fired.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    // A face over a shared half catches up on what another face registered in the dispatch that
+    // delivers its next record: the fan reconciles before it dispatches, and every record a face
+    // delivers goes through the fan.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "interest-future",
+        feature = "declare-subscriber",
+        feature = "pubsub-put"
+    ))]
+    mod shared_half_catch_up {
+        use super::super::{ApplicationLayerObserver, HalfLock};
+        use super::fixtures::make_outcome;
+        use super::push_fixtures::push_literal;
+        use crate::network_message::NetworkMessage;
+        use crate::pubsub::SubInterestReply;
+        use crate::slot_observer::SlotObserver;
+        use alloc::{boxed::Box, sync::Arc, vec};
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Mutex;
+
+        struct TestHalf(Mutex<SlotObserver>);
+
+        // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+        unsafe impl HalfLock for TestHalf {
+            fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+                f(&mut self.0.lock().unwrap());
+            }
+        }
+
+        /// A face whose peer holds a FUTURE subscriber interest stages its answer for a
+        /// subscription another face registered no later than the dispatch that delivers the
+        /// face's next record to that subscription. Red on a fan that does not reconcile a shared
+        /// half's peer side before it dispatches (`peers.subscribers.reconcile`), which leaves the
+        /// answer unstaged after the record was delivered.
+        #[test]
+        fn a_face_catches_up_in_the_dispatch_that_delivers_its_next_record() {
+            let limits = crate::limits::SessionLimits::defaults();
+            let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+            let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+            let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+            carrier.with_parts(|app, face| {
+                face.subscribers.answer_subscriber_interest(
+                    app.subscribers,
+                    7,
+                    Some("home/temp"),
+                    false,
+                    true,
+                    true,
+                )
+            });
+            carrier.with_parts(|_app, face| {
+                let _ = face.subscribers.take_staged_sub_interest_replies();
+            });
+            let delivered = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&delivered);
+            let id = registrar
+                .subscribe("home/temp", move |_sample| {
+                    seen.store(true, Ordering::SeqCst)
+                })
+                .expect("a table of the build's bound has room");
+            let outcome = make_outcome(vec![NetworkMessage::Push(Box::new(push_literal(
+                "home/temp",
+                b"21.0",
+            )))]);
+            crate::driver_loop::deliver_frame(&outcome, |event| carrier.dispatch_event(event));
+            assert!(
+                delivered.load(Ordering::SeqCst),
+                "the carrier delivers its record"
+            );
+            let told = carrier.with_parts(|_app, face| {
+                face.subscribers
+                    .take_staged_sub_interest_replies()
+                    .iter()
+                    .any(|item| {
+                        matches!(
+                            item,
+                            SubInterestReply::Concrete {
+                                interest_id: 7,
+                                subscription_id,
+                            } if *subscription_id == id.as_u64()
+                        )
+                    })
+            });
+            assert!(
+                told,
+                "and its peer's FUTURE answer was staged in that dispatch"
+            );
+        }
+    }
+
+    // A face that loses its link withdraws its peer's votes from the watches of a half it shares,
+    // in the step that retracts what its peer declared.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "session-matching",
+        feature = "declare-subscriber"
+    ))]
+    mod shared_half_link_loss {
+        use super::super::{ApplicationLayerObserver, HalfLock};
+        use super::decl_fixtures::declare_decl_subscriber;
+        use super::fixtures::make_outcome;
+        use crate::declare::matching::BoxedMatchingSink;
+        use crate::network_message::NetworkMessage;
+        use crate::slot_observer::SlotObserver;
+        use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+        use std::sync::Mutex;
+
+        struct TestHalf(Mutex<SlotObserver>);
+
+        // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+        unsafe impl HalfLock for TestHalf {
+            fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+                f(&mut self.0.lock().unwrap());
+            }
+        }
+
+        /// `face`'s peer declares subscriber `id` on `key`, dispatched as a frame of its link.
+        fn declares(face: &mut ApplicationLayerObserver, id: u64, key: &str) {
+            let outcome = make_outcome(vec![NetworkMessage::Declare(Box::new(
+                declare_decl_subscriber(id, key),
+            ))]);
+            crate::driver_loop::deliver_frame(&outcome, |event| face.dispatch_event(event));
+        }
+
+        /// A watch of the shared half that only the lost face's peer matched flips to `false`
+        /// and fires when that face's link is lost, and one another face's peer still matches
+        /// stays `true`. Red on a `flush_on_link_loss` that flushes the tokens and not the
+        /// declarations (`app.flush_declarations_on_link_loss` dropped): the lost peer's vote
+        /// stays in the watch and nothing fires.
+        #[test]
+        fn a_lost_face_withdraws_its_peers_votes_with_its_declarations() {
+            let limits = crate::limits::SessionLimits::defaults();
+            let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+            let mut kept = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+            let mut lost = ApplicationLayerObserver::sharing(half, &limits);
+            let log: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+            for key in ["home/lost", "home/both"] {
+                let log = Arc::clone(&log);
+                kept.with_parts(|app, face| {
+                    app.remote_subscribers.declare_matching_listener(
+                        &*face.remote_subscribers,
+                        key,
+                        BoxedMatchingSink::new(move |matching| {
+                            log.lock().unwrap().push((key, matching));
+                        }),
+                    )
+                })
+                .expect("a short key");
+            }
+            declares(&mut lost, 1, "home/lost");
+            declares(&mut lost, 2, "home/both");
+            declares(&mut kept, 1, "home/both");
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![("home/lost", true), ("home/both", true)],
+                "each watch is matched once its first peer declares"
+            );
+            assert_eq!(
+                lost.flush_on_link_loss(),
+                2,
+                "the lost peer's two declarations"
+            );
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    ("home/lost", true),
+                    ("home/both", true),
+                    ("home/lost", false)
+                ],
+                "the watch only the lost peer held flips; the kept peer still holds the other"
+            );
         }
     }
 
@@ -3198,7 +3456,7 @@ mod queryable_interest_reply_tests {
     /// The same interest lent where its frame lies, on a build that lends control records, is
     /// answered as the owned one is: the queryable stamped with the interest's id, then the
     /// `Final`. A FUTURE-only interest asks no dump and is answered with nothing.
-    #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
+    #[cfg(feature = "rx-control")]
     #[test]
     fn a_lent_queryable_interest_is_answered_as_the_owned_one_is() {
         use crate::driver_loop::InPlaceRecord;
@@ -3221,8 +3479,8 @@ mod queryable_interest_reply_tests {
                 .encode_to_vec();
             let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
                 .expect("decodes");
-            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::interest_of_frame(
-                &view,
+            observer.dispatch_event(IterationEvent::InPlace(InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Interest(&view),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -3684,5 +3942,85 @@ mod shared_half_window_tests {
         assert_eq!(handed, vec![(true, 1)]);
         assert_eq!(observer.pending_final_count(), 0, "the final was taken");
         assert!(!held.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "shared-application-half",
+    feature = "interest-future",
+    feature = "declare-subscriber",
+    feature = "codec-push"
+))]
+mod shared_half_reconcile_tests {
+    use super::*;
+    use crate::driver_loop::DriverLoopOutcome;
+    use crate::pubsub::SubInterestReply;
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    struct TestHalf(Mutex<SlotObserver>);
+
+    // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+    unsafe impl HalfLock for TestHalf {
+        fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+            f(&mut self.0.lock().unwrap());
+        }
+    }
+
+    /// A subscription registered through one face of a shared half is staged, at the next
+    /// dispatch of another face, as the FUTURE answer to the interest that face's peer holds. Red
+    /// on a `fan` that does not reconcile a shared half's peer side before it dispatches.
+    #[test]
+    fn a_face_tells_its_peer_of_a_subscription_another_face_registered() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let half: Arc<dyn HalfLock> = Arc::new(TestHalf(Mutex::new(SlotObserver::new())));
+        let mut registrar = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
+        let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
+        let current = carrier.with_parts(|app, face| {
+            face.subscribers.answer_subscriber_interest(
+                app.subscribers,
+                7,
+                Some("demo/a"),
+                false,
+                true,
+                true,
+            )
+        });
+        assert_eq!(current, 0, "nothing subscribes yet");
+        carrier.with_parts(|_app, face| {
+            let _ = face.subscribers.take_staged_sub_interest_replies();
+        });
+        let id = registrar
+            .with_app(|app| app.subscribers.register("demo/a", |_| {}))
+            .expect("a table of the build's bound has room");
+        let idle = DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: Vec::new(),
+            has_ext: false,
+            extensions: Vec::new(),
+        };
+        carrier.dispatch_event(IterationEvent::Poll(&idle));
+        let told = carrier.with_parts(|_app, face| {
+            face.subscribers
+                .take_staged_sub_interest_replies()
+                .iter()
+                .any(|item| {
+                    matches!(
+                        item,
+                        SubInterestReply::Concrete {
+                            interest_id: 7,
+                            subscription_id,
+                        } if *subscription_id == id.as_u64()
+                    )
+                })
+        });
+        assert!(
+            told,
+            "the carrier's peer is told of the registrar's subscription"
+        );
     }
 }

@@ -56,6 +56,11 @@ mod posix_host {
     pub(crate) type WithSerial<S> =
         wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
 
+    /// The link [`WithSerial`] makes over a tty, which the closed set of the links it wraps places
+    /// as one of its own.
+    #[cfg(feature = "transport-link-serial")]
+    pub(crate) type SerialLink = wz_runtime_posix::serial::PosixSerialLink<wz_capi_coop::LinkCount>;
+
     /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
     /// line.
     #[cfg(feature = "transport-link-serial")]
@@ -71,6 +76,11 @@ mod posix_host {
     /// are dialled and listened on with.
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> = wz_runtime_posix::ws::PosixWsLinks<S, wz_capi_coop::LinkCount>;
+
+    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
+    /// of its own.
+    #[cfg(feature = "transport-link-ws")]
+    pub(crate) type WsLink = wz_runtime_posix::ws::PosixWsLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
@@ -93,6 +103,15 @@ mod posix_host {
     ))]
     pub(crate) type WithUnixpipe<S> =
         wz_runtime_posix::unixpipe::PosixUnixpipeLinks<S, wz_capi_coop::LinkCount>;
+
+    /// The link [`WithUnixpipe`] makes over a FIFO pair, which the closed set of the links it
+    /// wraps places as one of its own.
+    #[cfg(all(
+        feature = "transport-link-unixpipe",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(crate) type UnixpipeLink =
+        wz_runtime_posix::unixpipe::PosixUnixpipeLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and links over the host's named FIFOs beside them, made and locked as zenoh's
     /// unixpipe link makes and locks its own.
@@ -186,6 +205,11 @@ mod windows_host {
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> =
         wz_runtime_posix::windows::ws::WindowsWsLinks<S, wz_capi_coop::LinkCount>;
+
+    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
+    /// of its own.
+    #[cfg(feature = "transport-link-ws")]
+    pub(crate) type WsLink = wz_runtime_posix::windows::ws::WindowsWsLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over Winsock's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
@@ -314,7 +338,7 @@ pub(crate) use zephyr_host::*;
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]
 mod scouting {
     use wz_capi_port::ScoutAsk;
-    use wz_session_core::scouting_host::{HelloRow, HelloTable, ScoutedHello};
+    use wz_session_core::scouting_host::{HelloRow, HelloTable};
 
     use super::Datagram;
 
@@ -332,12 +356,12 @@ mod scouting {
         wz_capi_coop::scout_datagram::run_scout::<Datagram, _>(clock, ask, table, buffer, on_hello)
     }
 
-    pub(crate) fn scout_first<C: wz_capi_coop::ClockSource + Clone>(
+    pub(crate) fn scout_first<'t, C: wz_capi_coop::ClockSource + Clone>(
         clock: &C,
         ask: ScoutAsk,
-        table: &mut HelloTable,
+        table: &'t mut HelloTable,
         buffer: &mut [u8],
-    ) -> Option<ScoutedHello> {
+    ) -> Option<&'t HelloRow> {
         wz_capi_coop::scout_datagram::scout_first::<Datagram, _>(clock, ask, table, buffer)
     }
 }

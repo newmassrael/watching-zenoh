@@ -79,8 +79,6 @@ pub struct z_owned_closure_matching_status_t {
     pub(crate) drop: z_closure_drop_callback_t,
 }
 
-crate::abi::closure_shares_the_block!(z_owned_closure_matching_status_t);
-
 /// Loaned matching-status closure, same layout.
 #[repr(C)]
 pub struct z_loaned_closure_matching_status_t {
@@ -112,8 +110,8 @@ impl z_owned_closure_matching_status_t {
 /// The engine calls it from more than one thread (the thread that delivers, and the program's own
 /// inside a declare, where an already-matching listener is told at once), never two calls at
 /// once for one listener: the cooperative engine takes the callback out of the listener's row for
-/// each call, and the tokio engine calls it under its aggregate's lock
-/// (`wz_capi_core::faces::deliver_matching_flip`). Its `drop(context)` runs once, when the engine
+/// each call, and the tokio engine calls it through the cell of the listener's one row in the
+/// node's half, which makes its calls one at a time. Its `drop(context)` runs once, when the engine
 /// lets the callback go after its last call.
 type MatchingCClosure = CClosure<z_closure_matching_status_callback_t>;
 
@@ -379,62 +377,19 @@ impl z_owned_matching_listener_t {
 
 // --- closure exports -------------------------------------------------------
 
-/// Build an owned matching-status closure (pico `z_closure_matching_status`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_matching_status(
-    closure: *mut z_owned_closure_matching_status_t,
-    call: z_closure_matching_status_callback_t,
-    drop: z_closure_drop_callback_t,
-    context: *mut c_void,
-) -> ZResult {
-    guarded(|| {
-        if closure.is_null() {
-            return Z_ERR_NULL;
-        }
-        *closure = z_owned_closure_matching_status_t {
-            context,
-            call,
-            drop,
-        };
-        Z_OK
-    })
-}
-
-/// Null an owned matching-status closure (pico
-/// `z_internal_closure_matching_status_null`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_matching_status_null(
-    closure: *mut z_owned_closure_matching_status_t,
-) {
-    crate::abi::obj_null(closure.cast(), &crate::abi::CLOSURE);
-}
-
-/// Whether an owned matching-status closure carries a callback (pico
-/// `z_internal_closure_matching_status_check`).
-#[no_mangle]
-pub unsafe extern "C" fn z_internal_closure_matching_status_check(
-    closure: *const z_owned_closure_matching_status_t,
-) -> bool {
-    crate::abi::closure_check(closure.cast())
-}
-
-/// Borrow an owned matching-status closure (pico
-/// `z_closure_matching_status_loan`) — offset-0 identity, as pico's macro emits.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_matching_status_loan(
-    closure: *const z_owned_closure_matching_status_t,
-) -> *const z_loaned_closure_matching_status_t {
-    closure as *const z_loaned_closure_matching_status_t
-}
-
-/// Move an owned matching-status closure (pico
-/// `z_closure_matching_status_move`) — the identity cast pico's macro emits.
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_matching_status_move(
-    closure: *mut z_owned_closure_matching_status_t,
-) -> *mut z_moved_closure_matching_status_t {
-    closure as *mut z_moved_closure_matching_status_t
-}
+crate::abi::impl_closure_doors!(
+    z_owned_closure_matching_status_t,
+    z_loaned_closure_matching_status_t,
+    z_moved_closure_matching_status_t,
+    z_closure_matching_status_callback_t,
+    *const z_matching_status_t,
+    z_closure_matching_status,
+    z_closure_matching_status_call,
+    z_internal_closure_matching_status_null,
+    z_internal_closure_matching_status_check,
+    z_closure_matching_status_loan,
+    z_closure_matching_status_move
+);
 
 /// Take a moved matching-status closure (pico
 /// `z_closure_matching_status_take`), nulling the source — pico's
@@ -458,20 +413,6 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
     closure: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     crate::abi::closure_drop(closure.cast())
-}
-
-/// Invoke a matching-status closure (pico `z_closure_matching_status_call`).
-#[no_mangle]
-pub unsafe extern "C" fn z_closure_matching_status_call(
-    closure: *const z_loaned_closure_matching_status_t,
-    status: *const z_matching_status_t,
-) {
-    if closure.is_null() {
-        return;
-    }
-    if let Some(call) = (*closure).call {
-        call(status, (*closure).context);
-    }
 }
 
 // --- matching-listener ownership family ------------------------------------

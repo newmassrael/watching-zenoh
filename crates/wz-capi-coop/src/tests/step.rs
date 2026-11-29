@@ -31,14 +31,16 @@ fn counted(engine: &SimEngine) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/**",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                count.fetch_add(1, Ordering::SeqCst);
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
         )
         .expect("the session declares the subscriber");
     received

@@ -16,12 +16,8 @@
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use wz_codecs::lent::DeclareVariant;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 use crate::bounded::{Profile, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -40,12 +36,8 @@ use crate::registry_error::RegisterError;
 use crate::wireexpr_resolve::resolve_wireexpr_in;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::MappingSpaces;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use crate::wireexpr_resolve::{resolve_wireexpr_view, KeyexprBuf};
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprBuf};
 
 /// Application-layer registry tracking the peer's outbound
 /// `DeclToken` / `UndeclToken` records — the liveliness layer in
@@ -255,13 +247,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// [`Self::dispatch_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms over the declaration as it
     /// is decoded where its frame lies, funnelled through the same no-heap fire
-    /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_view`] into a bounded
+    /// SSOT. The keyexpr is resolved by [`resolve_wireexpr_viewed`] into a bounded
     /// buffer; one past it is counted ([`Self::oversize`]) and not announced.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view<'a, 'f, PS: Storage, OS: Storage>(
         &mut self,
         body: &DeclareVariant<'f>,
@@ -271,7 +259,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let mut composed = KeyexprBuf::new();
-                let resolved = match resolve_wireexpr_view(
+                let resolved = match resolve_wireexpr_viewed(
                     &decl.keyexpr.body,
                     peer_keyexpr_table,
                     &mut composed,
@@ -370,20 +358,32 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
                     self.dispatch_messages_unclaimed(messages, peer_keyexpr_table, claimed);
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies,
-            // under the same claim as the owned one.
-            #[cfg(feature = "rx-lent-control")]
             IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    if !declare.interest_id.is_some_and(claimed) {
-                        self.dispatch_declare_view(
-                            &declare.body,
-                            MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        );
-                    }
-                }
+                self.dispatch_record_unclaimed(&record, peer_keyexpr_table, claimed)
             }
             _ => {}
+        }
+    }
+
+    /// One record lent where its frame lies: a Declare told to the listeners on a peer's tokens
+    /// under the claim filter of [`Self::dispatch_messages_unclaimed`]; a record of any other kind
+    /// is another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event_unclaimed` is.
+    #[inline(never)]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record_unclaimed<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        claimed: &dyn Fn(u64) -> bool,
+    ) {
+        if let Some(declare) = record.declare() {
+            if !declare.interest_id.is_some_and(claimed) {
+                self.dispatch_declare_view(
+                    &declare.body,
+                    MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                );
+            }
         }
     }
 }

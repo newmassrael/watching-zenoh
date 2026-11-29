@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The zenoh-c C session as the plane an advanced publisher lives on.
+//! The zenoh-c C session, and a node, as the hosts of an advanced publisher.
 //!
-//! An advanced publisher is a composition: a plain publisher, a cache queryable, a liveliness
-//! token and, for the heartbeat, a beacon. What is validated, in what order the entities are
-//! declared, what a put stamps and retains and what a beacon says is the neutral composite's
-//! ([`AdvancedPublisherOn`], in `wz-ext-pubsub`); this file is the plane that composite is hosted
-//! on for a C session, so the zenoh-c ABI and the pico ABI run one publisher and differ only in
-//! how a session names its entities on the wire.
+//! An advanced publisher is its host's plain publisher and a block beside it: what is refused
+//! before anything is declared ([`PublisherPlan`]) and what every sample stamps and keeps and what
+//! a beacon says ([`PublisherBlock`]) are `wz-ext-pubsub`'s, as the pico ABI's and the Rust API's
+//! publishers read them. This file declares the entities the plan asks for on a zenoh-c session or
+//! a node, and sends each sample through it.
 //!
-//! zenoh-c names every entity by its literal key, so each declaration here is the engine's plain
-//! one with the literal wire form. The engine fans a declaration out to every face the session
-//! has and replays it onto each face that comes up, the session's own plane included, so ONE
-//! composite (one cache ring, one token) serves every peer. That replaces the shape this file
-//! retired, where the registry kept one advanced publisher per face, each with a cache of its
-//! own.
-//!
-//! [`AdvancedPublisherOn`]: wz_ext_pubsub::advanced_publisher::AdvancedPublisherOn
+//! zenoh-c names every entity by its literal key, so each declaration on a session is the engine's
+//! plain one with the literal wire form. The engine fans a declaration out to every face the
+//! session has and replays it onto each face that comes up, the session's own plane included, so
+//! ONE publisher (one cache ring, one token) serves every peer.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,31 +24,33 @@ use wz_capi_port::{
     EntityRow, FilterId, FilterPlane, QueryHolder, QueryableSink, SessionEngine, Tick, Ticker,
     WireKey,
 };
-use wz_ext_pubsub::advanced_cache::{CacheStore, Retained};
+use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherError, AdvancedPublisherPlane, DeclaredPublisher,
+    heartbeat_publish_options, AdvancedPublisherError, AdvancedPublisherOptions,
+    AdvancedPutOptions, PublisherBlock, PublisherPlan,
 };
 use wz_runtime_tokio::locality::Locality;
 use wz_runtime_tokio::node_clock::NodeHlc;
 use wz_runtime_tokio::session::{PublishError, PublishOptions};
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::session_zid::SessionZid;
 
-/// The plane of one zenoh-c session.
+/// One zenoh-c session, as its advanced publishers declare and send on it.
 pub(crate) struct CPlane {
     shared: Arc<SharedSession>,
     engine: Arc<dyn SessionEngine>,
 }
 
 impl CPlane {
-    /// The plane of `shared`.
-    pub(crate) fn new(shared: &Arc<SharedSession>) -> Self {
+    /// The host of `shared`.
+    fn new(shared: &Arc<SharedSession>) -> Self {
         Self {
             shared: Arc::clone(shared),
             engine: shared.as_engine(),
         }
     }
 
-    /// What the plane names a declaration the engine refused: the entity, under this ABI's
+    /// What the session names a declaration the engine refused: the entity, under this ABI's
     /// generic refusal, as the engine gives no code of its own.
     fn refusal(entity: &'static str) -> AdvancedPublisherError {
         AdvancedPublisherError::Plane {
@@ -61,69 +58,18 @@ impl CPlane {
             code: crate::result::Z_EGENERIC,
         }
     }
-}
 
-/// A cache queryable the engine holds, retracted when this is dropped.
-pub(crate) struct CacheQueryable {
-    engine: Arc<dyn SessionEngine>,
-    id: EntityRow,
-}
-
-impl Drop for CacheQueryable {
-    fn drop(&mut self) {
-        self.engine.undeclare_queryable(self.id);
-    }
-}
-
-/// A liveliness token the engine holds, retracted when this is dropped.
-pub(crate) struct Token {
-    engine: Arc<dyn SessionEngine>,
-    id: EntityRow,
-}
-
-impl Drop for Token {
-    fn drop(&mut self) {
-        self.engine.undeclare_liveliness_token(self.id);
-    }
-}
-
-/// The question an advanced publisher asks every face for the subscribers of its key, held for
-/// its life and retracted when this is dropped; `None` for one that writes to its own session
-/// alone and asks nobody.
-pub(crate) struct PublisherInterest {
-    engine: Arc<dyn SessionEngine>,
-    id: Option<FilterId>,
-}
-
-impl Drop for PublisherInterest {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.engine.undeclare_write_filter(id);
-        }
-    }
-}
-
-impl AdvancedPublisherPlane for CPlane {
-    /// A zenoh-c publisher is the key it sends on, a send being a fan-out of the session's, and
-    /// the question it asks the faces for the subscribers of that key.
-    type Publisher = PublisherInterest;
-    type Queryable = CacheQueryable;
-    type Token = Token;
-    /// The beacon is sent on its literal key with no publisher of its own, as the runtime's is.
-    /// The session again: the beacon goes on its literal key, with no publisher of its own.
-    type Beacon = Self;
-    /// The engine's periodic job, which is its own to run.
-    type Timer = Option<Ticker>;
-
+    /// The session's node clock, which stamps every sample.
     fn node_hlc(&self) -> &NodeHlc {
         self.shared.local_session().node_hlc()
     }
 
+    /// The plain publisher on `keyexpr`, declared with `options`, and its entity id.
     fn declare_publisher(
-        &mut self,
+        &self,
         keyexpr: &str,
-        options: PublishOptions,
-    ) -> Result<DeclaredPublisher<PublisherInterest>, AdvancedPublisherError> {
+        options: &PublishOptions<'_>,
+    ) -> Result<(PublisherInterest, u32), AdvancedPublisherError> {
         // The entity id of the `SourceInfo.eid` id space, one for the publisher and not one for
         // each face: the token and every sample name this publisher with it.
         let eid = self
@@ -155,15 +101,16 @@ impl AdvancedPublisherPlane for CPlane {
         } else {
             None
         };
-        Ok(DeclaredPublisher {
-            handle: PublisherInterest {
+        Ok((
+            PublisherInterest {
                 engine: Arc::clone(&self.engine),
                 id,
             },
             eid,
-        })
+        ))
     }
 
+    /// The cache's queryable on `keyexpr`, answering out of `store`.
     fn declare_cache_queryable(
         &self,
         keyexpr: &str,
@@ -181,13 +128,15 @@ impl AdvancedPublisherPlane for CPlane {
         // give.
         let id = self
             .engine
-            .declare_queryable_on_wire(
+            .declare_entity_on_wire(
                 keyexpr,
                 WireKey::literal(),
-                false,
-                Locality::Any,
                 None,
-                sink,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink,
+                },
             )
             .map_err(|_| Self::refusal("cache queryable"))?
             .id;
@@ -197,10 +146,17 @@ impl AdvancedPublisherPlane for CPlane {
         })
     }
 
+    /// The `@adv` liveliness token on `keyexpr`.
     fn declare_token(&self, keyexpr: &str) -> Result<Token, AdvancedPublisherError> {
         let id = self
             .engine
-            .declare_liveliness_token_on_wire(keyexpr, WireKey::literal(), None)
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .map(|declared| declared.id)
             .map_err(|_| Self::refusal("liveliness token"))?;
         Ok(Token {
             engine: Arc::clone(&self.engine),
@@ -208,83 +164,227 @@ impl AdvancedPublisherPlane for CPlane {
         })
     }
 
-    fn declare_beacon(
-        &self,
-        _keyexpr: &str,
-        _sporadic: bool,
-    ) -> Result<Self, AdvancedPublisherError> {
-        Ok(Self::new(&self.shared))
-    }
-
-    fn start_beacon_timer(
+    /// The beacon's job, the engine's own periodic job; `None` from an engine that runs none,
+    /// whose publisher sends no beacon.
+    fn start_beacon(
         &self,
         period: Duration,
         tick: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Option<Ticker> {
-        // A period under a millisecond is raised to one by the engine, as the composite does.
         let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
         Ticker::start(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
     }
 
+    /// Send one sample to every face and the session's own plane, so it reaches a subscriber of
+    /// this very session as well as every peer.
     fn publish(
         &self,
-        _publisher: &PublisherInterest,
         keyexpr: &str,
         payload: &[u8],
-        options: PublishOptions,
+        options: &PublishOptions<'_>,
     ) -> Result<usize, PublishError> {
-        // Every face and the session's own plane, so the put reaches a subscriber of this very
-        // session as well as every peer.
         self.shared
-            .publish_all(keyexpr, payload, &options)
+            .publish_all(keyexpr, payload, options)
             .map_err(|_| PublishError::ExceedsCapacity)
     }
 
+    /// Send a chunk of shared memory: the descriptor where a face negotiated shared memory, for a
+    /// chunk this runtime mapped; any other chunk goes as its bytes.
     #[cfg(feature = "zenoh-c-shared-memory")]
     fn publish_shm(
         &self,
-        publisher: &PublisherInterest,
         keyexpr: &str,
         payload: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-        options: PublishOptions,
+        options: &PublishOptions<'_>,
     ) -> Result<usize, PublishError> {
-        // A chunk this runtime mapped is sent as the descriptor where a face negotiated shared
-        // memory; any other chunk goes as its bytes.
         match Arc::clone(payload)
             .into_any()
             .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
         {
             Ok(chunk) => self
                 .shared
-                .publish_shm_all(keyexpr, chunk, &options)
+                .publish_shm_all(keyexpr, chunk, options)
                 .map_err(|_| PublishError::ExceedsCapacity),
-            Err(_) => self.publish(publisher, keyexpr, payload.bytes(), options),
+            Err(_) => self.publish(keyexpr, payload.bytes(), options),
         }
     }
 
-    fn send_beacon(beacon: &Self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        beacon.publish_beacon(keyexpr, payload, sporadic);
-    }
-
-    fn publish_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        let _ = self.shared.publish_all(
-            keyexpr,
-            payload,
-            &wz_ext_pubsub::advanced_publisher::heartbeat_publish_options(sporadic),
-        );
-    }
-
-    fn retained_key(&self, _publisher: &PublisherInterest) -> Option<Retained> {
-        None
+    /// Send one beacon on the session's literal key, with no publisher of its own. A failure is
+    /// not fatal: the next period sends it again.
+    fn send_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
+        let _ = self
+            .shared
+            .publish_all(keyexpr, payload, &heartbeat_publish_options(sporadic));
     }
 }
 
-/// A node, as the plane an advanced publisher lives on.
-///
-/// The composite is the same one the registry hosts ([`AdvancedPublisherOn`]); what differs is
-/// that a node's declarations are the router data plane's own: the cache queryable is hosted on
-/// it, so that the queries of its faces and of its session reach the ring, the token is its own
-/// liveliness token, and a put is the node's publication, stamped by the node's one clock.
+/// A cache queryable the engine holds, retracted when this is dropped.
+pub(crate) struct CacheQueryable {
+    engine: Arc<dyn SessionEngine>,
+    id: EntityRow,
+}
+
+impl Drop for CacheQueryable {
+    fn drop(&mut self) {
+        self.engine.undeclare_entity(self.id);
+    }
+}
+
+/// A liveliness token the engine holds, retracted when this is dropped.
+pub(crate) struct Token {
+    engine: Arc<dyn SessionEngine>,
+    id: EntityRow,
+}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        self.engine.undeclare_entity(self.id);
+    }
+}
+
+/// The question an advanced publisher asks every face for the subscribers of its key, held for
+/// its life and retracted when this is dropped; `None` for one that writes to its own session
+/// alone and asks nobody.
+pub(crate) struct PublisherInterest {
+    engine: Arc<dyn SessionEngine>,
+    id: Option<FilterId>,
+}
+
+impl Drop for PublisherInterest {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.engine.undeclare_write_filter(id);
+        }
+    }
+}
+
+/// An advanced publisher of a zenoh-c session: the question its plain publisher asks, its `@adv`
+/// entities, the beacon's job, and the block its samples are stamped and kept by.
+pub(crate) struct RegistryPublisher {
+    /// The plain publisher, retracted first; `Some` until the drop.
+    publisher: Option<PublisherInterest>,
+    token: Option<Token>,
+    beacon: Option<Ticker>,
+    queryable: Option<CacheQueryable>,
+    block: PublisherBlock,
+    /// The session, which the beacon's job reaches weakly, so a run under way as the publisher
+    /// goes sends nothing after.
+    plane: Arc<CPlane>,
+}
+
+impl RegistryPublisher {
+    /// Declare an advanced publisher on `keyexpr` of `shared`, whose zid `zid` is the publisher's
+    /// source identity, in the reference library's order; a refusal retracts what stood.
+    pub(crate) fn declare(
+        shared: &Arc<SharedSession>,
+        keyexpr: String,
+        options: AdvancedPublisherOptions,
+        zid: SessionZid,
+    ) -> Result<Self, AdvancedPublisherError> {
+        let plane = Arc::new(CPlane::new(shared));
+        let plan = PublisherPlan::check(keyexpr, options, zid, plane.node_hlc().is_stamping())?;
+        let cache = plan.cache().map(CacheStore::new);
+        let (publisher, eid) =
+            plane.declare_publisher(plan.keyexpr(), &plan.publisher_options())?;
+        let adv_keyexpr = plan.adv_keyexpr(eid);
+        let queryable = match &cache {
+            Some(store) => match plane.declare_cache_queryable(&adv_keyexpr, store) {
+                Ok(queryable) => Some(queryable),
+                Err(refused) => {
+                    drop(publisher);
+                    return Err(refused);
+                }
+            },
+            None => None,
+        };
+        let token = if plan.detection() {
+            match plane.declare_token(&adv_keyexpr) {
+                Ok(token) => Some(token),
+                Err(refused) => {
+                    drop(publisher);
+                    drop(queryable);
+                    return Err(refused);
+                }
+            }
+        } else {
+            None
+        };
+        let block = plan.into_block(eid, cache);
+        let beacon = block
+            .beacon_tick(&plane, CPlane::send_beacon)
+            .and_then(|(period, tick)| plane.start_beacon(period, tick));
+        Ok(Self {
+            publisher: Some(publisher),
+            token,
+            beacon,
+            queryable,
+            block,
+            plane,
+        })
+    }
+
+    /// The publisher's entity id.
+    pub(crate) fn eid(&self) -> u32 {
+        self.block.eid()
+    }
+
+    /// Publish `payload`; what the session answered.
+    pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
+        self.block.put_with(
+            self.plane.node_hlc(),
+            payload,
+            AdvancedPutOptions::default(),
+            |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
+        )
+    }
+
+    /// Publish a chunk of shared memory, kept as the chunk.
+    #[cfg(feature = "zenoh-c-shared-memory")]
+    pub(crate) fn put_shm_with(
+        &self,
+        chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
+        options: AdvancedPutOptions<'_>,
+    ) -> Result<usize, PublishError> {
+        self.block
+            .put_shm_with(self.plane.node_hlc(), chunk, options, |publish| {
+                self.plane
+                    .publish_shm(self.block.keyexpr(), chunk, &publish)
+            })
+    }
+
+    /// Publish a Del on the publisher's key.
+    pub(crate) fn delete(&self) -> Result<usize, PublishError> {
+        self.block
+            .delete(self.plane.node_hlc(), |payload, options| {
+                self.plane.publish(self.block.keyexpr(), payload, &options)
+            })
+    }
+
+    /// The cache's samples, if the publisher keeps a cache.
+    #[cfg(test)]
+    fn cache(&self) -> Option<&CacheStore> {
+        self.block.cache()
+    }
+}
+
+/// The entities go in the reference library's order of retraction
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
+/// publisher, the token, the beacon's job, the cache's queryable, and then the block, whose cache
+/// holds the samples.
+impl Drop for RegistryPublisher {
+    fn drop(&mut self) {
+        drop(self.publisher.take());
+        drop(self.token.take());
+        drop(self.beacon.take());
+        drop(self.queryable.take());
+    }
+}
+
+/// A node, as the host of an advanced publisher: its declarations are the router data plane's
+/// own, so the cache's queryable is hosted on it (the queries of its faces and of its session
+/// reach the ring), the token is its own liveliness token, and a put is the node's publication,
+/// stamped by the node's one clock.
 #[cfg(feature = "router-node")]
 pub(crate) struct NodePlane {
     node: Arc<wz_capi_core::drive::RouterState>,
@@ -294,12 +394,73 @@ pub(crate) struct NodePlane {
 
 #[cfg(feature = "router-node")]
 impl NodePlane {
-    /// The plane of `node`.
-    pub(crate) fn new(node: &Arc<wz_capi_core::drive::RouterState>) -> Self {
+    /// The host of `node`.
+    fn new(node: &Arc<wz_capi_core::drive::RouterState>) -> Self {
         Self {
             node: Arc::clone(node),
             hlc: node.forwarder().node_hlc(),
         }
+    }
+
+    /// The cache's queryable on `keyexpr`, hosted on the node and answering out of `store`.
+    fn declare_cache_queryable(&self, keyexpr: &str, store: &CacheStore) -> NodeCacheQueryable {
+        // INCOMPLETE, as a session's is: the only honest answer a bounded ring can give.
+        let id = self.node.forwarder().host_queryable_from(
+            keyexpr,
+            false,
+            Locality::Any,
+            Box::new(store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64)),
+        );
+        NodeCacheQueryable {
+            forwarder: self.node.shared_forwarder(),
+            id,
+        }
+    }
+
+    /// The node's publication: its own subscribers and every face whose subscription matches.
+    fn publish(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions<'_>,
+    ) -> Result<usize, PublishError> {
+        self.node
+            .forwarder()
+            .publish_with(keyexpr, payload, options)
+            .map(|()| payload.len())
+            .map_err(|_| PublishError::ExceedsCapacity)
+    }
+
+    /// The node's publication of a chunk of shared memory, the descriptor for a chunk this runtime
+    /// mapped and the bytes of any other.
+    #[cfg(feature = "zenoh-c-shared-memory")]
+    fn publish_shm(
+        &self,
+        keyexpr: &str,
+        payload: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
+        options: &PublishOptions<'_>,
+    ) -> Result<usize, PublishError> {
+        match Arc::clone(payload)
+            .into_any()
+            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
+        {
+            Ok(chunk) => self
+                .node
+                .publish_shm(keyexpr, chunk.send_handle(), options)
+                .map(|()| payload.bytes().len())
+                .map_err(|_| PublishError::ExceedsCapacity),
+            Err(_) => self.publish(keyexpr, payload.bytes(), options),
+        }
+    }
+
+    /// Send one beacon on the node's literal key. A failure is not fatal: the next period sends it
+    /// again.
+    fn send_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
+        let _ = self.node.forwarder().publish_with(
+            keyexpr,
+            payload,
+            &heartbeat_publish_options(sporadic),
+        );
     }
 }
 
@@ -331,125 +492,104 @@ impl Drop for NodeToken {
     }
 }
 
+/// An advanced publisher of a node: its `@adv` entities on the node's data plane, the beacon's
+/// job, and the block its samples are stamped and kept by. Its plain publisher is the node's
+/// publication itself, which declares nothing.
 #[cfg(feature = "router-node")]
-impl AdvancedPublisherPlane for NodePlane {
-    type Publisher = ();
-    type Queryable = NodeCacheQueryable;
-    type Token = NodeToken;
-    /// The node again: the beacon goes on its literal key, with no publisher of its own.
-    type Beacon = Self;
-    /// The period of the heartbeat beacon: a job that ticks until it is dropped.
-    type Timer = Option<PeriodicJob>;
+pub(crate) struct NodePublisher {
+    token: Option<NodeToken>,
+    beacon: Option<PeriodicJob>,
+    queryable: Option<NodeCacheQueryable>,
+    block: PublisherBlock,
+    /// The node, which the beacon's job reaches weakly.
+    plane: Arc<NodePlane>,
+}
 
-    fn node_hlc(&self) -> &NodeHlc {
-        &self.hlc
-    }
-
-    fn declare_publisher(
-        &mut self,
-        _keyexpr: &str,
-        _options: PublishOptions,
-    ) -> Result<DeclaredPublisher<()>, AdvancedPublisherError> {
+#[cfg(feature = "router-node")]
+impl NodePublisher {
+    /// Declare an advanced publisher on `keyexpr` of `node`, whose zid `zid` is the publisher's
+    /// source identity: where the node's role does not stamp, a cache with no miss detection is
+    /// refused, as upstream's node that holds no clock refuses it.
+    pub(crate) fn declare(
+        node: &Arc<wz_capi_core::drive::RouterState>,
+        keyexpr: String,
+        options: AdvancedPublisherOptions,
+        zid: SessionZid,
+    ) -> Result<Self, AdvancedPublisherError> {
+        let plane = Arc::new(NodePlane::new(node));
+        let plan = PublisherPlan::check(keyexpr, options, zid, plane.hlc.is_stamping())?;
+        let cache = plan.cache().map(CacheStore::new);
         // The node's own entity id space, the one its program's declarations take, as upstream's
         // publisher takes its runtime's (`zenoh/src/api/session.rs` @
         // `let id = self.0.runtime.next_id();`); refused once spent, never wrapped.
-        let eid = SessionEngine::next_entity_id(&*self.node)
+        let eid = SessionEngine::next_entity_id(&*plane.node)
             .ok_or(AdvancedPublisherError::EntityIdsExhausted)?;
-        Ok(DeclaredPublisher { handle: (), eid })
-    }
-
-    fn declare_cache_queryable(
-        &self,
-        keyexpr: &str,
-        store: &CacheStore,
-    ) -> Result<NodeCacheQueryable, AdvancedPublisherError> {
-        // INCOMPLETE, as the registry's is: the only honest answer a bounded ring can give.
-        let id = self.node.forwarder().host_queryable_from(
-            keyexpr,
-            false,
-            Locality::Any,
-            Box::new(store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64)),
-        );
-        Ok(NodeCacheQueryable {
-            forwarder: self.node.shared_forwarder(),
-            id,
+        let adv_keyexpr = plan.adv_keyexpr(eid);
+        let queryable = cache
+            .as_ref()
+            .map(|store| plane.declare_cache_queryable(&adv_keyexpr, store));
+        let token = plan.detection().then(|| NodeToken {
+            node: Arc::clone(&plane.node),
+            id: plane.node.declare_token(&adv_keyexpr),
+        });
+        let block = plan.into_block(eid, cache);
+        let beacon = block
+            .beacon_tick(&plane, NodePlane::send_beacon)
+            .and_then(|(period, tick)| PeriodicJob::start(period, tick));
+        Ok(Self {
+            token,
+            beacon,
+            queryable,
+            block,
+            plane,
         })
     }
 
-    fn declare_token(&self, keyexpr: &str) -> Result<NodeToken, AdvancedPublisherError> {
-        Ok(NodeToken {
-            node: Arc::clone(&self.node),
-            id: self.node.declare_token(keyexpr),
-        })
+    /// The publisher's entity id.
+    pub(crate) fn eid(&self) -> u32 {
+        self.block.eid()
     }
 
-    fn declare_beacon(
-        &self,
-        _keyexpr: &str,
-        _sporadic: bool,
-    ) -> Result<Self, AdvancedPublisherError> {
-        Ok(Self::new(&self.node))
-    }
-
-    fn start_beacon_timer(
-        &self,
-        period: Duration,
-        tick: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Option<PeriodicJob> {
-        // The node's own periodic job, the one its engine runs the advanced subscriber's with.
-        PeriodicJob::start(period, tick)
-    }
-
-    fn publish(
-        &self,
-        _publisher: &(),
-        keyexpr: &str,
-        payload: &[u8],
-        options: PublishOptions,
-    ) -> Result<usize, PublishError> {
-        // The node's publication: its own subscribers and every face whose subscription matches.
-        self.node
-            .forwarder()
-            .publish_with(keyexpr, payload, &options)
-            .map(|()| payload.len())
-            .map_err(|_| PublishError::ExceedsCapacity)
-    }
-
-    #[cfg(feature = "zenoh-c-shared-memory")]
-    fn publish_shm(
-        &self,
-        publisher: &(),
-        keyexpr: &str,
-        payload: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-        options: PublishOptions,
-    ) -> Result<usize, PublishError> {
-        match Arc::clone(payload)
-            .into_any()
-            .downcast::<wz_runtime_tokio::shm_buffer::IssuedBuffer>()
-        {
-            Ok(chunk) => self
-                .node
-                .publish_shm(keyexpr, chunk.send_handle(), &options)
-                .map(|()| payload.bytes().len())
-                .map_err(|_| PublishError::ExceedsCapacity),
-            Err(_) => self.publish(publisher, keyexpr, payload.bytes(), options),
-        }
-    }
-
-    fn send_beacon(beacon: &Self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        beacon.publish_beacon(keyexpr, payload, sporadic);
-    }
-
-    fn publish_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        let _ = self.node.forwarder().publish_with(
-            keyexpr,
+    /// Publish `payload`; what the node answered.
+    pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
+        self.block.put_with(
+            &self.plane.hlc,
             payload,
-            &wz_ext_pubsub::advanced_publisher::heartbeat_publish_options(sporadic),
-        );
+            AdvancedPutOptions::default(),
+            |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
+        )
     }
 
-    fn retained_key(&self, _publisher: &()) -> Option<Retained> {
-        None
+    /// Publish a chunk of shared memory, kept as the chunk.
+    #[cfg(feature = "zenoh-c-shared-memory")]
+    pub(crate) fn put_shm_with(
+        &self,
+        chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
+        options: AdvancedPutOptions<'_>,
+    ) -> Result<usize, PublishError> {
+        self.block
+            .put_shm_with(&self.plane.hlc, chunk, options, |publish| {
+                self.plane
+                    .publish_shm(self.block.keyexpr(), chunk, &publish)
+            })
+    }
+
+    /// Publish a Del on the publisher's key.
+    pub(crate) fn delete(&self) -> Result<usize, PublishError> {
+        self.block.delete(&self.plane.hlc, |payload, options| {
+            self.plane.publish(self.block.keyexpr(), payload, &options)
+        })
+    }
+}
+
+/// The entities go in the reference library's order of retraction, as a session's do: the token,
+/// the beacon's job, the cache's queryable, and then the block.
+#[cfg(feature = "router-node")]
+impl Drop for NodePublisher {
+    fn drop(&mut self) {
+        drop(self.token.take());
+        drop(self.beacon.take());
+        drop(self.queryable.take());
     }
 }
 
@@ -467,9 +607,7 @@ mod tests {
     use std::time::Instant;
 
     use wz_ext_pubsub::advanced_cache::CacheConfig;
-    use wz_ext_pubsub::advanced_publisher::{
-        AdvancedPublisherOn, AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
-    };
+    use wz_ext_pubsub::advanced_publisher::{MissDetectionConfig, Sequencing};
     use wz_ext_pubsub::advanced_subscriber::{
         AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
     };
@@ -505,13 +643,8 @@ mod tests {
         shared: &Arc<SharedSession>,
         keyexpr: &str,
         options: AdvancedPublisherOptions,
-    ) -> Result<AdvancedPublisherOn<CPlane>, AdvancedPublisherError> {
-        AdvancedPublisherOn::declare_on(
-            CPlane::new(shared),
-            keyexpr.to_owned(),
-            options,
-            test_zid(),
-        )
+    ) -> Result<RegistryPublisher, AdvancedPublisherError> {
+        RegistryPublisher::declare(shared, keyexpr.to_owned(), options, test_zid())
     }
 
     /// A cache with no miss detection: it sequences by timestamp, so it needs a node clock.

@@ -511,10 +511,9 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 
 /// Maximum number of declarations of ONE kind (subscribers, queryables, liveliness
 /// tokens) a peer may hold open to this session at a time (the deploy `limits`
-/// key `remote_decls`). Bounds each of [`crate::id_map::DeclaredKeys`] and
-/// [`crate::id_map::PeerDeclarations`] on the fixed backing: a `Decl*` for a NEW
-/// id with its table full is refused and counted and is not announced to the
-/// application, as one whose keyexpr does not resolve never was.
+/// key `remote_decls`). Bounds each kind's [`crate::id_map::PeerDeclarations`] on the
+/// fixed backing: a `Decl*` for a NEW id with its table full is refused and counted and
+/// is not announced to the application, as one whose keyexpr does not resolve never was.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
 /// Maximum number of data replies a dispatch that calls a session's queryables under

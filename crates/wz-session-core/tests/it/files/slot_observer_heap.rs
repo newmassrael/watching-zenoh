@@ -41,7 +41,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
-use wz_session_core::peer_tables::{PeerPoolRows, PeerPools, PeerRows, PeerTables};
+use wz_session_core::peer_tables::{lend_peer_pools, PeerPoolRows, PeerRows, PeerTables};
 use wz_session_core::push_build::build_push_aliased;
 use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
 use wz_session_core::reply_sink::BoxedReplySink;
@@ -428,10 +428,9 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
         aliases: each,
         remote_decls: each,
         interests: each,
-        shared: true,
     };
     let bytes = PeerTables::<Lent>::arena_bytes(rows).expect("within the address space")
-        + PeerPools::arena_bytes(pool_rows).expect("small pools")
+        + pool_rows.arena_bytes().expect("small pools")
         + KeySpace::span_bytes(1024).expect("a small key arena");
     let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
     let region: &'static mut [Block] = vec![Block([0; ARENA_ALIGN]); blocks].leak();
@@ -441,16 +440,9 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
     let keys = arena
         .lend_keys(1024, SessionLimits::defaults().max_keyexpr_bytes_held())
         .expect("the arena is laid out for the key arena");
-    let mut pools =
-        PeerPools::lent(&mut arena, keys, pool_rows).expect("the arena is laid out for the pools");
-    PeerTables::<Lent>::lent(
-        &mut arena,
-        keys,
-        rows,
-        &mut pools,
-        &SessionLimits::defaults(),
-    )
-    .expect("the arena is laid out for the tables")
+    lend_peer_pools(&mut arena, keys, pool_rows).expect("the arena is laid out for the pools");
+    PeerTables::<Lent>::lent(&mut arena, keys, rows, &SessionLimits::defaults())
+        .expect("the arena is laid out for the tables")
 }
 
 /// A peer whose tables an arena lent is answered as one on the heap is: two replies and the Final

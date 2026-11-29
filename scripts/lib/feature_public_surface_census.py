@@ -531,6 +531,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
         "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
         "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
+        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
+        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
+        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
+        "the port has no table and no entry for one. "
+        "`ext-listeners-reentrant` chooses the form of `ExtListenerRows::each`, a row's calls "
+        "counted or called with the table's lock held as zenoh-pico calls its miss handlers, and "
+        "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
+        "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
+        "run each form. "
         "`os-sys` makes, for a host library built without `std`, the lock, condition variable "
         "and threads `std` makes, of the host's own calls (`os`: the `wz-host-sync` "
         "re-export, `StaticMutex`, `StaticCondvar`); every site is `any(std, os-sys)`, so it "
@@ -539,6 +548,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
             {
                 "clock-source",
                 "event-ring",
+                "ext-listeners",
+                "ext-listeners-reentrant",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",
@@ -895,12 +906,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # of the §5.20 ingress port, the same shape `scouting-static` already
         # has here, and it arrived with the facade forward that made
         # `wz --features runtime-coop,switchboard` activate anything at all.
-        # B3 (runtime-zero-copy) — `rx-in-place` joins: it gates the pump's
-        # per-path counts (`session_drive::RxPathCounts`, `rx_path_counts`) and
-        # the session's own reassembly arena (`reassembly_rx::ReassemblyArena`
-        # and its re-exports, `SessionPump::reassembly`). No site is at the
-        # crate root; each sits in a `pub mod` or an `impl`, the shape
-        # `AXIS_REACHABLE`'s second clause reads off the sites.
+        # `reassembly-slots` gates the session's own reassembly arena
+        # (`reassembly_rx::ReassemblyArena` and its re-exports,
+        # `SessionPump::reassembly`). No site is at the crate root; each sits in
+        # a `pub mod` or an `impl`, the shape `AXIS_REACHABLE`'s second clause
+        # reads off the sites.
         # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
         # MCU final binary, gating `session_runtime::new_session_in_slot` and the
         # slot handle bindings in `pub mod`s (the shape the sites above have).
@@ -911,7 +921,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # Step L4 of `docs/capi-pico-on-coop-engine.md` -- `host-lock` joins: the
         # host's critical section and the lock of each value the runtime lends the
         # session. It gates `cs::HostMutex`, a `pub use` inside `pub mod cs` and so
-        # not at the crate root, the shape `rx-in-place`'s sites have.
+        # not at the crate root, the shape `reassembly-slots`'s sites have.
         # `app-link` joins: the cooperative engine's links over a transport the program supplies
         # (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
         # by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
@@ -961,9 +971,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "queryable",
                 "raweth",
                 "reassembly",
+                "reassembly-slots",
                 "resource-snapshot",
                 "runtime",
-                "rx-in-place",
                 "scouting-static",
                 "serial",
                 "session-slot",
@@ -1643,9 +1653,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "queryable",
             "raweth",
             "reassembly",
+            "reassembly-slots",
             "resource-snapshot",
             "runtime",
-            "rx-in-place",
             "scouting-static",
             "serial",
             "session-slot",

@@ -1265,13 +1265,6 @@ fn qos_priority_of_entry<E: crate::ext_view::ExtEntryView>(
 ))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InPlaceExtChain {
-    /// Whether the message carried a chain at all: read only to own the chain, which a build
-    /// whose every record is lent never does.
-    #[cfg(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ))]
-    chained: bool,
     /// The admission verdict, which only the unicast receive path asks for.
     #[cfg(feature = "session-unicast")]
     admission: crate::ext_admit::ExtAdmission,
@@ -1289,24 +1282,6 @@ pub(crate) struct InPlaceExtChain {
     )
 ))]
 impl InPlaceExtChain {
-    /// The chain of the Frame at the front of `unit`, OWNED: its header read
-    /// again by its document and the entries kept as the owned decode keeps
-    /// them. Empty when there is no chain.
-    ///
-    /// What a receive path hands a consumer that is given the owned chain (the
-    /// `extensions` of a `FramePayload`), made only when one is: a frame whose
-    /// every record is lent never pays for it.
-    #[cfg(all(
-        feature = "alloc",
-        any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-    ))]
-    pub(crate) fn owned(&self, unit: &[u8]) -> Result<Vec<ExtEntryOwned>, InboundParseError> {
-        if !self.chained {
-            return Ok(Vec::new());
-        }
-        decode_frame_head::<Vec<ExtEntryOwned>>(unit).map(|(head, _)| head.chain)
-    }
-
     /// The priority the chain's QoS extension carries,
     /// [`Priority::DEFAULT`](crate::qos::Priority) when it has none.
     pub(crate) fn priority(&self) -> crate::qos::Priority {
@@ -1453,18 +1428,6 @@ pub fn parse_inbound_consuming_into(
     Ok(used)
 }
 
-/// [`parse_inbound_consuming_into`] over a unit that can be shared (see
-/// [`parse_inbound_consuming_in`]).
-#[cfg(feature = "alloc")]
-pub fn parse_inbound_consuming_in_into(
-    unit: &RxBytes,
-    out: &mut InboundFrame,
-) -> Result<usize, InboundParseError> {
-    let used = parse_unit_into(unit.as_slice(), Some(unit), out)?;
-    refuse_unnamed_zid(out)?;
-    Ok(used)
-}
-
 /// The form a Frame's or a Fragment's own extension chain is kept in, read where the head's SN
 /// ends ([`decode_frame_head`], [`decode_fragment_head`]): the owned entries of a decoded message,
 /// or the [`InPlaceExtChain`] of one read where it lies. Each form reads the chain to the entry
@@ -1593,11 +1556,6 @@ impl InPlaceExtChain {
             }
         }
         Ok(Self {
-            #[cfg(all(
-                feature = "alloc",
-                any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
-            ))]
-            chained: present,
             #[cfg(feature = "session-unicast")]
             admission: crate::ext_admit::judge_ext_chain(carrier, refused),
             #[cfg(feature = "reassembly")]

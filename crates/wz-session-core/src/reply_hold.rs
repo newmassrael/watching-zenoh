@@ -468,7 +468,9 @@ impl<O: Copy + Eq, P: Storage> HeldReplies<O, P> {
     }
 
     /// Let go of every reply `owner` holds: a get that ended without delivering them. Their rows
-    /// are freed where they lie, for the next holds.
+    /// are freed where they lie, for the next holds. Out of line: a walk of the rows is the same
+    /// for every retirement, and a get's retirement is inlined where it is called.
+    #[inline(never)]
     pub fn forget(&mut self, owner: O) {
         for row in self.rows.iter_mut() {
             if row.owner == Some(owner) {

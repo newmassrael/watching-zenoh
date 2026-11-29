@@ -2829,6 +2829,18 @@ pub fn spawn_router_mcast_group(
 
     use crate::accept_loop::{McastIngressBody, McastIngressItem};
 
+    /// What the forwarder is handed of a message a member sent: a Push or a Query, and nothing of
+    /// any other kind.
+    fn ingress_body(msg: &NetworkMessage) -> Option<McastIngressBody> {
+        match msg {
+            NetworkMessage::Push(push) => Some(McastIngressBody::Push((**push).clone())),
+            NetworkMessage::Request(request) => {
+                Some(McastIngressBody::Request((**request).clone()))
+            }
+            _ => None,
+        }
+    }
+
     let group: core::net::IpAddr = group.into();
     let membership = McastGroupMembership::new();
     let outbound = MulticastTxProducer::new();
@@ -2889,6 +2901,24 @@ pub fn spawn_router_mcast_group(
                 source = Some(member);
                 return;
             }
+            // A Push or a Query the group lent where its frame lies, made its owned message for
+            // the forwarder. The member named before the frame sent each of its records, so the
+            // name is read and not taken.
+            if let IterationEvent::InPlace(record) = event {
+                use wz_session_core::driver_loop::RecordKind;
+                if !matches!(record.kind(), RecordKind::Push | RecordKind::Request) {
+                    return;
+                }
+                if let Some(body) = record.to_message().as_ref().and_then(ingress_body) {
+                    let _ = ingress_tx.send(McastIngressItem {
+                        body,
+                        reliable: record.reliable(),
+                        priority: record.priority(),
+                        from: source,
+                    });
+                }
+                return;
+            }
             if let IterationEvent::Poll(DriverLoopOutcome::FramePayload {
                 messages,
                 reliable,
@@ -2898,16 +2928,7 @@ pub fn spawn_router_mcast_group(
             {
                 let from = source.take();
                 for msg in messages {
-                    let body = match msg {
-                        NetworkMessage::Push(push) => {
-                            Some(McastIngressBody::Push((**push).clone()))
-                        }
-                        NetworkMessage::Request(request) => {
-                            Some(McastIngressBody::Request((**request).clone()))
-                        }
-                        _ => None,
-                    };
-                    if let Some(body) = body {
+                    if let Some(body) = ingress_body(msg) {
                         // R311y227 — carry the frame's decoded QoS band across
                         // the fold so the forwarder re-injects at that priority
                         // (DEFAULT on a non-qos group). The Query arm carries it
@@ -4902,14 +4923,7 @@ mod tests {
         );
     }
 
-    /// R2929 — a JOIN advertises what has been WRITTEN. A put minted SN 0 and
-    /// then held in the lanes behind a stalled link; the JOINs queued while it
-    /// waits pass it on the Control lane, and a receiver re-seeds from each, so
-    /// every one of them must still advertise 0 — had they advertised the
-    /// minted ring (1), the put would reach the receiver as stale.
-    ///
-    /// A QoS group: its lanes are per priority, which is what lets a JOIN pass
-    /// data. A group without QoS has one lane, first in first out.
+    /// The number a QoS group's JOIN advertises for the DEFAULT priority's reliable conduit.
     #[cfg(all(feature = "codec-push", feature = "transport-qos"))]
     fn data_conduit_advertised(join: &[u8]) -> u64 {
         // A QoS JOIN's base `next_sn` is a decoy; its SNs ride the `ext_qos`.
@@ -4921,17 +4935,28 @@ mod tests {
         )
     }
 
+    /// R2929 — a JOIN queued behind data leaves behind it. A put is numbered SN 0 and held in the
+    /// lanes behind a stalled link while the loop queues a JOIN every millisecond on the Control
+    /// lane, which the lanes serve first. Each JOIN reads the numbers handed to the lanes and fences
+    /// them, so one queued after the put advertises 1 and holds every JOIN still queued behind the
+    /// put: a JOIN written before the put advertises 0, and those after it advertise 0 and then 1,
+    /// in the order they were queued. A member re-seeds from every JOIN, and a JOIN that passed the
+    /// put while advertising past it would have the put dropped as stale. Turned red by a JOIN
+    /// queued without the fence, which passes the put advertising 1, or one encoded from numbers
+    /// read before the put was handed over, which never advertises 1.
+    ///
+    /// A QoS group: its lanes are per priority, the only shape in which a Control datagram could
+    /// pass data. A group without QoS has one lane, first in first out.
     #[cfg(all(feature = "codec-push", feature = "transport-qos"))]
     #[tokio::test]
     async fn a_join_passing_queued_data_advertises_what_was_written() {
-        // A JOIN every few iterations: several are queued while the put waits.
         let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
         params.is_qos = true;
         let group = GatedGroup::start(true, params).await;
         group
             .push(vec![multicast_put_literal("k", b"v").expect("put")])
             .await;
-        // Let the loop queue more JOINs behind the stalled write.
+        // Let the loop queue JOINs behind the put the stalled write holds.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let (_, _, written) = group.finish().await;
 
@@ -4939,26 +4964,29 @@ mod tests {
             .iter()
             .position(|d| d[0] & 0x1f == wire_const::T_MID_FRAME)
             .expect("the put is written");
-        let passed: Vec<u64> = written[..frame_at]
+        let before: Vec<u64> = written[..frame_at]
             .iter()
             .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
             .map(|d| data_conduit_advertised(d))
             .collect();
         assert!(
-            passed.len() > 1,
-            "JOINs queued after the mint were written ahead of the put: {passed:?}"
+            before.iter().all(|&next| next == 0),
+            "a JOIN written before SN 0 must not advertise past it: {before:?}"
         );
-        assert!(
-            passed.iter().all(|&next| next == 0),
-            "a JOIN written before SN 0 must not advertise past it: {passed:?}"
-        );
-        // Once the put is out, a later JOIN advertises past it.
         let after: Vec<u64> = written[frame_at..]
             .iter()
             .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
             .map(|d| data_conduit_advertised(d))
             .collect();
-        assert!(after.iter().all(|&next| next <= 1), "{after:?}");
+        assert!(
+            after.windows(2).all(|pair| pair[0] <= pair[1]) && after.iter().all(|&next| next <= 1),
+            "the JOINs behind the put advertise 0 and then 1, as they were queued: {after:?}"
+        );
+        assert_eq!(
+            after.last(),
+            Some(&1),
+            "a JOIN queued after SN 0 was handed over advertises past it: {after:?}"
+        );
     }
 
     /// Open-debt item 913 — a JOIN asked for through the producer (pico's

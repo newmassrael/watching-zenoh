@@ -27,15 +27,20 @@ use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastPolicy, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-    DriverLoopOutcome, SessionActionsBinding, SessionLinkActions, WiderInitAckBatch,
+    new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
+    BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
+    WiderInitAckBatch,
 };
-// `NetworkMessage` is referenced only by the two codec-decode tests
-// below: `r74_rx_frame_unknown_network_mid_absorbs_as_unknown`
-// (all five typed-codec features) and
-// `r90_rx_frame_push_payload_decodes_via_push_codec` (codec-push).
-// Both require codec-push, so this import follows codec-push.
-#[cfg(feature = "codec-push")]
+// `NetworkMessage` is referenced only by
+// `r74_rx_frame_unknown_network_mid_absorbs_as_unknown`, so this import follows its five
+// typed-codec features.
+#[cfg(all(
+    feature = "codec-request",
+    feature = "codec-push",
+    feature = "codec-response-final",
+    feature = "codec-response",
+    feature = "codec-declare"
+))]
 use wz_runtime_tokio::session_glue::NetworkMessage;
 use wz_runtime_tokio::{LinkEvent, LostCause, RxFrame};
 use wz_runtime_tokio_test_support::{
@@ -318,6 +323,27 @@ async fn deliver_frames(
     for _ in 0..count {
         outcomes.push(poll_and_dispatch_one(&mut driver, actions, engine).await);
     }
+    outcomes
+}
+
+/// One turn of the receive over `driver` (`poll_and_dispatch`): the outcome of each transport
+/// message of the unit, in its order. A record a `Frame` lends is no outcome and is not here.
+async fn poll_outcomes(
+    driver: &mut QueueDriver,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut Engine<SessionFsmUnicastPolicy<SessionActionsBinding>>,
+) -> Vec<DriverLoopOutcome> {
+    use wz_runtime_tokio::session_glue::IterationEvent;
+    let mut outcomes = Vec::new();
+    poll_and_dispatch(driver, actions, engine, &mut |event: IterationEvent<
+        '_,
+        '_,
+    >| {
+        if let IterationEvent::Poll(outcome) = event {
+            outcomes.push(outcome.clone());
+        }
+    })
+    .await;
     outcomes
 }
 
@@ -758,7 +784,11 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
                 }
             }
         }
-        other => panic!("expected FramePayload, got {other:?}"),
+        // A receive that lends every record reads the MID as a kind it has no decoder for: the
+        // walk of the frame ends there, and nothing is handed to any reader. A build whose walk
+        // decodes owned records (the namespace strip reads them) absorbs it as the arm above.
+        DriverLoopOutcome::SideEffectOnly => {}
+        other => panic!("expected the absorbed record or nothing handed, got {other:?}"),
     }
 }
 
@@ -768,6 +798,7 @@ async fn r74_rx_frame_unknown_network_mid_absorbs_as_unknown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
     use wz_codecs::lent::Push;
+    use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -788,28 +819,31 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
     frame_wire.extend_from_slice(&push_bytes);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(frame_wire))]);
 
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    match outcome {
-        DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        } => {
-            assert!(reliable);
-            assert_eq!(sn, 2);
-            assert_eq!(
-                messages.len(),
-                1,
-                "exactly one Push record; got {messages:?}"
-            );
-            assert!(
-                matches!(messages[0], NetworkMessage::Push(_)),
-                "PUSH MID 0x1D dispatches to wz_codecs::push decoder"
-            );
-        }
-        other => panic!("expected FramePayload, got {other:?}"),
-    }
+    // Each record lent where the frame lies, as its frame's reliability and SN and whether the
+    // Push codec read it; each outcome as reported.
+    let (mut lent, mut outcomes) = (Vec::new(), Vec::new());
+    poll_and_dispatch(
+        &mut driver,
+        &actions,
+        &mut engine,
+        &mut |event: IterationEvent<'_, '_>| match event {
+            IterationEvent::InPlace(record) => {
+                lent.push((record.reliable(), record.sn(), record.push().is_some()))
+            }
+            IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
+            _ => {}
+        },
+    )
+    .await;
+    assert!(
+        outcomes.is_empty(),
+        "the frame's record is lent, not reported as an outcome; got {outcomes:?}"
+    );
+    assert_eq!(
+        lent,
+        [(true, 2, true)],
+        "exactly one record, the Push, read by the Push codec (MID 0x1D)"
+    );
 }
 
 // ── R74 Scenario C: Rx(Frame) with malformed payload (Request MID
@@ -1330,10 +1364,9 @@ async fn r311y817_the_patch_ceiling_is_the_staged_init_syn_chain() {
 /// # Why the empty driver queue is the discriminator
 ///
 /// `QueueDriver` yields `LinkEvent::Lost { PeerClosed }` once its queue drains,
-/// so the second call CANNOT get a Frame from the link. If the Frame arrives,
-/// it came from the parked remainder of the first unit — which is exactly the
-/// claim. A drive loop that reached for the link first would answer `LinkLost`
-/// here.
+/// so the Frame cannot come from a second read of the link: it is in the
+/// outcomes of the one unit read, or it was lost — which is exactly the claim.
+/// The next read then reaches the link, which answers `LinkLost`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batched_unit_delivers_every_message_it_carried() {
     let (actions, mut engine) = fresh_setup();
@@ -1345,13 +1378,19 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
     let unit = vec![0x04, 0x05, 0x00];
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
 
-    let first = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let mut outcomes = poll_outcomes(&mut driver, &actions, &mut engine)
+        .await
+        .into_iter();
+    let first = outcomes.next();
     assert!(
-        matches!(first, DriverLoopOutcome::SideEffectOnly),
+        matches!(first, Some(DriverLoopOutcome::SideEffectOnly)),
         "the KeepAlive at the front of the batch; got {first:?}"
     );
 
-    let second = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let second = outcomes
+        .next()
+        .expect("the batched Frame is read in the same unit");
+    assert!(outcomes.next().is_none(), "the unit holds two messages");
     match second {
         DriverLoopOutcome::FramePayload {
             reliable,
@@ -1391,11 +1430,12 @@ async fn a_batched_unit_delivers_every_message_it_carried() {
 /// of them best-effort, reached a subscriber as seven.
 ///
 /// The discriminator is the empty queue, as in `a_batched_unit_delivers_every_message_it_carried`:
-/// the second and third frames can come only from the parked remainder.
+/// the second and third frames can come only from the one unit read.
 #[cfg(feature = "codec-push")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
+    use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -1416,27 +1456,31 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     unit.extend(push());
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(unit))]);
 
-    let mut seen = Vec::new();
-    for turn in 0..3 {
-        match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
-            DriverLoopOutcome::FramePayload {
-                reliable,
-                sn,
-                messages,
-                ..
-            } => {
-                assert_eq!(
-                    messages.len(),
-                    1,
-                    "turn {turn}: the one Push of its frame and nothing of the next; got {messages:?}"
-                );
-                assert!(matches!(messages[0], NetworkMessage::Push(_)));
-                seen.push((reliable, sn));
+    // Each record lent where its frame lies, as its frame's reliability and SN and whether it is
+    // a Push; each outcome as reported.
+    let (mut seen, mut outcomes) = (Vec::new(), Vec::new());
+    poll_and_dispatch(
+        &mut driver,
+        &actions,
+        &mut engine,
+        &mut |event: IterationEvent<'_, '_>| match event {
+            IterationEvent::InPlace(record) => {
+                seen.push((record.reliable(), record.sn(), record.push().is_some()))
             }
-            other => panic!("turn {turn}: expected a Frame, got {other:?}"),
-        }
-    }
-    assert_eq!(seen, vec![(true, 1), (false, 0), (true, 2)]);
+            IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
+            _ => {}
+        },
+    )
+    .await;
+    assert!(
+        outcomes.is_empty(),
+        "every frame's one record is lent and nothing else is reported; got {outcomes:?}"
+    );
+    assert_eq!(
+        seen,
+        [(true, 1, true), (false, 0, true), (true, 2, true)],
+        "the one Push of each frame, in order, and nothing of the next"
+    );
 
     let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
     assert!(
@@ -1455,7 +1499,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
 async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1498,10 +1542,6 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
         vec![(true, 1), (false, 0), (true, 2)],
         "each frame's record, in order, read where the datagram lies"
     );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
-    );
 }
 
 /// A datagram its link keeps is read where it lies, one record for each lend while the host has
@@ -1512,8 +1552,8 @@ async fn an_in_place_frame_followed_by_a_second_frame_reads_it_as_the_next_unit(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
     use wz_codecs::lent::Push;
+    use wz_session_core::drive::dispatch_datagram;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
 
     /// A host with room for one record each time the datagram is lent.
@@ -1594,20 +1634,17 @@ async fn a_kept_datagram_is_read_on_from_where_it_stopped() {
         sink.refused, 0,
         "the Frame read part-way is not admitted again"
     );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing was copied to wait"
-    );
 }
 
 /// A frame the SN gate refuses is dropped with its records, and the frame of the other
 /// reliability behind it in the same batch is still delivered: upstream drains a refused frame's
 /// reader and reads the batch on. The discriminator is the empty queue again: the best-effort
-/// frame can come only from the remainder parked behind the refused one.
+/// frame can come only from the unit that held the refused one.
 #[cfg(feature = "codec-push")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
+    use wz_runtime_tokio::session_glue::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -1630,44 +1667,57 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
         LinkEvent::Rx(RxFrame::new(batch)),
     ]);
 
-    let delivered = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    // Each record lent where its frame lies, as its frame's reliability and SN and whether it is
+    // a Push; each outcome as reported.
+    let (mut delivered, mut outcomes) = (Vec::new(), Vec::new());
+    poll_and_dispatch(
+        &mut driver,
+        &actions,
+        &mut engine,
+        &mut |event: IterationEvent<'_, '_>| match event {
+            IterationEvent::InPlace(record) => {
+                delivered.push((record.reliable(), record.sn(), record.push().is_some()))
+            }
+            IterationEvent::Poll(outcome) => outcomes.push(outcome.clone()),
+            _ => {}
+        },
+    )
+    .await;
+    assert_eq!(
+        delivered,
+        [(true, 1, true)],
+        "the first frame's Push is delivered; outcomes {outcomes:?}"
+    );
+    let (mut behind, mut refused) = (Vec::new(), Vec::new());
+    poll_and_dispatch(
+        &mut driver,
+        &actions,
+        &mut engine,
+        &mut |event: IterationEvent<'_, '_>| match event {
+            IterationEvent::InPlace(record) => {
+                behind.push((record.reliable(), record.sn(), record.push().is_some()))
+            }
+            IterationEvent::Poll(outcome) => refused.push(outcome.clone()),
+            _ => {}
+        },
+    )
+    .await;
     assert!(
         matches!(
-            delivered,
-            DriverLoopOutcome::FramePayload {
+            refused.as_slice(),
+            [DriverLoopOutcome::RxSnRejected {
                 reliable: true,
                 sn: 1,
                 ..
-            }
+            }]
         ),
-        "the first frame is delivered; got {delivered:?}"
+        "the duplicate is refused, and only it; got {refused:?}"
     );
-    let refused = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
-    assert!(
-        matches!(
-            refused,
-            DriverLoopOutcome::RxSnRejected {
-                reliable: true,
-                sn: 1,
-                ..
-            }
-        ),
-        "the duplicate is refused; got {refused:?}"
+    assert_eq!(
+        behind,
+        [(false, 0, true)],
+        "the best-effort frame behind the refused one is delivered, its one Push"
     );
-    match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
-        DriverLoopOutcome::FramePayload {
-            reliable,
-            sn,
-            messages,
-            ..
-        } => {
-            assert!(!reliable, "the best-effort frame behind the refused one");
-            assert_eq!(sn, 0);
-            assert_eq!(messages.len(), 1, "its one Push; got {messages:?}");
-            assert!(matches!(messages[0], NetworkMessage::Push(_)));
-        }
-        other => panic!("expected the best-effort frame, got {other:?}"),
-    }
     let drained = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
     assert!(
         matches!(drained, DriverLoopOutcome::LinkLost(LostCause::PeerClosed)),
@@ -1681,8 +1731,8 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     use wz_codecs::lent::Push;
+    use wz_session_core::drive::dispatch_datagram;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1720,10 +1770,6 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
     dispatch_datagram(&first, &actions, &mut engine, &mut reader, 0, &mut sink);
     dispatch_datagram(&batch, &actions, &mut engine, &mut reader, 0, &mut sink);
     // What follows the refused frame is read on where the datagram lies, in the same call.
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
-    );
     assert_eq!(refused, vec![(true, 1)], "the duplicate is refused");
     assert_eq!(
         seen,
@@ -1741,7 +1787,7 @@ async fn an_in_place_refused_frame_leaves_the_frame_behind_it_for_the_next_unit(
 async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on() {
     use wz_codecs::lent::Push;
     use wz_session_core::drive::DatagramReader;
-    use wz_session_core::drive::{dispatch_datagram, dispatch_pending, CopyReason, DatagramPath};
+    use wz_session_core::drive::{dispatch_datagram, CopyReason, DatagramPath};
     use wz_session_core::driver_loop::IterationEvent;
 
     let (actions, mut engine) = fresh_setup();
@@ -1780,10 +1826,6 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
         seen,
         vec![(true, 1)],
         "the Frame behind the KeepAlive, read in the same call"
-    );
-    assert!(
-        dispatch_pending(&actions, &mut engine).is_none(),
-        "nothing of the datagram was copied to wait"
     );
 }
 
@@ -1885,13 +1927,16 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
     // [Frame(reliable, sn 1), no record][KeepAlive]
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![0x25, 0x01, 0x04]))]);
 
-    match poll_and_dispatch_one(&mut driver, &actions, &mut engine).await {
-        DriverLoopOutcome::FramePayload {
+    let mut unit = poll_outcomes(&mut driver, &actions, &mut engine)
+        .await
+        .into_iter();
+    match unit.next() {
+        Some(DriverLoopOutcome::FramePayload {
             reliable,
             sn,
             messages,
             ..
-        } => {
+        }) => {
             assert!(reliable);
             assert_eq!(sn, 1);
             assert!(
@@ -1901,10 +1946,10 @@ async fn a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit() {
         }
         other => panic!("expected the Frame, got {other:?}"),
     }
-    let second = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    let second = unit.next();
     assert!(
-        matches!(second, DriverLoopOutcome::SideEffectOnly),
-        "the KeepAlive behind the frame, from the parked remainder; got {second:?}"
+        matches!(second, Some(DriverLoopOutcome::SideEffectOnly)),
+        "the KeepAlive behind the frame, read in the same unit; got {second:?}"
     );
 }
 

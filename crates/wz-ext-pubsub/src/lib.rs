@@ -64,6 +64,8 @@ pub mod advanced_ke;
 pub mod advanced_publisher;
 #[cfg(feature = "advanced-subscriber")]
 pub mod advanced_subscriber;
+// zenoh-pico's reading of a `_time` selector, for the build that carries zenoh-pico's behaviour.
+pub mod pico_time_range;
 pub mod time_range;
 
 #[cfg(all(test, feature = "advanced-recovery"))]

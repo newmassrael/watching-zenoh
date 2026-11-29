@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The subscribers and queryables a peer declares, as one row
+//! The subscribers, queryables and liveliness tokens a peer declares, as one row
 //! ([`PeerDeclaration`](crate::id_map::PeerDeclaration)), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
@@ -18,18 +18,14 @@ use crate::bounded::{Profile, Static, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{FixedIdMap, IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
 #[cfg(feature = "storage-profile")]
 use crate::row_pool::PeerSlot;
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::transport_profile::owned::DeclareOwnedVariant;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use wz_codecs::lent::DeclareVariant;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::decl_sink::BorrowedDecl;
@@ -48,12 +44,8 @@ use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::resolve_wireexpr_into;
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "rx-lent-control"
-))]
-use crate::wireexpr_resolve::resolve_wireexpr_view;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::{KeyexprBuf, MappingSpaces};
 
@@ -71,6 +63,9 @@ pub enum DeclKind {
     Subscriber,
     /// The queryables the peer declared.
     Queryable,
+    /// The liveliness tokens the peer declared, one row each, held by their own id: a token is
+    /// told per token, so it keeps no repeats ([`Self::repeats`]).
+    Token,
 }
 
 impl DeclKind {
@@ -80,15 +75,19 @@ impl DeclKind {
         match self {
             Self::Subscriber => PeerSlot::Subscribers,
             Self::Queryable => PeerSlot::Queryables,
+            Self::Token => PeerSlot::Tokens,
         }
     }
 
-    /// The slot the repeats of this kind are lent.
+    /// The slot the repeats of this kind are lent: none for a token, which keeps none, as both
+    /// references tell every token of a peer apart (`zenoh/src/api/session.rs` @
+    /// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`).
     #[cfg(feature = "alloc")]
-    const fn repeats(self) -> PeerSlot {
+    const fn repeats(self) -> Option<PeerSlot> {
         match self {
-            Self::Subscriber => PeerSlot::SubRepeats,
-            Self::Queryable => PeerSlot::QueryableRepeats,
+            Self::Subscriber => Some(PeerSlot::SubRepeats),
+            Self::Queryable => Some(PeerSlot::QueryableRepeats),
+            Self::Token => None,
         }
     }
 
@@ -97,10 +96,7 @@ impl DeclKind {
     /// a queryable.
     #[cfg(all(
         feature = "codec-declare",
-        any(
-            feature = "alloc",
-            all(feature = "storage-profile", feature = "rx-lent-control")
-        )
+        any(feature = "alloc", feature = "storage-profile")
     ))]
     const fn waits_for_final(self) -> bool {
         matches!(self, Self::Subscriber)
@@ -302,7 +298,7 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 }
 
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
-// the declarations are its ids table and the repeats its pooled sequence (both `ZeroEmpty`); the
+// the declarations are its ids table and the repeats its table of aliases (both `ZeroEmpty`); the
 // bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session states them; the key arena
 // handle is its key handle of none; every count is zero, the initial final not yet seen is
 // `false`, the epoch is its epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
@@ -323,7 +319,7 @@ impl RemoteDeclPeer<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            declared: FixedIdMap::new(),
+            declared: Static::ids(),
             #[cfg(feature = "storage-profile")]
             quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
             #[cfg(feature = "storage-profile")]
@@ -349,26 +345,26 @@ impl RemoteDeclPeer<Static> {
 
 #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
 impl RemoteDeclPeer<crate::bounded::Lent> {
-    /// Keep the declarations the peer makes from here on in rows of `rows`, the session's: a pool
-    /// the faces share, or a span of this table's own. What the table held elsewhere is forgotten
-    /// first.
-    pub fn keep_rows_in(
-        &mut self,
-        rows: crate::row_pool::RowSpace<
-            crate::row_pool::Keyed<PeerDeclaration<crate::bounded::Lent>>,
-        >,
-    ) {
-        self.declared.attach(&rows);
-    }
-
-    /// Keep the repeats of the declarations the peer makes from here on in rows of `repeats`, the
-    /// session's: a pool the faces share, or a span of this table's own.
-    #[cfg(feature = "alloc")]
-    pub fn keep_repeat_rows_in(
-        &mut self,
-        repeats: crate::row_pool::RowSpace<crate::row_pool::Seq<(u64, u64)>>,
-    ) {
-        self.aliases.attach(&repeats);
+    /// The rows of the peer's declarations, as a table of their own that keeps them where they
+    /// lie in the session's pool and their keys in its key arena, held to the same quotas; this
+    /// table is left holding none and taking rows of the same pool, its refusals kept. What a face
+    /// that went still owes, apart from the tables it held.
+    pub fn split_off(&mut self) -> Self {
+        Self {
+            declared: self.declared.split_off(),
+            quota: self.quota,
+            key_quota: self.key_quota,
+            oversize: 0,
+            unknown_undeclares: 0,
+            keys: self.keys,
+            initial_final: false,
+            epoch: Default::default(),
+            #[cfg(feature = "alloc")]
+            aliases: crate::id_map::DeclaredAliases::default(),
+            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
+            voter: crate::declare::matching::MatchingVoter::SOLE,
+            _policy: core::marker::PhantomData,
+        }
     }
 }
 
@@ -412,10 +408,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// because an answer kept against it (a write filter's) changes with this.
     #[cfg(all(
         feature = "codec-declare",
-        any(
-            feature = "alloc",
-            all(feature = "storage-profile", feature = "rx-lent-control")
-        )
+        any(feature = "alloc", feature = "storage-profile")
     ))]
     fn final_arrived(&mut self, interest_id: Option<u64>) {
         if interest_id == Some(crate::extbound::INITIAL_INTEREST_ID) && !self.initial_final {
@@ -533,8 +526,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
     /// `locality` says, by the rule `complete_required` and `remote_includes` name (`reach_of`):
-    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused.
+    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused. Out of
+    /// line: every kind's table and every judge of a filter asks it, by one body for each policy.
     #[cfg(feature = "storage-profile")]
+    #[inline(never)]
     pub fn reaches(
         &self,
         kind: DeclKind,
@@ -563,7 +558,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
             dropped
         };
         #[cfg(feature = "alloc")]
-        Self::aliases_mut(&mut self.aliases, &self.keys, kind).clear();
+        if let Some(mut aliases) = Self::aliases_mut(&mut self.aliases, &self.keys, kind) {
+            aliases.clear();
+        }
         // A reconnected peer declares again from the start and ends it again.
         self.initial_final = false;
         self.changed();
@@ -584,7 +581,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .find(|(_, held)| held.complete == complete && held.keyexpr.as_ref() == key)
             .map(|(other, _)| {
                 Self::aliases_ref(&self.aliases, &self.keys, kind)
-                    .told_as(other)
+                    .and_then(|aliases| aliases.told_as(other))
                     .unwrap_or(other)
             })
     }
@@ -601,10 +598,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'a> {
-        // SAFETY: the owner attaches the table only to the space its keys name for its kind's slot
-        // (`keep_rows_in`, `keep_repeat_rows_in`), is passed that kind on every call, and
-        // `keep_keys_in` gives every row back through the old keys before it changes them, so the
-        // keys lend the table the space it was attached to.
+        // SAFETY: the table's rows lie only in the space its keys name for its kind's slot, the
+        // owner is passed that kind on every call, and `keep_keys_in` gives every row back through
+        // the old keys before it changes them, so the keys lend the table the space its rows lie in.
         unsafe { PeerIds::lend(declared, keys, kind.rows()) }
     }
 
@@ -624,9 +620,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
         aliases: &'a mut crate::id_map::DeclaredAliases<P>,
         keys: &'a P::Keys,
         kind: DeclKind,
-    ) -> crate::id_map::LentAliases<'a, P> {
+    ) -> Option<crate::id_map::LentAliases<'a, P>> {
+        let slot = kind.repeats()?;
         // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend(keys, kind.repeats()) }
+        Some(unsafe { aliases.lend(keys, slot) })
     }
 
     /// The repeats lent their space, to read.
@@ -635,9 +632,64 @@ impl<P: Storage> RemoteDeclPeer<P> {
         aliases: &'a crate::id_map::DeclaredAliases<P>,
         keys: &'a P::Keys,
         kind: DeclKind,
-    ) -> crate::id_map::LentAliasesRef<'a, P> {
+    ) -> Option<crate::id_map::LentAliasesRef<'a, P>> {
+        let slot = kind.repeats()?;
         // SAFETY: as `declared_mut`'s.
-        unsafe { aliases.lend_ref(keys, kind.repeats()) }
+        Some(unsafe { aliases.lend_ref(keys, slot) })
+    }
+
+    /// The rows of `kind`, to read: what another table of the peer's declarations that keeps its
+    /// own rule over them (the tokens') reads them through.
+    pub(super) fn rows(
+        &self,
+        kind: DeclKind,
+    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Ref<'_> {
+        Self::declared_ref(&self.declared, &self.keys, kind)
+    }
+
+    /// The rows of `kind`, to unbind; a binding goes through [`Self::bind`].
+    pub(super) fn rows_mut(
+        &mut self,
+        kind: DeclKind,
+    ) -> <PeerDeclarations<P> as PeerIds<PeerDeclaration<P>, P::Keys>>::Mut<'_> {
+        Self::declared_mut(&mut self.declared, &self.keys, kind)
+    }
+
+    /// Count a declaration whose keyexpr was longer than a composed key holds, with the refusals.
+    #[cfg(feature = "codec-declare")]
+    pub(super) fn count_oversize(&mut self) {
+        self.oversize = self.oversize.saturating_add(1);
+    }
+
+    /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`, replacing what it
+    /// held: whether it was bound. Refused and counted past the table's room or quota, for a
+    /// keyexpr longer than a row's text, and for a key the rows' key space has no room for, as
+    /// zenoh-pico drops one its heap cannot hold. The one bind of every kind's rows.
+    #[cfg(feature = "codec-declare")]
+    #[inline(never)]
+    pub(super) fn bind(&mut self, kind: DeclKind, id: u64, resolved: &str, complete: bool) -> bool {
+        let text = match key_text_within::<P>(&self.keys, resolved, self.key_quota) {
+            Ok(text) => text,
+            Err(KeyUnkept::TooLong) => {
+                self.count_oversize();
+                return false;
+            }
+            Err(KeyUnkept::NoRoom) => {
+                Self::declared_mut(&mut self.declared, &self.keys, kind).count_refused();
+                return false;
+            }
+        };
+        let quota = self.quota;
+        Self::declared_mut(&mut self.declared, &self.keys, kind)
+            .bind_within(
+                id,
+                PeerDeclaration {
+                    keyexpr: text,
+                    complete,
+                },
+                |count| quota.admits(count),
+            )
+            .is_ok()
     }
 
     /// Give every lent row back through the keys that name its space; rows a table keeps itself
@@ -647,10 +699,12 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unsafe {
             PeerIds::release(&mut self.declared, &self.keys, kind.rows());
         }
-        // SAFETY: as `declared_mut`'s.
         #[cfg(feature = "alloc")]
-        unsafe {
-            self.aliases.release(&self.keys, kind.repeats());
+        if let Some(slot) = kind.repeats() {
+            // SAFETY: as `declared_mut`'s.
+            unsafe {
+                self.aliases.release(&self.keys, slot);
+            }
         }
     }
 }
@@ -921,11 +975,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         kind: DeclKind,
@@ -941,8 +991,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohDeclQueryable(decl)) => (
                 decl.id,
                 &decl.keyexpr.body,
-                crate::queryable_info::read_queryable_info_in(crate::held_list::HeldList::entries(
-                    &decl.extensions,
+                crate::queryable_info::read_queryable_info_of(crate::ext_view::walked(
+                    decl.extensions.as_ref(),
                 ))
                 .complete,
             ),
@@ -958,7 +1008,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
-        let resolved = match resolve_wireexpr_view(wire, peer_keyexpr_table, &mut composed) {
+        let resolved = match resolve_wireexpr_viewed(wire, peer_keyexpr_table, &mut composed) {
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(_) => {
@@ -972,7 +1022,10 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text), tell the observers once per entity, and flip-fire the matching watches.
+    // Out of line where a peer's rows are inline (no `peer-row-pools`), whose case read smaller
+    // with it; inline where they are pooled, whose case read larger by the body it made.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cfg_attr(not(feature = "peer-row-pools"), inline(never))]
     fn apply_declared<Q: Storage>(
         &mut self,
         kind: DeclKind,
@@ -991,40 +1044,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // table has no room for, so no id stands that the application was not told of.
         #[cfg(feature = "alloc")]
         if told_as.is_some_and(|told| told != id)
-            && !RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind).take_rows()
+            && !RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind)
+                .is_some_and(|mut aliases| aliases.take_rows())
         {
             RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys, kind).count_refused();
             return;
         }
-        // A declaration of an id already held replaces it, as zenoh-pico's does.
-        let text = match key_text_within::<Q>(&peer.keys, resolved, peer.key_quota) {
-            Ok(text) => text,
-            Err(KeyUnkept::TooLong) => {
-                peer.oversize = peer.oversize.saturating_add(1);
-                return;
-            }
-            // No room where the rows keep their keys: dropped and counted as a declaration the
-            // table has no room for, as zenoh-pico drops one its heap cannot hold.
-            Err(KeyUnkept::NoRoom) => {
-                RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys, kind)
-                    .count_refused();
-                return;
-            }
-        };
-        // Past the room or the quota: refused and counted by the table, and announced to no
-        // observer, so what they are told is what the table holds.
-        let quota = peer.quota;
-        if RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, &peer.keys, kind)
-            .bind_within(
-                id,
-                PeerDeclaration {
-                    keyexpr: text,
-                    complete,
-                },
-                |count| quota.admits(count),
-            )
-            .is_err()
-        {
+        // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
+        // or the quota it is refused and counted by the table, and announced to no observer, so
+        // what they are told is what the table holds.
+        if !peer.bind(kind, id, resolved, complete) {
             return;
         }
         peer.changed();
@@ -1034,13 +1063,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         match told_as {
             Some(told) => {
                 if told != id {
-                    RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind)
-                        .insert(id, told);
+                    if let Some(mut aliases) =
+                        RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind)
+                    {
+                        aliases.insert(id, told);
+                    }
                 }
                 return;
             }
             None => {
-                RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind).remove(id);
+                if let Some(mut aliases) =
+                    RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind)
+                {
+                    aliases.remove(id);
+                }
             }
         }
         // The key as the row just bound keeps it, so a holder that reads it past the call holds
@@ -1107,8 +1143,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // Told gone when the entity's last declaration goes, under the id it was told by.
         #[cfg(feature = "alloc")]
         let report = {
-            let told =
-                RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind).remove(id);
+            let told = RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, &peer.keys, kind)
+                .and_then(|mut aliases| aliases.remove(id));
             if remains {
                 return;
             }
@@ -1187,26 +1223,46 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                     );
                 }
             }
-            // A Declare the in-place receive path lends where its frame lies.
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => {
-                if let Some(declare) = record.declare() {
-                    if kind.waits_for_final()
-                        && matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_))
-                    {
-                        peer.final_arrived(declare.interest_id);
-                    }
-                    self.dispatch_declare_view_with_local(
-                        kind,
-                        peer,
-                        &declare.body,
-                        MappingSpaces::from_sender(peer_keyexpr_table, record.sender()),
-                        local_matching,
-                    );
-                }
-            }
+            IterationEvent::InPlace(record) => self.dispatch_record_with_local(
+                kind,
+                peer,
+                &record,
+                peer_keyexpr_table,
+                local_matching,
+            ),
             _ => {}
         }
+    }
+
+    /// One record lent where its frame lies, through the table of `kind`: a Declare read as
+    /// [`Self::dispatch_declare_view_with_local`] reads it, the initial interest's final ending
+    /// the peer's first declarations of a kind that waits for it; a record of any other kind is
+    /// another plane's. What a dispatch that tells the record's kind hands a Declare to.
+    // Out of line, for the stack, as `Self::dispatch_iteration_event_with_local` is.
+    #[inline(never)]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_record_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local_matching: &dyn Fn(&Criterion) -> bool,
+    ) {
+        let Some(declare) = record.declare() else {
+            return;
+        };
+        if kind.waits_for_final() && matches!(declare.body, DeclareVariant::CodecZenohDeclFinal(_))
+        {
+            peer.final_arrived(declare.interest_id);
+        }
+        self.dispatch_declare_view_with_local(
+            kind,
+            peer,
+            &declare.body,
+            MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+            local_matching,
+        );
     }
 }
 

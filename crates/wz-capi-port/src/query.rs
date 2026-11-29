@@ -69,6 +69,9 @@ pub enum QueryableSink {
     /// A C program's closure: its function, its context and its drop, held as they are, with no
     /// heap ([`Self::raw`]).
     Raw(RawQueryCallback),
+    /// A C program's closure as its ABI holds it, with the word of the session its queries are
+    /// kept on, handed to the ABI's marshal with each query ([`Self::c`]).
+    C(CQueryCallback),
     /// A Rust program's closure, shared ([`Self::shared`]).
     Shared(Arc<SharedQueryFn>),
 }
@@ -91,6 +94,68 @@ pub struct RawQueryCallback {
     call: RawQueryFn,
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+}
+
+/// The word of the session a queryable's queries are kept on, as its ABI hands it to its row
+/// ([`QueryableSink::c`]): two plain words the ABI made of its own reach of the session, read back
+/// by the ABI's marshal for each query and let go of once, after the closure's drop, by `release`.
+pub struct SessionWord {
+    words: [usize; 2],
+    release: Option<unsafe fn(words: [usize; 2])>,
+}
+
+impl SessionWord {
+    /// `words`, let go of by `release` once, after the drop of the closure they are held with.
+    ///
+    /// # Safety
+    /// `release`, when given, may be called with `words` once, on any thread.
+    pub unsafe fn new(words: [usize; 2], release: Option<unsafe fn(words: [usize; 2])>) -> Self {
+        Self { words, release }
+    }
+
+    /// The words, where the row keeps them: what the ABI's marshal reads its session from.
+    pub fn words(&self) -> &[usize; 2] {
+        &self.words
+    }
+}
+
+impl Drop for SessionWord {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            // SAFETY: `Self::new`'s contract: its one call, as the word is dropped once.
+            unsafe { release(self.words) };
+        }
+    }
+}
+
+/// How a C program's queryable closure held by its ABI is called ([`QueryableSink::c`]): with its
+/// function, its context and the session's word, the query, the responder its replies are written
+/// into and what the face the query came in on holds queries through.
+pub type CQueryMarshal = unsafe fn(
+    call: crate::CCall,
+    context: *mut core::ffi::c_void,
+    session: &SessionWord,
+    query: &dyn QueryView,
+    out: &mut dyn ReplyOut,
+    holder: &dyn QueryHolder,
+);
+
+/// The marshal of a C queryable closure given no function: it calls nothing.
+fn no_query_call(
+    _call: crate::CCall,
+    _context: *mut core::ffi::c_void,
+    _session: &SessionWord,
+    _query: &dyn QueryView,
+    _out: &mut dyn ReplyOut,
+    _holder: &dyn QueryHolder,
+) {
+}
+
+/// A C program's queryable closure as its ABI holds it in the row ([`QueryableSink::C`]): its
+/// parts, let go of as a subscriber's are ([`crate::SubscriberSink::c`]), then the session's word.
+pub struct CQueryCallback {
+    plain: crate::PlainCallback<CQueryMarshal>,
+    session: SessionWord,
 }
 
 // SAFETY: as `SubscriberSink`'s: a raw callback is made only by `QueryableSink::raw`, whose caller
@@ -117,6 +182,27 @@ impl QueryableSink {
         })
     }
 
+    /// A C program's closure as its ABI holds it, as a subscriber's ([`crate::SubscriberSink::c`]):
+    /// `marshal(call, context, session, query, out, holder)` for each query while `call` is given,
+    /// `drop(context)` once when the engine lets it go, `then` after that drop, and `session` let
+    /// go of last.
+    ///
+    /// # Safety
+    /// As [`crate::SubscriberSink::c`]'s.
+    pub unsafe fn c(
+        marshal: CQueryMarshal,
+        call: Option<crate::CCall>,
+        context: *mut core::ffi::c_void,
+        session: SessionWord,
+        drop: Option<crate::CDrop>,
+        then: Option<crate::LetGo>,
+    ) -> Self {
+        Self::C(CQueryCallback {
+            plain: crate::PlainCallback::new(marshal, no_query_call, call, context, drop, then),
+            session,
+        })
+    }
+
     /// A Rust program's closure, shared.
     pub fn shared(
         call: impl Fn(&dyn QueryView, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync + 'static,
@@ -130,6 +216,17 @@ impl QueryableSink {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, out, holder) },
+            // SAFETY: `Self::c`'s contract: the call may be made from here, now.
+            Self::C(c) => unsafe {
+                (c.plain.marshal)(
+                    c.plain.call,
+                    c.plain.context,
+                    &c.session,
+                    query,
+                    out,
+                    holder,
+                )
+            },
             Self::Shared(call) => call(query, out, holder),
         }
     }
@@ -291,6 +388,7 @@ mod tests {
         calls: AtomicUsize,
         closed_seen: AtomicUsize,
         drops: AtomicUsize,
+        released: AtomicUsize,
     }
 
     unsafe fn count_call(
@@ -329,6 +427,77 @@ mod tests {
         assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "held, not dropped");
         drop(sink);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
+    }
+
+    unsafe extern "C" fn c_call(_argument: *const c_void, _context: *mut c_void) {}
+
+    unsafe extern "C" fn c_drop(context: *mut c_void) {
+        count_drop(context);
+    }
+
+    unsafe fn marshal_counting(
+        _call: crate::CCall,
+        context: *mut c_void,
+        session: &SessionWord,
+        query: &dyn QueryView,
+        out: &mut dyn ReplyOut,
+        holder: &dyn QueryHolder,
+    ) {
+        assert_eq!(session.words()[1], 42, "the word the closure was held with");
+        count_call(context, query, out, holder);
+    }
+
+    unsafe fn release_words(words: [usize; 2]) {
+        let counts = &*(words[0] as *const Counts);
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            1,
+            "the session's word goes after the closure's drop"
+        );
+        counts.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A C program's queryable closure held by its ABI hands its marshal the session's word with
+    /// each query and the holder of the face it came in on; let go of, its drop runs once and the
+    /// word is let go of once after it. Turned red by a marshal handed another word, a word let go
+    /// of before the drop or never, or a drop run twice.
+    #[test]
+    fn a_c_row_sink_hands_its_marshal_the_session_word_and_lets_it_go_after_the_closure() {
+        let counts = Counts::default();
+        let context = &counts as *const Counts as *mut c_void;
+        // SAFETY: `counts` outlives the sink, and its counters may be touched from anywhere; the
+        // word's release reads it once.
+        let sink = unsafe {
+            let session = SessionWord::new([context as usize, 42], Some(release_words));
+            QueryableSink::c(
+                marshal_counting,
+                Some(c_call),
+                context,
+                session,
+                Some(c_drop),
+                None,
+            )
+        };
+        sink.call(&Query, &mut Out, &Holder(false));
+        sink.call(&Query, &mut Out, &Holder(true));
+        assert_eq!(counts.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(counts.closed_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            (
+                counts.drops.load(Ordering::SeqCst),
+                counts.released.load(Ordering::SeqCst)
+            ),
+            (0, 0),
+            "held, not let go of"
+        );
+        drop(sink);
+        assert_eq!(
+            (
+                counts.drops.load(Ordering::SeqCst),
+                counts.released.load(Ordering::SeqCst)
+            ),
+            (1, 1)
+        );
     }
 
     /// A Rust program's closure is called with the query, the responder and the holder it is

@@ -84,6 +84,32 @@ unsafe fn let_go<T>(at: NonNull<T>) {
     }
 }
 
+/// The rows of a [`OnceRows`], reached with no borrow of the table (`OnceRows::reach`).
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+pub(in crate::engine) struct OnceRowsAt<T> {
+    first: NonNull<OnceRow<T>>,
+    rows: usize,
+}
+
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+impl<T> OnceRowsAt<T> {
+    /// How many rows the table has, made or not.
+    pub(in crate::engine) fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Where row `row`'s value lies, once it was made; `None` past the rows or before.
+    pub(in crate::engine) fn get(&self, row: usize) -> Option<NonNull<T>> {
+        if row >= self.rows {
+            return None;
+        }
+        // SAFETY: `row` is short of the rows the table took whole and keeps while it stands
+        // (`OnceRows::reach`).
+        let row = unsafe { &*self.first.as_ptr().add(row) };
+        NonNull::new(row.at.load(Ordering::Acquire))
+    }
+}
+
 /// A table of rows counted when it is made, at most [`MAX_FACE_SETS`], whose values are made one
 /// at a time, each at its row's first use, in an allocation of its own (`Self::made`, or
 /// `Self::made_mut` with the table held alone), and kept where they lie until the table is
@@ -121,6 +147,19 @@ impl<T> OnceRows<T> {
             }
         }
         Ok(Self { rows: table })
+    }
+
+    /// A reach of the table's rows that borrows nothing of the table: the rows were taken whole
+    /// when it was made, apart from the table's own value, so a move of the table moves none.
+    ///
+    /// # Safety
+    /// The reach is used only while the table stands.
+    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_round)))]
+    pub(in crate::engine) unsafe fn reach(&self) -> OnceRowsAt<T> {
+        OnceRowsAt {
+            first: NonNull::new(self.rows.as_ptr().cast_mut()).unwrap_or(NonNull::dangling()),
+            rows: self.rows.len(),
+        }
     }
 
     /// The value of row `row`, once it was made; `None` past the rows or before.

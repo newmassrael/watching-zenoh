@@ -40,6 +40,8 @@ use wz::runtime_zephyr::stack::StackWatch;
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, SlotStack};
 use wz_runtime_coop::{CoopRuntime, CoopTime};
+#[cfg(feature = "tls")]
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::text_out::LogPart;
@@ -53,6 +55,8 @@ use wz_session_mcu::slot_node::{
     ClientNode, Declared, Document, Entities, NodeIdentity, NodeLoop, NodePort, NodeStorage,
     SIGNING_KEY_BYTES,
 };
+#[cfg(feature = "tls")]
+use wz_tls_mbedtls::stream::RING_CELL_BYTES;
 use LogPart::{Str, U64};
 
 use crate::{
@@ -62,6 +66,10 @@ use crate::{
 
 /// Sessions the node holds at most: the one it dials.
 const SESSIONS: usize = 1;
+/// The two rings of the secure channel's stream, a cell for each session: a table of their own and
+/// not the stream, so a dialled link moves into its slot without them.
+#[cfg(feature = "tls")]
+static RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 /// The runtime's task table: a pump task per session, and nothing else runs as a task.
 const TASKS: usize = SESSIONS;
 /// The application layer of the node's sessions: the node that asks nothing keeps no table of
@@ -409,7 +417,7 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
     #[cfg(not(feature = "tls"))]
     let stack = Stack::new(address, &storage.rx, &storage.tx);
     #[cfg(feature = "tls")]
-    let stack = crate::fixed_tls::stack(address, &storage.rx, &storage.tx, channel);
+    let stack = crate::fixed_tls::stack(address, &storage.rx, &storage.tx, &RINGS, channel);
     let stack = if IDLE_WAIT_MS > 0 {
         stack.with_idle_wait_ms(IDLE_WAIT_MS)
     } else {

@@ -15,7 +15,6 @@ use core::mem::ManuallyDrop;
 use crate::prelude::*;
 
 use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, OwnKey, SessionKeys, WireKey};
-use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
@@ -365,6 +364,35 @@ pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine)
     match lent_of(ke).covering {
         Some(covering) => covering.wire((*ke)._len, shared),
         None => WireKey::literal(),
+    }
+}
+
+/// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
+/// `shared`'s wire: the declaration `ke`'s key begins with and the rest of `joined`, while `joined`
+/// still begins with the bytes that declaration covers, as a key made of a loan keeps it
+/// (`DeclaredKeyexpr::kept_with`); the literal otherwise. It holds nothing, as [`wire_key_of`]'s
+/// key holds nothing: the session's record of the entity announced on it holds the declaration.
+///
+/// # Safety
+/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn joined_wire_key_of(
+    ke: *const z_loaned_keyexpr_t,
+    joined: &str,
+    shared: &Engine,
+) -> WireKey {
+    // SAFETY: the caller's.
+    let lent = unsafe { lent_of(ke) };
+    match lent.covering {
+        Some(covering)
+            if joined
+                .as_bytes()
+                .get(..covering.prefix_len)
+                .is_some_and(|head| Some(head) == lent.named.get(..covering.prefix_len)) =>
+        {
+            covering.wire(joined.len(), shared)
+        }
+        _ => WireKey::literal(),
     }
 }
 
@@ -776,10 +804,10 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
     }
 }
 
-/// Behind a `z_owned_keyexpr_t` handle, and kept by a composite that names its entities' keys
-/// itself (an advanced entity's carriers): the OWNED literal plus the declaration that covers a
+/// Behind a `z_owned_keyexpr_t` handle, and kept by an object that keeps a key of its own: the
+/// OWNED literal plus the declaration that covers a
 /// prefix of it, if any — pico's `_z_declared_keyexpr_t` (`{ _declaration, _inner }`). An entity
-/// the session records keeps none: the record keeps its key ([`EntityKey`]).
+/// the session records keeps none: the record keeps its key.
 ///
 /// Owned, not borrowed, and that is the difference between this and the view
 /// type. pico's `z_declare_keyexpr` produces a value that outlives the string
@@ -805,27 +833,10 @@ impl DeclaredKeyexpr {
         })
     }
 
-    /// A key with no declaration, its text kept for an object of `shared`'s session
-    /// ([`KeyText::of_session`]): a block of the session's key arena when it keeps one, so a share
-    /// of it is one more holder of the block and not a copy. Refused as that is.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
-    ))]
-    pub(crate) fn literal_of_session(
-        shared: &crate::session::EngineHold,
-        literal: &str,
-    ) -> Result<Self, ZResult> {
-        Ok(Self {
-            literal: KeyText::of_session(shared, literal)?,
-            declaration: None,
-        })
-    }
-
     /// `literal` kept for an object of `shared`'s session ([`KeyText::of_session`]), holding `own`,
     /// the declaration the session's record of an entity holds for its key `named`, while
-    /// `literal` still begins with the bytes of `named` it covers, as [`Self::extended`] keeps
-    /// one. The hold is one more of the declaration's count, taken at its row
+    /// `literal` still begins with the bytes of `named` it covers, as a copy of a key keeps one
+    /// ([`Self::share`]). The hold is one more of the declaration's count, taken at its row
     /// ([`WireDeclaration::lent`]). Refused as the text and the hold are.
     #[cfg(feature = "advanced")]
     pub(crate) fn of_record(
@@ -866,8 +877,8 @@ impl DeclaredKeyexpr {
     /// text and the hold are.
     ///
     /// Out of line: the one body of a copy and an extension of every kind of loan, of a share of
-    /// a kept key and of an advanced entity's keys, so the text's keeping and the hold's share
-    /// are reached from one place.
+    /// a kept key and of a key a record's declaration covers, so the text's keeping and the hold's
+    /// share are reached from one place.
     #[inline(never)]
     fn kept_with(lent: Lent<'_>, literal: &str) -> Result<Self, ZResult> {
         // The text is kept first: a refusal then has no hold of the declaration to let go of.
@@ -914,30 +925,28 @@ impl DeclaredKeyexpr {
         Self::kept_with(self.lent(), self.literal())
     }
 
-    /// A new literal that keeps this key's declaration — pico's
-    /// `_z_declared_keyexpr_concat` / `_join`, which clone the left side's
-    /// refcount onto the result.
-    ///
-    /// Kept only while the new literal still begins with the declared prefix.
-    /// A concatenation is taken only as it is, so there it always does; a join
-    /// canonizes the joined text, as pico's does, which can in principle
-    /// rewrite the seam, and a declaration naming bytes the key no longer
-    /// starts with would put the wrong key on the wire.
-    ///
-    /// The new literal is kept where this key's is ([`KeyText::kept_for`]), and refused as that
-    /// refuses it; the key's own text, as a copy names it, is one more holder of it.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
-    ))]
-    pub(crate) fn extended(&self, literal: &str) -> Result<Self, ZResult> {
-        Self::kept_with(self.lent(), literal)
-    }
-
     fn declared_on(&self, shared: &Engine) -> Option<&WireDeclaration> {
         self.declaration
             .as_ref()
             .filter(|d| d.is_on(self.literal.engine(), shared))
+    }
+
+    /// This key's declaration on `engine` as a declaring request names the caller's
+    /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
+    /// covers; `None` when the key is not declared on that session. The key holds it through the
+    /// call, so the engine takes no hold of it for the request.
+    pub(crate) fn held_on(
+        &self,
+        engine: &crate::session::EngineHold,
+    ) -> Option<wz_capi_port::HeldDeclaration> {
+        self.declared_on(crate::session::EngineHold::as_ref(engine))
+            .map(|d| wz_capi_port::HeldDeclaration {
+                declaration: wz_session_core::session_tables::KeyexprRef {
+                    id: d.mapping_id(),
+                    row: d.hold.row(),
+                },
+                prefix_len: d.prefix_len,
+            })
     }
 
     /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
@@ -950,56 +959,6 @@ impl DeclaredKeyexpr {
         }
     }
 
-    /// The declaration's id and the remainder of the key, borrowed from this key, when the
-    /// declaration is `shared`'s: what [`Self::wire`] names, for a holder that keeps this key
-    /// and lends the remainder from it.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn aliased_parts(
-        &self,
-        shared: &Engine,
-    ) -> Option<(wz_session_core::wire_id::ExprId, &str)> {
-        self.declared_rest(shared)
-            .map(|(d, rest)| (d.mapping_id(), rest))
-    }
-
-    /// The declaration that is `shared`'s and the remainder of the key past it. One body out of
-    /// line: an advanced entity's form reads it for the key it is announced on and for the key its
-    /// retraction names.
-    #[cfg(feature = "advanced")]
-    #[inline(never)]
-    fn declared_rest(&self, shared: &Engine) -> Option<(&WireDeclaration, &str)> {
-        // Every constructor keeps the declared prefix at the front of the
-        // literal (see `extended`), so the remainder always exists; the `get`
-        // turns a broken invariant into the literal rather than a panic.
-        self.declared_on(shared)
-            .and_then(|d| Some((d, self.literal().get(d.prefix_len..)?)))
-    }
-
-    /// What an entity held on this key names when it retracts itself, or `None`
-    /// when it retracts by id alone, on a session whose role is `mode` and whose
-    /// registry is `shared`: the two facts it reads, which a door has in the
-    /// session's handle and a composite that holds the registry WEAKLY has apart.
-    ///
-    /// pico names the entity's OWN key in every mode but client (`vendor/zenoh-pico/src/net/primitives.c`
-    /// @ `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&s)->_key, zn);`),
-    /// and that key is the one this is called on: for a subscriber it is not
-    /// the key the subscription was announced on, which is the caller's. Its declaration and the
-    /// rest of the key, or the literal when nothing covers it.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn retraction_naming_in(
-        &self,
-        mode: WhatAmI,
-        shared: &Engine,
-    ) -> Option<RetractionKey> {
-        if mode == WhatAmI::Client {
-            return None;
-        }
-        Some(match self.declared_rest(shared) {
-            Some((d, rest)) => RetractionKey::declared(d.mapping_id(), rest),
-            None => RetractionKey::literal(),
-        })
-    }
-
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
     /// of it on `shared`, sharing the caller's when it already does.
     pub(crate) fn declare(
@@ -1008,20 +967,6 @@ impl DeclaredKeyexpr {
         existing: Option<&DeclaredKeyexpr>,
     ) -> Result<Self, ZResult> {
         Self::declare_up_to(shared, literal, existing, literal)
-    }
-
-    /// pico `_z_declared_keyexpr_declare_non_wild_prefix`: the same, covering
-    /// only the part of the key before its first wild chunk.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
-    ))]
-    pub(crate) fn declare_non_wild_prefix(
-        shared: &crate::session::EngineHold,
-        literal: &str,
-        existing: Option<&DeclaredKeyexpr>,
-    ) -> Result<Self, ZResult> {
-        Self::declare_up_to(shared, literal, existing, non_wild_prefix(literal))
     }
 
     /// `literal` declared on `shared` up to `prefix`, a prefix of it (the whole key or its
@@ -1052,11 +997,18 @@ impl DeclaredKeyexpr {
         // for is refused having sent nothing; a declaration that covers it whole finds its block
         // and shares it.
         let text = KeyText::of_session(shared, literal)?;
-        // The declaration an entity's door makes, its hold kept by this key from here on; a refused
-        // one sent nothing, and the key goes back with `text`.
-        let declaration = EntityKey::up_to(shared, literal, None, prefix)?
-            .into_held()
-            .map(|(hold, prefix_len)| WireDeclaration::taken(shared, hold, prefix_len));
+        // The declaration of the prefix, its hold kept by this key from here on: none for an empty
+        // prefix (pico's `_z_keyexpr_declare_prefix`); a refused one sent nothing, answers pico's
+        // code for its cause, and the key goes back with `text`.
+        let declaration = match prefix_len {
+            0 => None,
+            _ => {
+                let hold = shared.acquire_keyexpr(prefix).map_err(|refused| {
+                    crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
+                })?;
+                Some(WireDeclaration::taken(shared, hold, prefix_len))
+            }
+        };
         Ok(Self {
             literal: text,
             declaration,
@@ -1075,178 +1027,13 @@ impl Drop for DeclaredKeyexpr {
     }
 }
 
-/// The declaration a door holds of an entity's own key while it declares the entity: pico's
-/// `_z_declared_keyexpr_declare` / `_declare_non_wild_prefix` of the entity's `_key`, whose copy
-/// pico's entity keeps. Here the session's record of the entity is that copy: it keeps the key in
-/// its row and takes its own hold of the declaration the wire and the retraction name, so the door
-/// keeps no text of the key, and its hold goes with this once the record stands or the entity is
-/// refused.
-///
-/// The key is the caller's, read where it lies for the call.
-pub(crate) struct EntityKey<'a> {
-    engine: &'a crate::session::EngineHold,
-    literal: &'a str,
-    /// The declaration's id, `0` when no declaration covers the key.
-    mapping: wz_session_core::wire_id::ExprId,
-    /// The row the declaration lies in.
-    row: Option<wz_session_core::session_tables::KeyexprHandle>,
-    /// How many bytes of the key the declaration covers.
-    prefix_len: usize,
-    /// The door's own hold of the declaration, given back by the drop; `None` when the caller's
-    /// key holds it on this session for the call, or nothing is declared.
-    taken: Option<KeyHold>,
-}
-
-impl<'a> EntityKey<'a> {
-    /// pico `_z_declared_keyexpr_declare`: a declaration of the whole key on `engine`, the caller's
-    /// `existing` one when it is that declaration on this session already.
-    pub(crate) fn whole(
-        engine: &'a crate::session::EngineHold,
-        literal: &'a str,
-        existing: Option<&DeclaredKeyexpr>,
-    ) -> Result<Self, ZResult> {
-        Self::up_to(engine, literal, existing, literal)
-    }
-
-    /// pico `_z_declared_keyexpr_declare_non_wild_prefix`: the same, covering only the part of
-    /// the key before its first wild chunk.
-    pub(crate) fn non_wild_prefix(
-        engine: &'a crate::session::EngineHold,
-        literal: &'a str,
-        existing: Option<&DeclaredKeyexpr>,
-    ) -> Result<Self, ZResult> {
-        Self::up_to(engine, literal, existing, non_wild_prefix(literal))
-    }
-
-    /// `literal` declared on `engine` up to `prefix`, a prefix of it. Refused, holding nothing,
-    /// as [`DeclaredKeyexpr::declare`] refuses a key the session's tables cannot hold and a
-    /// declaration the session refuses. Out of line: the program's declarations
-    /// ([`DeclaredKeyexpr::declare`]) and the publisher's and the querier's, the subscriber's, the
-    /// liveliness subscriber's and token's and the queryable's each carried a copy of it.
-    #[inline(never)]
-    fn up_to(
-        engine: &'a crate::session::EngineHold,
-        literal: &'a str,
-        existing: Option<&DeclaredKeyexpr>,
-        prefix: &str,
-    ) -> Result<Self, ZResult> {
-        if !fits(literal) {
-            return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        }
-        let prefix_len = prefix.len();
-        let unheld = |mapping, row| Self {
-            engine,
-            literal,
-            mapping,
-            row,
-            prefix_len,
-            taken: None,
-        };
-        // pico `_z_keyexpr_declare_prefix`: an empty prefix declares nothing.
-        if prefix_len == 0 {
-            return Ok(unheld(0, None));
-        }
-        // Already declared on THIS session to exactly this prefix: the caller's key holds it
-        // through the call, and the record takes its own hold (pico's
-        // `_z_declared_keyexpr_is_fully_optimized` / `_is_non_wild_prefix_optimized` arm).
-        if let Some(d) = existing
-            .and_then(|existing| existing.declared_on(crate::session::EngineHold::as_ref(engine)))
-            .filter(|d| d.prefix_len == prefix_len)
-        {
-            return Ok(unheld(d.mapping_id(), d.hold.row()));
-        }
-        // A refused declaration sent nothing, and answers pico's code for its cause.
-        let hold = engine.acquire_keyexpr(prefix).map_err(|refused| {
-            crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-        })?;
-        Ok(Self {
-            engine,
-            literal,
-            mapping: hold.mapping_id(),
-            row: hold.row(),
-            prefix_len,
-            taken: Some(hold),
-        })
-    }
-
-    /// The door's hold of the declaration and how many bytes of the key it covers, kept by the
-    /// caller from here on; `None` when the door holds none.
-    fn into_held(mut self) -> Option<(KeyHold, usize)> {
-        let prefix_len = self.prefix_len;
-        self.taken.take().map(|hold| (hold, prefix_len))
-    }
-
-    /// pico `_z_declared_keyexpr_alias_to_wire`: the declaration's id and the rest of the key, the
-    /// literal when nothing covers it. It holds nothing, and names the rest by its length, read
-    /// against the key's text ([`WireKey::names_in`]).
-    pub(crate) fn wire(&self) -> WireKey {
-        match self.literal.len().checked_sub(self.prefix_len) {
-            Some(rest) if self.mapping != 0 => {
-                WireKey::aliased_tail(self.mapping, rest).at_row(self.row)
-            }
-            _ => WireKey::literal(),
-        }
-    }
-
-    /// The declaration, with the row it lies in, id `0` for none: what an entity announced on
-    /// another key states as its own key's declaration, which the session's record of it holds
-    /// and finds at that row (`WireKey::with_own`).
-    pub(crate) fn declaration(&self) -> wz_session_core::session_tables::KeyexprRef {
-        wz_session_core::session_tables::KeyexprRef {
-            id: self.mapping,
-            row: self.row,
-        }
-    }
-
-    /// This key as a retraction names it: its declaration and the rest of the key, or the
-    /// literal when nothing covers it. A token's retraction names it in every mode
-    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `_z_declaration_t declaration = _z_make_undecl_token(id, &wireexpr);`).
-    pub(crate) fn retraction_key(&self) -> RetractionKey {
-        match self.literal.get(self.prefix_len..) {
-            Some(rest) if self.mapping != 0 => RetractionKey::declared(self.mapping, rest),
-            _ => RetractionKey::literal(),
-        }
-    }
-
-    /// What an entity on this key names when it retracts itself on a session whose role is
-    /// `mode`, or `None` when it retracts by id alone. pico names the entity's OWN key in every
-    /// mode but client (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&s)->_key, zn);`):
-    /// for a subscriber that is not the key the subscription was announced on, which is the
-    /// caller's.
-    pub(crate) fn retraction_naming_in(&self, mode: WhatAmI) -> Option<RetractionKey> {
-        (mode != WhatAmI::Client).then(|| self.retraction_key())
-    }
-}
-
-impl Drop for EntityKey<'_> {
-    // Out of line: every door that declares an entity lets its hold go here, and each copy inlined
-    // carried the give-back at the row and the session's.
-    #[inline(never)]
-    fn drop(&mut self) {
-        if let Some(hold) = self.taken.take() {
-            hold.release(crate::session::EngineHold::as_ref(self.engine));
-        }
-    }
-}
-
-/// pico `_z_keyexpr_non_wild_prefix_len`, as the prefix itself: the key up to the `/` before
-/// the first `*`, the whole key when there is none, empty when the key opens wild.
-///
-/// The prefix ends at an ASCII byte or at the key's end, both boundaries of the text, so `get`
-/// always answers it; taking it by `get` rather than by index leaves the declaration no path
-/// to the formatter of a failed slice.
-fn non_wild_prefix(literal: &str) -> &str {
-    let bytes = literal.as_bytes();
-    let len = match bytes.iter().position(|&b| b == b'*') {
-        Some(star) => bytes
-            .get(..star)
-            .and_then(|head| head.iter().rposition(|&b| b == b'/'))
-            .unwrap_or(0),
-        None => bytes.len(),
-    };
-    literal.get(..len).unwrap_or_default()
+/// Whether an entity retracts itself naming its own key beside its id on a session whose role is
+/// `mode`. pico names the entity's OWN key in every mode but client
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&s)->_key, zn);`): for a
+/// subscriber that is not the key the subscription was announced on, which is the caller's.
+pub(crate) fn retraction_names_key(mode: WhatAmI) -> bool {
+    mode != WhatAmI::Client
 }
 
 /// What a door that makes a key of a caller's text, or judges or canonizes the text, does with
@@ -3079,18 +2866,6 @@ mod tests {
         assert_eq!(view_substr("zenoh/test/", "zenoh/test".len()), Z_OK);
     }
 
-    /// R2959 — pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the
-    /// `/` before the first `*`, the whole key without one, nothing when the
-    /// key opens wild.
-    #[test]
-    fn the_non_wild_prefix_stops_at_the_chunk_before_the_first_star() {
-        assert_eq!(non_wild_prefix("demo/kd/sub/**"), "demo/kd/sub");
-        assert_eq!(non_wild_prefix("demo/kd/qbl/*/x"), "demo/kd/qbl");
-        assert_eq!(non_wild_prefix("demo/kd/pub"), "demo/kd/pub");
-        assert_eq!(non_wild_prefix("**"), "");
-        assert_eq!(non_wild_prefix("a/b$*/c"), "a");
-    }
-
     /// R2959 — a declaration is retracted when its LAST holder lets go, and not
     /// before: an entity sharing the key keeps it declared after the key the
     /// program declared is dropped. This is pico's refcount, and the reason
@@ -3270,6 +3045,40 @@ mod tests {
         );
     }
 
+    /// A key joined to a declared key is named by that declaration and the rest of the joined key
+    /// while it begins with what the declaration covers, and as the literal otherwise or when
+    /// joined to a view. Turned red by a join that names the declaration for a key that does not
+    /// begin with it, or that names the rest by the caller's length.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_joined_key_is_named_by_the_declaration_it_begins_with() {
+        let shared = session();
+        let engine = shared.as_engine();
+        let declared = DeclaredKeyexpr::declare(&engine, "demo/kd/join", None).expect("declared");
+        let mut key = z_owned_keyexpr_t::null_value();
+        // SAFETY: `key` is a live owned key the store writes over.
+        assert_eq!(unsafe { store_owned_keyexpr(&mut key, declared, 0) }, Z_OK);
+        let id = shared.keyexpr_declarations()[0].0;
+        let on = crate::session::EngineHold::as_ref(&engine);
+        let joined = "demo/kd/join/@adv/pub/**";
+        // SAFETY: `key` is a live owned key, loaned for the calls; a null loan is a view.
+        let (named, elsewhere, viewed) = unsafe {
+            (
+                joined_wire_key_of(z_keyexpr_loan(&key), joined, on),
+                joined_wire_key_of(z_keyexpr_loan(&key), "demo/kd/other/@adv/pub/**", on),
+                joined_wire_key_of(core::ptr::null(), joined, on),
+            )
+        };
+        assert_eq!(named.names_in(joined), (id, Some("/@adv/pub/**")));
+        assert!(
+            elsewhere.is_literal(),
+            "a key the declaration does not begin"
+        );
+        assert!(viewed.is_literal(), "a view lends no declaration");
+        // SAFETY: `key` holds the owned key stored above, moved out once here.
+        unsafe { z_keyexpr_drop(z_keyexpr_move(&mut key)) };
+    }
+
     /// The session keeps its declarations' rows where they were put however many come after
     /// them, past the build's bound, as zenoh-c bounds a session's declarations by nothing but its
     /// heap: a key holding the first row by its address finds it there. Turned red by a table that
@@ -3304,33 +3113,20 @@ mod tests {
         assert!(shared.keyexpr_declarations().is_empty());
     }
 
-    /// R2959 — the wire form: the declaration's id plus the remainder of the
-    /// key, and the literal on a session that did not make the declaration.
+    /// A declared key names its declaration on the session that made it, and none on another,
+    /// where it goes on the wire as its literal.
     ///
-    /// Turned red by an entity's key that keeps its hold past the door (the declarations left), or
-    /// a wire that names the whole key by the prefix's id.
+    /// Turned red by a wire that names another session's declaration id.
     #[test]
-    fn a_prefix_declaration_names_the_rest_of_the_key_as_suffix() {
+    fn a_declared_key_names_no_declaration_on_another_session() {
         let shared = session();
         let engine = shared.as_engine();
-        let text = "demo/kd/qbl/*/x";
-        let key = EntityKey::non_wild_prefix(&engine, text, None).expect("declared");
-        let declarations = shared.keyexpr_declarations();
-        assert_eq!(declarations.len(), 1);
-        assert_eq!(declarations[0].1, "demo/kd/qbl");
-        assert_eq!(key.declaration().id, declarations[0].0);
-        assert!(
-            key.declaration().row.is_some(),
-            "named with the row it lies in, which an engine reads with no search"
-        );
-        assert_eq!(key.wire().names_in(text), (declarations[0].0, Some("/*/x")));
-        drop(key);
-        assert!(
-            shared.keyexpr_declarations().is_empty(),
-            "the door's hold went with its key"
-        );
-
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/qbl", None).expect("declared");
+        assert_eq!(
+            program.wire(&*engine).mapping_id,
+            shared.keyexpr_declarations()[0].0,
+            "its own session's declaration"
+        );
         let other = session().as_engine();
         assert_eq!(
             program.wire(&*other).mapping_id,
@@ -3339,89 +3135,49 @@ mod tests {
         );
     }
 
-    /// An entity's key that opens wild declares nothing and is named whole, on the wire and in
-    /// its retraction; a client names no key in a retraction. Turned red by a declaration of an
-    /// empty prefix, or a retraction a client names.
+    /// A declared key names its declaration to a declaring request on the session it was made on,
+    /// its id and the bytes of the key it covers, and nothing on another session; an entity names
+    /// its own key in its retraction in every role but a client's.
+    ///
+    /// Turned red by a `held_on` that names a declaration on a session it was not made on, or one
+    /// that names the wrong length, and by `retraction_names_key` read the other way round.
     #[test]
-    fn an_entity_key_that_opens_wild_is_named_whole() {
+    fn a_declared_key_names_its_declaration_to_a_request_on_its_own_session_alone() {
         let shared = session();
         let engine = shared.as_engine();
-        let text = "**/x";
-        let key = EntityKey::non_wild_prefix(&engine, text, None).expect("nothing to declare");
-        assert!(shared.keyexpr_declarations().is_empty(), "nothing declared");
-        assert_eq!(key.declaration().id, 0);
-        assert!(key.wire().is_literal());
-        assert_eq!(key.retraction_key().names(text), (0, text));
-        assert!(key.retraction_naming_in(WhatAmI::Client).is_none());
-        assert!(key.retraction_naming_in(WhatAmI::Peer).is_some());
+        let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("declared");
+        let held = program.held_on(&engine).expect("declared on this session");
+        let declarations = shared.keyexpr_declarations();
+        assert_eq!(held.declaration.id, declarations[0].0);
+        assert_eq!(held.prefix_len, "demo/kd/held".len());
+        let other = session().as_engine();
+        assert!(
+            program.held_on(&other).is_none(),
+            "another session's declaration is not ours"
+        );
+        assert!(retraction_names_key(WhatAmI::Peer));
+        assert!(!retraction_names_key(WhatAmI::Client));
     }
 
-    /// What a retraction names is the declaration and the length of the rest of the key, read
-    /// against the entity's key, so making it takes no memory; on a session that did not make the
-    /// declaration it names the literal.
-    ///
-    /// # Control
-    ///
-    /// A retraction that copies the rest of the key reds the count.
-    #[cfg(feature = "connectivity")]
-    #[test]
-    fn a_retraction_names_the_rest_of_its_own_key_and_takes_no_memory() {
-        let shared = session();
-        let engine = shared.as_engine();
-        let text = "demo/kd/ret/**";
-        let key = EntityKey::non_wild_prefix(&engine, text, None).expect("declared");
-        let declared = shared.keyexpr_declarations()[0].0;
-        let mut named = None;
-        let taken = crate::connectivity::tests::allocations(|| {
-            named = Some(key.retraction_key());
-        });
-        assert_eq!(taken, 0, "a retraction copies nothing of the key");
-        let named = named.expect("the retraction was made");
-        assert_eq!(named.names(text), (declared, "/**"));
-    }
-
-    /// A wire key names the rest of its key by its length, read against the key's literal, so
-    /// making one takes no memory, whether it holds the declaration or not.
+    /// The wire form a declaring request names an entity's key by, its declaration's id and the
+    /// rest of the key by its length, takes no memory to make, and names the rest read against
+    /// the key.
     ///
     /// # Control
     ///
     /// A wire key that copies the rest of the key (`WireKey::aliased` over `to_owned`) reds the
-    /// count; one whose length is not the rest's reds the `names_in` assertions.
+    /// count; one whose length is not the rest's reds the `names_in` assertion.
     #[cfg(feature = "connectivity")]
     #[test]
     fn a_wire_key_names_the_rest_of_its_key_and_takes_no_memory() {
-        let shared = session();
-        let engine = shared.as_engine();
         let text = "demo/kd/wire/*/x";
-        let key = EntityKey::non_wild_prefix(&engine, text, None).expect("declared");
-        let declared = shared.keyexpr_declarations()[0].0;
         let mut plain = None;
         let taken = crate::connectivity::tests::allocations(|| {
-            plain = Some(key.wire());
+            plain = Some(WireKey::aliased_tail(7, "/*/x".len()));
         });
         assert_eq!(taken, 0, "a wire key copies nothing of the key");
         let plain = plain.expect("the plain key was made");
-        assert_eq!(plain.names_in(text), (declared, Some("/*/x")));
-    }
-}
-
-#[cfg(test)]
-mod prefix_tests {
-    use super::non_wild_prefix;
-
-    /// The non-wild prefix is cut at the `/` before the first `*` whatever the chunks before
-    /// it hold, multi-byte characters included, and is the whole key or nothing at the two ends.
-    #[test]
-    fn the_non_wild_prefix_is_cut_at_a_boundary_of_the_text() {
-        assert_eq!(
-            non_wild_prefix("d\u{e9}mo/\u{d55c}/sub/**"),
-            "d\u{e9}mo/\u{d55c}/sub"
-        );
-        assert_eq!(non_wild_prefix("\u{d55c}/*"), "\u{d55c}");
-        assert_eq!(non_wild_prefix("\u{d55c}\u{ae00}"), "\u{d55c}\u{ae00}");
-        assert_eq!(non_wild_prefix("*/a"), "");
-        assert_eq!(non_wild_prefix("a*/b"), "");
-        assert_eq!(non_wild_prefix(""), "");
+        assert_eq!(plain.names_in(text), (7, Some("/*/x")));
     }
 }
 
@@ -4477,25 +4233,6 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A key declared by its prefix is kept before anything is declared: with room for the key
-    /// and not for the prefix's row, the declaration is refused with pico's out of memory and the
-    /// key's block goes back.
-    #[test]
-    fn a_prefix_declaration_the_arena_cannot_hold_leaves_nothing() {
-        let (session, engine) = listening();
-        let held = fill_leaving(&engine, 10, 1);
-        assert_eq!(
-            DeclaredKeyexpr::declare_non_wild_prefix(&engine, "demo/pk/**", None).err(),
-            Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
-        assert!(
-            room_for(&engine, 10),
-            "nothing was declared, and the key's block went back"
-        );
-        give_back(&engine, held);
-        close(session);
-    }
-
     /// Keys declared and let go of, many times past the room the arena has left, each take the
     /// block the one before gave back.
     #[test]
@@ -4515,69 +4252,11 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A key with no declaration kept for the session's own object is a block of its key arena, and
-    /// a share of it another holder of the block, so neither copies the text; a key past the
-    /// session's `MAX_KEYEXPR_BYTES` is refused. Turned red by keeping it as a copy of its own.
+    /// A share of a key is one more holder of its block and of its declaration. Turned red by a
+    /// share that drops the declaration (the count, the row) or keeps the text anywhere but the
+    /// key's block.
     #[test]
-    fn a_literal_of_the_session_is_a_block_and_so_is_its_share() {
-        let (session, engine) = listening();
-        let key = DeclaredKeyexpr::literal_of_session(&engine, "demo/adv/base").expect("room");
-        assert!(key.literal.is_session(), "the text is a block of the arena");
-        assert!(
-            key.wire(crate::session::EngineHold::as_ref(&engine))
-                .is_literal(),
-            "nothing is declared"
-        );
-        let shared = key.share().expect("a share");
-        assert!(shared.literal.is_session(), "a share holds the block");
-        assert_eq!(shared.literal(), "demo/adv/base");
-        let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
-        assert_eq!(
-            DeclaredKeyexpr::literal_of_session(&engine, &"k".repeat(longest + 1)).err(),
-            Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
-        drop((key, shared));
-        close(session);
-    }
-
-    /// A key extended from a key of the session's arena (a concatenation, a join, an advanced
-    /// subscriber's carriers) is a block of the same arena and keeps the declaration its literal
-    /// still begins with; one too long for the session is refused.
-    ///
-    /// # Control
-    ///
-    /// Extending into a copy of its own reds the first assertion.
-    #[test]
-    fn an_extended_key_is_a_block_of_the_session() {
-        let (session, engine) = listening();
-        let base =
-            DeclaredKeyexpr::declare_non_wild_prefix(&engine, "demo/ext/**", None).expect("room");
-        let extended = base.extended("demo/ext/**/x").expect("room");
-        assert!(
-            extended.literal.is_session(),
-            "the text is a block of the arena"
-        );
-        assert_eq!(extended.literal(), "demo/ext/**/x");
-        assert!(
-            !extended
-                .wire(crate::session::EngineHold::as_ref(&engine))
-                .is_literal(),
-            "the declared prefix still begins the key"
-        );
-        let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
-        assert_eq!(
-            base.extended(&"k".repeat(longest + 1)).err(),
-            Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
-        drop((base, extended));
-        close(session);
-    }
-
-    /// A key extended to its own text, as a copy of it is, is one more holder of its block and of
-    /// its declaration. Turned red by an extension that drops the declaration (the count, the row)
-    /// or keeps the text anywhere but the key's block.
-    #[test]
-    fn a_key_extended_to_its_own_text_is_a_share() {
+    fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();
@@ -4585,7 +4264,7 @@ mod arena_key_tests {
         // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
         let count = unsafe { &*(key.row_address() as *const KeyexprCount) };
         let holds = count.holds();
-        let copy = key.extended(key.literal()).expect("a share");
+        let copy = key.share().expect("a share");
         assert!(copy.literal.is_session());
         assert_eq!(
             copy.literal().as_ptr(),
@@ -4608,52 +4287,148 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// An entity's key a door declares keeps no text of its own in the session's key arena, holds
-    /// the declaration while the door has it and gives it back with its drop, and takes no hold of
-    /// the caller's key when that is the declaration already; a key past the session's bound is
-    /// refused.
+    /// A publisher's request declares its whole key, whose one hold the record of its write filter
+    /// takes over: one hold while the filter stands, the record's, and the declaration goes with
+    /// the filter. A caller's declaration of the whole key is named, not declared again, and the
+    /// record takes a hold of its own beside the caller's, given back with the filter.
     ///
-    /// Turned red by a door's key that keeps a block of the arena beside its declaration's row
-    /// (the first declaration, refused), one that takes a hold of the caller's declaration (the
-    /// count), or one that keeps its hold past its drop (the room after it).
+    /// Turned red by a record that takes a hold of its own beside the handed one (a count of two),
+    /// one that does not take it over (the declaration left after the filter), or a caller's
+    /// declaration declared again (another id).
     #[test]
-    fn an_entity_key_keeps_no_text_and_holds_only_while_the_door_does() {
+    fn a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key() {
+        use wz_capi_port::SessionEngine as _;
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();
-        let held = fill_leaving(&engine, 10, 1);
-        let key = EntityKey::non_wild_prefix(&engine, "demo/ek/**", None)
-            .expect("the prefix's row takes the one block");
-        assert!(!room_for(&engine, 10), "the prefix's row holds the block");
-        drop(key);
-        assert!(
-            room_for(&engine, 10),
-            "the declaration went with the door's key"
+        let request = |held| wz_capi_port::FilteredRequest {
+            keyexpr: "demo/hand/pub",
+            held,
+            plane: wz_capi_port::FilterPlane::Subscribers,
+            interest: wz_capi_port::InterestRule::WhileRouterPeer,
+            count_local: false,
+        };
+        let declared = engine.declare_filtered(request(None)).expect("declared");
+        let own = declared
+            .key
+            .own
+            .expect("the record holds its own declaration");
+        assert_eq!(own.prefix_len, "demo/hand/pub".len(), "the whole key");
+        // SAFETY: the declaration's row stands while the record holds it, which it does until the
+        // filter is undeclared below, after the last read of the count.
+        let count = unsafe { &*(own.row_address() as *const KeyexprCount) };
+        assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
+        engine.undeclare_write_filter(declared.filter);
+        let again = engine
+            .acquire_keyexpr("demo/hand/pub")
+            .expect("room for a declaration");
+        assert_ne!(
+            again.mapping_id(),
+            own.mapping,
+            "the declaration went with the filter"
         );
+        again.release(crate::session::EngineHold::as_ref(&engine));
 
-        let program = DeclaredKeyexpr::declare(&engine, "demo/ek", None).expect("the block");
+        let program = DeclaredKeyexpr::declare(&engine, "demo/hand/pub", None).expect("room");
+        let held = program.held_on(&engine).expect("declared on this session");
         // SAFETY: the declaration's row stands while `program` holds it, to the end of the test.
         let count = unsafe { &*(program.row_address() as *const KeyexprCount) };
         let holds = count.holds();
-        let entity = EntityKey::non_wild_prefix(&engine, "demo/ek/**", Some(&program))
-            .expect("the caller's declaration");
-        assert_eq!(count.holds(), holds, "no hold of the caller's declaration");
+        let named = engine
+            .declare_filtered(request(Some(held)))
+            .expect("declared");
         assert_eq!(
-            entity.declaration().id,
+            named.key.own.map(|own| own.mapping),
+            Some(held.declaration.id),
+            "the caller's declaration"
+        );
+        assert_eq!(
+            count.holds(),
+            holds + 1,
+            "the record's hold beside the caller's"
+        );
+        engine.undeclare_write_filter(named.filter);
+        assert_eq!(count.holds(), holds, "the record's hold given back");
+        drop(program);
+        drop(engine);
+        close(session);
+    }
+
+    /// A declared key names its declaration to a declaring request on its own session: the
+    /// declaration its wire names, and the bytes of the key it covers.
+    ///
+    /// Turned red by a `held_on` that names another declaration than the key's, or the wrong
+    /// length, which would have a request take a declaration that does not cover its prefix.
+    #[test]
+    fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
+        let (session, engine) = listening();
+        let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
+        let held = program.held_on(&engine).expect("declared on this session");
+        assert_eq!(
+            held.declaration.id,
             program
                 .wire(crate::session::EngineHold::as_ref(&engine))
                 .mapping_id
         );
-        drop(entity);
-        assert_eq!(count.holds(), holds, "and none given back");
-
-        let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
-        assert_eq!(
-            EntityKey::whole(&engine, &"k".repeat(longest + 1), None).err(),
-            Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
+        assert_ne!(held.declaration.id, 0, "a declaration names an id");
+        assert_eq!(held.prefix_len, "demo/kd/held".len());
         drop(program);
-        give_back(&engine, held);
+        drop(engine);
+        close(session);
+    }
+
+    /// A subscriber's request leaves the session's record the one hold of its own declaration:
+    /// the hold the engine's key step took, which the record took over, so the declaration's count
+    /// is one while the subscriber stands, and the declaration goes with it.
+    ///
+    /// Turned red by a key step whose hold the record does not take over (a count of two, and the
+    /// declaration left after the undeclaration), or by one that gives it back while the
+    /// subscriber stands (the declaration gone at once).
+    #[test]
+    fn a_subscribers_request_leaves_its_record_the_one_hold_of_its_own_key() {
+        use wz_capi_port::SessionEngine as _;
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let (session, engine) = listening();
+        let closure = crate::ffi::CClosure::uncounted(core::ptr::null_mut(), None, None);
+        let sink = crate::pubsub::subscriber_sink(closure, None);
+        let subscriber = engine
+            .declare_entity(wz_capi_port::DeclareRequest {
+                keyexpr: "demo/hand/**",
+                own: wz_capi_port::OwnPrefix::NonWild,
+                held: None,
+                announced_on: Some(WireKey::literal()),
+                retracts_naming_key: true,
+                order: wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: wz_session_core::locality::Locality::Any,
+                    sink,
+                },
+            })
+            .expect("declared");
+        let own = subscriber
+            .key
+            .own
+            .expect("the record holds its own declaration");
+        assert_eq!(
+            own.prefix_len,
+            "demo/hand".len(),
+            "the key's non-wild start"
+        );
+        // SAFETY: the declaration's row stands while the record holds it, which it does until the
+        // subscriber is undeclared below, after the last read of the count.
+        let count = unsafe { &*(own.row_address() as *const KeyexprCount) };
+        assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
+        engine.undeclare_entity(subscriber.id);
+        let again = engine
+            .acquire_keyexpr("demo/hand")
+            .expect("room for a declaration");
+        assert_ne!(
+            again.mapping_id(),
+            own.mapping,
+            "the declaration went with the subscriber"
+        );
+        again.release(crate::session::EngineHold::as_ref(&engine));
+        drop(engine);
         close(session);
     }
 

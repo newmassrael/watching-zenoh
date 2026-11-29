@@ -240,15 +240,16 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
         hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]),
         hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
+    let mut first_table = table();
     let first = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut table(),
+        &mut first_table,
         &mut [0u8; 2048],
     )
     .expect("the responder answered");
     assert_eq!(first.zid[0], 0x11);
-    assert_eq!(first.locators, ["udp/10.0.0.1:7447"]);
+    assert_eq!(first.locators().collect::<Vec<_>>(), ["udp/10.0.0.1:7447"]);
 
     let mut seen = Vec::new();
     let delivered = crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
@@ -273,26 +274,28 @@ fn the_window_over_one_datagram_socket_asks_an_ipv6_responder() {
         vec![hello_datagram(1, &[0x66; 4], &["tcp/[::1]:7447"])],
     );
     assert!(responder.at.is_ipv6());
+    let mut first_table = table();
     let first = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut table(),
+        &mut first_table,
         &mut [0u8; 2048],
     )
     .expect("the IPv6 responder answered");
     assert_eq!(first.zid[0], 0x66);
-    assert_eq!(first.locators, ["tcp/[::1]:7447"]);
+    assert_eq!(first.locators().collect::<Vec<_>>(), ["tcp/[::1]:7447"]);
     assert_eq!(responder.scouts(), 1);
 }
 
 /// A window over a datagram socket that nobody answers ends with nothing.
 #[test]
 fn the_window_over_one_datagram_socket_finds_nothing_when_nobody_answers() {
+    let mut none_table = table();
     let none = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         // The discard port: nothing listens there on a test host.
         ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 100),
-        &mut table(),
+        &mut none_table,
         &mut [0u8; 2048],
     );
     assert!(none.is_none());
@@ -599,17 +602,19 @@ fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
 #[test]
 fn the_window_reads_into_the_buffer_its_caller_lends() {
     let responder = Responder::start(vec![hello_datagram(1, &[0x55; 4], &["tcp/10.0.0.5:7447"])]);
+    let mut short_table = table();
     let short = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut table(),
+        &mut short_table,
         &mut [0u8; 8],
     );
     assert!(short.is_none(), "a Hello cut to the buffer is no Hello");
+    let mut whole_table = table();
     let whole = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
         &PosixClock,
         ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut table(),
+        &mut whole_table,
         &mut [0u8; 2048],
     )
     .expect("CONTROL: a buffer of the batch reads the whole Hello");

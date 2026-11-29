@@ -21,7 +21,9 @@ use core::cell::Cell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, LentByteCells};
+use wz_session_core::byte_cells::{
+    ByteBuf, CellFlag, CountCell, CountedBuf, CountedByteCells, LentByteCells,
+};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
@@ -63,12 +65,34 @@ pub trait RxStore {
         false
     }
 
+    /// The count of the holders of a buffer of a pool ([`Self::bytes_watched`]).
+    type Count: CountCell;
+
+    /// [`Self::bytes`], with the count of the buffer's holders beside them, read where the link
+    /// writes the bytes: above 1, a payload keeps bytes of the buffer, and the link leaves it
+    /// before it writes below where it has read to ([`Self::leave`]). `None` beside the bytes of
+    /// a buffer no payload can share, the link's own.
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
+        self.bytes().map(|bytes| (bytes, None))
+    }
+
+    /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
+    /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
+    /// other buffer free, and the link then reads nothing until one is.
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        let _ = (from, to);
+        false
+    }
+
     /// Whether the buffer is a pool's, given back when idle: what a driver reads to leave out the
     /// bookkeeping of giving it back for a buffer of the link's own.
     const POOLED: bool = false;
 }
 
 impl<B: AsMut<[u8]>> RxStore for B {
+    // A buffer of the link's own counts no holder: no payload shares it.
+    type Count = Cell<usize>;
+
     fn capacity(&mut self) -> usize {
         self.as_mut().len()
     }
@@ -86,14 +110,14 @@ impl<B: AsMut<[u8]>> RxStore for B {
 /// and reads every peer into the transport's one buffer otherwise. The facts about what the bytes
 /// are stay the link's (`StreamDriver`'s `held` and `spent`); only the bytes come from the pool.
 pub struct PooledRx<F: CellFlag = Cell<bool>> {
-    pool: LentByteCells<F>,
-    held: Option<ByteBuf<F>>,
+    pool: CountedByteCells<F>,
+    held: Option<CountedBuf<F>>,
     starved: bool,
 }
 
 impl<F: CellFlag> PooledRx<F> {
     /// A link's place in `pool`, holding no buffer yet.
-    pub const fn of(pool: LentByteCells<F>) -> Self {
+    pub const fn of(pool: CountedByteCells<F>) -> Self {
         Self {
             pool,
             held: None,
@@ -108,6 +132,8 @@ impl<F: CellFlag> PooledRx<F> {
 }
 
 impl<F: CellFlag> RxStore for PooledRx<F> {
+    type Count = F::Count;
+
     fn capacity(&mut self) -> usize {
         self.pool.size()
     }
@@ -117,7 +143,7 @@ impl<F: CellFlag> RxStore for PooledRx<F> {
             self.held = self.pool.claim();
         }
         self.starved = self.held.is_none();
-        self.held.as_mut().map(ByteBuf::as_mut_slice)
+        self.held.as_mut().map(CountedBuf::as_mut_slice)
     }
 
     fn idle(&mut self) {
@@ -126,6 +152,36 @@ impl<F: CellFlag> RxStore for PooledRx<F> {
 
     fn starved(&self) -> bool {
         self.starved && self.pool.in_use() >= self.pool.capacity()
+    }
+
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
+        if self.held.is_none() {
+            self.held = self.pool.claim();
+        }
+        self.starved = self.held.is_none();
+        self.held.as_mut().map(|held| {
+            let (bytes, count) = held.split();
+            (bytes, Some(count))
+        })
+    }
+
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        let Some(mut next) = self.pool.claim() else {
+            self.starved = true;
+            return false;
+        };
+        if let Some(part) = self
+            .held
+            .as_ref()
+            .and_then(|held| held.as_slice().get(from..to))
+        {
+            if let Some(front) = next.as_mut_slice().get_mut(..part.len()) {
+                front.copy_from_slice(part);
+            }
+        }
+        // The shared buffer is let go of here, to its other holders.
+        self.held = Some(next);
+        true
     }
 
     const POOLED: bool = true;
@@ -332,7 +388,7 @@ impl<F: CellFlag> TxStore for SlottedTx<F> {
 pub type LinkRx<F = Cell<bool>> = PooledRx<F>;
 /// A link's receive storage of its session's tables (see the twin above): a buffer of its own.
 #[cfg(not(feature = "session-unicast-accept"))]
-pub type LinkRx<F = Cell<bool>> = ByteBuf<F>;
+pub type LinkRx<F = Cell<bool>> = CountedBuf<F>;
 
 /// A link's outbound storage of its session's tables: one slot at a time of the pool the links
 /// share in a build that accepts links ([`LinkTx`]), a buffer of its own cut into slots in one
@@ -527,7 +583,7 @@ impl<F: CellFlag> TxStore for PooledTx<F> {
 /// handles by: a link's buffers then move with the link to whichever thread holds it.
 #[derive(Debug)]
 pub struct LinkTables<F: CellFlag = Cell<bool>> {
-    rx: LentByteCells<F>,
+    rx: CountedByteCells<F>,
     tx: LentByteCells<F>,
     /// The links' places when `tx` is a pool of slots the links share; `None` when `tx` holds a
     /// buffer for each link.
@@ -548,7 +604,7 @@ impl<F: CellFlag> Copy for LinkTables<F> {}
 impl<F: CellFlag> LinkTables<F> {
     /// The links' pool of receive buffers in `rx` and their outbound storage in `tx`, each buffer
     /// of which is cut into slots of `slot_len` bytes.
-    pub const fn new(rx: LentByteCells<F>, tx: LentByteCells<F>, slot_len: usize) -> Self {
+    pub const fn new(rx: CountedByteCells<F>, tx: LentByteCells<F>, slot_len: usize) -> Self {
         Self {
             rx,
             tx,
@@ -560,7 +616,7 @@ impl<F: CellFlag> LinkTables<F> {
     /// The links' pool of receive buffers in `rx`, a pool of outbound slots in `tx`, each one
     /// slot, which the links share, and a place in `places` for each link the session may hold.
     pub const fn pooled(
-        rx: LentByteCells<F>,
+        rx: CountedByteCells<F>,
         tx: LentByteCells<F>,
         places: LentByteCells<F>,
     ) -> Self {
@@ -609,6 +665,11 @@ impl<F: CellFlag> LinkTables<F> {
         self.rx.size()
     }
 
+    /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
+    pub const fn rx(&self) -> CountedByteCells<F> {
+        self.rx
+    }
+
     /// How many links hold buffers of these tables now.
     pub fn in_use(&self) -> usize {
         self.places.unwrap_or(self.tx).in_use()
@@ -638,6 +699,8 @@ pub enum RxBuffer<F: CellFlag = Cell<bool>> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> RxStore for RxBuffer<F> {
+    type Count = <LinkRx<F> as RxStore>::Count;
+
     fn capacity(&mut self) -> usize {
         match self {
             Self::Owned(bytes) => bytes.len(),
@@ -662,6 +725,20 @@ impl<F: CellFlag> RxStore for RxBuffer<F> {
         match self {
             Self::Owned(_) => false,
             Self::Lent(lent) => lent.starved(),
+        }
+    }
+
+    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&Self::Count>)> {
+        match self {
+            Self::Owned(bytes) => Some((bytes.as_mut_slice(), None)),
+            Self::Lent(lent) => lent.bytes_watched(),
+        }
+    }
+
+    fn leave(&mut self, from: usize, to: usize) -> bool {
+        match self {
+            Self::Owned(_) => false,
+            Self::Lent(lent) => lent.leave(from, to),
         }
     }
 
@@ -1316,6 +1393,48 @@ impl<T: TxStore> TxLender<T> {
     }
 }
 
+/// A link's receive buffer and the book of its outbound slots, as what asks of them without
+/// sending reads them: the facts of the stores that a datagram link and a stream link keep alike
+/// (the place of a slot, whether a slot may stay held, whether the pool has one, whether the
+/// receive waits for a buffer). A closed set's link (`crate::ip_link::IpLink`) answers each of
+/// them through this one view after its tag picks the variant's, so each is one body and not one
+/// for each kind of link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct LinkStores<'a, B, T: TxStore> {
+    rx: &'a core::cell::RefCell<B>,
+    tx: &'a TxLender<T>,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<'a, B: RxStore, T: TxStore> LinkStores<'a, B, T> {
+    /// The stores of a link that receives into `rx` and lends the slots of `tx`.
+    pub(crate) fn of(rx: &'a core::cell::RefCell<B>, tx: &'a TxLender<T>) -> Self {
+        Self { rx, tx }
+    }
+
+    /// The first byte of `slot` and its whole length ([`TxLender::storage`]).
+    pub fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+        self.tx.storage(slot)
+    }
+
+    /// Whether a slot the link holds may stay held past the call that holds it
+    /// ([`TxLender::spare`]).
+    pub fn spare(&self) -> bool {
+        self.tx.spare()
+    }
+
+    /// Whether the store has the memory for a slot now ([`TxLender::claimable`]).
+    pub fn claimable(&self) -> bool {
+        self.tx.claimable()
+    }
+
+    /// Whether the link has input it cannot read for want of a buffer of its pool
+    /// ([`RxStore::starved`]); `false` while a receive holds the buffer.
+    pub fn waits_for_buffer(&self) -> bool {
+        self.rx.try_borrow().is_ok_and(|buf| buf.starved())
+    }
+}
+
 /// The datagrams a link's copying receive let go of because the heap had no room for the copy
 /// ([`copied_receive`]), held by the link until its loop takes them for the session's receive
 /// drops ([`SessionDatagramLink::take_rx_dropped`]).
@@ -1452,12 +1571,12 @@ mod tests {
         slot_len: usize,
     ) -> LinkTables {
         let tx_len = slots * slot_len;
-        let bytes = Arena::byte_cells_bytes(rx_len, rx_links)
+        let bytes = Arena::counted_cells_bytes(rx_len, rx_links)
             .and_then(|rx| Arena::byte_cells_bytes(tx_len, tx_links).map(|tx| rx + tx))
             .expect("a test's tables fit the address space");
         let mut arena = arena_of(bytes);
         let rx = arena
-            .lend_byte_cells(rx_len, rx_links)
+            .lend_counted_cells_of::<Cell<bool>>(rx_len, rx_links)
             .expect("the receive table");
         let tx = arena
             .lend_byte_cells(tx_len, tx_links)
@@ -1522,12 +1641,15 @@ mod tests {
     /// receive buffer of 16, lent from an arena of their own.
     #[cfg(feature = "session-unicast-accept")]
     fn pooled(places: usize, slots: usize, slot_len: usize) -> LinkTables {
-        let bytes = [(16, 1), (slot_len, slots), (0, places)]
-            .iter()
-            .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
-            .sum();
+        let bytes = Arena::counted_cells_bytes(16, 1).expect("fits")
+            + [(slot_len, slots), (0, places)]
+                .iter()
+                .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
+                .sum::<usize>();
         let mut arena = arena_of(bytes);
-        let rx = arena.lend_byte_cells(16, 1).expect("the receive pool");
+        let rx = arena
+            .lend_counted_cells_of::<Cell<bool>>(16, 1)
+            .expect("the receive pool");
         let tx = arena
             .lend_byte_cells(slot_len, slots)
             .expect("the slot pool");
@@ -1837,12 +1959,12 @@ mod tests {
     fn tables_of_atomic_flags_lend_storage_that_moves_to_another_thread() {
         use core::sync::atomic::AtomicBool;
         fn moves<T: Send>(_: &T) {}
-        let bytes = Arena::byte_cells_bytes(16, 1)
+        let bytes = Arena::counted_cells_bytes(16, 1)
             .and_then(|rx| Arena::byte_cells_bytes(16, 1).map(|tx| rx + tx))
             .expect("a test's tables fit the address space");
         let mut arena = arena_of(bytes);
         let rx = arena
-            .lend_byte_cells_of::<AtomicBool>(16, 1)
+            .lend_counted_cells_of::<AtomicBool>(16, 1)
             .expect("the receive table");
         let tx = arena
             .lend_byte_cells_of::<AtomicBool>(16, 1)

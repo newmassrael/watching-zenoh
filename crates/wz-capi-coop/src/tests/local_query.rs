@@ -46,13 +46,15 @@ fn declare(
     answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> EntityRow {
     engine
-        .declare_queryable_on_wire(
+        .declare_entity_on_wire(
             keyexpr,
             WireKey::literal(),
-            false,
-            origin,
             None,
-            QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: origin,
+                sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+            },
         )
         .expect("the engine has queryables in this build")
         .id
@@ -434,7 +436,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
         "CONTROL: a filter that does not count it still suppresses"
     );
 
-    engine.undeclare_queryable(id);
+    engine.undeclare_entity(id);
     assert_eq!(*counting.lock().unwrap(), [true, false]);
     assert!(engine.write_filter_active(counting_filter));
     assert!(blind.lock().unwrap().is_empty());
@@ -694,7 +696,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
                 .expect("a reply on the query's own key");
             let id = own.lock().unwrap().take();
             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                engine.undeclare_queryable(id);
+                engine.undeclare_entity(id);
             }
         }
     });
@@ -803,19 +805,21 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     let (entered, released) = (Mutex::new(entered), Mutex::new(released));
     let guard = Dropped(dropped.clone());
     let id = engine
-        .declare_subscriber_on_wire(
+        .declare_entity_on_wire(
             "demo/inside/sub",
             WireKey::literal(),
-            Locality::Any,
             None,
-            SubscriberSink::shared(move |_: &dyn SampleView| {
-                let _held = &guard;
-                let _ = entered.lock().unwrap().send(());
-                let _ = released
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _held = &guard;
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                }),
+            },
         )
         .expect("declared")
         .id;
@@ -836,7 +840,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     declare(&engine, "demo/inside/qbl", Locality::Any, move |_, _, _| {
         if let Some(engine) = session.upgrade() {
             let start = Instant::now();
-            engine.undeclare_subscriber(id);
+            engine.undeclare_entity(id);
             let at_return = seen_dropped.load(Ordering::SeqCst);
             *into.lock().unwrap() = Some((start.elapsed(), at_return));
         }

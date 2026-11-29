@@ -8,9 +8,10 @@
 //! session declares it again, under the ids it was declared with. The session keeps its
 //! declarations in lists by kind, so the sequence the cursor walks is the lists in one fixed order
 //! (`ORDER`): the key expressions first, since a subscriber or an Interest may name one, then the
-//! subscribers and the write filters' Interests (a filter's row is its Interest's place, and one
-//! that asks nothing holds its place with nothing to send), the queryables, the tokens and the
-//! liveliness subscribers' Interests. The place of an entry is its kind's offset in that order plus
+//! subscribers with the liveliness subscribers' Interests (both kinds rows of one table, each told
+//! as its row's kind says), the write filters' Interests (a filter's row is its Interest's place,
+//! and one that asks nothing holds its place with nothing to send), the queryables and the tokens.
+//! The place of an entry is its kind's offset in that order plus
 //! its index in the list, so a declaration or a retraction that is made while the replay goes on
 //! asks the cursor what to do about the peer, and every list's push and remove goes through it
 //! (`announce` and `retract_at`).
@@ -61,28 +62,44 @@ use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
+use wz_session_core::row_callback::ListenerKind;
 // The trait of the one send that reads it, the initial interest's Final.
+use wz_session_core::named_key::NamedKey;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::response_sink::DeclareReplySink;
-use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+use wz_session_core::session_actions::DeclaredKind;
+#[cfg(feature = "liveliness")]
+use wz_session_core::session_tables::WireForm;
+use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, FilterInterest};
 use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::{EntityId, ExprId};
 
 use super::{Core, Face};
 
 /// The order the session's tables of declarations are told in. A declaration names what it depends
-/// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it.
+/// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it:
+/// the key expressions, then the entities and the Interests, of which none names another. zenoh-pico
+/// keeps no order of kinds at all: a reopened session sends its one list of declarations again in
+/// the order they were first sent (`vendor/zenoh-pico/src/net/session.c` @
+/// `_z_network_message_t *n_msg = _z_network_message_slist_value(iter);`), so an entity may follow
+/// an Interest or precede it, and the peer holds the same declarations either way.
 const ORDER: &[DeclaredTable] = &[
     DeclaredTable::Keyexprs,
     DeclaredTable::Subscribers,
     DeclaredTable::Interests,
-    #[cfg(feature = "queryable")]
-    DeclaredTable::Queryables,
-    #[cfg(feature = "liveliness")]
-    DeclaredTable::Tokens,
-    #[cfg(feature = "liveliness")]
-    DeclaredTable::LivelinessSubscribers,
 ];
+
+/// The table of [`ORDER`] whose slots hold the rows of `table`: the one table of entities for a
+/// liveliness subscriber, a token and a queryable, whose rows are that table's, so a row's place is
+/// its rank among them.
+fn lap_of(table: DeclaredTable) -> DeclaredTable {
+    match table {
+        DeclaredTable::LivelinessSubscribers
+        | DeclaredTable::Tokens
+        | DeclaredTable::Queryables => DeclaredTable::Subscribers,
+        other => other,
+    }
+}
 
 /// What a live declaration the link refused leaves of the replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
-        held_before(super::tables(&self.session.registry), Some(table)).saturating_add(rank)
+        held_before(super::tables(&self.session.registry), Some(lap_of(table))).saturating_add(rank)
     }
 
     /// The place in the replay's order of the declaration `declared` names, the one past the last
@@ -281,7 +298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let tables = super::tables(&self.session.registry);
         let slots = tables.slots_of(declared.table);
         let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
-        held_before(tables, Some(declared.table)).saturating_add(rank)
+        held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
     }
 
     /// How many declarations the session holds, which is how many a replay owes.
@@ -517,14 +534,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     ) -> bool {
         let place = self.place_of(declared);
         let registry = &self.session.registry;
-        announce_on(
+        let taken = announce_on(
             self.transport.links.places_mut(),
             place,
             on_refusal,
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(registry), actions, declared),
             undo,
             tx,
-        )
+        );
+        // A group's row is told it once the faces took it, from the same row, as the group's
+        // declarations tell it (`tell_group`): the one fan-out of a declaration over every row.
+        #[cfg(feature = "group")]
+        if taken {
+            let tables = super::tables(registry);
+            for group in self.transport.groups() {
+                tell_group(tables, group, declared);
+            }
+        }
+        taken
     }
 
     /// Tell each face that is up of the declaration `declared` names ([`Self::announce_row`]),
@@ -578,6 +605,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         retract: Option<Retract<'_>>,
         tx: super::LinkTx<'_, C, SinkOf<L>>,
     ) {
+        // A group's row is told it as the group was told what went (`Retract::tell_group`).
+        #[cfg(feature = "group")]
+        if let Some(retract) = retract {
+            for group in self.transport.groups() {
+                retract.tell_group(group);
+            }
+        }
         for face in self.transport.links.faces_mut() {
             // The wire and the replay are fields apart: the replay's cursor moves while the wire
             // is held.
@@ -642,61 +676,135 @@ fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// [`tell`], `None` when `declared` names no row. A key the tables name no more is refused.
+/// The row is read by one body for every link ([`declared_value`]); only the send is the link's.
 fn told<C: ClockSource + 'static, D: ?Sized + DynSink>(
     tables: &super::CoopTables,
     actions: &LinkActions<C, D>,
     declared: DeclaredRow,
 ) -> Option<bool> {
+    Some(match declared_value(tables, declared)? {
+        Declared::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
+        Declared::Interest(interest) => super::send_interest(interest, actions),
+        Declared::Entity {
+            kind,
+            id,
+            key,
+            complete,
+        } => actions
+            .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
+            .is_ok(),
+        #[cfg(feature = "liveliness")]
+        Declared::Ask {
+            id,
+            key,
+            form,
+            history,
+        } => super::liveliness::ask(actions, id, key, form, history),
+        Declared::Unnamed => false,
+    })
+}
+
+/// A declaration of the session as a link is told it, read off its row: what the send of its kind
+/// writes, borrowed from the tables while a turn holds them.
+enum Declared<'t> {
+    /// A key expression declared as this mapping id.
+    Keyexpr(ExprId, &'t str),
+    /// A write filter's Interest.
+    Interest(FilterInterest<'t>),
+    /// A subscriber, a queryable or a token, its kind as data; a queryable answers for the whole
+    /// of its key when `complete`.
+    Entity {
+        kind: DeclaredKind,
+        id: EntityId,
+        key: NamedKey<'t>,
+        complete: bool,
+    },
+    /// A liveliness subscriber's Interest, with the tokens alive now when `history`.
+    #[cfg(feature = "liveliness")]
+    Ask {
+        id: EntityId,
+        key: &'t str,
+        form: WireForm<'t>,
+        history: bool,
+    },
+    /// An entity whose key the tables name no more: refused.
+    Unnamed,
+}
+
+/// The declaration `declared` names, read off its row in `tables`: `None` for a row that names
+/// none. Generic over nothing, so a build that sends through several links' actions reads the row
+/// by one body whichever it sends through; a build of one link's has one caller, which it is left
+/// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
+/// more and no copy fewer.
+fn declared_value(tables: &super::CoopTables, declared: DeclaredRow) -> Option<Declared<'_>> {
     let bits = declared.row;
-    Some(match declared.table {
+    let (kind, id, key, complete) = match declared.table {
         DeclaredTable::Keyexprs => {
             let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
-            actions.send_declare_keyexpr(row.id(), row.key()).is_ok()
+            return Some(Declared::Keyexpr(row.id(), row.key()));
         }
-        DeclaredTable::Subscribers => {
+        // One table holds every kind of entity, whichever of their names the word gives: the row's
+        // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
+        // the tokens alive now when it asked for them.
+        DeclaredTable::Subscribers
+        | DeclaredTable::LivelinessSubscribers
+        | DeclaredTable::Tokens
+        | DeclaredTable::Queryables => {
             let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
-            tables
-                .named(row.key())
-                .is_some_and(|key| super::SubscriberRow::declare(row.id(), key, actions))
+            let kind = match row.callback().kind() {
+                ListenerKind::Samples => DeclaredKind::Subscriber,
+                #[cfg(feature = "liveliness")]
+                ListenerKind::Token => DeclaredKind::Token,
+                #[cfg(feature = "liveliness")]
+                ListenerKind::Tokens => {
+                    let row = row.liveliness()?;
+                    return Some(Declared::Ask {
+                        id: row.id(),
+                        key: row.key().as_str(),
+                        form: tables.wire_of(row.key()),
+                        history: row.history(),
+                    });
+                }
+                #[cfg(feature = "queryable")]
+                ListenerKind::Queries => DeclaredKind::Queryable,
+                // A kind the build keeps no row of.
+                #[cfg(not(feature = "liveliness"))]
+                ListenerKind::Tokens | ListenerKind::Token => return None,
+                #[cfg(not(feature = "queryable"))]
+                ListenerKind::Queries => return None,
+            };
+            (kind, row.id(), row.key(), row.complete())
         }
         // A write filter is told as the Interest it holds; one that holds none has nothing to send.
         DeclaredTable::Interests => {
             let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
-            super::send_interest(row.interest()?, actions)
+            return Some(Declared::Interest(row.interest()?));
         }
-        #[cfg(feature = "queryable")]
-        DeclaredTable::Queryables => {
-            let row = tables.queryables().get(Handle::from_bits(bits)?)?;
-            tables.named(row.key()).is_some_and(|key| {
-                super::QueryableRow::declare(row.id(), key, row.complete(), actions)
-            })
-        }
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::Tokens => {
-            let row = tables.tokens().get(Handle::from_bits(bits)?)?;
-            tables
-                .named(row.key())
-                .is_some_and(|key| super::liveliness::declare_token(actions, row.id(), key))
-        }
-        #[cfg(feature = "liveliness")]
-        DeclaredTable::LivelinessSubscribers => {
-            let row = tables
-                .liveliness_subscribers()
-                .get(Handle::from_bits(bits)?)?;
-            super::liveliness::ask(
-                actions,
-                row.id(),
-                row.key().as_str(),
-                tables.wire_of(row.key()),
-                row.history(),
-            )
-        }
-        // A kind the build keeps no table of holds no row.
-        #[cfg(not(feature = "queryable"))]
-        DeclaredTable::Queryables => return None,
-        #[cfg(not(feature = "liveliness"))]
-        DeclaredTable::Tokens | DeclaredTable::LivelinessSubscribers => return None,
+    };
+    Some(match tables.named(key) {
+        Some(key) => Declared::Entity {
+            kind,
+            id,
+            key,
+            complete,
+        },
+        None => Declared::Unnamed,
     })
+}
+
+/// The kind of entity the rows of `table` hold, as the session's one send of an entity's
+/// declaration and retraction names it: `None` for a table whose rows are not entities a link
+/// is told by kind (the key expressions, the write filters' and the liveliness subscribers'
+/// Interests) and for one the build keeps no rows of.
+pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
+    match table {
+        DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
+        #[cfg(feature = "queryable")]
+        DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
+        #[cfg(feature = "liveliness")]
+        DeclaredTable::Tokens => Some(DeclaredKind::Token),
+        _ => None,
+    }
 }
 
 /// A retraction as a link is told it: the id of what went and, for an entity whose declaration
@@ -709,38 +817,82 @@ pub(super) enum Retract<'a> {
     Keyexpr(ExprId),
     /// The Interest of this id ends.
     Interest(u64),
-    Subscriber {
-        id: super::SubId,
-        names: Option<(ExprId, &'a str)>,
-    },
-    #[cfg(feature = "queryable")]
-    Queryable {
-        id: wz_capi_port::QblId,
-        names: Option<(ExprId, &'a str)>,
-    },
-    #[cfg(feature = "liveliness")]
-    Token {
-        id: wz_capi_port::TokenId,
+    /// A subscriber, a queryable or a token, its kind as data.
+    Entity {
+        kind: DeclaredKind,
+        id: EntityId,
         names: Option<(ExprId, &'a str)>,
     },
 }
 
 impl Retract<'_> {
     /// Tell it over `actions`.
-    // Out of line: a retraction and an announce undone each tell one, and each kind's message is
-    // built in this one body.
+    // Out of line: a retraction and an announce undone each tell one, and every kind's message is
+    // built by the session's one send of an entity's retraction.
     #[inline(never)]
     fn tell<C: ClockSource + 'static, D: ?Sized + DynSink>(self, actions: &LinkActions<C, D>) {
         match self {
             Self::Keyexpr(id) => actions.send_undeclare_kexpr(id),
             Self::Interest(id) => actions.send_interest_final(id),
-            Self::Subscriber { id, names } => super::SubscriberRow::retract(id, names, actions),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { id, names } => super::QueryableRow::retract(id, names, actions),
-            #[cfg(feature = "liveliness")]
-            Self::Token { id, names } => super::liveliness::retract_token(actions, id, names),
+            Self::Entity { kind, id, names } => {
+                actions.send_undeclare_entity(kind, u64::from(id), names)
+            }
         }
     }
+
+    /// Tell it to `group`, as the group was told what went: an entity's retraction by the id the
+    /// group announced it under, and a key expression's; an Interest's Final is told no group, a
+    /// liveliness subscriber's ask of the groups being ended apart.
+    #[cfg(feature = "group")]
+    fn tell_group<K, C, G>(self, group: &super::group::GroupFace<K, C, G>)
+    where
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+    {
+        match self {
+            Self::Keyexpr(id) => group.retract_keyexpr(id),
+            Self::Interest(_) => {}
+            Self::Entity { id, .. } => group.retract(id),
+        }
+    }
+}
+
+/// Tell `group` of the declaration `declared` names, read off its row in `tables`, as the group's
+/// declarations tell it: a key expression's declaration, or an entity's (a subscriber's, a
+/// queryable's, a token's) with the key its retraction names. A row told otherwise (an Interest,
+/// a liveliness subscriber, which asks the groups apart) or that names none tells it nothing.
+#[cfg(feature = "group")]
+fn tell_group<K, C, G>(
+    tables: &super::CoopTables,
+    group: &super::group::GroupFace<K, C, G>,
+    declared: DeclaredRow,
+) where
+    K: ?Sized + DynSink,
+    C: ClockSource + 'static,
+    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+{
+    if declared.table == DeclaredTable::Keyexprs {
+        if let Some(row) =
+            Handle::from_bits(declared.row).and_then(|handle| tables.keyexprs().get(handle))
+        {
+            group.announce_keyexpr(row.id(), row.key());
+        }
+        return;
+    }
+    let Some(declaration) = tables.declaration_of(declared) else {
+        return;
+    };
+    let wire = super::group::wire_key_of(tables.wire_of(declaration.key));
+    let retraction = tables.retraction_of(declaration.key);
+    group.announce(super::group::GroupEntity {
+        what: declaration.what,
+        entity: declaration.id,
+        keyexpr: declaration.key.as_str(),
+        wire: &wire,
+        retraction: retraction.as_ref(),
+        allowed_origin: declaration.origin,
+    });
 }
 
 /// Tell `retract` to the peer of the face whose record holds `wire`: through the held face's
@@ -845,6 +997,253 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each table of entities names the kind its rows are told and retracted as, through the
+    /// session's one send of an entity's declaration and retraction, and a table whose rows are
+    /// key expressions or Interests names none; a retraction carries the kind, the id and the key
+    /// it names, and a liveliness subscriber's is its Interest's Final. The CONTROL is the
+    /// subscribers' table, which every build keeps. Turned red by an arm of `entity_kind` that
+    /// names another kind or names one for a table of no entities, and by `retraction_of`
+    /// dropping the kind or the names.
+    #[test]
+    fn each_table_of_entities_is_told_and_retracted_by_its_kind_alone() {
+        assert_eq!(
+            entity_kind(DeclaredTable::Subscribers),
+            Some(DeclaredKind::Subscriber),
+            "CONTROL: a subscriber's row is told as a subscriber"
+        );
+        #[cfg(feature = "queryable")]
+        assert_eq!(
+            entity_kind(DeclaredTable::Queryables),
+            Some(DeclaredKind::Queryable)
+        );
+        #[cfg(not(feature = "queryable"))]
+        assert_eq!(entity_kind(DeclaredTable::Queryables), None);
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            entity_kind(DeclaredTable::Tokens),
+            Some(DeclaredKind::Token)
+        );
+        #[cfg(not(feature = "liveliness"))]
+        assert_eq!(entity_kind(DeclaredTable::Tokens), None);
+        for table in [
+            DeclaredTable::Keyexprs,
+            DeclaredTable::Interests,
+            DeclaredTable::LivelinessSubscribers,
+        ] {
+            assert_eq!(
+                entity_kind(table),
+                None,
+                "{table:?} holds no entity told by kind"
+            );
+        }
+        assert!(matches!(
+            super::super::retraction_of(DeclaredTable::Subscribers, 7, Some((3, "x"))),
+            Some(Retract::Entity {
+                kind: DeclaredKind::Subscriber,
+                id: 7,
+                names: Some((3, "x")),
+            })
+        ));
+        assert!(matches!(
+            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, None),
+            Some(Retract::Interest(9))
+        ));
+        assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
+    }
+
+    /// A session's tables of the region policy, their rows and their key arena, laid out as a
+    /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    struct OneTables {
+        tables: super::super::CoopTables,
+        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows>,
+        keys: wz_session_core::key_arena::KeyArena<4096>,
+    }
+
+    /// Run `test` on tables placed over a zeroed `OneTables` by their description, dropped in
+    /// place and given back after.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
+        use alloc::alloc::{alloc_zeroed, dealloc, Layout};
+        use core::ptr::{addr_of_mut, NonNull};
+        use wz_session_core::bounded::RegionLines;
+        use wz_session_core::session_tables::SESSION_TABLE_LINES;
+
+        const LINES: RegionLines<SESSION_TABLE_LINES> = super::super::CoopTables::places(
+            core::mem::offset_of!(OneTables, tables),
+            core::mem::offset_of!(OneTables, rows),
+        );
+        let layout = Layout::new::<OneTables>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { alloc_zeroed(layout) };
+        let region = NonNull::new(block).expect("the test allocator answers");
+        let at = block.cast::<OneTables>();
+        // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
+        // the key arena is reached by this one reference, made before any key exists and not used
+        // after `space`, and stays in the block until it is given back below.
+        let keys = unsafe {
+            (*addr_of_mut!((*at).keys))
+                .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
+        };
+        // SAFETY: the description is the block's own, its lines naming the tables' columns and
+        // handle in it and the rows beside them, which nothing else reaches.
+        unsafe { wz_session_core::key_arena::place_region(region, keys, &LINES) };
+        // SAFETY: the tables field alone; the rows and the key arena are reached only through the
+        // tables from here on.
+        test(unsafe { &mut *addr_of_mut!((*at).tables) });
+        // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
+        // still in the block; then the block goes back with its layout.
+        unsafe {
+            core::ptr::drop_in_place(addr_of_mut!((*at).tables));
+            dealloc(block, layout);
+        }
+    }
+
+    /// Does nothing with what it is handed: the callback of a row whose calls this module never
+    /// makes.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    unsafe fn hears_nothing(
+        _context: *mut core::ffi::c_void,
+        _sample: &wz_session_core::sink::SampleRef<'_>,
+    ) {
+    }
+
+    /// A subscriber's row is read into the one declaration value every link's send writes, under
+    /// the id and kind its table names; the same handle named as a row of another table reads as
+    /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
+    /// it stands. Turned red by an arm of `declared_value` that reads another table's row, drops
+    /// the row's id or kind, or reads a row the tables hold no more.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[test]
+    fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        with_placed_tables(|tables| {
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+            let declared = tables
+                .declare_subscriber(
+                    "demo/a",
+                    Locality::Any,
+                    KeyForm::default(),
+                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the subscriber is declared");
+            let row = DeclaredRow::of(declared.handle);
+            match declared_value(tables, row) {
+                Some(Declared::Entity {
+                    kind: DeclaredKind::Subscriber,
+                    id,
+                    complete: false,
+                    ..
+                }) => assert_eq!(id, declared.id, "the row's own id is told"),
+                _ => panic!("CONTROL: a subscriber's row is read as a subscriber's declaration"),
+            }
+            let elsewhere = DeclaredRow {
+                table: DeclaredTable::Keyexprs,
+                row: row.row,
+            };
+            assert!(
+                declared_value(tables, elsewhere).is_none(),
+                "a handle named as another table's row reads that table, which holds none"
+            );
+            let undeclared = tables.undeclare_subscriber(declared.handle);
+            assert!(undeclared.is_some(), "the subscriber stood");
+            drop(undeclared);
+            assert!(
+                declared_value(tables, row).is_none(),
+                "a row the tables hold no more names no declaration"
+            );
+        });
+    }
+
+    /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
+    /// this module never makes.
+    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    unsafe fn hears_no_token(
+        _context: *mut core::ffi::c_void,
+        _sample: wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
+    ) {
+    }
+
+    /// A liveliness subscriber's row is a row of the subscribers' one table: read through a word
+    /// of either table it is its Interest, with its history, and the replay's order walks it once,
+    /// at its rank among the subscribers' slots, with no lap of its own. The CONTROL is the
+    /// subscriber declared before it, at the first place. Turned red by `declared_value` reading
+    /// the row as a subscriber's declaration, by `ORDER` walking the table's slots twice, or by a
+    /// place of the liveliness subscriber outside the subscribers' lap (`lap_of`).
+    #[cfg(all(feature = "liveliness", not(any(wz_lent, wz_on_use))))]
+    #[test]
+    fn a_liveliness_subscribers_row_is_told_as_its_interest_in_the_subscribers_lap() {
+        use wz_capi_port::{LivelinessSink, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        with_placed_tables(|tables| {
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+            let subscriber = tables
+                .declare_subscriber(
+                    "demo/a",
+                    Locality::Any,
+                    KeyForm::default(),
+                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the subscriber is declared");
+            // SAFETY: `hears_no_token` reads nothing, and no context or drop is given.
+            let sink = unsafe { LivelinessSink::raw(hears_no_token, core::ptr::null_mut(), None) };
+            let live = tables
+                .declare_liveliness_subscriber(
+                    "demo/l",
+                    true,
+                    KeyForm::default(),
+                    super::super::LivelinessRow::new(WireKey::literal().into_anchor(), sink),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the liveliness subscriber is declared");
+            let bits = DeclaredRow::of(live.handle).row;
+            for table in [
+                DeclaredTable::LivelinessSubscribers,
+                DeclaredTable::Subscribers,
+            ] {
+                match declared_value(tables, DeclaredRow { table, row: bits }) {
+                    Some(Declared::Ask { id, history, .. }) => {
+                        assert_eq!(id, live.id, "the row's own id is told");
+                        assert!(history, "with the history it asked for");
+                    }
+                    _ => panic!("a liveliness subscriber's row is told as its Interest"),
+                }
+            }
+            assert_eq!(
+                declared_at(tables, 0),
+                Some(DeclaredRow::of(subscriber.handle)),
+                "CONTROL: the subscriber holds the first place"
+            );
+            assert_eq!(
+                declared_at(tables, 1),
+                Some(DeclaredRow {
+                    table: DeclaredTable::Subscribers,
+                    row: bits,
+                }),
+                "the liveliness subscriber is the next row of the same lap"
+            );
+            assert_eq!(
+                held_before(tables, None),
+                2,
+                "each row holds one place: no table's slots are walked twice"
+            );
+            assert_eq!(
+                held_before(tables, Some(lap_of(DeclaredTable::LivelinessSubscribers))),
+                0,
+                "a liveliness subscriber's place is counted from the subscribers' lap"
+            );
+        });
+    }
 
     /// The cursor a turn of `burst` leaves when the link refuses its first send.
     fn refused_at_once(replay: &Replay, burst: usize) -> ReplayCursor {

@@ -63,7 +63,7 @@
 //! is a supported pattern, and this crate's own round-trip test does it), so
 //! holding the lock across a C call would deadlock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use tokio::sync::Notify;
@@ -130,7 +130,7 @@ use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
@@ -273,7 +273,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_subscriber`]).
+/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
 pub struct SinkRelease {
     done: Arc<std::sync::atomic::AtomicBool>,
     /// The deliveries of the session the callback was declared on.
@@ -1238,37 +1238,29 @@ mod receiving_from_tests {
     }
 }
 
-/// Declare a subscriber on one face in `wire`'s form, its row watched by `watch`
-/// ([`reception_watch`]).
-fn declare_subscriber_on(
+/// What `session`'s link is told of `row`, a subscription the registry's entry holds in the
+/// node's half, in `wire`'s form.
+fn announce_subscriber_on(
     session: &TokioSession,
+    row: &SubscriberRow<TokioRuntime>,
     keyexpr: &str,
     wire: &WireKey,
-    options: SubscribeOptions,
-    watch: OfferWatch,
-    callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
 ) -> Option<FaceSub> {
-    let row = session
-        .register_subscriber_row_watched(keyexpr, options, callback, watch)
-        .ok()?;
     // The link's naming of the key outlives the announcement that borrows its suffix.
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
     let announced = session
-        .announce_subscriber_row(&row, mapping_id, suffix)
+        .announce_subscriber_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceSub {
-        _row: row,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C subscription: its row in the application half the face reaches, and
-/// what the face's link was told of it. The row is the first field so that it is dropped first
-/// (`SubscriberRow`): no drive loop announces the subscription after its retraction.
+/// What one link was told of a C subscription, whose row the registry's entry holds: dropped
+/// after the row (`SharedSession::undeclare_subscriber`), so no drive loop announces the
+/// subscription after its retraction.
 struct FaceSub {
-    _row: SubscriberRow<TokioRuntime>,
     _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -1297,95 +1289,73 @@ fn on_link<'w>(
     wz_capi_port::LinkKey::Lent(wire)
 }
 
-/// Declare a queryable on one face in `wire`'s form.
-fn declare_queryable_on(
+/// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
+/// form, as [`announce_subscriber_on`] tells it of a subscription.
+fn announce_queryable_on(
     session: &TokioSession,
+    row: &QueryableRow<TokioRuntime>,
     keyexpr: &str,
     wire: &WireKey,
-    options: QueryableOptions,
-    callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
 ) -> Option<FaceQbl> {
-    let row = session
-        .register_queryable_row(keyexpr, options, callback)
-        .ok()?;
-    // The link's naming of the key outlives the announcement that borrows its suffix.
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
     let announced = session
-        .announce_queryable_row(&row, mapping_id, suffix)
+        .announce_queryable_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceQbl {
-        _row: row,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, so
-/// that it is dropped before the retraction is sent.
+/// What one link was told of a C queryable, as [`FaceSub`] is of a subscription.
 struct FaceQbl {
-    _row: QueryableRow<TokioRuntime>,
     _announced: QueryableAnnouncement,
 }
 
-/// Declare liveliness token `id` on one face in `wire`'s form: its row in the face's half, then what
-/// the face's link is told of it, both under the id the session issued the token. A face does
-/// not number a token on its own: the half answers an interest with the id the link was told.
-fn declare_token_on(
+/// What `session`'s link is told of `row`, a token the registry's entry holds under the id the
+/// session issued it, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
+fn announce_token_on(
     session: &TokioSession,
-    id: TokenId,
+    row: &LivelinessTokenRow<TokioRuntime>,
     keyexpr: &str,
     wire: &WireKey,
-    options: LivelinessOptions,
 ) -> Option<FaceToken> {
-    let row = session.register_token_row(id, keyexpr, options).ok()?;
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
-    let announced = session.announce_token_row(&row, mapping_id, suffix).ok()?;
+    let announced = session.announce_token_row(row, mapping_id, suffix).ok()?;
     Some(FaceToken {
-        _row: row,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C liveliness token, as [`FaceSub`] is of a subscription: the row first,
-/// so that it is dropped before the retraction is sent.
+/// What one link was told of a C liveliness token, as [`FaceSub`] is of a subscription.
 struct FaceToken {
-    _row: LivelinessTokenRow<TokioRuntime>,
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
 
-/// Declare liveliness subscriber `id` on one face in `wire`'s form: its row in the face's half,
-/// under the id the session issued it, then the face's `Interest`, which names the key as the
-/// face's key-wire form says, as a token's declaration does.
-fn declare_liveliness_subscriber_on(
+/// What `session`'s link is asked for `row`, a liveliness subscription the registry's entry
+/// holds, in `wire`'s form: the link's `Interest` names the key as the link's key-wire form says,
+/// as a token's declaration does.
+fn announce_liveliness_subscriber_on(
     session: &TokioSession,
-    id: SubId,
+    row: &LivelinessSubscriberRow<TokioRuntime>,
     keyexpr: &str,
     wire: &WireKey,
-    options: LivelinessSubscriberOptions,
-    sink: impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static,
 ) -> Option<FaceLiveSub> {
-    let row = session
-        .register_liveliness_subscriber_row(id, keyexpr, options, sink)
-        .ok()?;
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the interest takes the row with it, as a refused declare did.
     let announced = session
-        .announce_liveliness_subscriber_row(&row, mapping_id, suffix)
+        .announce_liveliness_subscriber_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceLiveSub {
-        _row: row,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C liveliness subscription, as [`FaceSub`] is of a subscription: the row
-/// first, so that its callback is killed before the face's interest is ended.
+/// What one link was asked for a C liveliness subscription, as [`FaceSub`] is of a
+/// subscription: dropped after the row, so the callback is killed before the link's interest is
+/// ended.
 struct FaceLiveSub {
-    _row: LivelinessSubscriberRow<TokioRuntime>,
     _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -1416,10 +1386,10 @@ struct FaceEntry {
     /// share `SubId` space with the ordinary ones — a C `z_owned_subscriber_t`
     /// is the same type either way, so its undeclare must find both.
     live_subs: BTreeMap<SubId, FaceLiveSub>,
-    /// Per-face matching listeners, keyed by the C listener id. Holding the
-    /// handle is what keeps the watch installed; dropping it undeclares that
-    /// face's half of one C listener.
-    matches: BTreeMap<MatchId, FaceMatch>,
+    /// What this face asked its peer for each C matching listener, keyed by the C listener id:
+    /// dropping it ends the face's interest, and the listener's row in the half goes on counting
+    /// the other faces.
+    matches: BTreeMap<MatchId, MatchingListenerAnnouncement<TokioRuntime>>,
     /// Per-face WRITE FILTER interests. Holding one is what keeps this peer
     /// answering the filter's question; dropping it sends that face's
     /// `Interest(Final)`. Only filters that ask carry an entry.
@@ -1791,9 +1761,16 @@ struct SubEntry {
     /// reference library names one — see
     /// [`SubscribeOptions::with_retraction_naming`]. Kept for the same reason
     /// as `wire`: a face that joins later replays the subscription and must
-    /// retract it the way the first face does.
+    /// retract it the way the first face does. Read where a group is told of it, as its sink is:
+    /// a face is told of the subscription's row, which holds the rest.
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own subscriber delivers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: SubscriberSink,
+    /// The subscription's row in the plane's half, which the plane's link is told of
+    /// (`announce_subscriber_on`); `None` when the plane refused it.
+    row: Option<SubscriberRow<TokioRuntime>>,
 }
 
 /// A C-declared queryable — the responder-side SSOT, replayed onto every face
@@ -1819,8 +1796,13 @@ struct QblEntry {
     held: [Option<KeyexprHandle>; 2],
     /// The key the retraction names beside the id — see
     /// [`SubEntry::retraction`].
+    #[cfg(feature = "multicast-transport")]
     retraction: Option<RetractionKey>,
+    /// What a group's own queryable answers through, minted for each group it joins.
+    #[cfg(feature = "multicast-transport")]
     sink: QueryableSink,
+    /// The queryable's row in the plane's half; see [`SubEntry::row`].
+    row: Option<QueryableRow<TokioRuntime>>,
 }
 
 /// The callbacks the session's one table set holds for this engine (`docs/c-abi-l3-tables.md`,
@@ -1842,17 +1824,31 @@ impl RowCallbacks for CoreRows {
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
 /// at the row the ABI found it at ([`WireKey::declared`]), and the one of the entity's own key when
-/// that is another, the one the ABI states ([`WireKey::own_declaration`]) or else the one its
-/// retraction names; the id `0` for none.
+/// that is another, the one the ABI states at its row ([`WireKey::own_declared`]) or else the
+/// one its retraction names; the id `0` for none.
 fn declarations_named(wire: &WireKey, retraction: Option<RetractionKey>) -> [KeyexprRef; 2] {
-    let own = match wire.own_declaration() {
-        0 => retraction.map_or(0, |key| key.mapping_id),
+    let own = match wire.own_declared() {
+        KeyexprRef { id: 0, .. } => KeyexprRef::by_id(retraction.map_or(0, |key| key.mapping_id)),
         stated => stated,
     };
     [
         wire.declared(),
-        KeyexprRef::by_id(if own == wire.mapping_id { 0 } else { own }),
+        if own.id == wire.mapping_id {
+            KeyexprRef::default()
+        } else {
+            own
+        },
     ]
+}
+
+/// The declaration whose hold the ABI hands the entry with `wire` ([`WireKey::handing_own`]),
+/// which the entry keeps as its own; the id `0` for none.
+fn declaration_handed(wire: &WireKey) -> KeyexprRef {
+    if wire.hands_own() {
+        wire.own_declared()
+    } else {
+        KeyexprRef::default()
+    }
 }
 
 /// `key`, the text an entry of the registry keeps, lent with the declaration the entry holds that
@@ -1893,9 +1889,9 @@ struct TokenEntry {
     /// that a declaration retracted whatever held it, whose id a later one takes, is not let go of
     /// in its place.
     held: [Option<KeyexprHandle>; 2],
-    /// The declaring ABI's retraction shape, kept so a replayed token retracts
-    /// the way the first one does.
-    options: LivelinessOptions,
+    /// The token's row in the plane's half, which keeps the declaring ABI's retraction shape for
+    /// every link it is announced on; see [`SubEntry::row`].
+    row: Option<LivelinessTokenRow<TokioRuntime>>,
 }
 
 /// One leg of a liveliness subscription: what a [`LivelinessSink`] mints.
@@ -1925,6 +1921,8 @@ fn tell_liveliness(
 struct LiveSubEntry {
     id: SubId,
     keyexpr: String,
+    /// Whether it asked for the tokens already held: what a group it joins later replays to it.
+    #[cfg(feature = "multicast-transport")]
     history: bool,
     /// The links the subscription is declared to; see [`SubEntry::links`].
     links: LinkRestriction,
@@ -1935,6 +1933,8 @@ struct LiveSubEntry {
     /// in its place.
     held: [Option<KeyexprHandle>; 2],
     sink: LivelinessSink,
+    /// The subscription's row in the plane's half; see [`SubEntry::row`].
+    row: Option<LivelinessSubscriberRow<TokioRuntime>>,
 }
 
 /// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
@@ -1947,132 +1947,25 @@ struct GroupEntry {
     priority: Priority,
 }
 
-/// The cross-face aggregate behind ONE C matching listener.
+/// A C-declared matching listener — the SIXTH SSOT. Its row is in the node's half, registered
+/// once through the local plane, and the watch there counts every face's peer and the session's
+/// own entities as the listener's locality says; a face only asks its peer for the declarations
+/// the watch counts.
 ///
-/// `faces` is the set of face ids whose own wz listener currently reports a
-/// match; the session verdict is `!faces.is_empty()`. `last` is the verdict
-/// already DELIVERED to C, so a change that does not move the aggregate stays
-/// silent — pico's transition semantics, applied at the level the C program
-/// observes.
-///
-/// It carries its own mutex rather than living in [`Inner`] on purpose. The
-/// per-face wz callback runs on the drive thread from
-/// `Session::drain_deferred_fires`, and it must both update this state and
-/// invoke the C closure; routing that through the registry lock would put a C
-/// callback under the lock a re-entrant `z_declare_*` needs, which is the
-/// deadlock the whole file's snapshot-then-call discipline exists to avoid.
-///
-/// R311y528 — this mutex is held ACROSS the C call, and the earlier "held only
-/// across the set update, never across the C call" discipline was the bug. See
-/// [`deliver_matching_flip`] for why it has to be, and the MATCHING LOCK ORDER
-/// rule in that same doc comment for the invariant that makes it safe.
-/// R311y535 — the aggregate OWNS the C sink, and that is what makes
-/// `z_undeclare_matching_listener` free the C context SYNCHRONOUSLY.
-///
-/// Until this round the sink was an `Arc` CLONED into every consumer: the
-/// [`MatchEntry`], each per-face callback ([`face_matching_callback`]), and
-/// [`SharedSession::face_down`]'s purge snapshot. The C `drop(context)` then ran
-/// whenever the LAST of those clones happened to fall, which is not a moment any
-/// caller controls. Measured: `z_undeclare_matching_listener` returned with the
-/// context still alive in 1 run of 21, because a concurrent `face_down` on the
-/// drive thread was mid-purge and still holding a clone; the drop landed ~5 ms
-/// later on that thread. pico frees the context inside its undeclare, so this was
-/// a CONTRACT divergence, not merely a flaky test.
-///
-/// With one owner there are no clones to outlive the undeclare, and the mutex
-/// that already serialises C delivery (see [`deliver_matching_flip`]) becomes the
-/// exclusion that makes the release deterministic: undeclare takes the lock,
-/// which cannot be granted while a delivery is in flight, `take`s the sink, and
-/// drops it after releasing. Any delivery that arrives afterwards finds `None`
-/// and is silently correct — a listener that has been undeclared has no C to
-/// notify.
-struct MatchAggregate {
-    faces: BTreeSet<u64>,
-    last: bool,
-    /// `None` once retired by `undeclare_matching_listener`.
-    sink: Option<MatchingSink>,
-    /// The deliveries of the listener's session, which each call of `sink` is one of.
-    deliveries: Deliveries,
-}
-
-impl MatchAggregate {
-    fn new(sink: MatchingSink, deliveries: Deliveries) -> Self {
-        Self {
-            faces: BTreeSet::new(),
-            last: false,
-            sink: Some(sink),
-            deliveries,
-        }
-    }
-}
-
-impl MatchAggregate {
-    /// Record face `id`'s verdict and return `Some(new_aggregate)` when the
-    /// SESSION verdict changed, `None` when it did not.
-    fn apply(&mut self, id: u64, matching: bool) -> Option<bool> {
-        if matching {
-            self.faces.insert(id);
-        } else {
-            self.faces.remove(&id);
-        }
-        self.settle()
-    }
-
-    /// Drop face `id` entirely — a face that went DOWN can no longer be the
-    /// reason C believes a subscriber exists. Same flip-only return.
-    fn forget(&mut self, id: u64) -> Option<bool> {
-        self.faces.remove(&id);
-        self.settle()
-    }
-
-    fn settle(&mut self) -> Option<bool> {
-        let now = !self.faces.is_empty();
-        if now == self.last {
-            return None;
-        }
-        self.last = now;
-        Some(now)
-    }
-}
-
-/// A C-declared matching listener — the SIXTH SSOT, replayed onto every face
-/// exactly as [`SubEntry`] and [`QblEntry`] are.
-///
-/// `state` is shared with every per-face callback this entry spawned; the entry
-/// holds the per-face wz listener handles inside [`FaceEntry::matches`].
+/// The C closure is the row's callback. The row's cell makes its calls one at a time and in the
+/// order the watch's verdicts were staged, on whichever thread drains the half's queue (the drive
+/// of a face, or the thread whose declaration moved the verdict): two threads never call one C
+/// context at once, and C observes the flips in the order the watch computed them, which is what
+/// a closure of zenoh-pico's single-threaded contract needs. An undeclare retires the row; see
+/// [`SharedSession::undeclare_matching_listener`] for when it waits.
 struct MatchEntry {
     id: MatchId,
-    keyexpr: String,
-    /// R311y535 — the C sink is NOT here. It lives inside the
-    /// [`MatchAggregate`] behind `state`, so exactly one place owns it and
-    /// `undeclare_matching_listener` can retire it deterministically.
-    state: Arc<StdMutex<MatchAggregate>>,
-    /// What the listener watches, as a write filter names it.
-    ///
-    /// R311y528 — carried on the SSOT entry rather than passed at the declare call
-    /// only, because `face_up` REPLAYS every entry onto each new face and has to
-    /// install the same kind of watch the original declare did. A plane that lived
-    /// only at the call site would silently degrade every replayed querier watch
-    /// into a publisher one, and the failure would appear as "matching works until
-    /// a peer reconnects".
-    plane: FilterPlane,
-    /// Whether the session's OWN entities count toward the verdict, as one more
-    /// member of the aggregate ([`LOCAL_PLANE_MEMBER`]) beside the faces — see
-    /// [`FilterEntry::count_local`].
-    count_local: bool,
     /// Whether the peers' declarations count: a listener of the session's own entities alone
-    /// (a locality of `SessionLocal`) installs no watch on a face, now or when one comes up.
+    /// (a locality of `SessionLocal`) asks no face, now or when one comes up.
     count_remote: bool,
-    /// Whether the listener counts as zenoh's Rust session does and not as zenoh-pico: the
-    /// session's own entities whatever origin each accepts (and not only those that admit
-    /// session-local traffic), and a queryable of a peer only when its key includes the
-    /// querier's (and not when it merely intersects it).
-    upstream_rule: bool,
+    /// The listener's row in the plane's half; `None` where the half refused the watch.
+    row: Option<MatchingListenerRow<TokioRuntime>>,
 }
-
-/// The member a [`MatchAggregate`] files the session's own entities under, beside the
-/// ids of its faces. Face ids count up from zero and never reach it.
-const LOCAL_PLANE_MEMBER: u64 = u64::MAX;
 
 /// A C declaration watch: what kind of the peers' declarations it hears, and the one sink every
 /// face's listener hands its events to. The registry's copy, installed on each face that comes
@@ -2172,52 +2065,39 @@ const LINK_BARRIER_KEY: &str = "wz/link/barrier";
 #[cfg(all(feature = "gossip", feature = "liveliness-get"))]
 const LINK_BARRIER_TIMEOUT_MS: u32 = 1000;
 
-/// Install the per-face watch of what `plane` counts on `session` for `keyexpr`: a publisher's
-/// for the subscribers, a querier's for the queryables.
-///
-/// One function rather than a match at each of the two call sites (declare and `face_up`
-/// replay) for the same reason `face_matching_callback` is one function: the two must not
-/// drift.
-fn install_matching_watch(
+/// Register in the node's half, through the local plane `plane_session`, the row of a C matching
+/// listener of what `plane` counts on `keyexpr`: a publisher's for the subscribers, a querier's
+/// for the queryables, counting what `locality` admits (the peers' declarations, the session's
+/// own entities, or both). With `upstream_rule` the session's own entities count whatever origin
+/// each accepts and a peer's queryable only when its key includes the querier's, as zenoh's Rust
+/// session counts them; without it, zenoh-pico's rule. A registration that already matches calls
+/// `callback` with `true` before it returns, so it is made with no lock of the registry held.
+fn register_listener_row(
     plane: FilterPlane,
-    session: &TokioSession,
+    plane_session: &TokioSession,
     keyexpr: &str,
+    locality: Locality,
     upstream_rule: bool,
     callback: impl FnMut(MatchingStatus) + Send + 'static,
-) -> Option<FaceMatch> {
-    // What a face's watch counts is what the peer behind the face declares: a subscriber or a
-    // queryable of the session itself is also declared on the face's session, and counts through
-    // the local fold of the aggregate when the listener asks for it, not here, so that a listener
-    // of remote declarations alone is never told of a local one.
-    let row = match plane {
-        FilterPlane::Subscribers => session
+) -> Option<MatchingListenerRow<TokioRuntime>> {
+    match plane {
+        FilterPlane::Subscribers => plane_session
             .declare_publisher(
                 keyexpr.to_owned(),
-                PublishOptions::put().with_locality(Locality::Remote),
+                PublishOptions::put().with_locality(locality),
             )
-            .register_matching_row(callback)
-            .ok()?,
-        FilterPlane::Queryables { complete_required } => session
+            .register_matching_row_counting(upstream_rule, callback)
+            .ok(),
+        FilterPlane::Queryables { complete_required } => plane_session
             .declare_querier(
                 keyexpr.to_owned(),
-                querier_watching_remote(complete_required, upstream_rule),
+                querier_watching(complete_required)
+                    .with_allowed_destination(locality)
+                    .with_remote_inclusion(upstream_rule),
             )
-            .register_matching_row(callback)
-            .ok()?,
-    };
-    // A link that refuses the interest takes the row with it, as a refused declare did.
-    let announced = session.announce_matching_row(&row).ok()?;
-    Some(FaceMatch {
-        _row: row,
-        _announced: announced,
-    })
-}
-
-/// One face's hold of a C matching listener, as [`FaceSub`] is of a subscription: the row
-/// first, so that its watch is out before the face's interest is ended.
-struct FaceMatch {
-    _row: MatchingListenerRow<TokioRuntime>,
-    _announced: MatchingListenerAnnouncement<TokioRuntime>,
+            .register_matching_row_counting(upstream_rule, callback)
+            .ok(),
+    }
 }
 
 /// The options of the querier a queryable watch is made through: one whose target is
@@ -2229,161 +2109,6 @@ fn querier_watching(complete_required: bool) -> QueryOptions {
         QueryOptions::default().with_target(wz_session_core::query_mode::QueryTarget::AllComplete)
     } else {
         QueryOptions::default()
-    }
-}
-
-/// [`querier_watching`] for the watch of a face, which counts what the peer behind the face
-/// declares and nothing of the session itself: see [`install_matching_watch`].
-fn querier_watching_remote(complete_required: bool, upstream_rule: bool) -> QueryOptions {
-    querier_watching(complete_required)
-        .with_allowed_destination(Locality::Remote)
-        .with_remote_inclusion(upstream_rule)
-}
-
-/// Fold `update` into one entry's aggregate and, when the SESSION verdict
-/// flipped, deliver it to C — **both under the same aggregate mutex**.
-///
-/// ## MATCHING LOCK ORDER — the one rule this plane rests on
-///
-/// **A [`MatchAggregate`] mutex is never acquired while the registry lock is
-/// held.** Every path that needs both snapshots what it needs out of the
-/// registry first: `declare_matching_listener` phase 2 drops its guard before
-/// installing, and [`SharedSession::face_down`] collects `(state, sink)` pairs
-/// and releases before folding. So the only order that exists is
-/// `aggregate -> registry` — the one a C callback re-entering `z_declare_*` from
-/// inside this function takes — and no thread takes it backwards.
-///
-/// Reaching an aggregate any other way is what a future call site would have to
-/// do to break this, so a new one belongs here rather than open-coding the fold.
-/// The two existing callers are [`face_matching_callback`] and
-/// [`SharedSession::face_down`].
-///
-/// ## Why the C call is inside the lock (R311y528 — this was a real defect)
-///
-/// Two threads reach one entry's `sink`: the drive thread, through
-/// [`face_matching_callback`] and through [`SharedSession::face_down`]'s purge;
-/// and the C application thread, through `declare_matching_listener` phase 2,
-/// where an already-matching per-face registration fires `true` synchronously.
-/// Phase 1 publishes the [`MatchEntry`] under the registry lock BEFORE phase 2
-/// installs, so `face_down` can already see an entry whose C-thread registration
-/// is still running. A peer dropping in that window produced two concurrent
-/// `call(context)` on one C context — exactly the data race pico's
-/// single-threaded-callback contract forbids, and the same class R311y288 fixed
-/// on the publish plane.
-///
-/// Releasing the mutex before `sink` (what this code did until R311y528) also
-/// lost ORDERING even when the calls did not overlap: two threads could compute
-/// `true` then `false` and deliver them in the opposite order, leaving C with a
-/// verdict the aggregate disagrees with. Folding and delivering under one
-/// acquisition makes the pair atomic, so C observes exactly the sequence of
-/// flips the aggregate computed.
-///
-/// ## Why holding it is deadlock-free
-///
-/// By the lock order above: no caller holds the registry lock when it gets
-/// here, so a C callback that re-enters the session — `z_put`,
-/// `z_declare_subscriber`, `z_publisher_get_matching_status`, even
-/// `z_publisher_declare_matching_listener` on the same keyexpr — takes the
-/// registry lock with only this aggregate held, and nothing takes them the other
-/// way round. A re-entrant declare allocates a NEW entry with a NEW aggregate,
-/// so it cannot block on this one; `z_undeclare_matching_listener` for this very
-/// id takes the registry lock, removes the entry and drops each face's
-/// [`FaceMatch`], whose row takes the watch out without firing
-/// (`wz-runtime-tokio/src/session/matching_listener.rs`), so it never re-enters
-/// this function. The `state` and `sink` handles are `Arc` clones held by the
-/// caller, so that undeclare cannot free what this call is using.
-///
-/// ## R311y535 — the sink comes from the aggregate, and a re-entrant undeclare
-///
-/// The `sink` parameter is gone: the aggregate owns it (see [`MatchAggregate`]),
-/// so a flip delivers through `agg.sink` under the acquisition it already held.
-/// A retired listener has `None` there and delivers nothing.
-///
-/// The C call is a delivery of the listener's session (the aggregate's mark) because
-/// `undeclare_matching_listener` now WAITS on this mutex to retire the sink, and
-/// a C callback that undeclares its own listener from inside the call would
-/// otherwise wait on the mutex its own frame holds. The mark lets that case
-/// fall back to the pre-R311y535 behaviour — release by `Arc` drop, whenever the
-/// frame unwinds — which is the only thing a caller inside its own context can
-/// safely be given.
-fn deliver_matching_flip(
-    state: &StdMutex<MatchAggregate>,
-    update: impl FnOnce(&mut MatchAggregate) -> Option<bool>,
-) {
-    let mut agg = state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(now) = update(&mut agg) {
-        if let Some(sink) = agg.sink.as_ref() {
-            agg.deliveries.within(|| sink.call(now));
-        }
-    }
-    // `agg` is dropped HERE, after the C call — see the doc comment.
-}
-
-/// Take the C sink out of an aggregate so the CALLER can drop it — the
-/// mechanism behind `z_undeclare_matching_listener`'s synchronous release
-/// (R311y535).
-///
-/// Acquiring the aggregate mutex is the whole point and not incidental
-/// bookkeeping: [`deliver_matching_flip`] holds that mutex ACROSS its C call, so
-/// this cannot be granted while any thread is inside the callback. When it
-/// returns `Some`, no thread is using the context and no thread can start,
-/// because a later delivery finds `None`.
-///
-/// It returns the sink instead of dropping it so the drop happens OUTSIDE the
-/// guard: the C `drop(context)` may re-enter the session, and this file's
-/// discipline is that no C code runs holding a lock it might need.
-///
-/// `None` means there is nothing for the caller to free — either the listener
-/// was already retired, or a delivery holds the aggregate while THIS THREAD
-/// delivers for the listener's session (`deliveries`, the aggregate's own mark),
-/// where the holder may be this thread's own frame, or a call that waits for
-/// this thread. There the sink stays put and falls with the entry's last `Arc`,
-/// which is all a caller undeclaring from inside its own session's callback can be
-/// given. An aggregate no delivery holds is retired at once on any thread.
-fn retire_matching_sink(
-    state: &StdMutex<MatchAggregate>,
-    deliveries: Deliveries,
-) -> Option<MatchingSink> {
-    let mut agg = match state.try_lock() {
-        Ok(agg) => agg,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            if deliveries.delivers_here() {
-                return None;
-            }
-            state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        }
-    };
-    agg.sink.take()
-}
-
-/// The per-face callback one [`MatchEntry`] installs on face `face_id`: fold
-/// this face's verdict into the aggregate and deliver to C only on a SESSION
-/// flip.
-///
-/// One function rather than the closure written twice, because the two call
-/// sites are the declare path and the `face_up` replay path and they must not
-/// drift — a replay that folded differently from the original would make the
-/// verdict depend on when a peer happened to connect.
-///
-/// Runs from `Session::drain_deferred_fires`, which is called with the observer
-/// lock released and — per the lock order in [`deliver_matching_flip`] — never with the registry
-/// lock held.
-fn face_matching_callback(
-    face_id: u64,
-    entry: &MatchEntry,
-) -> impl FnMut(MatchingStatus) + Send + 'static {
-    // R311y535 — the STATE only. This closure used to carry a sink clone too,
-    // and since it lives inside the per-face `FaceEntry`, a face removed by
-    // `face_down` kept the C context alive until that entry was dropped —
-    // outliving an `z_undeclare_matching_listener` that ran in between.
-    let state = entry.state.clone();
-    move |status| {
-        deliver_matching_flip(&state, |agg| agg.apply(face_id, status.matching));
     }
 }
 
@@ -2845,9 +2570,9 @@ pub struct SharedSession {
     links: Arc<wz_runtime_tokio::link_registry::LinkRegistry>,
     /// R311y557 — THE FACE-INDEPENDENT LOCAL PLANE.
     ///
-    /// One session-scope [`TokioSession`] over an [`InertLinkDriver`], carrying
-    /// every C declaration a second time and serving the LOOPBACK half of
-    /// `publish` / `query` alone. The faces carry the wire half and nothing
+    /// One session-scope [`TokioSession`] over an [`InertLinkDriver`], which
+    /// registers every C declaration's one row in the node's half (`half`) and
+    /// serves the LOOPBACK half of `publish` / `query` alone. The faces carry the wire half and nothing
     /// else: every fan-out below hands each face [`Locality::Remote`] and the
     /// plane [`Locality::SessionLocal`], so the two halves are disjoint by
     /// construction rather than by a first-face convention.
@@ -2907,6 +2632,9 @@ pub struct SharedSession {
     /// The node's one id space, the registry's own (`Inner::node_ids`), held here as well so a
     /// face's bundle is handed it before the registry is locked for the face.
     node_ids: Arc<NodeIds>,
+    /// The node's one application half and its deferred queue: the plane and every face are
+    /// opened over it, so a declaration of the program is one row whichever link hears it.
+    half: wz_runtime_tokio::observer::SharedHalf,
     /// R3065 -- the shared-memory reader this node was opened over, installed on the plane and on
     /// every face session for the same reason the clock is one: a descriptor arrives on whichever
     /// session the peer's face is, and each must read it through the node's own clients.
@@ -2966,6 +2694,12 @@ pub struct SharedSession {
     /// spent.
     #[cfg(feature = "advanced")]
     next_ticker_id: std::sync::atomic::AtomicU64,
+    /// The listener rows the session holds for its advanced subscribers' sample-miss listeners
+    /// (`SessionEngine::ext_listeners`), made in a box where they stay. The table grows by blocks:
+    /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
+    /// refuse the listeners of a subscriber past it.
+    #[cfg(feature = "advanced")]
+    pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3398,7 +3132,11 @@ impl SharedSession {
         // The plane numbers what it declares and asks from the node's space, as every face does.
         let node_ids = Arc::new(NodeIds::new());
         actions.share_node_ids(node_ids.clone());
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::with_limits(
+        // The node's one application half, held to the node's limits where it is made; the plane
+        // registers what the program declares in it and drains its one queue.
+        let half = wz_runtime_tokio::observer::shared_half_limited(&session_limits);
+        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
+            half.lock(),
             &session_limits,
         )));
         // R2932 — the plane's wake is handed to the plane itself, so a loopback
@@ -3408,6 +3146,7 @@ impl SharedSession {
         // `notify_one` stores at most one.
         let local_wake = Arc::new(Notify::new());
         let local = TokioSession::new(actions, observer, Arc::new(clock))
+            .over_shared_half(&half)
             .with_node_clock(node_hlc.clone())
             .with_local_delivery_drain(local_delivery)
             .with_local_stage_wake(Arc::clone(&local_wake));
@@ -3475,6 +3214,7 @@ impl SharedSession {
             local_wake,
             node_hlc,
             node_ids,
+            half,
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
@@ -3495,6 +3235,8 @@ impl SharedSession {
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
+            #[cfg(feature = "advanced")]
+            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(true),
         })
     }
 
@@ -3533,38 +3275,42 @@ impl SharedSession {
         !self.policy.is_inert()
     }
 
-    /// The node's INGRESS admission for the frame face `id` just decoded: a message the policy
-    /// denies is dropped from `outcome` before any subscriber, queryable or reply sink sees it.
-    /// The drive loop calls this for a whole frame and again for a fragment chain that
-    /// completes. A node with no policy returns at the first test, which is every node that
-    /// states none.
-    pub fn ingress(&self, id: u64, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
+    /// The node's INGRESS answer for one record face `id`'s receive read, by its facts: handed,
+    /// handed with the QoS a rule gives it, or handed nowhere, before any subscriber, queryable or
+    /// reply sink sees it. The receive's one walk asks it of every record of a frame and of a
+    /// fragment chain that completes alike, and only of a node that states a policy
+    /// ([`Self::has_policy`]). A face the registry no longer holds has its record handed.
+    pub fn admit_record(
+        &self,
+        id: u64,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        // Cloned out of the lock first: the verdict resolves the message's key through the face's
+        // own alias table, under the observer lock, and the registry's must not be held across it.
+        let session = self.lock().faces.get(&id).map(|face| face.session.clone());
+        match session {
+            Some(session) => self.admit_on(&session, facts),
+            None => wz_session_core::driver_loop::Admission::Deliver,
         }
-        #[cfg(feature = "interceptors")]
-        {
-            // Cloned out of the lock first: the verdict resolves the message's key through the
-            // face's own alias table, under the observer lock, and the registry's must not be
-            // held across that.
-            let session = self.lock().faces.get(&id).map(|face| face.session.clone());
-            if let Some(session) = session {
-                session.apply_acl_ingress(outcome);
-            }
-        }
-        #[cfg(not(feature = "interceptors"))]
-        let _ = (id, outcome);
     }
 
-    /// [`Self::ingress`] of the face whose own session the caller holds ([`FaceHandle`]).
-    fn ingress_on(&self, session: &TokioSession, outcome: &mut DriverLoopOutcome) {
-        if !self.has_policy() {
-            return;
-        }
+    /// The node's INGRESS answer for one record the receive of the face whose session the caller
+    /// holds read, by its facts: handed, handed with the QoS a rule gives it, or handed nowhere.
+    /// Asked only of a node that states a policy (`FaceHandle::judges`).
+    fn admit_on(
+        &self,
+        session: &TokioSession,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
         #[cfg(feature = "interceptors")]
-        session.apply_acl_ingress(outcome);
+        {
+            session.admit_ingress_facts(facts)
+        }
         #[cfg(not(feature = "interceptors"))]
-        let _ = (session, outcome);
+        {
+            let _ = (session, facts);
+            wz_session_core::driver_loop::Admission::Deliver
+        }
     }
 
     /// The next timestamp off this node's clock, or `None` when the node holds none (its role does
@@ -3840,9 +3586,11 @@ impl SharedSession {
     /// The entity id of an entry the registry records from here on, and each declaration it names
     /// ([`declarations_named`]) held in the session's one count of a declaration's holders, as
     /// zenoh-pico counts its resource's `_refcount`: the key the entry was declared on holds none
-    /// of its own. One no longer declared takes none. Refused, taking nothing, when a declaration
-    /// it names has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses the
-    /// copy of the key its entity keeps), and when every entity id was handed out
+    /// of its own. One no longer declared takes none, and the one whose hold the ABI hands
+    /// (`handed`, [`declaration_handed`]) takes none either: the entry keeps that hold as its own.
+    /// Refused, taking nothing and leaving a handed hold with the ABI, when a declaration it would
+    /// take a hold of has as many holders as its count holds (`KeyHoldsFull`, as zenoh-pico refuses
+    /// the copy of the key its entity keeps), and when every entity id was handed out
     /// (`NoEntityId`). The rows held, for the entry to keep.
     ///
     /// A caller answers a refusal with `?`: the lock it holds is a local of its body and goes
@@ -3851,16 +3599,23 @@ impl SharedSession {
     fn admit_entry(
         guard: &mut Inner,
         named: [KeyexprRef; 2],
+        handed: KeyexprRef,
     ) -> Result<(EntityId, [Option<KeyexprHandle>; 2]), wz_capi_port::Refusal> {
         let rows = named.map(|declared| guard.tables.keyexpr_at(declared));
+        let handed = guard.tables.keyexpr_at(handed);
         // Every count is read before any is taken, so a refusal has no hold to give back.
-        if rows.into_iter().flatten().any(|row| {
-            guard
-                .tables
-                .keyexprs()
-                .get(row)
-                .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
-        }) {
+        if rows
+            .into_iter()
+            .flatten()
+            .filter(|&row| Some(row) != handed)
+            .any(|row| {
+                guard
+                    .tables
+                    .keyexprs()
+                    .get(row)
+                    .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
+            })
+        {
             return Err(wz_capi_port::Refusal::KeyHoldsFull);
         }
         let id = guard
@@ -3868,7 +3623,9 @@ impl SharedSession {
             .ok_or(wz_capi_port::Refusal::NoEntityId)?;
         Ok((
             id,
-            rows.map(|row| row.filter(|&row| guard.tables.retain_keyexpr(row))),
+            rows.map(|row| {
+                row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row))
+            }),
         ))
     }
 
@@ -3989,10 +3746,13 @@ impl SharedSession {
         actions: &Arc<SessionLinkActions>,
         dialled: bool,
     ) -> Option<LinkAnnounced> {
-        // A face's tables mirror what the plane admitted (the replay declares each of the
-        // plane's entities on it), so the limits are the plane's to hold, once, where the
-        // program declares; a mirror held to them again could refuse what the node admitted.
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
+        // The face is opened over the node's half, which holds what the program declared and
+        // keeps the limits the node was made with; the tables of the face's own (what its peer
+        // declares, what it asks) are held to the build's.
+        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
+            self.half.lock(),
+            &SessionLimits::defaults(),
+        )));
         // Before the face's session exists, so nothing it declares or asks is numbered by the
         // link's own counters.
         actions.share_node_ids(self.node_ids.clone());
@@ -4018,26 +3778,21 @@ impl SharedSession {
         // drains. zenoh-pico still wants that for the plane; zenoh-c, whose
         // callbacks run on the calling thread, does not (R3069).
         let session = TokioSession::new(actions.clone(), observer, Arc::new(self.clock))
+            .over_shared_half(&self.half)
             .with_node_clock(self.node_hlc.clone())
             .with_local_delivery_drain(LocalDeliveryDrain::DriveTask);
+        // The link the face's peer is heard through and told to, which each row's links are
+        // judged against: the slot the restrictions of this node name the face by.
+        session.set_face_link(FaceLink::of(link_slot_of_face(id)));
         // The key ids every node shares and the form stated for the endpoint of this face, before
         // the face carries anything: what its peer names by an id of the dictionary is read, and
         // what is sent over it names its keys in that form.
         #[cfg(feature = "shared-key-ids")]
         session.install_link_keys(self.key_ids.link_keys(id, &self.session_limits));
-        // This face's events are dispatched through the face session's own subscriber
-        // registry (`Self::dispatch`) and nothing here filters or forwards the owned
-        // messages of a frame, so the drive loop may report a frame of plain Puts as the
-        // places of its records and skip building a message for each.
-        //
-        // Unless the node states a traffic policy: a verdict is read from a message, and a
-        // frame reported as places in the datagram has none to read, so a policy that sat
-        // beside this lane would be stepped around by exactly the traffic the lane exists for
-        // (the receive bypass `tests/interceptors.rs` measures). The policy is installed on the
-        // face's session first, both flows, and the lane stays off for this node's faces only.
+        // The node's traffic policy is installed on the face's session, both flows, before the
+        // face carries anything: every record its receive reads is judged by it.
         #[cfg(feature = "interceptors")]
         self.policy.install_on(&session);
-        actions.set_plain_put_lane(!self.has_policy());
         // R3065 -- the face reads what its peer sends through the node's own clients.
         install_shm_reader(&session, &self.shm_clients);
         // Before the replay below declares anything on the face: the entities it replays are
@@ -4174,27 +3929,16 @@ impl SharedSession {
                 .actions()
                 .send_declare_keyexpr(entry.id(), entry.key());
         }
+        // The face reaches the entries' rows through the node's half, so it is told of each and
+        // registers none.
         let mut subs = BTreeMap::new();
-        let watch = reception_watch(self.zid);
         for entry in &guard.subs {
             // A subscription limited to some links is not replayed onto a link it does not name.
             if held.subs.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(sub) = declare_subscriber_on(
-                &session,
-                &entry.keyexpr,
-                &entry.wire,
-                SubscribeOptions::default()
-                    .with_allowed_origin(entry.allowed_origin)
-                    .with_retraction_naming(
-                        entry
-                            .retraction
-                            .map(|key| RetractionName::of(key, &entry.keyexpr)),
-                    ),
-                Arc::clone(&watch),
-                (entry.sink)(),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(sub) = announce_subscriber_on(&session, row, &entry.keyexpr, &entry.wire) {
                 subs.insert(entry.id, sub);
             }
         }
@@ -4211,17 +3955,8 @@ impl SharedSession {
             if held.qbls.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(qbl) = declare_queryable_on(
-                &session,
-                &entry.keyexpr,
-                &entry.wire,
-                queryable_options(entry.complete, entry.allowed_origin).with_retraction_naming(
-                    entry
-                        .retraction
-                        .map(|key| RetractionName::of(key, &entry.keyexpr)),
-                ),
-                (entry.sink)(&TokioQueryHolder::Unicast(session.clone())),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(qbl) = announce_queryable_on(&session, row, &entry.keyexpr, &entry.wire) {
                 qbls.insert(entry.id, qbl);
             }
         }
@@ -4241,13 +3976,8 @@ impl SharedSession {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(tok) = declare_token_on(
-                &session,
-                entry.id,
-                &entry.keyexpr,
-                &entry.wire,
-                entry.options.clone(),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(tok) = announce_token_on(&session, row, &entry.keyexpr, &entry.wire) {
                 tokens.insert(entry.id, tok);
             }
         }
@@ -4257,16 +3987,10 @@ impl SharedSession {
             {
                 continue;
             }
-            let mut opts = LivelinessSubscriberOptions::default();
-            opts.history = entry.history;
-            if let Some(sub) = declare_liveliness_subscriber_on(
-                &session,
-                entry.id,
-                &entry.keyexpr,
-                &entry.wire,
-                opts,
-                (entry.sink)(),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(sub) =
+                announce_liveliness_subscriber_on(&session, row, &entry.keyexpr, &entry.wire)
+            {
                 live_subs.insert(entry.id, sub);
             }
         }
@@ -4290,33 +4014,17 @@ impl SharedSession {
                 decl_watches.insert(entry.id, listener);
             }
         }
-        // Matching-listener replay. A C listener declared before this peer
-        // connected must watch it too, so each entry gets a per-face wz
-        // listener whose callback folds THIS face's verdict into the entry's
-        // cross-face aggregate.
-        //
-        // Registering under the registry lock is safe HERE for a reason worth
-        // stating, because it is not the general rule in this file:
-        // `Publisher::declare_matching_listener` delivers an already-matching
-        // registration synchronously, which would put a C callback under the
-        // lock. It cannot fire here — `session` was constructed by
-        // `face_up_announced` with a FRESH `ApplicationLayerObserver`, so its remote-
-        // subscriber registry is empty and the initial verdict is necessarily
-        // `false`. A future refactor that hands `face_up` an already-populated
-        // observer must move this replay out of the lock.
+        // Matching-listener replay: the new peer is asked for the declarations each listener's
+        // row counts. Asking registers nothing and calls no callback, so it is made under the
+        // lock; what the peer answers reaches the row through this face's dispatch.
         let mut matches = BTreeMap::new();
         for entry in guard.matches.iter().filter(|entry| entry.count_remote) {
             if held.matches.contains_key(&entry.id) {
                 continue;
             }
-            if let Some(listener) = install_matching_watch(
-                entry.plane,
-                &session,
-                &entry.keyexpr,
-                entry.upstream_rule,
-                face_matching_callback(id, entry),
-            ) {
-                matches.insert(entry.id, listener);
+            let Some(row) = &entry.row else { continue };
+            if let Ok(announced) = session.announce_matching_row(row) {
+                matches.insert(entry.id, announced);
             }
         }
         // R2962 — write filters: ask the new peer the question each one holds.
@@ -4513,13 +4221,16 @@ impl SharedSession {
         }
         if let Some(entry) = &removed {
             // Both steps run BEFORE the drop: the sinks that must receive the
-            // Deletes are owned by the entry being dropped.
+            // Deletes are owned by the entry being dropped. What the face's peer declared goes in
+            // the same step as its tokens: the faces share the node's half, so a matching watch a
+            // subscriber or queryable of this peer alone held flips to `false` now, and one another
+            // face's peer still holds keeps its verdict.
             let observer = entry.session.observer();
             let staged = match observer.lock() {
-                Ok(mut o) => o.flush_liveliness_on_link_loss(),
+                Ok(mut o) => o.flush_on_link_loss(),
                 // A panicking C callback poisons the mutex; recover rather
                 // than skip the flush, matching this file's other `lock()`.
-                Err(poisoned) => poisoned.into_inner().flush_liveliness_on_link_loss(),
+                Err(poisoned) => poisoned.into_inner().flush_on_link_loss(),
             };
             if staged > 0 {
                 // Runs the C callbacks, with the observer lock released.
@@ -4529,41 +4240,7 @@ impl SharedSession {
             // cannot come over a link that is gone, and the get that asked waits for them.
             entry.session.end_pending_queries();
         }
-        // Purge the departed face from every matching aggregate. Same reasoning
-        // as the liveliness flush above and the same failure mode: this face's
-        // subscribers cannot undeclare, because the link that would carry the
-        // UndeclSubscriber is what died. Its per-face wz listener therefore
-        // never fires `false`, so without this the face stays in the aggregate
-        // set forever and a C program is told it still has matching subscribers
-        // after its only subscribing peer vanished — and, worse, the aggregate
-        // never flips again, so a genuine later `true` is suppressed as
-        // "no change".
-        //
-        // R311y528 — the `(state, sink)` pairs are snapshotted out of the
-        // registry lock BEFORE either is touched, and the fold + C delivery then
-        // run under the aggregate mutex alone. Folding under the registry lock
-        // (what this did until R311y528) established a `registry -> aggregate`
-        // order, which is the half of the ABBA pair that made holding the
-        // aggregate across the C call unsafe. See `deliver_matching_flip`.
-        //
-        // R311y535 — the snapshot is now STATE ONLY. It used to carry a sink
-        // clone per entry and hold the whole vector across every delivery, which
-        // is the clone that made `z_undeclare_matching_listener` non-deterministic:
-        // a C thread undeclaring while this loop ran found a strong count of 2 and
-        // the C `drop(context)` landed later, on this thread. The aggregate now
-        // owns the sink, so nothing here can outlive an undeclare.
-        let watches: Vec<Arc<StdMutex<MatchAggregate>>> = {
-            let guard = self.lock();
-            guard
-                .matches
-                .iter()
-                .map(|entry| entry.state.clone())
-                .collect()
-        };
-        for state in watches {
-            deliver_matching_flip(&state, |agg| agg.forget(id));
-        }
-        // R2932 — the same reasoning for the group plane: nothing will carry a
+        // R2932 — the group plane, as the flush above: nothing will carry a
         // Leave over a dead link, so the members only this face could see
         // leave the union here. Outside the registry lock, because it delivers.
         if let Some(mut entry) = removed {
@@ -4758,25 +4435,38 @@ impl SharedSession {
         // answers (a node to be told of, a list to pass on) is sent on the faces it names.
         // The plane decides under its own lock and returns, so this holds no lock across a
         // send; the registry's is taken for the lookup of each target alone.
+        // A topology list lent where its frame lies is made its owned message for the plane,
+        // which reads owned lists; an owned batch is read as it came.
         #[cfg(feature = "gossip")]
-        if let (
-            Some(gossip),
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }),
-        ) = (&self.gossip, &event)
-        {
-            let outbound = gossip.inbound(id, messages);
-            if !outbound.is_empty() {
-                let faces = self.lock();
-                Self::send_gossip(&faces.faces, None, outbound);
+        if let Some(gossip) = &self.gossip {
+            let lent;
+            let messages: &[wz_session_core::network_message::NetworkMessage] = match &event {
+                IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
+                    &**messages
+                }
+                IterationEvent::InPlace(record) if record.oam().is_some() => {
+                    lent = record.to_message();
+                    lent.as_slice()
+                }
+                _ => &[],
+            };
+            if !messages.is_empty() {
+                let outbound = gossip.inbound(id, messages);
+                if !outbound.is_empty() {
+                    let faces = self.lock();
+                    Self::send_gossip(&faces.faces, None, outbound);
+                }
             }
         }
         // A query by an id of the shared dictionary is kept, so its replies mirror its key
         // form (`shared-key-ids`).
         #[cfg(all(feature = "shared-key-ids", feature = "queryable"))]
         session.actions().note_requests(&event);
-        // Read before the event is handed on: of the events a face's drive reports, only
-        // the lease check of a wake is due the sweeps below.
-        let deadline_wake = matches!(event, IterationEvent::Lease(_));
+        // Read before the event is handed on: of the events a face's drive reports, only a
+        // wake is due the sweeps below: the lease check of the drive loop's wake, or the
+        // application wake a pumped face's step raises at its earliest get's deadline. A frame
+        // cannot have expired a get.
+        let deadline_wake = matches!(event, IterationEvent::Lease(_) | IterationEvent::AppWake);
         let receiving = ReceivingFrom::enter(session);
         session.dispatch_iteration_event(event);
         drop(receiving);
@@ -5945,7 +5635,11 @@ impl SharedSession {
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the local plane is in this walk. MEASURED against
         // `libzenohc.so` before the repair: a token declared here and a
@@ -5953,10 +5647,23 @@ impl SharedSession {
         // against upstream's `1`), while across a real face both saw it. The
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
-        for face in guard.declaration_targets_on(links) {
-            if let Some(tok) = declare_token_on(&face.session, id, &keyexpr, &wire, options.clone())
-            {
-                face.tokens.insert(id, tok);
+        // The entry's row, registered once under the id the session issued, as a subscription's
+        // is: the half answers a token interest from any face with that id.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
+                .session
+                .register_token_row(
+                    id,
+                    keyexpr.as_str(),
+                    options.with_links(RowLinks::of(links)),
+                )
+                .ok()
+        });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(tok) = announce_token_on(&face.session, row, &keyexpr, &wire) {
+                    face.tokens.insert(id, tok);
+                }
             }
         }
         // Open-debt item 913 — and every group the session joined is told of it, as its ABI
@@ -5975,7 +5682,7 @@ impl SharedSession {
             keyexpr: keyexpr.clone(),
             links,
             wire,
-            options,
+            row,
         });
         drop(guard);
         tell_liveliness(legs, LivelinessSampleKind::Put, &keyexpr, id);
@@ -6022,7 +5729,9 @@ impl SharedSession {
         // re-enter the session, which the non-reentrant registry mutex would
         // deadlock on — the same discipline every other teardown here follows.
         // The per-face tokens go first, so their retractions reach the wire
-        // before the entry's keyexpr declaration can be released.
+        // before the entry's keyexpr declaration can be released. The entry's row before any
+        // link's announcement.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         if let Some(entry) = dropped_entry {
             self.release_named(entry.held);
@@ -6088,21 +5797,35 @@ impl SharedSession {
         sink: LivelinessSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, None))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, None),
+            declaration_handed(&wire),
+        )?;
 
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
         // session declared, however many peers it has or has not.
-        for face in guard.declaration_targets_on(links) {
-            if let Some(sub) = declare_liveliness_subscriber_on(
-                &face.session,
-                id,
-                &keyexpr,
-                &wire,
-                options.clone(),
-                sink(),
-            ) {
-                face.live_subs.insert(id, sub);
+        // The entry's row, registered once under the id the session issued, as a subscription's
+        // is; each link the restriction names is asked for the tokens it holds.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
+                .session
+                .register_liveliness_subscriber_row(
+                    id,
+                    keyexpr.as_str(),
+                    options.clone().with_links(RowLinks::of(links)),
+                    sink(),
+                )
+                .ok()
+        });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(sub) =
+                    announce_liveliness_subscriber_on(&face.session, row, &keyexpr, &wire)
+                {
+                    face.live_subs.insert(id, sub);
+                }
             }
         }
         // The groups hear the tokens of their members, which no face of a unicast peer carries.
@@ -6131,10 +5854,12 @@ impl SharedSession {
             held,
             id,
             keyexpr,
+            #[cfg(feature = "multicast-transport")]
             history: options.history,
             links,
             wire,
             sink,
+            row,
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -7031,8 +6756,14 @@ impl SharedSession {
         retraction: Option<RetractionKey>,
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
+        // Opened before the lock, so an early return runs what was staged after the lock is gone.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
         wz_runtime_tokio::route_trace(format_args!(
             "peer {} declares subscriber key={keyexpr} to faces {:?}",
             zid_text(&self.zid),
@@ -7052,26 +6783,32 @@ impl SharedSession {
         //
         // R2580 — and it is in the walk rather than in a second block after it.
         // The second block is what the other six planes did not have.
-        let watch = reception_watch(self.zid);
-        for face in guard.declaration_targets_on(links) {
-            if let Some(sub) = declare_subscriber_on(
-                &face.session,
-                &keyexpr,
-                &wire,
-                SubscribeOptions::default()
-                    .with_allowed_origin(allowed_origin)
-                    .with_retraction_naming(
-                        retraction.map(|key| RetractionName::of(key, &keyexpr)),
-                    ),
-                Arc::clone(&watch),
-                sink(),
-            ) {
-                face.subs.insert(id, sub);
+        let options = SubscribeOptions::default()
+            .with_allowed_origin(allowed_origin)
+            .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)))
+            .with_links(RowLinks::of(links));
+        // The entry's row, registered once in the node's half through the plane: every face is
+        // opened over that half, so the row hears each link its restriction admits. Each link the
+        // restriction names is then told of it, the plane's as a face's; a link that refuses the
+        // announcement goes untold and the row stays, for the links that took it.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
+                .session
+                .register_subscriber_row_watched(
+                    &keyexpr,
+                    options,
+                    sink(),
+                    reception_watch(self.zid),
+                )
+                .ok()
+        });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
+                    face.subs.insert(id, sub);
+                }
             }
         }
-        // Every listener that counts the session's own entities reads it again, whatever origin
-        // this one accepts: a listener of upstream's rule counts it either way.
-        let local_key = Some(keyexpr.clone());
         let entry = SubEntry {
             held,
             id,
@@ -7079,8 +6816,11 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
+            row,
         };
         // Open-debt item 913 — and on every group the session joined, by the literal.
         #[cfg(feature = "multicast-transport")]
@@ -7092,43 +6832,32 @@ impl SharedSession {
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
         guard.subs.push(entry);
         drop(guard);
-        // A subscriber the session's own traffic reaches is a match for every listener
-        // that counts the session's own subscribers.
-        if let Some(key) = local_key {
-            self.refresh_local_matches(FilterPlane::Subscribers, &key);
-        }
+        // The row re-judged the half's matching watches as it was registered: the listeners
+        // that count the session's own subscribers hear it on this thread.
+        self.local.drain_registration_fires(staging);
         Ok(wz_capi_port::Declared { id, key: lent })
     }
 
     /// Record a C matching listener in the SSOT and install it on every live
     /// face, delivering the CURRENT session verdict if it is already `true`.
     ///
-    /// ## Why the verdict is aggregated instead of passed through
+    /// ## One verdict for the node
     ///
     /// A C program holds ONE `z_owned_matching_listener_t` and asks one
-    /// question: does anybody out there subscribe to what I publish. wz answers
-    /// it per FACE, because the remote-subscriber registry is per-session and a
-    /// session is per-peer. Forwarding each face's verdict straight to C would
-    /// therefore report the opposite of the truth in the ordinary two-peer
-    /// case: peer B undeclaring its subscriber would deliver
-    /// `matching = false` — upstream's `z_pub.c` prints "Publisher has NO MORE
-    /// matching subscribers." — while peer A is still subscribed and every
-    /// subsequent put still reaches it. pico has no such split (one session,
-    /// one write-filter context, `src/net/filtering.c`), so parity here is
-    /// specifically the aggregation: the C verdict is the OR across faces, and
-    /// it is delivered only when that OR moves.
+    /// question: does anybody out there subscribe to what I publish. The faces
+    /// share the node's half, and the listener's one watch there matches while
+    /// any face's peer declares what it watches: peer B undeclaring its
+    /// subscriber while peer A is still subscribed tells C nothing, as pico's one
+    /// write-filter context does (`src/net/filtering.c`), and the verdict moves
+    /// only when the union does.
     ///
     /// ## Registration happens OUTSIDE the registry lock
     ///
-    /// Deliberate, and not merely tidy: `Publisher::declare_matching_listener`
-    /// delivers an already-matching registration synchronously (pico's
-    /// fire-before-insert), so installing it under the lock would run a C
-    /// callback while holding the mutex every `z_declare_*` needs — and that
-    /// callback is entitled to declare. So the SSOT entry is pushed under the
-    /// lock, the per-face installs run unlocked, and the handles are filed back
-    /// in a second short critical section. A face that left in between simply
-    /// has no handle filed; its listener handle is dropped after the lock is
-    /// released.
+    /// A registration that already matches delivers its `true` before it
+    /// returns (pico's fire-before-insert), so registering under the lock would
+    /// run a C callback while holding the mutex every `z_declare_*` needs, and
+    /// that callback is entitled to declare. The row is registered first, and
+    /// the entry is filed and the faces asked in one short critical section.
     pub fn declare_matching_listener(&self, keyexpr: String, sink: MatchingSink) -> MatchId {
         self.declare_plane_matching_listener(FilterPlane::Subscribers, keyexpr, sink, false)
     }
@@ -7139,12 +6868,11 @@ impl SharedSession {
     /// with its local switch on, for an entity whose locality admits session-local traffic.
     /// pico's matching listener is its entity's write filter's callback
     /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`), so it
-    /// counts what that filter counts. The plane is recorded on the registry's entry, so a
-    /// face that comes up later installs the same watch (`MatchEntry::plane`).
+    /// counts what that filter counts. A face that comes up later is asked for what the
+    /// listener's row counts.
     ///
-    /// A listener that counts the session's own entities is given their verdict once its
-    /// faces are installed, and again after every local declaration that could move it
-    /// (`refresh_local_matches`).
+    /// A listener that counts the session's own entities is given their verdict as it is
+    /// registered, and again by every local declaration that moves it, on the declaring thread.
     pub fn declare_plane_matching_listener(
         &self,
         plane: FilterPlane,
@@ -7193,133 +6921,38 @@ impl SharedSession {
         locality: Locality,
         upstream_rule: bool,
     ) -> MatchId {
-        let (count_local, count_remote) = (locality.allows_local(), locality.allows_remote());
-        // R311y535 — the sink moves INTO the aggregate, which is now its ONE
-        // owner. The `MatchEntry` keeps only the shared handle.
-        let state = Arc::new(StdMutex::new(MatchAggregate::new(sink, self.deliveries)));
-        // Phase 1 — allocate the id, publish the SSOT entry, snapshot the faces.
-        let (id, faces) = {
-            let mut guard = self.lock();
-            let id = guard.next_match_id;
-            guard.next_match_id = guard.next_match_id.wrapping_add(1);
-            let faces: Vec<(u64, TokioSession)> = guard
-                .faces
-                .iter()
-                .filter(|_| count_remote)
-                .map(|(fid, face)| (*fid, face.session.clone()))
-                .collect();
-            guard.matches.push(MatchEntry {
-                id,
-                keyexpr: keyexpr.clone(),
-                state: state.clone(),
-                plane,
-                count_local,
-                count_remote,
-                upstream_rule,
-            });
-            (id, faces)
-        };
-
-        // Phase 2 — install per face with NO lock held, so an already-matching
-        // face may deliver its `true` to C right here.
-        let mut installed = Vec::new();
-        {
-            let guard = self.lock();
-            let entry = guard
-                .matches
-                .iter()
-                .find(|e| e.id == id)
-                .expect("the entry pushed in phase 1 is still present");
-            let callbacks: Vec<_> = faces
-                .iter()
-                .map(|(fid, _)| face_matching_callback(*fid, entry))
-                .collect();
-            drop(guard);
-            for ((fid, session), callback) in faces.into_iter().zip(callbacks) {
-                if let Some(listener) =
-                    install_matching_watch(plane, &session, &keyexpr, upstream_rule, callback)
-                {
-                    installed.push((fid, listener));
+        let deliveries = self.deliveries;
+        let callback =
+            move |status: MatchingStatus| deliveries.within(|| sink.call(status.matching));
+        // No lock is held: a registration that already matches calls the C closure before it
+        // returns, and the closure may declare.
+        let row = register_listener_row(
+            plane,
+            &self.local,
+            &keyexpr,
+            locality,
+            upstream_rule,
+            callback,
+        );
+        let count_remote = locality.allows_remote();
+        let mut guard = self.lock();
+        let id = guard.next_match_id;
+        guard.next_match_id = guard.next_match_id.wrapping_add(1);
+        if let (true, Some(row)) = (count_remote, &row) {
+            // Asking a peer calls nothing, so it is made under the lock; a face that comes up
+            // later is asked by its replay.
+            for face in guard.faces.values_mut() {
+                if let Ok(announced) = face.session.announce_matching_row(row) {
+                    face.matches.insert(id, announced);
                 }
             }
         }
-
-        // Phase 3 — file the handles back; a face that left keeps none.
-        let mut orphans = Vec::new();
-        {
-            let mut guard = self.lock();
-            for (fid, listener) in installed {
-                match guard.faces.get_mut(&fid) {
-                    Some(face) => {
-                        face.matches.insert(id, listener);
-                    }
-                    None => orphans.push(listener),
-                }
-            }
-        }
-        drop(orphans);
-        // Phase 4 — the session's own entities, for a listener that counts them. No lock
-        // is held here, as the matching lock order requires.
-        if count_local {
-            self.fold_local_match(&state, plane, &keyexpr, upstream_rule);
-        }
-        id
-    }
-
-    /// Fold the session's own verdict for one matching listener into its aggregate, and
-    /// deliver it to C when the session verdict flips.
-    ///
-    /// The verdict is worked out INSIDE the fold, under the aggregate's lock: the registry
-    /// lock is taken after the aggregate's, which is the one order the matching lock order
-    /// allows ([`deliver_matching_flip`]), and two folds racing a declaration each read the
-    /// declarations as they stand when they hold the aggregate, so the last fold delivered
-    /// is the current answer.
-    fn fold_local_match(
-        &self,
-        state: &StdMutex<MatchAggregate>,
-        plane: FilterPlane,
-        keyexpr: &str,
-        any_origin: bool,
-    ) {
-        deliver_matching_flip(state, |agg| {
-            let matching = self.lock().local_entity_matches(plane, keyexpr, any_origin);
-            agg.apply(LOCAL_PLANE_MEMBER, matching)
+        guard.matches.push(MatchEntry {
+            id,
+            count_remote,
+            row,
         });
-    }
-
-    /// Give every matching listener that counts the session's own entities of `plane`'s
-    /// kind, and whose key meets `keyexpr`, the verdict after a local declaration or
-    /// retraction on `keyexpr` — pico's `_z_write_filter_notify_subscriber` /
-    /// `_z_write_filter_notify_queryable` (`vendor/zenoh-pico/src/net/filtering.c`), which
-    /// run inside the declare or undeclare, on its thread. Each listener reads the verdict
-    /// on its own plane, so one that counts only complete queryables is told whether one is.
-    ///
-    /// Called with no lock held. The listeners are read under the registry lock and folded
-    /// after it is released, by the matching lock order.
-    fn refresh_local_matches(&self, plane: FilterPlane, keyexpr: &str) {
-        let affected: Vec<(Arc<StdMutex<MatchAggregate>>, FilterPlane, String, bool)> = {
-            let guard = self.lock();
-            guard
-                .matches
-                .iter()
-                .filter(|entry| {
-                    entry.count_local
-                        && entry.plane.same_kind(plane)
-                        && keyexpr_intersects_text(&entry.keyexpr, keyexpr)
-                })
-                .map(|entry| {
-                    (
-                        entry.state.clone(),
-                        entry.plane,
-                        entry.keyexpr.clone(),
-                        entry.upstream_rule,
-                    )
-                })
-                .collect()
-        };
-        for (state, plane, key, any_origin) in affected {
-            self.fold_local_match(&state, plane, &key, any_origin);
-        }
+        id
     }
 
     /// The QUERIER-side twin of [`Self::declare_matching_listener`]: watch for
@@ -7333,10 +6966,10 @@ impl SharedSession {
     /// the ranking was by PROGRAMS BLOCKED and no upstream example calls the
     /// querier form.
     ///
-    /// Everything else — the cross-face OR, the three-phase install, the
-    /// `deliver_matching_flip` serialisation — is shared with the publisher
-    /// path by construction: the only difference is which declaration the
-    /// per-face watch is installed on.
+    /// Everything else (the one watch over every face, the registration outside
+    /// the lock, the calls one at a time) is shared with the publisher path by
+    /// construction: the only difference is which declaration the row is made
+    /// through.
     ///
     /// `complete_required` is a querier whose target is `ALL_COMPLETE`: only a complete
     /// queryable matches it, as zenoh's querier asks
@@ -7496,9 +7129,13 @@ impl SharedSession {
         let mut guard = self.lock();
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
         // id spent either; with it the entry's hold of the declaration its key is named by, a
-        // count with no room refusing the filter.
-        let (interest_id, [held, _]) =
-            Self::admit_entry(&mut guard, [wire.declared(), KeyexprRef::default()])?;
+        // count with no room refusing the filter, or the hold the caller hands of it, which the
+        // entry keeps as its own.
+        let (interest_id, [held, _]) = Self::admit_entry(
+            &mut guard,
+            [wire.declared(), KeyexprRef::default()],
+            declaration_handed(wire),
+        )?;
         guard.next_filter_id = guard.next_filter_id.wrapping_add(1);
         let id = guard.next_filter_id;
         #[cfg(feature = "multicast-transport")]
@@ -7701,9 +7338,15 @@ impl SharedSession {
         !matching
     }
 
-    /// Drop a C matching listener: remove the SSOT entry so no future face
-    /// installs it, and drop every face's [`FaceMatch`], whose row takes the watch
-    /// out and whose announcement ends the face's interest.
+    /// Drop a C matching listener: take its row out of the half, and drop what every face asked
+    /// its peer for it.
+    ///
+    /// Retiring the row kills its cell, so a verdict staged and not yet run is not delivered, and
+    /// lets go of the C closure at once when no call of it is running. A call running on another
+    /// thread keeps the closure until it returns, and this waits for that, so the C context is
+    /// freed before the undeclare returns, as pico frees it in its undeclare. A thread that
+    /// delivers for this session does not wait: the running call may be its own frame, or one
+    /// that waits for it; the closure is let go of as that call returns.
     pub fn undeclare_matching_listener(&self, id: MatchId) {
         let mut removed = Vec::new();
         let mut entry = None;
@@ -7712,40 +7355,21 @@ impl SharedSession {
             if let Some(pos) = guard.matches.iter().position(|e| e.id == id) {
                 entry = Some(guard.matches.remove(pos));
             }
-            // R2580 — the plane's watch too, now that it has one.
-            for face in guard.declaration_targets() {
-                if let Some(listener) = face.matches.remove(&id) {
-                    removed.push(listener);
+            for face in guard.faces.values_mut() {
+                if let Some(announced) = face.matches.remove(&id) {
+                    removed.push(announced);
                 }
             }
         }
-        // OUTSIDE the lock: a row's drop reaches into the face session's
-        // observer.
+        // OUTSIDE the lock: the row's drop takes the half, and its closure's drop may re-enter
+        // the session. The row before the faces' interests, as a face's hold drops its row first.
+        let release = entry
+            .and_then(|entry| entry.row)
+            .map(MatchingListenerRow::retire);
         drop(removed);
-        // R311y535 — RETIRE the sink, which is what makes this call free the C
-        // context before it returns rather than whenever the last `Arc` clone
-        // happened to fall. Taking the aggregate mutex is the exclusion: a
-        // delivery in flight holds it across its C call
-        // ([`deliver_matching_flip`]), so the lock is granted only once no
-        // thread is inside the callback, and a delivery that arrives afterwards
-        // finds `None`.
-        //
-        // The taken sink is dropped AFTER the guard, per this file's
-        // drop-outside-the-lock discipline: the C `drop(context)` may re-enter
-        // the session, and it must not do so holding an aggregate.
-        //
-        // The re-entrant case is the exception and is handled rather than
-        // deadlocked: when this thread delivers for this session and a delivery
-        // holds the aggregate, the mutex it would wait on may be the one its own
-        // frame holds. There, the sink is left in place and released by `Arc`
-        // drop when the entry falls, which is the pre-R311y535 behaviour and the
-        // only outcome available to a caller undeclaring from inside its own
-        // session's callback.
-        let retired = entry
-            .as_ref()
-            .and_then(|entry| retire_matching_sink(&entry.state, self.deliveries));
-        drop(retired);
-        drop(entry);
+        if let Some(release) = release.filter(|_| !self.deliveries.delivers_here()) {
+            release.wait();
+        }
     }
 
     /// Start a C declaration watch of `plane`: a listener on every face the registry holds now,
@@ -7820,6 +7444,7 @@ impl SharedSession {
     /// replays it, and drop every face's wz subscriber for it (each emitting
     /// its wire undeclare).
     pub fn undeclare_subscriber(&self, id: SubId) {
+        let staging = self.local.registration_staging();
         let mut released = None;
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
@@ -7882,8 +7507,8 @@ impl SharedSession {
         // the final per-face subscriber or the SSOT entry — runs the C
         // `drop(context)`, which must not run under the registry lock (a drop
         // that re-enters the session would deadlock the non-reentrant mutex).
-        // A subscriber the session's own traffic reached is a match no more.
-        let local_key = dropped_entry.as_ref().map(|entry| entry.keyexpr.clone());
+        // The entry's row before any link's announcement, as a face's hold drops its own row first.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         #[cfg(feature = "multicast-transport")]
         drop(dropped_groups);
@@ -7892,17 +7517,47 @@ impl SharedSession {
         if let Some(entry) = dropped_entry {
             self.release_named(entry.held);
         }
+        // The entry's row before any link's interest, as a face's hold drops its own row first.
+        drop(
+            dropped_live_entry
+                .as_mut()
+                .and_then(|entry| entry.row.take()),
+        );
         drop(dropped_live);
         if let Some(entry) = dropped_live_entry {
             self.release_named(entry.held);
         }
-        if let Some(key) = local_key {
-            self.refresh_local_matches(FilterPlane::Subscribers, &key);
-        }
+        // The row's going re-judged the half's matching watches; the listeners hear it here.
+        self.local.drain_registration_fires(staging);
         // The port's contract: the undeclare returns once the callback has been let go of, unless
         // this thread delivers for this session.
         if let Some(released) = released {
             released.wait();
+        }
+    }
+
+    /// Retract the entity `id` names, of whichever kind: the registry hands every kind its id
+    /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
+    /// read off the list that holds it, and its kind's own undeclaration retracts it. An id no
+    /// list holds does nothing.
+    pub fn undeclare_entity(&self, id: EntityId) {
+        let undeclare: Option<fn(&Self, EntityId)> = {
+            let guard = self.lock();
+            if guard.subs.iter().any(|entry| entry.id == id)
+                || guard.live_subs.iter().any(|entry| entry.id == id)
+            {
+                Some(Self::undeclare_subscriber)
+            } else if guard.qbls.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_queryable)
+            } else if guard.tokens.iter().any(|entry| entry.id == id) {
+                Some(Self::undeclare_liveliness_token)
+            } else {
+                None
+            }
+        };
+        // Its own undeclaration takes the lock again: none is held across it.
+        if let Some(undeclare) = undeclare {
+            undeclare(self, id);
         }
     }
 
@@ -8062,29 +7717,45 @@ impl SharedSession {
         retraction: Option<RetractionKey>,
         sink: QueryableSink,
     ) -> Result<wz_capi_port::Declared<QblId>, wz_capi_port::Refusal> {
+        // Opened before the lock, as a subscriber's is.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(&mut guard, declarations_named(&wire, retraction))?;
+        let (id, held) = Self::admit_entry(
+            &mut guard,
+            declarations_named(&wire, retraction),
+            declaration_handed(&wire),
+        )?;
 
         // R311y557 — the LOCAL PLANE is in this walk, which is what an
         // in-process `z_get` reaches. The sink factory receives each target's
         // OWN session for the reason it always did: an escaped query owes its
         // deferred replies and its `ResponseFinal` to the session the query
         // arrived on, and for a local query that session is the plane's.
-        for face in guard.declaration_targets_on(links) {
-            let callback = sink(&TokioQueryHolder::Unicast(face.session.clone()));
-            if let Some(qbl) = declare_queryable_on(
-                &face.session,
-                &keyexpr,
-                &wire,
-                queryable_options(complete, allowed_origin).with_retraction_naming(
-                    retraction.map(|key| RetractionName::of(key, &keyexpr)),
-                ),
-                callback,
-            ) {
-                face.qbls.insert(id, qbl);
+        let options = || {
+            queryable_options(complete, allowed_origin)
+                .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)))
+        };
+        // The entry's row, registered once as a subscription's is. Its handler is minted over the
+        // plane's session, and a query a face delivers is answered on that face's link and held
+        // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
+            plane
+                .session
+                .register_queryable_row(
+                    keyexpr.as_str(),
+                    options().with_links(RowLinks::of(links)),
+                    callback,
+                )
+                .ok()
+        });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
+                    face.qbls.insert(id, qbl);
+                }
             }
         }
-        let local_key = Some(keyexpr.clone());
         let entry = QblEntry {
             held,
             id,
@@ -8093,8 +7764,11 @@ impl SharedSession {
             allowed_origin,
             links,
             wire,
+            #[cfg(feature = "multicast-transport")]
             retraction,
+            #[cfg(feature = "multicast-transport")]
             sink,
+            row,
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
@@ -8107,16 +7781,9 @@ impl SharedSession {
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
         guard.qbls.push(entry);
         drop(guard);
-        // A queryable the session's own gets reach is a match for every listener that
-        // counts the session's own queryables.
-        if let Some(key) = local_key {
-            self.refresh_local_matches(
-                FilterPlane::Queryables {
-                    complete_required: false,
-                },
-                &key,
-            );
-        }
+        // The row re-judged the half's matching watches as it was registered: the listeners
+        // that count the session's own queryables hear it on this thread.
+        self.local.drain_registration_fires(staging);
         Ok(wz_capi_port::Declared { id, key: lent })
     }
 
@@ -8125,6 +7792,7 @@ impl SharedSession {
     /// `Declare(UndeclQueryable)`). Mirror of [`Self::undeclare_subscriber`],
     /// including the drop-outside-the-lock discipline.
     pub fn undeclare_queryable(&self, id: QblId) {
+        let staging = self.local.registration_staging();
         let mut dropped = Vec::new();
         let mut dropped_entry = None;
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
@@ -8148,24 +7816,18 @@ impl SharedSession {
                 }
             }
         }
-        // A queryable the session's own gets reached is a match no more.
-        let local_key = dropped_entry.as_ref().map(|entry| entry.keyexpr.clone());
         // Drop OUTSIDE the lock — see `undeclare_subscriber`: the last
-        // `Arc<CQueryClosure>` release runs the C `drop(context)`.
+        // `Arc<CQueryClosure>` release runs the C `drop(context)`. The entry's row before any
+        // link's announcement.
+        drop(dropped_entry.as_mut().and_then(|entry| entry.row.take()));
         drop(dropped);
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
         drop(dropped_groups);
         if let Some(entry) = dropped_entry {
             self.release_named(entry.held);
         }
-        if let Some(key) = local_key {
-            self.refresh_local_matches(
-                FilterPlane::Queryables {
-                    complete_required: false,
-                },
-                &key,
-            );
-        }
+        // The row's going re-judged the half's matching watches; the listeners hear it here.
+        self.local.drain_registration_fires(staging);
     }
 }
 
@@ -8230,9 +7892,20 @@ impl FaceHandle {
         self.shared.next_reply_deadline_on(&self.session)
     }
 
-    /// [`SharedSession::ingress`] of this face.
-    pub fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress_on(&self.session, outcome);
+    /// Whether the node judges the records this face's receive reads: it states a policy
+    /// ([`wz_session_core::driver_loop::EventSink::judges`]).
+    pub fn judges(&self) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// The node's ingress answer for one record this face's receive read, lent or owned, by its
+    /// facts: the admission of the one receive walk
+    /// ([`wz_session_core::driver_loop::EventSink::admit`]).
+    pub fn admit(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_on(&self.session, facts)
     }
 }
 
@@ -8242,8 +7915,15 @@ impl HeldFace for FaceHandle {
         self.dispatch(event);
     }
 
-    fn ingress(&self, outcome: &mut DriverLoopOutcome) {
-        FaceHandle::ingress(self, outcome);
+    fn judges_records(&self) -> bool {
+        self.judges()
+    }
+
+    fn admit_record(
+        &self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.admit(facts)
     }
 
     fn next_extra_deadline_ms(&self) -> Option<u64> {
@@ -8368,10 +8048,19 @@ impl FaceForwarder for CApiForwarder {
         self.shared.dispatch(id.0 + self.base, event);
     }
 
-    /// This face's ingress admission: the node's policy applied to the frame before the
-    /// subscribers see it. See [`SharedSession::ingress`].
-    fn ingress(&self, id: FaceId, outcome: &mut DriverLoopOutcome) {
-        self.shared.ingress(id.0 + self.base, outcome);
+    /// Whether the node judges this face's records: it states a policy.
+    fn judges_records(&self, _id: FaceId) -> bool {
+        self.shared.has_policy()
+    }
+
+    /// This face's ingress answer: the node's policy asked of each record before the subscribers
+    /// see it. See [`SharedSession::admit_record`].
+    fn admit_record(
+        &self,
+        id: FaceId,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        self.shared.admit_record(id.0 + self.base, facts)
     }
 
     /// Arm this face's drive loop on its earliest pending `z_get` deadline, so
@@ -8502,13 +8191,15 @@ mod matching_aggregate_tests {
         let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
             .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
-                wz_session_core::locality::Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: wz_session_core::locality::Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         assert!(
@@ -8661,13 +8352,15 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_subscriber_on_wire(
+            SessionEngine::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
-                Locality::Any,
                 None,
-                wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                },
             )
         };
         let next = shared.lock().node_ids.next();
@@ -8714,7 +8407,7 @@ mod matching_aggregate_tests {
                 .map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_subscriber(&shared, sub);
+        SessionEngine::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -9575,166 +9268,6 @@ mod matching_aggregate_tests {
         );
     }
 
-    /// R311y528 — THE defect this round closed, asserted at the mechanism.
-    ///
-    /// Two threads reach one C matching closure: the drive thread (per-face
-    /// callback, and `face_down`'s purge) and the C application thread (an
-    /// already-matching registration delivering synchronously). What makes that
-    /// sound is that [`deliver_matching_flip`] holds the entry's aggregate mutex
-    /// ACROSS the call, so the two cannot overlap.
-    ///
-    /// The assertion is a `try_lock` from INSIDE the sink and is fully
-    /// deterministic — no threads, no sleeps, no window to get unlucky in.
-    /// `std::sync::Mutex::try_lock` reports `WouldBlock` for a lock already held
-    /// by the calling thread, so "the mutex is held right now" is directly
-    /// observable at the one instant that matters. R311y527's code released the
-    /// mutex before the sink; against that build this reads `Ok` and reds.
-    #[test]
-    fn the_aggregate_mutex_is_held_across_the_c_call() {
-        let observed = Arc::new(StdMutex::new(Vec::new()));
-        let log = observed.clone();
-
-        // R311y535 — `Arc::new_cyclic` because the aggregate now OWNS the sink
-        // while this particular sink observes the aggregate. That cycle is this
-        // test's alone: a real C sink never reaches back into wz state.
-        let state = Arc::new_cyclic(|weak: &std::sync::Weak<StdMutex<MatchAggregate>>| {
-            let probe = weak.clone();
-            StdMutex::new(MatchAggregate::new(
-                MatchingSink::shared(move |now| {
-                    log.lock().unwrap().push(now);
-                    let probe = probe
-                        .upgrade()
-                        .expect("the aggregate is alive during its own call");
-                    assert!(
-                        probe.try_lock().is_err(),
-                        "the aggregate mutex was NOT held across the C call -- two \
-                     threads can then invoke one C context concurrently"
-                    );
-                }),
-                Deliveries::new(),
-            ))
-        });
-
-        deliver_matching_flip(&state, |agg| agg.apply(7, true));
-        assert_eq!(*observed.lock().unwrap(), vec![true], "the flip delivered");
-    }
-
-    /// The OR across faces, at the fold: a second matching face is NOT a second
-    /// `true`, one face leaving while another still matches is SILENT, and only
-    /// the last one leaving delivers `false`.
-    ///
-    /// This is the aggregation `MatchAggregate` exists for. A build that
-    /// forwarded each face's verdict straight through would deliver
-    /// `[true, true, false, false]` here.
-    #[test]
-    fn the_verdict_is_the_or_across_faces() {
-        let observed = Arc::new(StdMutex::new(Vec::new()));
-        let log = observed.clone();
-        let sink: MatchingSink = MatchingSink::shared(move |now| log.lock().unwrap().push(now));
-        let state = Arc::new(StdMutex::new(MatchAggregate::new(sink, Deliveries::new())));
-
-        deliver_matching_flip(&state, |agg| agg.apply(1, true));
-        deliver_matching_flip(&state, |agg| agg.apply(2, true));
-        deliver_matching_flip(&state, |agg| agg.apply(1, false));
-        deliver_matching_flip(&state, |agg| agg.apply(2, false));
-
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec![true, false],
-            "the C side must see the SESSION verdict flip twice, not once per face"
-        );
-    }
-
-    /// `face_down`'s purge and an ordinary `false` from the same face must not
-    /// both flip: whichever lands first owns the transition.
-    ///
-    /// This is why the purge uses `forget` (idempotent removal) rather than
-    /// `apply(id, false)` — but both settle through the same `settle()`, so the
-    /// property to pin is that the second one is silent.
-    #[test]
-    fn a_purge_after_an_ordinary_false_is_silent() {
-        let observed = Arc::new(StdMutex::new(Vec::new()));
-        let log = observed.clone();
-        let sink: MatchingSink = MatchingSink::shared(move |now| log.lock().unwrap().push(now));
-        let state = Arc::new(StdMutex::new(MatchAggregate::new(sink, Deliveries::new())));
-
-        deliver_matching_flip(&state, |agg| agg.apply(3, true));
-        deliver_matching_flip(&state, |agg| agg.apply(3, false));
-        deliver_matching_flip(&state, |agg| agg.forget(3));
-
-        assert_eq!(*observed.lock().unwrap(), vec![true, false]);
-    }
-
-    /// Two threads folding into ONE entry deliver strictly serialised, ordered
-    /// calls — never overlapping, and never `false` before the `true` that the
-    /// aggregate computed first.
-    ///
-    /// The in-flight counter can only under-report (a scheduler that never
-    /// overlaps the two threads passes trivially), so this CORROBORATES
-    /// [`the_aggregate_mutex_is_held_across_the_c_call`] rather than replacing
-    /// it — that one is the deterministic proof. What this adds is the ORDER
-    /// property, which the single-threaded probe cannot see: releasing the mutex
-    /// before the sink lost ordering even when the calls did not overlap.
-    #[test]
-    fn concurrent_folds_deliver_serialised_and_in_order() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let inflight = Arc::new(AtomicUsize::new(0));
-        let overlaps = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::new(StdMutex::new(Vec::new()));
-
-        let sink: MatchingSink = {
-            let inflight = inflight.clone();
-            let overlaps = overlaps.clone();
-            let log = observed.clone();
-            MatchingSink::shared(move |now| {
-                if inflight.fetch_add(1, Ordering::SeqCst) != 0 {
-                    overlaps.fetch_add(1, Ordering::SeqCst);
-                }
-                log.lock().unwrap().push(now);
-                std::thread::yield_now();
-                inflight.fetch_sub(1, Ordering::SeqCst);
-            })
-        };
-        let state = Arc::new(StdMutex::new(MatchAggregate::new(sink, Deliveries::new())));
-
-        // Face 1 arrives and stays; then two threads race the arrival of face 2
-        // against the departure of face 1. Whatever the interleaving, the
-        // aggregate is non-empty throughout, so the CORRECT observation is that
-        // nothing further is delivered at all.
-        deliver_matching_flip(&state, |agg| agg.apply(1, true));
-
-        let a = {
-            let state = state.clone();
-            std::thread::spawn(move || {
-                for _ in 0..200 {
-                    deliver_matching_flip(&state, |agg| agg.apply(2, true));
-                }
-            })
-        };
-        let b = {
-            let state = state.clone();
-            std::thread::spawn(move || {
-                for _ in 0..200 {
-                    deliver_matching_flip(&state, |agg| agg.forget(2));
-                }
-            })
-        };
-        a.join().unwrap();
-        b.join().unwrap();
-
-        assert_eq!(
-            overlaps.load(Ordering::SeqCst),
-            0,
-            "two threads were inside the C sink at once"
-        );
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec![true],
-            "face 1 never left, so the session verdict never moved off true"
-        );
-    }
-
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A sink whose `Drop` is observable — the C `drop(context)` stand-in.
@@ -9746,197 +9279,339 @@ mod matching_aggregate_tests {
         }
     }
 
-    /// R311y535 — retiring an aggregate releases the C context AT THE CALL, and
-    /// a delivery that arrives afterwards is silent.
-    ///
-    /// This is the half of `z_undeclare_matching_listener`'s contract that was
-    /// wrong: the sink used to be an `Arc` cloned into the entry, every per-face
-    /// callback and `face_down`'s purge snapshot, so `drop(context)` ran when the
-    /// LAST clone fell — a moment no caller chose. Against that build this test
-    /// reds on the first assertion, because the undeclare path dropped one clone
-    /// of several.
-    #[test]
-    fn retiring_an_aggregate_frees_the_context_at_the_call_and_silences_it() {
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::new(StdMutex::new(Vec::new()));
-
-        let session = Deliveries::new();
-        let state = {
-            let probe = DropProbe(dropped.clone());
-            let log = observed.clone();
-            Arc::new(StdMutex::new(MatchAggregate::new(
-                MatchingSink::shared(move |now| {
-                    // Keep the probe owned BY the closure, exactly as a C sink owns
-                    // its context, so the probe's drop is the closure's drop.
-                    let _ = &probe;
-                    log.lock().unwrap().push(now);
-                }),
-                session,
-            )))
-        };
-
-        deliver_matching_flip(&state, |agg| agg.apply(1, true));
-        assert_eq!(dropped.load(Ordering::SeqCst), 0, "not dropped while live");
-
-        // The production retirement path, not a copy of it.
-        let retired = retire_matching_sink(&state, session);
-        assert!(retired.is_some(), "a live aggregate yields its sink");
-        drop(retired);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "the context must be freed BY the retirement, not whenever the last \
-             Arc clone happens to fall"
-        );
-
-        // A flip that arrives after retirement has no C to reach.
-        deliver_matching_flip(&state, |agg| agg.forget(1));
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec![true],
-            "a retired listener must deliver nothing"
-        );
-        assert!(
-            retire_matching_sink(&state, session).is_none(),
-            "retiring twice must not produce a second context to free"
-        );
+    /// A node whose plane registers the matching rows of the tests below.
+    fn matching_node() -> Arc<SharedSession> {
+        Arc::new(
+            SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
+                .expect("test host entropy"),
+        )
     }
 
-    /// R311y535 — a retirement WAITS for a delivery that is in flight, which is
-    /// what makes the release safe rather than merely prompt.
-    ///
-    /// Deterministic, not timing-based: the sink parks on a channel, so the
-    /// delivery is provably still inside the C call when the retiring thread
-    /// starts. The retirement is then observed NOT to have completed, released,
-    /// and observed to complete. Against a build that took the sink without the
-    /// aggregate mutex, the middle assertion reds — and that build would be
-    /// freeing a context another thread is executing in.
-    #[test]
-    fn a_retirement_waits_for_a_delivery_in_flight() {
-        use std::sync::mpsc;
+    /// A subscriber sink that keeps nothing.
+    fn quiet_subscriber() -> SubscriberSink {
+        Arc::new(|| Box::new(|_sample: &dyn SampleView| {}))
+    }
 
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
+    /// A listener of the session's own subscribers on `keyexpr`, telling `observed` each verdict.
+    fn local_listener(
+        shared: &SharedSession,
+        keyexpr: &str,
+        observed: &Arc<StdMutex<Vec<bool>>>,
+    ) -> MatchId {
+        let log = Arc::clone(observed);
+        shared.declare_matching_listener_in(
+            FilterPlane::Subscribers,
+            keyexpr.to_owned(),
+            MatchingSink::shared(move |now| log.lock().unwrap().push(now)),
+            Locality::SessionLocal,
+        )
+    }
+
+    /// A listener whose closure owns `probe` and parks inside each call until `release` is told,
+    /// telling `entered` first: a call provably in flight.
+    fn parked_listener(
+        shared: &SharedSession,
+        keyexpr: &str,
+        probe: DropProbe,
+    ) -> (
+        MatchId,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let release_rx = StdMutex::new(release_rx);
-
-        let session = Deliveries::new();
-        let state = Arc::new(StdMutex::new(MatchAggregate::new(
+        let id = shared.declare_matching_listener_in(
+            FilterPlane::Subscribers,
+            keyexpr.to_owned(),
             MatchingSink::shared(move |_now| {
+                let _ = &probe;
                 entered_tx.send(()).expect("the test thread is waiting");
                 release_rx
                     .lock()
                     .unwrap()
                     .recv()
-                    .expect("the test thread releases the sink");
+                    .expect("the test thread releases the call");
             }),
-            session,
-        )));
+            Locality::SessionLocal,
+        );
+        (id, entered_rx, release_tx)
+    }
 
-        let deliverer = {
-            let state = state.clone();
-            std::thread::spawn(move || deliver_matching_flip(&state, |agg| agg.apply(1, true)))
-        };
-        entered_rx.recv().expect("the sink is entered");
-
-        let retired = Arc::new(AtomicUsize::new(0));
-        let retirer = {
-            let state = state.clone();
-            let retired = retired.clone();
-            std::thread::spawn(move || {
-                let sink = retire_matching_sink(&state, session);
-                retired.store(1, Ordering::SeqCst);
-                drop(sink);
+    /// R311y528 — two threads moving one listener's verdict never call its C closure at once,
+    /// and C observes the flips in the order the watch computed them: strictly alternating, and
+    /// ending on the verdict the declarations leave. Red on a delivery that calls the closure
+    /// outside the row's cell (two drainers inside it at once), or on a verdict staged without
+    /// its place in the cell's order (two equal verdicts in a row, or a last one that is not the
+    /// declarations').
+    #[test]
+    fn two_threads_moving_one_listener_call_it_one_at_a_time_and_in_order() {
+        let shared = matching_node();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(StdMutex::new(Vec::new()));
+        let sink = {
+            let (inflight, overlaps, log) = (inflight.clone(), overlaps.clone(), observed.clone());
+            MatchingSink::shared(move |now| {
+                if inflight.fetch_add(1, Ordering::SeqCst) != 0 {
+                    overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                log.lock().unwrap().push(now);
+                std::thread::yield_now();
+                inflight.fetch_sub(1, Ordering::SeqCst);
             })
         };
+        shared.declare_matching_listener_in(
+            FilterPlane::Subscribers,
+            "wz/m/race".to_owned(),
+            sink,
+            Locality::SessionLocal,
+        );
+        let movers: Vec<_> = (0..2)
+            .map(|_| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    for _ in 0..100 {
+                        let id = shared
+                            .declare_subscriber(
+                                "wz/m/race".to_owned(),
+                                Locality::Any,
+                                quiet_subscriber(),
+                            )
+                            .expect("a session with ids left declares");
+                        shared.undeclare_subscriber(id);
+                    }
+                })
+            })
+            .collect();
+        for mover in movers {
+            mover.join().expect("the mover runs to its end");
+        }
+        shared.drain_local_plane();
+        assert_eq!(
+            overlaps.load(Ordering::SeqCst),
+            0,
+            "two threads were inside the C closure at once"
+        );
+        let observed = observed.lock().unwrap();
+        assert!(
+            observed.windows(2).all(|pair| pair[0] != pair[1]),
+            "a verdict was delivered out of its order: {observed:?}"
+        );
+        assert_eq!(observed.first(), Some(&true));
+        assert_eq!(
+            observed.last(),
+            Some(&false),
+            "the declarations leave no subscriber"
+        );
+    }
 
-        // The sink is parked INSIDE the C call, so the retirement cannot have
-        // completed. A generous window: this is proving it is still blocked, and
-        // a slow machine only makes the claim stronger.
+    /// The verdict is one for the node: a second subscriber is not a second `true`, one going
+    /// while another stays is silent, only the last going delivers `false`, and undeclaring one
+    /// already gone moves nothing. Red on a listener that hands C each judgement of its watch,
+    /// which would deliver `[true, true, false, false]`.
+    #[test]
+    fn the_verdict_moves_only_with_the_union() {
+        let shared = matching_node();
+        let observed = Arc::new(StdMutex::new(Vec::new()));
+        local_listener(&shared, "wz/m/union", &observed);
+        let declare = || {
+            shared
+                .declare_subscriber("wz/m/union".to_owned(), Locality::Any, quiet_subscriber())
+                .expect("a session with ids left declares")
+        };
+        let (first, second) = (declare(), declare());
+        shared.undeclare_subscriber(first);
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![true],
+            "the second still matches"
+        );
+        shared.undeclare_subscriber(second);
+        shared.undeclare_subscriber(second);
+        assert_eq!(*observed.lock().unwrap(), vec![true, false]);
+    }
+
+    /// R311y535 — undeclaring a listener frees its C context at the call, and a verdict that
+    /// moves afterwards is not delivered. Red on an undeclare that leaves the row in the entry
+    /// (the context falls with whatever holds the row last), or on a row whose cell is not killed.
+    #[test]
+    fn undeclaring_a_listener_frees_its_context_at_the_call_and_silences_it() {
+        let shared = matching_node();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(StdMutex::new(Vec::new()));
+        let id = {
+            let probe = DropProbe(dropped.clone());
+            let log = observed.clone();
+            shared.declare_matching_listener_in(
+                FilterPlane::Subscribers,
+                "wz/m/free".to_owned(),
+                MatchingSink::shared(move |now| {
+                    let _ = &probe;
+                    log.lock().unwrap().push(now);
+                }),
+                Locality::SessionLocal,
+            )
+        };
+        let subscriber = shared
+            .declare_subscriber("wz/m/free".to_owned(), Locality::Any, quiet_subscriber())
+            .expect("a session with ids left declares");
+        assert_eq!(*observed.lock().unwrap(), vec![true]);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "not freed while live");
+        shared.undeclare_matching_listener(id);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the context is freed by the undeclare"
+        );
+        shared.undeclare_subscriber(subscriber);
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![true],
+            "an undeclared listener is told nothing"
+        );
+        shared.undeclare_matching_listener(id);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "nothing is freed twice");
+    }
+
+    /// R311y535 — an undeclare WAITS for a call in flight on another thread, so it never frees a
+    /// context another thread is executing in. Deterministic: the closure parks inside its call
+    /// until the test releases it. Red on an undeclare that does not wait on the row's release.
+    #[test]
+    fn an_undeclare_waits_for_a_call_in_flight() {
+        let shared = matching_node();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (id, entered, release) =
+            parked_listener(&shared, "wz/m/wait", DropProbe(dropped.clone()));
+        let mover = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                shared
+                    .declare_subscriber("wz/m/wait".to_owned(), Locality::Any, quiet_subscriber())
+                    .expect("a session with ids left declares")
+            })
+        };
+        entered.recv().expect("the call is entered");
+        let retired = Arc::new(AtomicUsize::new(0));
+        let retirer = {
+            let (shared, retired) = (Arc::clone(&shared), retired.clone());
+            std::thread::spawn(move || {
+                shared.undeclare_matching_listener(id);
+                retired.store(1, Ordering::SeqCst);
+            })
+        };
+        // Proving it is still blocked: a slow machine only makes the claim stronger.
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(
             retired.load(Ordering::SeqCst),
             0,
-            "the retirement completed while a delivery was INSIDE the C call — \
-             it would be freeing a context another thread is executing in"
+            "the undeclare returned while a call was inside the C closure"
         );
-
-        release_tx.send(()).expect("the sink is parked");
-        deliverer.join().expect("the delivery completes");
-        retirer.join().expect("the retirement completes");
+        release.send(()).expect("the call is parked");
+        mover.join().expect("the declaration completes");
+        retirer.join().expect("the undeclare completes");
+        assert_eq!(retired.load(Ordering::SeqCst), 1);
         assert_eq!(
-            retired.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
             1,
-            "the retirement must complete once the delivery leaves the C call"
+            "the context is freed by the time the undeclare returns"
         );
     }
 
-    /// R311y535 — a listener undeclared FROM INSIDE its own callback does not
-    /// deadlock; it falls back to release-by-`Arc`-drop.
-    ///
-    /// The re-entrant case is the one where waiting is impossible: the mutex the
-    /// retirement wants is the one this thread's own frame holds. Without the
-    /// check of the session's deliveries in [`retire_matching_sink`] this test
-    /// HANGS rather than failing, which is why it exists as its own leg.
+    /// R311y535 — a listener undeclared from inside its own call does not deadlock, and its
+    /// context is freed as the call returns. Red on an undeclare that waits whatever thread it
+    /// runs on (this test then hangs), or on a cell that keeps the closure past its last call.
     #[test]
-    fn a_retirement_from_inside_the_callback_does_not_deadlock() {
+    fn an_undeclare_from_inside_the_call_does_not_deadlock() {
+        let shared = matching_node();
+        let dropped = Arc::new(AtomicUsize::new(0));
         let reentered = Arc::new(AtomicUsize::new(0));
-        let session = Deliveries::new();
-        let state = Arc::new_cyclic(|weak: &std::sync::Weak<StdMutex<MatchAggregate>>| {
-            let weak = weak.clone();
-            let reentered = reentered.clone();
-            StdMutex::new(MatchAggregate::new(
+        let me: Arc<std::sync::OnceLock<(std::sync::Weak<SharedSession>, MatchId)>> =
+            Arc::new(std::sync::OnceLock::new());
+        let id = {
+            let (probe, reentered, me) =
+                (DropProbe(dropped.clone()), reentered.clone(), me.clone());
+            shared.declare_matching_listener_in(
+                FilterPlane::Subscribers,
+                "wz/m/inside".to_owned(),
                 MatchingSink::shared(move |_now| {
-                    let state = weak.upgrade().expect("alive during its own call");
-                    // The re-entrant undeclare. It must RETURN, and it must decline
-                    // to take the sink rather than block on this frame's own lock.
-                    assert!(
-                        retire_matching_sink(&state, session).is_none(),
-                        "a re-entrant retirement must decline, not take a context \
-                         the current frame is executing in"
-                    );
-                    reentered.fetch_add(1, Ordering::SeqCst);
+                    let _ = &probe;
+                    let (weak, id) = me.get().expect("the id is known before the first call");
+                    if let Some(shared) = weak.upgrade() {
+                        shared.undeclare_matching_listener(*id);
+                        reentered.fetch_add(1, Ordering::SeqCst);
+                    }
                 }),
-                session,
-            ))
-        });
-
-        deliver_matching_flip(&state, |agg| agg.apply(1, true));
+                Locality::SessionLocal,
+            )
+        };
+        assert!(me.set((Arc::downgrade(&shared), id)).is_ok());
+        shared
+            .declare_subscriber("wz/m/inside".to_owned(), Locality::Any, quiet_subscriber())
+            .expect("a session with ids left declares");
         assert_eq!(
             reentered.load(Ordering::SeqCst),
             1,
-            "the callback ran to completion"
+            "the call ran to its end"
         );
-        // Outside the callback the ordinary path still works.
-        assert!(
-            retire_matching_sink(&state, session).is_some(),
-            "the sink is still there to retire once the callback has left"
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the context is freed as the call returns"
         );
     }
 
-    /// A retirement made inside a delivery of the listener's session takes the sink of an
-    /// aggregate no delivery holds at once, and declines one a delivery holds rather than wait
-    /// for it. Turned red by a retirement that declines whenever its thread delivers, or one that
-    /// waits there (which never returns here, the holder being this thread).
+    /// An undeclare made inside a delivery of the listener's session frees at once the context
+    /// of a listener no call holds, and does not wait for a call another thread is making: that
+    /// context is freed as the call returns. Red on an undeclare that waits inside a delivery,
+    /// which hangs here, or on one that leaves an idle listener's closure in its cell.
     #[test]
-    fn a_retirement_inside_a_delivery_of_the_session_takes_what_no_delivery_holds() {
-        let session = Deliveries::new();
-        let free = StdMutex::new(MatchAggregate::new(MatchingSink::shared(|_| {}), session));
-        let held = StdMutex::new(MatchAggregate::new(MatchingSink::shared(|_| {}), session));
-        let holding = held.lock().unwrap();
-        session.within(|| {
-            assert!(
-                retire_matching_sink(&free, session).is_some(),
-                "an aggregate no delivery holds is retired at once"
-            );
-            assert!(
-                retire_matching_sink(&held, session).is_none(),
-                "one a delivery holds is left to fall with its entry"
-            );
+    fn an_undeclare_inside_a_delivery_frees_what_no_call_holds_and_waits_for_none() {
+        let shared = matching_node();
+        let free_dropped = Arc::new(AtomicUsize::new(0));
+        let free = {
+            let probe = DropProbe(free_dropped.clone());
+            shared.declare_matching_listener_in(
+                FilterPlane::Subscribers,
+                "wz/m/idle".to_owned(),
+                MatchingSink::shared(move |_now| {
+                    let _ = &probe;
+                }),
+                Locality::SessionLocal,
+            )
+        };
+        let held_dropped = Arc::new(AtomicUsize::new(0));
+        let (held, entered, release) =
+            parked_listener(&shared, "wz/m/held", DropProbe(held_dropped.clone()));
+        let mover = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                shared
+                    .declare_subscriber("wz/m/held".to_owned(), Locality::Any, quiet_subscriber())
+                    .expect("a session with ids left declares")
+            })
+        };
+        entered.recv().expect("the call is entered");
+        shared.deliveries().within(|| {
+            shared.undeclare_matching_listener(free);
+            shared.undeclare_matching_listener(held);
         });
-        drop(holding);
-        assert!(
-            retire_matching_sink(&held, session).is_some(),
-            "outside the delivery, the aggregate let go of is retired"
+        assert_eq!(
+            free_dropped.load(Ordering::SeqCst),
+            1,
+            "a listener no call holds is freed at once"
+        );
+        assert_eq!(
+            held_dropped.load(Ordering::SeqCst),
+            0,
+            "the call in flight still holds its context"
+        );
+        release.send(()).expect("the call is parked");
+        mover.join().expect("the declaration completes");
+        assert_eq!(
+            held_dropped.load(Ordering::SeqCst),
+            1,
+            "freed as the call returned"
         );
     }
 
@@ -11826,14 +11501,16 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &dyn SampleView| {});
-        let limited = SessionEngine::declare_subscriber_on_link_set(
+        let limited = SessionEngine::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
-            Locality::Any,
             LinkRestriction::only([2]).expect("one slot"),
             None,
-            sink,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
         );
         assert!(
             limited.is_ok(),
@@ -12151,18 +11828,20 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_subscriber_on_wire(
+        let id = SessionEngine::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
-            wz_session_core::locality::Locality::Any,
             None,
-            sink_dropping(&flag),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink: sink_dropping(&flag),
+            },
         )
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_subscriber(&shared, id);
+        SessionEngine::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -12171,6 +11850,84 @@ mod sink_release_tests {
             shared.lock().sink_releases.is_empty(),
             "the undeclare took its release"
         );
+    }
+
+    /// The port's one undeclaration retracts the entity of whichever kind its row names: the
+    /// registry hands every kind its id from one count, so the id is in one list alone and that
+    /// kind's own undeclaration runs, the others left standing; a row retracted already takes
+    /// nothing. Turned red by an undeclaration that reads the subscribers' list alone, or that
+    /// retracts by the id from a list of another kind.
+    #[test]
+    fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
+        use wz_capi_port::{EntityOrder, SessionEngine};
+
+        let shared = session(0x14);
+        let flag = Arc::new(AtomicBool::new(false));
+        let subscriber = SessionEngine::declare_entity_on_wire(
+            &*shared,
+            "wz/one/sub",
+            WireKey::literal(),
+            None,
+            EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: sink_dropping(&flag),
+            },
+        )
+        .expect("an open session declares")
+        .id;
+        #[cfg(feature = "liveliness")]
+        {
+            let token = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/token",
+                WireKey::literal(),
+                None,
+                EntityOrder::Token,
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
+            SessionEngine::undeclare_entity(&*shared, token);
+            assert!(
+                shared.lock().tokens.is_empty(),
+                "the token's row takes the token"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+            SessionEngine::undeclare_entity(&*shared, token);
+        }
+        #[cfg(feature = "queryable")]
+        {
+            let queryable = SessionEngine::declare_entity_on_wire(
+                &*shared,
+                "wz/one/qbl",
+                WireKey::literal(),
+                None,
+                EntityOrder::Queryable {
+                    complete: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                },
+            )
+            .expect("an open session declares")
+            .id;
+            assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
+            SessionEngine::undeclare_entity(&*shared, queryable);
+            assert!(
+                shared.lock().qbls.is_empty(),
+                "the queryable's row takes the queryable"
+            );
+            assert!(
+                !flag.load(Ordering::SeqCst),
+                "and leaves the subscriber standing"
+            );
+        }
+        assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
+        SessionEngine::undeclare_entity(&*shared, subscriber);
+        assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
+        assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
 
     /// A session of its own, with no face.
@@ -12211,20 +11968,22 @@ mod sink_release_tests {
 
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                let _ = &held;
-                entered.store(true, Ordering::SeqCst);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    let _ = &held;
+                    entered.store(true, Ordering::SeqCst);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !go.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }),
+            },
         )
         .expect("an open session declares")
         .id
@@ -12274,22 +12033,24 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_queryable_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
-            false,
-            Locality::Any,
             None,
-            wz_capi_port::QueryableSink::shared(move |_, _, _| {
-                if let Some(engine) = weak.upgrade() {
-                    let start = std::time::Instant::now();
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = seen_dropped.load(Ordering::SeqCst);
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) =
-                        Some((start.elapsed(), at_return));
-                }
-            }),
+            wz_capi_port::EntityOrder::Queryable {
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
+                    if let Some(engine) = weak.upgrade() {
+                        let start = std::time::Instant::now();
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = seen_dropped.load(Ordering::SeqCst);
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) =
+                            Some((start.elapsed(), at_return));
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
@@ -12348,22 +12109,24 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_subscriber_on_wire(
+        SessionEngine::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
-            Locality::Any,
             None,
-            wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                if let Some(engine) = weak.upgrade() {
-                    SessionEngine::undeclare_subscriber(&*engine, id);
-                    let at_return = (
-                        seen_go.load(Ordering::SeqCst),
-                        seen_dropped.load(Ordering::SeqCst),
-                    );
-                    *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
-                }
-            }),
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    if let Some(engine) = weak.upgrade() {
+                        SessionEngine::undeclare_entity(&*engine, id);
+                        let at_return = (
+                            seen_go.load(Ordering::SeqCst),
+                            seen_dropped.load(Ordering::SeqCst),
+                        );
+                        *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
+                    }
+                }),
+            },
         )
         .expect("an open session declares");
         let releasing = {
@@ -12978,6 +12741,46 @@ mod send_deferral_tests {
     }
 }
 
+#[cfg(all(test, feature = "advanced"))]
+mod ext_listener_tests {
+    use super::*;
+    use core::ffi::c_void;
+    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
+    use wz_capi_port::SessionEngine;
+
+    unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
+
+    fn listener() -> ExtListener {
+        // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
+        unsafe { ExtListener::raw(ignore, core::ptr::null_mut(), None) }
+    }
+
+    /// The session's listener rows grow past the rows of its own place: a listener of one owner
+    /// more than the rows hold is declared in the first row of a block added for it. Turned red by
+    /// a table made fixed, or by a session that answers no table.
+    #[test]
+    fn the_sessions_listener_rows_grow_past_their_own() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+        for owner in 0..EXT_LISTENER_ROWS {
+            assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
+        }
+        let Ok(past) = rows.insert(EXT_LISTENER_ROWS, listener(), 1) else {
+            panic!("the table grows");
+        };
+        assert_eq!(
+            past.index(),
+            EXT_LISTENER_ROWS,
+            "the first row of the first block"
+        );
+    }
+}
+
 /// The ids a face holds C liveliness entities under.
 #[cfg(all(test, feature = "liveliness"))]
 mod token_id_tests {
@@ -12987,8 +12790,8 @@ mod token_id_tests {
     /// A face holds each token under the id the session issued it, the id the C ABI was handed,
     /// whether the token was declared before the face came up (its replay) or after (the walk
     /// over the faces). The session's first id goes to a subscriber, so a face that numbered its
-    /// tokens on its own would hold the first under `1`. Red when `declare_token_on` registers
-    /// the row under an id other than the `id` it is given.
+    /// tokens on its own would hold the first under `1`. Red when the walk or the plane registers
+    /// the entry's row (`register_token_row`) under an id other than the one the session issued.
     #[tokio::test]
     async fn a_face_holds_a_token_under_the_id_the_session_issued() {
         let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
@@ -13034,6 +12837,36 @@ mod token_id_tests {
         );
     }
 
+    /// A face opened by the session states the link slot its restrictions name it by to its
+    /// peer's tables, so a row is reached through the face, and told to it, as its links admit:
+    /// a face the second listener accepted is slot 2. Red when `face_up_announced` does not call
+    /// `session.set_face_link(..)` (the face reads as unnamed).
+    #[tokio::test]
+    async fn a_face_states_its_link_slot_to_its_peers_tables() {
+        let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let id = LISTENER_FACE_STRIDE + 1;
+        assert!(shared.face_up(id, &pair.resp_actions, false));
+        let session = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        let slot = link_slot_of_face(id);
+        assert_eq!(slot, LinkSlot::new(2));
+        let (heard, asked) = session
+            .observer()
+            .guard()
+            .read_parts(|_, face| (face.subscribers.face_link(), face.queries.face_link()));
+        assert_eq!(heard, FaceLink::of(slot));
+        assert_eq!(asked, FaceLink::of(slot));
+        assert_ne!(heard, FaceLink::UNNAMED);
+    }
+
     /// A face's link and the plane take their interest, token and entity ids from the node's one
     /// space, the one the registry numbers the C entities by, so no id one link hands out is
     /// handed out by another. Red when `face_up_announced` makes the face's session without
@@ -13064,8 +12897,8 @@ mod token_id_tests {
 
     /// A face holds a C liveliness subscription under the id the session issued it, whether the
     /// subscription was declared before the face came up (its replay) or after (the walk), and
-    /// not under an interest id of the face's own. Red when `declare_liveliness_subscriber_on`
-    /// registers the row under an id other than the `id` it is given.
+    /// not under an interest id of the face's own. Red when the entry's row
+    /// (`register_liveliness_subscriber_row`) is registered under an id other than the issued one.
     #[tokio::test]
     async fn a_face_holds_a_liveliness_subscription_under_the_id_the_session_issued() {
         let pair = establish_capability_pair_between(0x09, 0x0a, false, false, |_| {}).await;
@@ -13108,17 +12941,218 @@ mod token_id_tests {
     }
 }
 
+/// The node's application half.
+#[cfg(test)]
+mod plane_half_tests {
+    use super::*;
+
+    /// The plane is opened over the node's one application half, so what the program declares is
+    /// registered there and the plane's fires are staged on the half's queue. Red when
+    /// `new_with_resources` makes the plane's session without `.over_shared_half(&half)`.
+    #[tokio::test]
+    async fn the_plane_is_opened_over_the_nodes_application_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.local_session().shares_application_half());
+    }
+
+    /// A C subscription is one row of the plane's half, the registry entry's, and its
+    /// undeclaration takes it out. Red when a face or the plane registers a row of its own beside
+    /// the entry's (two rows), or when `undeclare_subscriber` leaves the entry's row in.
+    #[tokio::test]
+    async fn a_subscription_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.subscribers.len())
+        };
+        let before = rows();
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let id = shared
+            .declare_subscriber("wz/plane/row".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one subscription");
+        shared.undeclare_subscriber(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A face is opened over the node's half: a subscription declared before the face came up
+    /// and one declared after are each one row there, the entry's, which the face reaches. Red
+    /// when `face_up_announced` opens the face over a half of its own
+    /// (`ApplicationLayerObserver::new()` in place of `sharing(self.half.lock(), ..)`), where the
+    /// face would reach no row, or when a face registers a row beside the entry's.
+    #[tokio::test]
+    async fn a_face_reaches_the_entries_rows_in_the_nodes_half() {
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x0d,
+            0x0e,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = |session: &TokioSession| {
+            session
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.subscribers.len())
+        };
+        let before = rows(shared.local_session());
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .declare_subscriber(
+                "wz/flip/replayed".to_owned(),
+                Locality::Any,
+                Arc::clone(&sink),
+            )
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        shared
+            .declare_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        let face = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        assert!(face.shares_application_half());
+        assert_eq!(
+            rows(shared.local_session()),
+            before + 2,
+            "one row for each subscription"
+        );
+        assert_eq!(
+            rows(&face),
+            before + 2,
+            "the face reaches the same rows, and holds none of its own"
+        );
+    }
+
+    /// A C queryable is one row of the plane's half, as a subscription is. Red when a face or
+    /// the plane registers a row of its own beside the entry's, or when `undeclare_queryable`
+    /// leaves the entry's row in.
+    #[cfg(feature = "queryable")]
+    #[tokio::test]
+    async fn a_queryable_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.queryables.len())
+        };
+        let before = rows();
+        let answer: QueryableSink = Arc::new(|_: &TokioQueryHolder| {
+            Box::new(|_: &dyn QueryView, _: &mut dyn ReplyOut| {}) as Box<_>
+        });
+        let id = shared
+            .declare_queryable("wz/plane/qbl".to_owned(), false, Locality::Any, answer)
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one queryable");
+        shared.undeclare_queryable(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A C liveliness token is one row of the plane's half, as a subscription is. Red when a face
+    /// or the plane registers a row of its own beside the entry's, or when
+    /// `undeclare_liveliness_token` leaves the entry's row in.
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_token_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.local_tokens.len())
+        };
+        let before = rows();
+        let id = shared
+            .declare_liveliness_token("wz/plane/token".to_owned())
+            .expect("the id space has room");
+        assert_eq!(rows(), before + 1, "one row for the one token");
+        shared.undeclare_liveliness_token(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+
+    /// A C liveliness subscription is one row of the plane's half, as a subscription is. Red when
+    /// a face or the plane registers a row of its own beside the entry's, or when
+    /// `undeclare_subscriber` leaves the entry's row in.
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_liveliness_subscription_is_one_row_of_the_planes_half() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = || {
+            shared
+                .local_session()
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.liveliness_subscribers.slot_count())
+        };
+        let before = rows();
+        let sink: LivelinessSink = Arc::new(|| Box::new(|_sample: LivelinessSample<'_>| {}));
+        let id = shared
+            .declare_liveliness_subscriber(
+                "wz/plane/live".to_owned(),
+                LivelinessSubscriberOptions::default(),
+                sink,
+            )
+            .expect("the id space has room");
+        assert_eq!(
+            rows(),
+            before + 1,
+            "one row for the one liveliness subscription"
+        );
+        shared.undeclare_subscriber(id);
+        assert_eq!(rows(), before, "the undeclaration took the entry's row out");
+    }
+}
+
 /// What a face holds of a C matching listener.
 #[cfg(test)]
 mod face_match_tests {
     use super::*;
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
-    /// A face holds a C matching listener as a watch in its half for as long as the listener is
-    /// declared, whether it was declared before the face came up (its replay) or after (the walk
-    /// over the faces), and the undeclaration takes each face's watch out. Red when the drop of a
-    /// face's `FaceMatch` leaves its watch in (`MatchingListenerRow`'s drop), or a face installs
-    /// none.
+    /// A C matching listener is one watch in the node's half, which a face reads whether the
+    /// listener was declared before the face came up (its replay asks the peer) or after (the walk
+    /// over the faces), for as long as the listener is declared. Red when the undeclaration leaves
+    /// the entry's row in place (`MatchingListenerRow`'s drop not run), or when a face registers a
+    /// watch of its own beside the row (four, then three).
     #[tokio::test]
     async fn a_face_holds_a_matching_watch_until_the_listener_is_undeclared() {
         let pair = establish_capability_pair_between(0x0b, 0x0c, false, false, |_| {}).await;
@@ -13151,6 +13185,57 @@ mod face_match_tests {
         shared.undeclare_matching_listener(replayed);
         assert_eq!(watches(), 0, "and the replayed one's");
     }
+
+    /// A face that goes down takes its peer's vote out of the listener's one watch in the node's
+    /// half, and only its own: with two faces whose peers both subscribe, the first face going
+    /// leaves the listener matching and the second going tells it `false`. Red when `face_down`
+    /// flushes the face's tokens alone (`flush_on_link_loss` back to the liveliness flush): what
+    /// the lost peers declared keeps its votes and the listener is never told `false`.
+    #[tokio::test]
+    async fn a_face_going_down_withdraws_its_peers_vote_alone() {
+        use wz_runtime_tokio_test_support::{
+            establish_pair_with_responder_engine, peer_declares_subscriber,
+        };
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let observed = Arc::new(StdMutex::new(Vec::new()));
+        let log = Arc::clone(&observed);
+        shared.declare_matching_listener(
+            "wz/match/down".to_owned(),
+            MatchingSink::shared(move |now| log.lock().unwrap().push(now)),
+        );
+        let told = || observed.lock().unwrap().clone();
+        let mut links = Vec::new();
+        for (face, init, resp) in [
+            (LISTENER_FACE_STRIDE + 1, 0x21, 0x22),
+            (LISTENER_FACE_STRIDE + 2, 0x23, 0x24),
+        ] {
+            let (pair, mut engine) = establish_pair_with_responder_engine(init, resp).await;
+            assert!(shared.face_up(face, &pair.resp_actions, false));
+            peer_declares_subscriber(&pair, &mut engine, 1, "wz/match/down", &mut |event| {
+                shared.dispatch(face, event)
+            })
+            .await;
+            links.push((face, pair, engine));
+        }
+        assert_eq!(
+            told(),
+            [true],
+            "the first peer's subscriber matches, and the second's is not a second `true`"
+        );
+        shared.face_down(links[0].0);
+        assert_eq!(told(), [true], "the other face's peer still subscribes");
+        shared.face_down(links[1].0);
+        assert_eq!(
+            told(),
+            [true, false],
+            "the last subscribing peer's face went down with its vote"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "query"))]
@@ -13160,11 +13245,14 @@ mod dispatch_wake_tests {
     use wz_runtime_tokio::session_glue::LeaseCheckOutcome;
     use wz_runtime_tokio_test_support::establish_capability_pair_between;
 
-    /// A pending get past its deadline is swept at the face's deadline wake, which reports its
-    /// lease check, and not by a frame that arrives before it: a frame cannot have expired a get.
-    /// The get's deadline is a millisecond away and the test waits well past it before either
-    /// event, so no clock reading decides what the assertions read.
-    #[tokio::test]
+    /// A pending get past its deadline is swept at the face's application wake, which a pumped
+    /// face's step raises at its earliest get's deadline, and not by a frame that arrives before
+    /// it: a frame cannot have expired a get. On paused time: the get's deadline is a millisecond
+    /// away and the test moves the clock past it before either event, so the assertions read an
+    /// order of events and no measured time. The lease check's wake sweeps too, which the face
+    /// handle's test holds. Red on a dispatch that sweeps at the lease check alone
+    /// (`deadline_wake` in `SharedSession::dispatch_on`).
+    #[tokio::test(start_paused = true)]
     async fn a_due_get_is_swept_at_the_wake_and_not_by_a_frame() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = SharedSession::new(
@@ -13193,7 +13281,7 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
 
         shared.dispatch(
             face,
@@ -13201,19 +13289,21 @@ mod dispatch_wake_tests {
         );
         assert_eq!(finals.load(Ordering::SeqCst), 0, "a frame sweeps no get");
 
-        shared.dispatch(face, IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
+        shared.dispatch(face, IterationEvent::AppWake);
         assert_eq!(
             finals.load(Ordering::SeqCst),
             1,
-            "the wake sweeps the get whose deadline passed"
+            "the application wake sweeps the get whose deadline passed"
         );
     }
 
     /// The face as its drive holds it reaches the face's own session with no lock of the
     /// registry: with the registry held by this thread, the handle reads the face's deadline and
-    /// sweeps the due get at the wake on a thread of its own. Red on a handle that looks its face
-    /// up by the id, as `SharedSession::dispatch` does.
-    #[tokio::test]
+    /// sweeps the due get at the wake on a thread of its own. On paused time, which the drive's
+    /// thread reads through the test's runtime, so the get is past its deadline by the clock's
+    /// move and not by a wait. Red on a handle that looks its face up by the id, as
+    /// `SharedSession::dispatch` does.
+    #[tokio::test(start_paused = true)]
     async fn a_face_handle_reaches_its_session_with_the_registry_held() {
         let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = Arc::new(
@@ -13244,12 +13334,15 @@ mod dispatch_wake_tests {
                 },
             )
             .expect("the get is issued on the face");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
         let handle = shared.face_handle(face).expect("the face is registered");
 
         let (done_tx, done) = std::sync::mpsc::channel();
         let registry = shared.lock();
+        let runtime = tokio::runtime::Handle::current();
         let drive = std::thread::spawn(move || {
+            // The session's clock is the runtime's paused one only inside the runtime's context.
+            let _entered = runtime.enter();
             let deadline = handle.next_reply_deadline_ms();
             handle.dispatch(IterationEvent::Lease(LeaseCheckOutcome::WithinLease));
             let _ = done_tx.send(deadline);
@@ -13350,8 +13443,22 @@ mod dispatch_wake_tests {
         use wz_runtime_core::TimeSource as _;
         use wz_runtime_tokio::session_glue::{
             drive_session_until_terminal_with_extra_deadline, ExtraDeadline, LoopStages,
+            RecordIntake,
         };
         use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        /// The node's ingress for the face, which every face of a session is driven with.
+        struct NodeIngress<'a>(&'a SharedSession, u64);
+        impl RecordIntake for NodeIngress<'_> {
+            fn judges(&self) -> bool {
+                self.0.has_policy()
+            }
+            fn admit(
+                &mut self,
+                facts: &wz_session_core::judged::JudgedFacts<'_>,
+            ) -> wz_session_core::driver_loop::Admission {
+                self.0.admit_record(self.1, facts)
+            }
+        }
         let (pair, mut engine) = establish_pair_with_responder_engine(0x05, 0x06).await;
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -13398,7 +13505,7 @@ mod dispatch_wake_tests {
                 revised: revised.as_deref(),
             },
             LoopStages {
-                ingress: |outcome: &mut DriverLoopOutcome| shared.ingress(face, outcome),
+                intake: NodeIngress(&shared, face),
                 after_dispatch: || core::future::ready(()),
             },
         );

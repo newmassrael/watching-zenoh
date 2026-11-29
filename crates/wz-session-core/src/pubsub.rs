@@ -117,6 +117,7 @@ use crate::keyexpr_match::keyexpr_intersects_text;
 use crate::keyexpr_match::{
     keyexpr_intersects_asked, keyexpr_intersects_text_with, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS,
 };
+use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 use crate::row_pool::{PeerSeq, RowList, RowRead};
@@ -274,6 +275,8 @@ struct Subscriber<C, P: Storage = Profile> {
     /// dispatch invariant (every inbound Push is treated as remote
     /// until self-publish loopback lands in a future round).
     allowed_origin: crate::locality::Locality,
+    /// The links the subscriber hears, read beside its locality where the faces share the table.
+    links: RowLinks,
     /// The subscriber entity the image declares on this pattern, when the table has a closed key
     /// set: a message is then delivered by the selection of its key and this number, with no
     /// text compared. `None` for an open table, and for a row made before the table was given
@@ -410,6 +413,9 @@ pub struct SubscriberPeer<P: Storage = Profile> {
     /// allowance a message from it is asked against. `None` is a peer not declared, which a closed
     /// image that declares its peers allows nothing.
     class: Option<ClassId>,
+    /// The link of the face this side is, which the rows of an application half that several
+    /// faces share admit a message from or not (`RowLinks::admits`). Zero-sized without that half.
+    face: FaceLink,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -588,7 +594,7 @@ struct InterestSide<P: Storage = Profile> {
     ///
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
-    /// shares (`InterestRows`), so a face holds the interests its peer asked and not the most it
+    /// shares (`lend_interests`), so a face holds the interests its peer asked and not the most it
     /// could; on the on-use one the rows are taken at the first interest, each a row of the
     /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -626,6 +632,9 @@ struct InterestSide<P: Storage = Profile> {
     /// answered by its `Final` alone, as one whose key is past the bound is.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     keys: P::Keys,
+    /// The link of the face this side answers: a subscription restricted to some links is told
+    /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
+    face: FaceLink,
 }
 
 /// The rows of a side's interests, in the policy's sequence of a peer's rows.
@@ -744,8 +753,6 @@ pub struct SubInterestRefusals {
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 mod in_place;
-#[cfg(all(feature = "storage-profile", feature = "alloc", feature = "pubsub-put"))]
-pub use in_place::PlainPutKeys;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -781,10 +788,15 @@ fn subscription_matches_interest(pattern: &str, interest: Option<&str>) -> bool 
     }
 }
 
-/// Whether any subscription of `subs` intersects the interest `pattern` (`None` = match-all).
+/// Whether any subscription of `subs` a peer through `face` may be told of intersects the interest
+/// `pattern` (`None` = match-all).
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-fn any_matches<L: LocalSubscribers + ?Sized>(subs: &L, pattern: Option<&str>) -> bool {
-    subs.any_subscription(&mut |_, sub_pattern, _| {
+fn any_matches<L: LocalSubscribers + ?Sized>(
+    subs: &L,
+    pattern: Option<&str>,
+    face: FaceLink,
+) -> bool {
+    subs.any_subscription(face, &mut |_, sub_pattern, _| {
         subscription_matches_interest(sub_pattern, pattern)
     })
 }
@@ -1086,10 +1098,24 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ///
     /// Once the table has handed out every `u32` declaration id it refuses
     /// with [`RegisterError::IdsExhausted`], on every backing.
+    #[inline]
     pub fn register_sink(
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
+        sink: C,
+    ) -> Result<SubscriptionId, RegisterError> {
+        self.register_sink_linked(keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_sink`] of a subscriber that hears only the faces whose links `links`
+    /// admits ([`RowLinks::admits`]): what a table that several faces share registers a restricted
+    /// entity with. It refuses as `register_sink` does.
+    pub fn register_sink_linked(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
@@ -1151,6 +1177,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
                 pattern: key,
                 pattern_facts,
                 allowed_origin,
+                links,
                 entity,
                 sink,
             })
@@ -1548,7 +1575,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             view.keyexpr(),
-            false,
+            HeardFrom::Session,
             false,
             |id, row| {
                 SampleDelivery::<C, _>::deliver(&mut (), id, row, view, turn);
@@ -1566,6 +1593,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         &mut self,
         key: KeyId,
         text: &str,
+        face: FaceLink,
         deliver: impl FnMut(SubscriptionId, RowAccess<'_, C>),
     ) -> Option<usize> {
         #[cfg(feature = "key-set-closed")]
@@ -1576,12 +1604,13 @@ impl<C, P: Storage> SubscriberTable<C, P> {
                 catalogue,
                 key,
                 text,
+                face,
                 deliver,
             ))
         }
         #[cfg(not(feature = "key-set-closed"))]
         {
-            let _ = (key, text, deliver);
+            let _ = (key, text, face, deliver);
             None
         }
     }
@@ -1627,7 +1656,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
             subs.deliver_from_peer(
                 sample.keyexpr(),
                 self.class,
-                PeerDelivery::default(),
+                PeerDelivery {
+                    face: self.face,
+                    ..PeerDelivery::default()
+                },
                 |id, row| {
                     cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
@@ -1971,8 +2003,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         event: IterationEvent<'_, '_>,
     ) -> usize {
-        // A build that delivers no sample reads no context.
-        let _ = &cx;
+        // A build that delivers no sample reads no context, and one that reads no frame and lends
+        // no record reads no table.
+        let _ = (&subs, &cx);
         match event {
             #[cfg(feature = "alloc")]
             IterationEvent::Poll(DriverLoopOutcome::FramePayload {
@@ -1988,76 +2021,39 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 }
                 untaken
             }
-            // A frame of plain Puts, reported as where they lie in it: the stream
-            // lane, delivered without an owned message per record. The lane is the copying
-            // receive's, which a build whose tables take no owned record does not read by.
-            #[cfg(all(feature = "alloc", feature = "pubsub-put"))]
-            IterationEvent::Poll(DriverLoopOutcome::FramePlainPuts {
-                reliable,
-                payload,
-                puts,
-                ..
-            }) => {
-                if crate::driver_loop::OWNED_RECORDS {
-                    self.dispatch_plain_puts(subs, cx, *reliable, payload, puts)
-                } else {
-                    0
-                }
-            }
-            // A Push lent where its frame lies, and the control records lent beside
-            // it where a build lends them: a Declare's alias is absorbed and a
-            // subscriber Interest is answered from the same views.
-            #[cfg(any(
-                feature = "pubsub-put",
-                feature = "pubsub-delete",
-                feature = "rx-lent-control"
-            ))]
-            IterationEvent::InPlace(record) => {
-                // One record is of one kind, so its control side and its Push are taken in
-                // either order.
-                #[cfg(feature = "rx-lent-control")]
-                self.dispatch_in_place_control(subs, &record);
-                #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-                {
-                    self.dispatch_in_place(subs, cx, &record)
-                }
-                #[cfg(not(any(feature = "pubsub-put", feature = "pubsub-delete")))]
-                {
-                    0
-                }
-            }
+            // A record lent where its frame lies is taken by its kind.
+            #[cfg(wz_lent_records)]
+            IterationEvent::InPlace(record) => self.dispatch_record(subs, cx, &record),
             _ => 0,
         }
     }
 
-    /// The subscribers' side of `event` but its samples, for a caller that hands each Push's
-    /// sample out itself, one subscriber at a time (`Self::lend_in_place`, `Self::take_record`): an
-    /// owned frame's records that are no Push are taken as [`Self::take_control_record`] takes
-    /// them, and a record lent where its frame lies as the lent dispatch takes its control side. A
-    /// Push is left to the caller, so no delivery context is read.
+    /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
+    /// zenoh-pico's dispatch switches on the record's tag once
+    /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
+    /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
+    /// and a record of any other kind left to its own plane. Returns what
+    /// [`Self::dispatch_iteration_event`] returns for it.
     // Out of line, for the stack, as `Self::dispatch_iteration_event` is.
     #[inline(never)]
-    #[cfg(feature = "storage-profile")]
-    pub fn take_control_of_event<L: LocalSubscribers>(
+    #[cfg(all(feature = "storage-profile", wz_lent_records))]
+    pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
         subs: &mut L,
-        event: IterationEvent<'_, '_>,
-    ) {
-        match event {
-            #[cfg(feature = "alloc")]
-            IterationEvent::Poll(DriverLoopOutcome::FramePayload { messages, .. }) => {
-                if let Some(messages) = crate::driver_loop::owned_records(messages) {
-                    for message in messages {
-                        self.take_control_record(subs, message);
-                    }
-                }
+        cx: &mut X,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> usize {
+        // A build that delivers no sample reads no context.
+        let _ = &cx;
+        match record.kind() {
+            #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
+            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
+            crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
+                self.take_control_of_record(subs, record);
+                0
             }
-            #[cfg(feature = "rx-lent-control")]
-            IterationEvent::InPlace(record) => self.dispatch_in_place_control(subs, &record),
-            _ => {}
+            _ => 0,
         }
-        // Read by the arms that exist; with none compiled in it is not.
-        let _ = &subs;
     }
 
     /// The control records this registry owns, lent where
@@ -2066,9 +2062,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// session's own subscriptions. Both are the owned forms' rules over the
     /// borrowed views ([`SubscriberPeer::absorb_declare_view`],
     /// `respond_to_subscriber_interest_view`); a record of any other kind is another
-    /// registry's.
-    #[cfg(all(feature = "storage-profile", feature = "rx-lent-control"))]
-    fn dispatch_in_place_control<L: LocalSubscribers>(
+    /// registry's. What a caller that hands each Push's sample out itself takes of a record
+    /// that is no Push.
+    #[cfg(feature = "storage-profile")]
+    pub fn take_control_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2080,7 +2077,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "alloc",
                 feature = "codec-declare",
                 feature = "session-unicast",
-                feature = "rx-lent-control",
                 any(not(feature = "transport-stats"), feature = "reassembly"),
                 not(feature = "routing-namespace"),
                 not(feature = "multicast-declarations"),
@@ -2218,11 +2214,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        not(feature = "interest-answer"),
-        any(feature = "alloc", feature = "rx-lent-control")
-    ))]
+    #[cfg(all(feature = "declare-subscriber", not(feature = "interest-answer")))]
     fn ignore_subscriber_interest(_interest_id: u64) {}
 
     /// R311y530 — `alloc` inbound-parse entry: consume an inbound
@@ -2305,8 +2297,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
-        feature = "interest-answer",
-        feature = "rx-lent-control"
+        feature = "interest-answer"
     ))]
     fn respond_to_subscriber_interest_view<L: LocalSubscribers>(
         &mut self,
@@ -2404,12 +2395,13 @@ fn fire_by_selection<C, P: Storage>(
     catalogue: &crate::key_catalogue::KeyCatalogue<'_>,
     key: KeyId,
     text: &str,
+    face: FaceLink,
     mut deliver: impl FnMut(SubscriptionId, RowAccess<'_, C>),
 ) -> usize {
     let selection = catalogue.selection(key, EntityKind::Subscriber);
     let mut fired = 0usize;
     for subscriber in subscribers.iter_mut() {
-        if !subscriber.allowed_origin.allows_remote() {
+        if !subscriber.allowed_origin.allows_remote() || !subscriber.links.admits(face) {
             continue;
         }
         let reached = match subscriber.entity {
@@ -2446,9 +2438,10 @@ const fn memo_slots<P: Storage>(stated: usize) -> usize {
 struct MemoSlot<P: Storage> {
     /// The table epoch the answer was worked out at.
     epoch: u64,
-    /// The locality the answer was worked out for: wire-arrived and local-origin
-    /// deliveries filter on different sides of a subscriber's `allowed_origin`.
-    remote: bool,
+    /// The origin the answer was worked out for: wire-arrived and local-origin deliveries filter
+    /// on different sides of a subscriber's `allowed_origin`, and a peer's message is heard only
+    /// by the rows whose links admit the face it came in on.
+    heard: HeardFrom,
     /// The key. Where the policy fixes capacity it holds `MATCH_MEMO_KEY_BYTES`, and a longer key
     /// is not remembered (it is matched each time it arrives).
     key: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P>,
@@ -2457,10 +2450,9 @@ struct MemoSlot<P: Storage> {
 }
 
 impl<P: Storage> MemoSlot<P> {
-    /// Whether the slot's answer holds for a delivery at `epoch` that arrived from the wire
-    /// (`remote`) or not.
-    fn answers(&self, epoch: u64, remote: bool) -> bool {
-        self.epoch == epoch && self.remote == remote
+    /// Whether the slot's answer holds for a delivery at `epoch` from the origin `heard`.
+    fn answers(&self, epoch: u64, heard: HeardFrom) -> bool {
+        self.epoch == epoch && self.heard == heard
     }
 }
 
@@ -2554,6 +2546,37 @@ pub(crate) struct RowRef<'a> {
     pub(crate) pattern: &'a str,
     pub(crate) facts: KeyFacts,
     pub(crate) origin: crate::locality::Locality,
+    /// The faces a peer's message reaches the row through.
+    pub(crate) links: RowLinks,
+}
+
+/// Where a message the subscribers are matched against comes from: the session itself, or a peer
+/// through the face whose link [`FaceLink`] names, which a row hears only when its links admit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeardFrom {
+    /// The session's own publish.
+    Session,
+    /// A peer's message, through the face of this link.
+    Peer(FaceLink),
+}
+
+impl HeardFrom {
+    /// From a peer through `face` when `remote`, else from the session.
+    pub const fn remote_through(remote: bool, face: FaceLink) -> Self {
+        if remote {
+            Self::Peer(face)
+        } else {
+            Self::Session
+        }
+    }
+}
+
+/// Who a peer's message delivered through a kept answer came from: the row of the image's
+/// allowance the session found for the peer, and the face it came in on.
+#[derive(Clone, Copy)]
+pub(crate) struct PeerOf {
+    pub(crate) class: Option<ClassId>,
+    pub(crate) face: FaceLink,
 }
 
 /// The rows of a table of the session's subscribers, by position, as the receive path reads them:
@@ -2589,6 +2612,7 @@ impl<C, P: Storage> Subscriber<C, P> {
             pattern: &self.pattern,
             facts: self.pattern_facts,
             origin: self.allowed_origin,
+            links: self.links,
         }
     }
 }
@@ -2608,6 +2632,7 @@ impl<C, P: Storage> SubscriberRows
                 pattern: &subscriber.pattern,
                 facts: subscriber.pattern_facts,
                 origin: subscriber.allowed_origin,
+                links: subscriber.links,
             };
             f(
                 position,
@@ -2645,6 +2670,13 @@ pub(crate) fn any_local_match<R: SubscriberRows>(rows: &R, key: &str) -> bool {
     })
 }
 
+/// [`any_local_match`] over every row, whatever origin it accepts.
+#[cfg(feature = "shared-application-half")]
+pub(crate) fn any_local_match_any_origin<R: SubscriberRows>(rows: &R, key: &str) -> bool {
+    let facts = KeyFacts::of(key);
+    rows.any_row(|row| keyexpr_intersects_text_with(row.pattern, row.facts, key, facts))
+}
+
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
 /// holding other fields of the registry borrowed (the in-place delivery, whose keyexpr may be the
 /// peer table's own literal) can fire with them still borrowed. A key remembered at this epoch
@@ -2664,25 +2696,23 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     memo: &mut MatchMemo<P>,
     epoch: u64,
     key: &str,
-    is_remote: bool,
+    heard: HeardFrom,
     repeats_previous: bool,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     // No slots: the memory is out, and the message is matched by the scan alone.
     if memo.slot_count() == 0 {
-        return scan_subscribers(rows, key, is_remote, deliver, |_| {}).unwrap_or(0);
+        return scan_subscribers(rows, key, heard, deliver, |_| {}).unwrap_or(0);
     }
     let last = memo.last_answer().filter(|&at| {
         memo.slots
             .get(at)
             .and_then(Option::as_ref)
-            .is_some_and(|slot| {
-                slot.answers(epoch, is_remote) && (repeats_previous || slot.key == key)
-            })
+            .is_some_and(|slot| slot.answers(epoch, heard) && (repeats_previous || slot.key == key))
     });
     let at = last.unwrap_or_else(|| memo.slot_of(key));
     if let Some(Some(slot)) = memo.slots.get(at) {
-        if last.is_some() || (slot.answers(epoch, is_remote) && slot.key == key) {
+        if last.is_some() || (slot.answers(epoch, heard) && slot.key == key) {
             // The field, as `answered_by` writes it: `slot` still borrows the slots.
             memo.last_at = at.saturating_add(1);
             for position in slot.hits.iter() {
@@ -2699,7 +2729,7 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     // remembered.
     let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
     let mut every_hit_noted = true;
-    let Some(fired) = scan_subscribers(rows, key, is_remote, deliver, |position| {
+    let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
         // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
         // cut to fit would name another subscriber, so a key that matched one there is
         // delivered by this scan and not remembered (a table of a fixed-capacity build never
@@ -2729,7 +2759,7 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
     };
     *entry = Some(MemoSlot {
         epoch,
-        remote: is_remote,
+        heard,
         key: text,
         hits,
     });
@@ -2754,7 +2784,7 @@ pub(crate) fn fire_into_marked<R: SubscriberRows>(
     epoch: u64,
     key: &str,
     gate: &mut KeyGate<'_>,
-    class: Option<ClassId>,
+    peer: PeerOf,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     if let Some(set) = mark.answer(epoch) {
@@ -2768,7 +2798,7 @@ pub(crate) fn fire_into_marked<R: SubscriberRows>(
         }
         return fired;
     }
-    fire_into_marked_afresh(rows, mark, epoch, key, gate, class, deliver)
+    fire_into_marked_afresh(rows, mark, epoch, key, gate, peer, deliver)
 }
 
 /// [`fire_into_marked`] of a key whose places `mark` does not keep at `epoch`: a refusal kept
@@ -2780,20 +2810,20 @@ fn fire_into_marked_afresh<R: SubscriberRows>(
     epoch: u64,
     key: &str,
     gate: &mut KeyGate<'_>,
-    class: Option<ClassId>,
+    peer: PeerOf,
     deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
 ) -> usize {
     if let Some(counter) = mark.refusal(epoch) {
         gate.count_refusal(counter);
         return 0;
     }
-    if let Err(why) = peer_admission(gate, key, class) {
+    if let Err(why) = peer_admission(gate, key, peer.class) {
         mark.keep_refused(epoch, why.counter());
         return 0;
     }
     let mut set = crate::match_set::SubscriberSet::EMPTY;
     let mut whole = true;
-    let Some(fired) = scan_subscribers(rows, key, true, deliver, |place| {
+    let Some(fired) = scan_subscribers(rows, key, HeardFrom::Peer(peer.face), deliver, |place| {
         whole &= set.insert(place);
     }) else {
         return 0;
@@ -2813,26 +2843,29 @@ pub(crate) fn past_matcher_depth(keyexpr: &str, facts: KeyFacts) -> bool {
         && keyexpr.split('/').count() > MAX_KEYEXPR_CHUNKS
 }
 
-/// Whether a message on `keyexpr`, read as `facts`, from a peer when `is_remote` and from the
-/// session itself otherwise, reaches the subscriber `row`: its locality admits the origin and its
+/// Whether a message on `keyexpr`, read as `facts`, from `heard` reaches the subscriber `row`:
+/// its locality admits the origin, its links admit the face a peer's message came in on, and its
 /// pattern intersects the key. The rule of every walk of the subscribers ([`scan_subscribers`]
 /// and the walk that pins one row at a time).
 pub(crate) fn row_reaches(
     row: &RowRef<'_>,
     keyexpr: &str,
     facts: KeyFacts,
-    is_remote: bool,
+    heard: HeardFrom,
 ) -> bool {
-    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), is_remote)
+    row_reaches_asked(row, &mut AskedKey::with_facts(keyexpr, facts), heard)
 }
 
 /// [`row_reaches`] for a key whose facts are read only where a row's answer needs them
 /// ([`AskedKey`]): the one rule, which a walk over every row asks with the key it keeps.
-pub(crate) fn row_reaches_asked(row: &RowRef<'_>, key: &mut AskedKey<'_>, is_remote: bool) -> bool {
-    let pass = if is_remote {
-        row.origin.allows_remote()
-    } else {
-        row.origin.allows_local()
+pub(crate) fn row_reaches_asked(
+    row: &RowRef<'_>,
+    key: &mut AskedKey<'_>,
+    heard: HeardFrom,
+) -> bool {
+    let pass = match heard {
+        HeardFrom::Peer(face) => row.origin.allows_remote() && row.links.admits(face),
+        HeardFrom::Session => row.origin.allows_local(),
     };
     // R2662 — the subscriber's pattern is the CANDIDATE; the matcher
     // applies the fixed backing's depth bound to it, the same defensive
@@ -2850,7 +2883,7 @@ pub(crate) fn row_reaches_asked(row: &RowRef<'_>, key: &mut AskedKey<'_>, is_rem
 pub(crate) fn scan_subscribers<R: SubscriberRows>(
     rows: &mut R,
     keyexpr: &str,
-    is_remote: bool,
+    heard: HeardFrom,
     mut deliver: impl FnMut(R::RowId, RowAccess<'_, R::Sink>),
     mut hit: impl FnMut(usize),
 ) -> Option<usize> {
@@ -2878,7 +2911,7 @@ pub(crate) fn scan_subscribers<R: SubscriberRows>(
     // (`vendor/zenoh-pico/src/session/keyexpr.c` @ `fast path for identical key expressions`).
     let mut key = AskedKey::new(keyexpr);
     rows.each_row_mut(|position, row, id, sink| {
-        if row_reaches_asked(&row, &mut key, is_remote) {
+        if row_reaches_asked(&row, &mut key, heard) {
             // R311gb-2b — deliver via the DIP seam (borrowed view,
             // no projection step). On MCU the sink is a closed `enum`
             // whose `deliver` injects; on AP a `BoxedSink` closure.
@@ -3118,6 +3151,7 @@ impl<P: Storage> Default for SubscriberPeer<P> {
             #[cfg(feature = "storage-profile")]
             compose: Default::default(),
             class: None,
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3130,7 +3164,7 @@ impl SubscriberPeer<crate::bounded::Static> {
         Self {
             #[cfg(feature = "storage-profile")]
             naming: PeerNaming {
-                aliases: crate::id_map::FixedIdMap::new(),
+                aliases: crate::bounded::Static::ids(),
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
                 keys: crate::bounded::InlineKeys,
@@ -3159,6 +3193,7 @@ impl SubscriberPeer<crate::bounded::Static> {
             #[cfg(feature = "storage-profile")]
             compose: (),
             class: None,
+            face: FaceLink::UNNAMED,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3183,7 +3218,8 @@ pub const SUBSCRIBER_PEER_LINES: usize = 2;
 // the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), the staging
 // its sequence of no rows, each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
-// one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`);
+// one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
+// the face's link is unnamed (`FaceLink`'s zero byte);
 // the memory of the keys' subscribers keeps no answer (`MatchEntry` with `kept` false);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
 // its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
@@ -3299,8 +3335,8 @@ impl SubscriberPeer<Lent> {
     /// ([`ComposeRow`](crate::wireexpr_resolve::ComposeRow)) from `arena`, where it lies: a row
     /// the region keeps inline, so no line of the side's description ([`SubscriberPeer::places`])
     /// and lent beside them. Its staging is lent by that description, and its aliases and
-    /// interests keep their rows in the session's pools they are handed (`keep_alias_rows_in`,
-    /// `keep_interest_rows_in`) and their keys in the key arena it is handed (`keep_keys_in`).
+    /// interests keep their rows in the session's pools and their keys in the key arena it is
+    /// handed (`keep_keys_in`), which names both.
     #[cfg(feature = "storage-profile")]
     pub fn lend_compose_row(&mut self, arena: &mut Arena) -> Result<(), LendRefused> {
         self.compose = crate::wireexpr_resolve::ComposeRow::lent(arena)?;
@@ -3324,33 +3360,6 @@ impl SubscriberPeer<Lent> {
     #[cfg(not(feature = "storage-profile"))]
     pub const fn compose_bytes() -> Option<usize> {
         Some(0)
-    }
-
-    /// Keep the aliases the peer declares from here on in rows of `space`, the session's: a pool the
-    /// faces share, or a span of this table's own. It is the space the side's keys name for the
-    /// aliases (`keep_keys_in`), which lend it to the table for each operation.
-    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-    pub fn keep_alias_rows_in(
-        &mut self,
-        space: crate::row_pool::RowSpace<crate::row_pool::Keyed<crate::key_arena::KeyRef>>,
-    ) {
-        self.naming.names_changed();
-        self.naming.aliases.attach(&space);
-    }
-
-    /// Keep the interests the peer asks from here on in rows `rows` hands out, the session's: a
-    /// pool the faces share, or a span of this side's own if no table took it before. It is the
-    /// space the side's keys name for the interests (`keep_keys_in`), which lend it to the rows
-    /// for each operation. Rows with nothing left to hand change nothing.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-future",
-        feature = "peer-row-pools"
-    ))]
-    pub fn keep_interest_rows_in(&mut self, rows: &mut InterestRows) {
-        if let Some(space) = rows.0.hand_out() {
-            self.interests.rows.attach(&space);
-        }
     }
 }
 
@@ -3544,6 +3553,27 @@ impl<P: Storage> SubscriberPeer<P> {
     /// The declared peer this session's peer was said to be, `None` when none was.
     pub const fn class(&self) -> Option<ClassId> {
         self.class
+    }
+
+    /// Say which link this side's face came in on, which the rows of an application half that
+    /// several faces share admit its messages by. An answer kept under another link may not hold.
+    #[cfg(feature = "shared-application-half")]
+    pub fn set_face_link(&mut self, face: FaceLink) {
+        self.face = face;
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        {
+            self.interests.face = face;
+        }
+        #[cfg(all(
+            feature = "storage-profile",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ))]
+        self.matches.forget();
+    }
+
+    /// The link this side's face came in on, [`FaceLink::UNNAMED`] until it is said.
+    pub const fn face_link(&self) -> FaceLink {
+        self.face
     }
 
     /// R311y739 — install OUR id space, the `M=0` half of the pair.
@@ -3929,22 +3959,18 @@ impl<P: Storage> SubscriberPeer<P> {
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
-    #[cfg(all(
-        feature = "codec-declare",
-        feature = "storage-profile",
-        feature = "rx-lent-control"
-    ))]
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
-        body: &wz_codecs::lent::DeclareVariant<'_>,
+        body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
     ) {
-        use wz_codecs::lent::DeclareVariant;
+        use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
                 let mut frame = Default::default();
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_view_over(
+                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces().from_sender(sender),
                     own,
@@ -4007,10 +4033,9 @@ impl<P: Storage> PeerNaming<P> {
     /// paired with the space its rows lie in.
     fn aliases_mut(&mut self) -> AliasesMut<'_, P> {
         self.names_changed();
-        // SAFETY: the side attaches the alias table only to the space its keys name for the
-        // aliases' slot (`SubscriberPeer::keep_alias_rows_in`), and `SubscriberPeer::keep_keys_in`
-        // gives every row back through the old keys before it changes them, so the keys lend the
-        // table the space it was attached to.
+        // SAFETY: the alias table's rows lie only in the space the side's keys name for the
+        // aliases' slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old
+        // keys before it changes them, so the keys lend the table the space its rows lie in.
         unsafe {
             <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::lend(
                 &mut self.aliases,
@@ -4119,6 +4144,7 @@ impl<P: Storage> Default for InterestSide<P> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: Default::default(),
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4131,74 +4157,31 @@ impl<P: Storage> Default for InterestSide<P> {
 ))]
 type InterestKind = crate::row_pool::Seq<InboundSubInterest<Lent>>;
 
-/// Where every face of a session keeps the interests its peer asks
-/// ([`SubscriberPeer::keep_interest_rows_in`]): a pool the faces of a session of many share, lent
-/// from its arena once, so a face holds the interests its peer asked and the session holds what its
-/// faces together asked, up to the pool's rows; or, for a session of one face, a span of that
-/// face's own, handed to the first side that asks and to no other.
+/// Lend the pool every face of a session keeps the interests its peer asks in, `rows` of them,
+/// from `arena`, as the session's directory of its peers' rows keeps it: a face holds the
+/// interests its peer asked and the session what its faces together asked, up to the pool's rows.
+/// Refused, taking nothing, past what is left or past the most rows a pool names.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-#[derive(Debug)]
-pub struct InterestRows(crate::row_pool::RowSource<InterestKind>);
-
-#[cfg(all(
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "peer-row-pools"
-))]
-impl InterestRows {
-    /// `rows` interests lent by `lend`: a pool the faces share, or a span of one face's own, a group
-    /// of its own ([`Self::own_bytes`]). A refusal is `lend`'s to hand back.
-    pub fn lent(lend: &mut crate::row_pool::RowLender<'_>, rows: usize) -> Self {
-        lend.group(Self::own_bytes(rows));
-        Self(lend.next(rows))
-    }
-
-    /// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool
-    /// names or the address space.
-    pub const fn pool_bytes(rows: usize) -> Option<usize> {
-        crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
-    }
-
-    /// The bytes a span of one face's own of `rows` interests takes, not rounded to an arena's
-    /// spans. `None` past the most rows a span names or the address space.
-    pub const fn own_bytes(rows: usize) -> Option<usize> {
-        crate::row_pool::RowSpace::<InterestKind>::own_bytes(rows)
-    }
-
-    /// What a shared pool holds now; `None` for a span of one face's own.
-    pub fn counts(&self) -> Option<crate::row_pool::RowCounts> {
-        self.0.counts()
-    }
-
-    /// Where the interests' rows lie, kept by the session's directory of its peers' rows.
-    pub(crate) fn space(&self) -> InterestSpace {
-        InterestSpace(self.0.space())
-    }
+pub(crate) fn lend_interests(
+    arena: &mut crate::bounded::Arena,
+    rows: usize,
+) -> Result<crate::row_pool::SlotSpace, crate::bounded::LendRefused> {
+    crate::row_pool::RowPool::<InterestKind>::lent(arena, rows).map(crate::row_pool::SlotSpace::of)
 }
 
-/// Where the interests' rows of a session lie ([`InterestRows::space`]), as the session's directory
-/// of its peers' rows keeps it (`crate::peer_tables::PeerSpaces`).
+/// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool names
+/// or the address space.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-pub(crate) struct InterestSpace(crate::row_pool::RowSpace<InterestKind>);
-
-#[cfg(all(
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "peer-row-pools"
-))]
-impl InterestSpace {
-    /// The space as one of kind `K`'s rows, none where `K` is not the interests' kind.
-    pub(crate) fn as_kind<K: crate::row_pool::RowKind>(&self) -> crate::row_pool::RowSpace<K> {
-        self.0.as_kind()
-    }
+pub(crate) const fn interest_pool_bytes(rows: usize) -> Option<usize> {
+    crate::row_pool::RowSpace::<InterestKind>::pool_bytes(rows)
 }
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -4223,6 +4206,7 @@ impl InterestSide<crate::bounded::Static> {
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             keys: crate::bounded::InlineKeys,
+            face: FaceLink::UNNAMED,
         }
     }
 }
@@ -4334,7 +4318,7 @@ impl<P: Storage> InterestSide<P> {
         // The AGGREGATE dump is one chain too, staged whole or not at all
         // (`Self::stage_concrete_chain` says why): one reply under the
         // interest's own keyexpr where any subscription matches, then its `Final`.
-        let replies: usize = if !any_matches(&*subs, pattern) {
+        let replies: usize = if !any_matches(&*subs, pattern, self.face) {
             0
         } else if !row_held {
             // The aggregate reply resolves its keyexpr and decl id THROUGH
@@ -4416,8 +4400,9 @@ impl<P: Storage> InterestSide<P> {
         interest_id: u64,
         pattern: Option<&str>,
     ) -> usize {
+        let face = self.face;
         let mut replies = 0usize;
-        subs.for_each_subscription(&mut |_, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |_, sub_pattern, _| {
             if subscription_matches_interest(sub_pattern, pattern) {
                 replies = replies.saturating_add(1);
             }
@@ -4431,7 +4416,7 @@ impl<P: Storage> InterestSide<P> {
         let start = self.staged.len();
         let mut refused = false;
         let staged = &mut self.staged;
-        subs.for_each_subscription(&mut |subscription_id, sub_pattern, _| {
+        subs.for_each_subscription(face, &mut |subscription_id, sub_pattern, _| {
             if !refused && subscription_matches_interest(sub_pattern, pattern) {
                 refused = staged
                     .push(SubInterestReply::Concrete {
@@ -4510,10 +4495,11 @@ impl<P: Storage> InterestSide<P> {
         // A buffer of its own, as in `push_registered`.
         let mut hits: BoundedVec<u64, { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
             BoundedVec::default();
+        let face = self.face;
         for row in self.rows_ref().into_rows() {
             if row.aggregate
                 && row.announced
-                && !any_matches(subs, Some(&*row.keyexpr))
+                && !any_matches(subs, Some(&*row.keyexpr), face)
                 && hits.push(row.interest_id).is_err()
             {
                 break;
@@ -4600,10 +4586,9 @@ impl<P: Storage> InterestSide<P> {
     /// counts stay the caller's to write while the rows are lent.
     #[cfg(feature = "interest-future")]
     fn rows_mut<'a>(rows: &'a mut InterestTable<P>, keys: &'a P::Keys) -> InterestsMut<'a, P> {
-        // SAFETY: the side attaches its interest rows only to the space its keys name for the
-        // interests' slot (`SubscriberPeer::keep_interest_rows_in`), and
-        // `SubscriberPeer::keep_keys_in` gives every row back through the old keys before it
-        // changes them, so the keys lend the rows the space they were attached to.
+        // SAFETY: the interest rows lie only in the space the side's keys name for the interests'
+        // slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old keys before
+        // it changes them, so the keys lend the rows the space they lie in.
         unsafe {
             <InterestTable<P> as PeerSeq<InboundSubInterest<P>, P::Keys>>::lend(
                 rows,
@@ -4775,13 +4760,14 @@ impl<P: Storage> SubscriberPeer<P> {
             staged,
             refusals,
             reply_quota,
+            face,
             ..
         } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             let (interest_id, aggregate, watermark) =
                 (row.interest_id, row.aggregate, row.watermark);
             let mut told = false;
-            subs.for_each_subscription(&mut |subscription_id, pattern, _| {
+            subs.for_each_subscription(*face, &mut |subscription_id, pattern, _| {
                 if subscription_id < watermark
                     || !subscription_matches_interest(pattern, Some(&*row.keyexpr))
                 {
@@ -4862,7 +4848,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let row = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate && row.announced)?;
-        if any_matches(subs, Some(&*row.keyexpr)) {
+        if any_matches(subs, Some(&*row.keyexpr), self.interests.face) {
             return None;
         }
         row.announced = false;
@@ -4885,7 +4871,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 .rows_ref()
                 .into_rows()
                 .find(|row| row.interest_id == *interest_id)
-                .filter(|row| any_matches(subs, Some(&*row.keyexpr)))
+                .filter(|row| any_matches(subs, Some(&*row.keyexpr), self.interests.face))
                 .map(|row| (u64::from(row.aggregate_decl_id), &*row.keyexpr)),
             SubInterestReply::Concrete {
                 subscription_id, ..
@@ -4930,7 +4916,20 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
-        let id = self.register_sink(keyexpr_pattern, allowed_origin, sink)?;
+        self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+    }
+
+    /// [`Self::register_sink_for`] of a subscriber that hears, and is told to, only the faces
+    /// whose links `links` admits ([`Self::register_sink_linked`]).
+    pub fn register_sink_for_linked(
+        &mut self,
+        peer: &mut SubscriberPeer<P>,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
+        sink: C,
+    ) -> Result<SubscriptionId, RegisterError> {
+        let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         {
             self.stage_future_subscriber_pushes(&mut peer.interests, id);
@@ -4995,12 +4994,19 @@ pub trait LocalSubscribers {
     /// at least this one.
     fn next_subscription_id(&self) -> u64;
 
-    /// Hand `f` each subscription: its id, its pattern and the origins it hears.
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality));
+    /// Hand `f` each subscription a peer through the face of `to` may be told of (its links
+    /// admit `to`): its id, its pattern and the origins it hears.
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    );
 
-    /// Whether `f` holds for any subscription, asked in registration order until it does.
+    /// Whether `f` holds for any subscription a peer through the face of `to` may be told of,
+    /// asked in registration order until it does.
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool;
 
@@ -5017,6 +5023,11 @@ pub trait LocalSubscribers {
 
     /// Whether a subscription that hears what the session itself publishes intersects `key`.
     fn has_local_matching(&self, key: &str) -> bool;
+
+    /// Whether any subscription intersects `key`, whatever origin it accepts: the local half of
+    /// a matching criterion that counts as zenoh's session does.
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool;
 
     /// Hand `deliver` the sink of each subscription whose pattern intersects `key` and whose
     /// origins admit a sample from the session itself (`local`) or from a peer, in the table's
@@ -5060,6 +5071,7 @@ pub trait LocalSubscribers {
         &mut self,
         key: &str,
         class: Option<ClassId>,
+        face: FaceLink,
         _mark: &mut crate::match_set::MatchEntry,
         deliver: D,
     ) -> usize
@@ -5071,6 +5083,7 @@ pub trait LocalSubscribers {
             class,
             PeerDelivery {
                 no_allocation: true,
+                face,
                 ..PeerDelivery::default()
             },
             deliver,
@@ -5115,6 +5128,9 @@ pub struct PeerDelivery {
     /// The delivery may not allocate (the in-place receive path): a table whose match cache
     /// allocates a slot the first time it sees a key matches afresh instead.
     pub no_allocation: bool,
+    /// The link of the face the message came in on: a row of an application half that several
+    /// faces share hears it only when its links admit this one.
+    pub face: FaceLink,
 }
 
 impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
@@ -5130,8 +5146,12 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         self.next_id
     }
 
-    fn for_each_subscription(&self, f: &mut dyn FnMut(u64, &str, crate::locality::Locality)) {
-        for subscriber in self.subscribers.iter() {
+    fn for_each_subscription(
+        &self,
+        to: FaceLink,
+        f: &mut dyn FnMut(u64, &str, crate::locality::Locality),
+    ) {
+        for subscriber in self.subscribers.iter().filter(|row| row.links.admits(to)) {
             f(
                 subscriber.id.as_u64(),
                 &subscriber.pattern,
@@ -5142,14 +5162,16 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn any_subscription(
         &self,
+        to: FaceLink,
         f: &mut dyn FnMut(u64, &str, crate::locality::Locality) -> bool,
     ) -> bool {
         self.subscribers.iter().any(|subscriber| {
-            f(
-                subscriber.id.as_u64(),
-                &subscriber.pattern,
-                subscriber.allowed_origin,
-            )
+            subscriber.links.admits(to)
+                && f(
+                    subscriber.id.as_u64(),
+                    &subscriber.pattern,
+                    subscriber.allowed_origin,
+                )
         })
     }
 
@@ -5172,6 +5194,11 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         any_local_match(&self.subscribers, key)
     }
 
+    #[cfg(feature = "shared-application-half")]
+    fn has_local_matching_any_origin(&self, key: &str) -> bool {
+        any_local_match_any_origin(&self.subscribers, key)
+    }
+
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
@@ -5184,7 +5211,7 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             key,
-            !local,
+            HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
             deliver,
         )
@@ -5200,18 +5227,19 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
         match self.admission(key, true, class) {
             Admission::Refused => return 0,
             Admission::Numbered(id) => {
-                if let Some(fired) = self.deliver_by_selection(id, key, &mut deliver) {
+                if let Some(fired) = self.deliver_by_selection(id, key, how.face, &mut deliver) {
                     return fired;
                 }
             }
             Admission::Matched => {}
         }
+        let heard = HeardFrom::Peer(how.face);
         // A heap table's cache slot allocates the first time it sees a key (the key's text and
         // the list of what it matched): where that is not allowed the key is matched as text,
         // which costs the heap nothing. A fixed table's slots are already in place, so there the
         // cache costs no allocation and is used.
         if how.no_allocation && !P::ENFORCES_CAPACITY {
-            return scan_subscribers(&mut self.subscribers, key, true, deliver, |_| {})
+            return scan_subscribers(&mut self.subscribers, key, heard, deliver, |_| {})
                 .unwrap_or(0);
         }
         fire_into_memoized(
@@ -5219,7 +5247,7 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
             &mut self.memo,
             self.epoch,
             key,
-            true,
+            heard,
             how.repeats_previous,
             deliver,
         )
@@ -5876,6 +5904,46 @@ mod tests {
             Reliability::Reliable,
         );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the matching key, once");
+    }
+
+    /// A peer's push reaches a subscriber restricted to some links only through a face whose link
+    /// the restriction names: the side hands the table the face it was told it is.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_peers_push_reaches_a_restricted_subscriber_only_through_a_named_face() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counted = counter.clone();
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table
+            .register_sink_linked(
+                "topic/a",
+                crate::locality::Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(move |_| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("an empty table has room");
+        let mut peer: SubscriberPeer = SubscriberPeer::default();
+        let push = || NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a")));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "a face with no link named"
+        );
+        peer.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            0,
+            "a link the set does not name"
+        );
+        peer.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "the link the set names");
+        assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
     }
 
     /// R2662 (open-debt item 763) — A WILDCARD-ADDRESSED PUT REACHES A CONCRETE
@@ -6972,7 +7040,6 @@ mod tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "session-unicast",
-        feature = "rx-lent-control",
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
@@ -6998,10 +7065,19 @@ mod tests {
                 },
             ),
             ..Default::default()
-        };
-        let record =
-            InPlaceRecord::declare_of_frame(&declare, true, 0, crate::qos::Priority::DEFAULT)
-                .sent_by(3);
+        }
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&declare),
+        )
+        .expect("it decodes");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )
+        .sent_by(3);
         let mut registry = SubscriberRegistry::new();
         registry.dispatch_iteration_event(IterationEvent::InPlace(record.past_sender_bound()));
         assert_eq!(
@@ -7638,282 +7714,6 @@ mod tests {
         assert_eq!(registry.resolve_inbound_mapping(8), None);
     }
 
-    /// What one registry records of each sample it delivers, in the form two registries
-    /// can be compared by.
-    fn record_samples(
-        registry: &mut SubscriberRegistry<BoxedSink>,
-        pattern: &str,
-    ) -> Arc<std::sync::Mutex<Vec<String>>> {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen_in = seen.clone();
-        registry
-            .register(pattern, move |sample| {
-                seen_in.lock().unwrap().push(std::format!(
-                    "{} {:?} {:?} {:?} {:?}",
-                    sample.keyexpr(),
-                    sample.payload(),
-                    sample.kind(),
-                    sample.reliability(),
-                    sample.qos()
-                ));
-            })
-            .expect("no quota is stated on this table");
-        seen
-    }
-
-    /// A frame of plain Puts reaches a subscriber as the owned path delivers the same
-    /// frame: the same keys (an alias, an alias with a suffix, a literal), payloads, QoS and
-    /// reliability, in the same order, with a key nobody declared dropped by both and a key
-    /// no subscriber matches delivered to nobody by both.
-    ///
-    /// The build that lends every record has no plain-put lane: its receive lends the same frame's
-    /// records where they lie, and that delivery is the one compared there
-    /// (`crate::driver_loop::deliver_frame`).
-    #[test]
-    fn a_frame_of_plain_puts_is_delivered_as_the_owned_path_delivers_it() {
-        let long = vec![5u8; 300];
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8], u8); 7] = [
-            (7, None, b"alias", 0x05),
-            (7, Some("/sub"), b"", 0x05),
-            (0, Some("demo/literal"), &long, 0x1a),
-            (9, None, b"nobody declared 9", 0x05),
-            (0, Some("other/key"), b"matches no subscriber", 0x05),
-            (7, None, b"alias again", 0x1a),
-            (0, Some("demo/literal"), b"x", 0x05),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload, qos) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::from_raw(qos),
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-
-        for reliable in [true, false] {
-            let reliability = Reliability::from_reliable_bool(reliable);
-            let mut owned = SubscriberRegistry::new();
-            let mut lane = SubscriberRegistry::new();
-            let seen_owned = record_samples(&mut owned, "demo/**");
-            let seen_lane = record_samples(&mut lane, "demo/**");
-            for registry in [&mut owned, &mut lane] {
-                registry.dispatch(
-                    &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-                    Reliability::Reliable,
-                );
-            }
-
-            for message in crate::network_message::parse_frame_payload(&batch).unwrap() {
-                owned.dispatch(&message, reliability);
-            }
-            let frame = crate::link::RxBytes::from(batch.clone());
-            let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-            assert_eq!(read.len(), puts.len());
-            let outcome = DriverLoopOutcome::FramePlainPuts {
-                reliable,
-                sn: 0,
-                priority: crate::qos::Priority::DEFAULT,
-                payload: frame,
-                puts: read,
-            };
-            crate::driver_loop::deliver_frame(&outcome, |event| {
-                lane.dispatch_iteration_event(event)
-            });
-
-            let (want, got) = (
-                seen_owned.lock().unwrap().clone(),
-                seen_lane.lock().unwrap().clone(),
-            );
-            assert_eq!(
-                want.len(),
-                5,
-                "the owned path delivers the five that route: {want:?}"
-            );
-            assert_eq!(got, want, "reliable={reliable}");
-        }
-    }
-
-    /// The keys of a frame's plain Puts read one record at a time, as a walk that hands each to
-    /// one subscriber at a time reads them: an alias, a record that repeats it, a literal, and
-    /// an id nobody declared, which reads nothing and leaves no key for the record after it to
-    /// repeat. The CONTROL is the reader's own flag on the repeating records. Turned red by a read
-    /// that lets a repeat rest on a dropped record, or composes a key other than the owned path's.
-    #[cfg(feature = "storage-profile")]
-    #[test]
-    fn the_keys_of_plain_puts_read_one_at_a_time_as_the_frame_names_them() {
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8]); 5] = [
-            (7, None, b"one"),
-            (7, None, b"two"),
-            (0, Some("demo/literal"), b"three"),
-            (9, None, b"nobody declared 9"),
-            (9, None, b"nor here"),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::from_raw(0x05),
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-        let mut registry: SubscriberRegistry<BoxedSink> = SubscriberRegistry::new();
-        registry.dispatch(
-            &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-            Reliability::Reliable,
-        );
-        let frame = crate::link::RxBytes::from(batch);
-        let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-        assert_eq!(
-            read.iter().map(|put| put.repeats_key).collect::<Vec<_>>(),
-            vec![false, true, false, false, true],
-            "CONTROL: the reader marks the records that repeat the key before them"
-        );
-        let SubscriberRegistry { table, peer } = &mut registry;
-        let mut keys = super::in_place::PlainPutKeys::new(&frame);
-        let mut got = Vec::new();
-        for put in &read {
-            let repeats = peer.plain_put_key(&*table, &mut keys, put);
-            let named = repeats.map(|repeats| {
-                let sample = keys.sample(put, Reliability::Reliable, repeats);
-                (
-                    keys.key().to_string(),
-                    crate::sink::SampleView::payload(&sample).to_vec(),
-                )
-            });
-            got.push((repeats, named));
-        }
-        assert_eq!(
-            got,
-            vec![
-                (
-                    Some(false),
-                    Some(("demo/alias".to_string(), b"one".to_vec()))
-                ),
-                (
-                    Some(true),
-                    Some(("demo/alias".to_string(), b"two".to_vec()))
-                ),
-                (
-                    Some(false),
-                    Some(("demo/literal".to_string(), b"three".to_vec()))
-                ),
-                (None, None),
-                (None, None),
-            ]
-        );
-    }
-
-    /// Records that repeat the key before them are delivered as the owned path delivers
-    /// them: the same sequence of keys and payloads to every subscriber, whatever mix of
-    /// literal keys, aliases, aliases with a suffix and undeclared ids the frame holds, with
-    /// the subscribers' matches differing (one takes everything, one a single key, one an
-    /// alias). A repeated key rests on the record before it having been delivered, so a
-    /// dropped record between two equal ones, an alias that changes meaning and a key that
-    /// returns after another are all in the frame, and the reader's own flag is checked to
-    /// have been set where it should and only there. The build that lends every record compares
-    /// the frame lent where it lies, as the test above does.
-    #[test]
-    fn a_frame_of_repeated_keys_is_delivered_as_the_owned_path_delivers_it() {
-        let puts: [(crate::wire_id::ExprId, Option<&str>, &[u8]); 16] = [
-            (0, Some("demo/x"), b"1"),
-            (0, Some("demo/x"), b"2"),
-            (0, Some("demo/x"), b"3"),
-            (9, None, b"undeclared"),
-            (9, None, b"undeclared again"),
-            (0, Some("demo/x"), b"4"),
-            (7, None, b"alias"),
-            (7, None, b"alias 2"),
-            (7, Some("/s"), b"alias with a suffix"),
-            (7, Some("/s"), b"alias with a suffix 2"),
-            (0, Some("demo/y"), b"y"),
-            (0, Some("demo/x"), b"x back"),
-            (0, Some("demo/x"), b"x back 2"),
-            (0, Some("other/key"), b"matches nobody"),
-            (0, Some("other/key"), b"matches nobody 2"),
-            (7, None, b"alias last"),
-        ];
-        let mut batch = Vec::new();
-        for (id, suffix, payload) in puts {
-            let push = crate::lent_push::put_with_qos(
-                id,
-                suffix,
-                payload,
-                crate::sample::QosLevel::DEFAULT,
-            )
-            .unwrap();
-            let mut one = Vec::new();
-            push.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut one))
-                .unwrap();
-            batch.extend_from_slice(&one);
-        }
-        let patterns = ["demo/**", "demo/x", "demo/alias"];
-
-        let mut owned = SubscriberRegistry::new();
-        let mut lane = SubscriberRegistry::new();
-        let seen_owned: Vec<_> = patterns
-            .iter()
-            .map(|pattern| record_samples(&mut owned, pattern))
-            .collect();
-        let seen_lane: Vec<_> = patterns
-            .iter()
-            .map(|pattern| record_samples(&mut lane, pattern))
-            .collect();
-        for registry in [&mut owned, &mut lane] {
-            registry.dispatch(
-                &NetworkMessage::Declare(Box::new(declare_kexpr_literal(7, "demo/alias"))),
-                Reliability::Reliable,
-            );
-        }
-        for message in crate::network_message::parse_frame_payload(&batch).unwrap() {
-            owned.dispatch(&message, Reliability::Reliable);
-        }
-        let frame = crate::link::RxBytes::from(batch.clone());
-        let read = crate::plain_push::read_plain_puts(&frame).expect("every record is plain");
-        assert_eq!(read.len(), puts.len());
-        // Set where the key is the one before it, and only there.
-        let repeats: Vec<bool> = read.iter().map(|put| put.repeats_key).collect();
-        assert_eq!(
-            repeats,
-            [
-                false, true, true, false, true, false, false, true, false, true, false, false,
-                true, false, true, false
-            ]
-        );
-        let outcome = DriverLoopOutcome::FramePlainPuts {
-            reliable: true,
-            sn: 0,
-            priority: crate::qos::Priority::DEFAULT,
-            payload: frame,
-            puts: read,
-        };
-        crate::driver_loop::deliver_frame(&outcome, |event| lane.dispatch_iteration_event(event));
-        for (index, pattern) in patterns.iter().enumerate() {
-            let (want, got) = (
-                seen_owned[index].lock().unwrap().clone(),
-                seen_lane[index].lock().unwrap().clone(),
-            );
-            assert!(!want.is_empty(), "{pattern}: the owned path delivers some");
-            assert_eq!(got, want, "{pattern}");
-        }
-        assert_eq!(
-            seen_lane[0].lock().unwrap().len(),
-            12,
-            "demo/** takes the twelve that are under demo/ or the alias, in order"
-        );
-    }
-
     #[test]
     fn resolve_inbound_mapping_returns_none_after_undecl_kexpr() {
         // `Declare(UndeclKexpr(id))` removes the entry; the
@@ -8135,6 +7935,37 @@ mod tests {
         // The prediction agrees with the delivery.
         let sample = Sample::new_put("home/temp", b"1".to_vec());
         assert_eq!(registry.local_publish(&mut (), &sample), 1);
+    }
+
+    /// A criterion that counts as zenoh's session does sees a subscriber that hears peers alone,
+    /// and one of a publisher that admits no local destination still sees none. Red on
+    /// `PublisherCriterion::matches_local` asking `has_local_matching` whatever
+    /// `local_any_origin` says, or on `any_local_match_any_origin` keeping the origin gate.
+    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
+    #[test]
+    fn a_criterion_of_any_origin_counts_a_subscriber_that_hears_peers_alone() {
+        use crate::declare::subscriber::PublisherCriterion;
+        use crate::locality::Locality;
+        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
+        table
+            .register_with_locality("home/temp", Locality::Remote, |_s| {})
+            .expect("no quota is stated on this table");
+        let pico = PublisherCriterion::new("home/*", Locality::Any).expect("a short key");
+        assert!(
+            !pico.matches_local(&table),
+            "the pico rule counts only subscribers that hear the session"
+        );
+        assert!(pico
+            .clone()
+            .with_local_any_origin(true)
+            .matches_local(&table));
+        let remote = PublisherCriterion::new("home/*", Locality::Remote)
+            .expect("a short key")
+            .with_local_any_origin(true);
+        assert!(
+            !remote.matches_local(&table),
+            "a publisher of remote destinations counts no subscriber of its own session"
+        );
     }
 
     #[test]
@@ -10823,7 +10654,9 @@ mod local_subscribers_tests {
         assert!(table.next_subscription_id() > remote.as_u64());
         assert_eq!(table.pattern_of(remote.as_u64()), Some("a/b"));
         let mut seen = std::vec::Vec::new();
-        table.for_each_subscription(&mut |id, _pattern, origin| seen.push((id, origin)));
+        table.for_each_subscription(FaceLink::UNNAMED, &mut |id, _pattern, origin| {
+            seen.push((id, origin))
+        });
         assert_eq!(
             seen,
             std::vec![
@@ -10899,5 +10732,87 @@ mod local_subscribers_tests {
         );
         assert_eq!(any_heard.load(Ordering::Relaxed), 2);
         assert_eq!(remote_heard.load(Ordering::Relaxed), 1);
+    }
+
+    /// A row restricted to some links hears a peer's message only through a face of one of them,
+    /// an answer the match memory kept for one face's message is not handed another face's, and
+    /// the session's own publish, which comes through no link, reaches it.
+    #[cfg(feature = "shared-application-half")]
+    #[test]
+    fn a_restricted_row_hears_a_peer_only_through_a_face_its_links_name() {
+        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        let near = FaceLink::of(LinkSlot::new(1));
+        let far = FaceLink::of(LinkSlot::new(2));
+        let any = table.register("a/b", |_| {}).unwrap();
+        let only_far = table
+            .register_sink_linked(
+                "a/b",
+                Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut heard = |face: FaceLink| {
+            let mut ids = std::vec::Vec::new();
+            let how = PeerDelivery {
+                face,
+                ..PeerDelivery::default()
+            };
+            let fired =
+                table.deliver_from_peer("a/b", None, how, |id, _row: RowAccess<'_, BoxedSink>| {
+                    ids.push(id)
+                });
+            assert_eq!(fired, ids.len());
+            ids
+        };
+        assert_eq!(heard(far), std::vec![any, only_far]);
+        assert_eq!(
+            heard(near),
+            std::vec![any],
+            "the far face's kept answer is not the near one's"
+        );
+        assert_eq!(heard(FaceLink::UNNAMED), std::vec![any]);
+        assert_eq!(heard(far), std::vec![any, only_far]);
+        assert_eq!(
+            table.fire_matching("a/b", true, false, |_, _row: RowAccess<'_, BoxedSink>| {}),
+            2,
+            "the session's own publish reaches both"
+        );
+    }
+
+    /// A peer's interest is answered with the subscriptions its face may be told of: one
+    /// restricted to another link is left out of the answer.
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "declare-subscriber",
+        feature = "interest-answer"
+    ))]
+    #[test]
+    fn an_interest_is_answered_with_the_subscriptions_its_face_may_be_told_of() {
+        use crate::link_restriction::{LinkRestriction, LinkSlot};
+        let mut table = SubscriberTable::<BoxedSink>::new();
+        table.register("a/b", |_| {}).unwrap();
+        table
+            .register_sink_linked(
+                "a/c",
+                Locality::Any,
+                RowLinks::of(LinkRestriction::only([2]).expect("one slot")),
+                BoxedSink::new(|_| {}),
+            )
+            .unwrap();
+        let mut near: SubscriberPeer = SubscriberPeer::default();
+        near.set_face_link(FaceLink::of(LinkSlot::new(1)));
+        let mut far: SubscriberPeer = SubscriberPeer::default();
+        far.set_face_link(FaceLink::of(LinkSlot::new(2)));
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut near, 1, None, false, true, false),
+            1,
+            "the near face is not told of the subscription restricted to the far link"
+        );
+        assert_eq!(
+            table.respond_to_subscriber_interest_borrowed(&mut far, 1, None, false, true, false),
+            2
+        );
     }
 }

@@ -626,7 +626,11 @@ object-pool|files::ext_handles_across_threads::"
     # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
     # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
     # sample takes the system clock's time. NOT YET MEASURED.
-    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_plane::no_node_clock_tests::"
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_block::no_node_clock_tests::"
+    # The advanced cache without zenoh's whole _time grammar (`advanced-time-grammar`, off in the
+    # zenoh-pico preset), on the cooperative engine: a duration's number is the C library's
+    # `strtod` read at its head, as zenoh-pico's cache reads it. NOT YET MEASURED.
+    "wz-capi-pico|hook|-default,os-host,peer,multi-thread,link-udp,advanced|advanced_block::time_head_tests::"
     # Whether a reply of a replay reaches the receiving judge (`replay_admission`, behind `replay`):
     # its model tests on a synthetic profile, and the receiver's baseline CRC they read.
     "wz-app-frame|hook|replay|"
@@ -739,6 +743,13 @@ files::decl_watch_doors::"
     # Rust API and the advanced subscriber's host make and a C library never does: the rest is
     # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
     "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
+    # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
+    # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
+    # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
+    "wz-capi-port|hook|ext-listeners|ext_listeners::tests::"
+    # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
+    # `advanced-miss-self-retract` names): the retraction inside and outside a call.
+    "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
     # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
     # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
     # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
@@ -788,6 +799,10 @@ files::decl_watch_doors::"
     # is built only with `router-node`, which no leg named, so its six tests were compiled by
     # none. The filter is the module path, so a test added there is covered.
     "wz-capi-core|hook|router-node|drive::router_node::"
+    # The extension listener rows the tokio engine's session holds (`advanced`, which names the
+    # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
+    # engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
+    "wz-capi-core|hook|advanced|faces::ext_listener_tests::"
     # A router node taken through the port's engine (`drive::router_node::engine::port_tests`):
     # a node and a registry client in one process over one link, which a build without
     # `transport-qos` does not have, so the module is compiled only with both features. The row
@@ -1029,6 +1044,10 @@ tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg"
     # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
     # build (`arena::tests::`, compiled with `advanced-cache`).
     "wz-capi-coop|hook|advanced|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it"
+    # The extension listener rows an advanced session holds of its own (`advanced`, which names the
+    # port's `ext-listeners`): a fixed table written in place at the open, which grows by no block
+    # and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
+    "wz-capi-coop|hook|advanced|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own"
     # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
     # `declarations-synced-event`): the router's declarations told to the watches of their kind,
     # what it held told first to a watch that came after, the end of its initial declarations told
@@ -1239,7 +1258,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # reaped at the bridge's own `QUERY_TIMEOUT_MS`. Upstream's plugin issues its
     # GET the same way; the cost is the shape of a REST admin GET, not a stall.
     "wz-rest|hook|rest-sse-subscribe,adminspace-plugins-handlers|"
-    # `rx-in-place` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
+    # `reassembly-slots` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
     # over the generated `reassembly_pool_mcu` table and its six tests
     # (`reassembly_rx::in_place_tests`), which only that feature builds.
     # MEASURED before widening: this row's listing with it passes 29 of 29 in
@@ -1271,8 +1290,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1309,8 +1328,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1345,8 +1364,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1375,8 +1394,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1411,8 +1430,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1441,8 +1460,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -1474,8 +1493,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-single,\
         listen,\
         reassembly,\
+        reassembly-slots,\
         resource-snapshot,\
-        rx-in-place,\
         scouting-static,\
         serial,\
         session-unicast,\
@@ -2303,7 +2322,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the whole leg ran green over one loopback lwIP instance (no network).
     # `transport-tx-lend` stays out: no test is reached only through it.
     #
-    # `rx-in-place` joins. The receive-in-place work added
+    # `rx-hold` joins (with `reassembly-slots`). The held receive added
     # `driver::tests::the_in_place_receive_reads_a_lent_frame_in_the_macs_buffer`
     # behind it and no leg named the feature, which the census said, hosted:
     #
@@ -2326,7 +2345,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         pubsub-put,\
         query-queryable,\
         reassembly,\
-        rx-in-place,\
+        reassembly-slots,\
+        rx-hold,\
         session-unicast-accept,\
         session-unicast-open,\
         transport-fragmentation,\
@@ -2771,6 +2791,18 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
     # the test module's path.
     "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # The one record view of the receive: the record fan that hands a lent record to the planes its
+    # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
+    # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
+    # the build that lends its control records, which no default build is.
+    "wz-session-core|hook|\
+        storage-profile,codec-push,codec-declare,pubsub-put,declare-subscriber,\
+        rx-control|slot_observer::tests::the_record_fan"
+    "wz-session-core|hook|\
+        storage-profile,codec-frame,codec-declare,rx-control,\
+        session-unicast|ext_admit::tests::the_chain_hook"
+    # A face its own thread steps, its units read where they lie (`face_pump::tests::`).
+    "wz-runtime-tokio|hook|session-unicast-accept|face_pump::tests::"
     # The limits a creator states to the tables it opens (`limits::enforcement::`): the bounds
     # read by the key-id dictionary and the link's noted requests (`shared-key-ids`) and by the
     # program's links (`app-link`) are tests no other row builds.
@@ -2789,6 +2821,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # runs in the default build on the declared range; this row runs it on the lent one.
     "wz-session-core|hook|limits-lent-at-open|\
 limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent"
+    # The same selector over a bound an open counts (an entity table, the faces): its domain stops
+    # at the build's value and the pico presets hold none past it.
+    "wz-session-core|hook|limits-lent-at-open|\
+limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent"
     # The key expressions a session declared, kept on the session for every link
     # (`session-keeps-keyexprs`, a selector the C library's cooperative engine names): a link of such
     # a build has no room for a table and records nothing it is told, where the default build's link

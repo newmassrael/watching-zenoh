@@ -615,6 +615,10 @@ const R_QINFO: &[SchemaNode] = &[
     leaf("distance", B),
     leaf("undefined_bits", B),
 ];
+/// What a reading the carrier OMITTED adds: the protocol's default was read
+/// rather than the wire, so the reading stands where the wire's would, at the
+/// same kinds, with this flag beside it (`dissect`'s `defaulted_z64`).
+const R_DEFAULTED: &[SchemaNode] = &[leaf("from_default", F)];
 const R_NARROW: &[SchemaNode] = &[
     leaf("read_as", B),
     leaf("undefined_bits", B),
@@ -794,7 +798,12 @@ const EXTS_DECLARE_COMMON: &[SchemaNode] = &[
     UNNAMED_EXT,
 ];
 const EXTS_DECLARE_QUERYABLE: &[SchemaNode] = &[
-    group("queryable_info", &[EXT_LEVEL, Z64_VALUE, R_QINFO]),
+    // The chain's entry, and the default a body without it is shown with: the
+    // entry's chain is not a level, so both stand directly under the body.
+    group(
+        "queryable_info",
+        &[EXT_LEVEL, Z64_VALUE, R_QINFO, R_DEFAULTED],
+    ),
     UNNAMED_EXT,
 ];
 const EXTS_PUT: &[SchemaNode] = &[X_SOURCE_INFO, marker("shm"), X_ATTACHMENT, UNNAMED_EXT];
@@ -1340,6 +1349,41 @@ mod tests {
             "Init.zid",
         ] {
             assert!(seen.contains(deep), "the walk never reached {deep}");
+        }
+    }
+
+    /// An omitted `queryable_info` is shown as the protocol's default, and the
+    /// paths it stands at are the wire reading's, at the same kinds, plus the
+    /// flag that says it came from the default. The noise above reaches a
+    /// `DeclareQueryable` by chance; this one is built so the claim is held
+    /// whatever the seed does.
+    #[test]
+    fn a_defaulted_queryable_info_stands_at_the_paths_of_the_wires_reading() {
+        let declared = declared_kinds();
+        // `Declare`, then a `DeclareQueryable` with N and no chain: id 5, key
+        // id 0 and the one-byte suffix `c`.
+        let bytes = [0x1Eu8, 0x04 | 0x20, 0x05, 0x00, 0x01, b'c'];
+        let records = dissect_batch(&bytes, 0).records;
+        assert_eq!(records.len(), 1, "the fixture is one record");
+        let paths = paths_of(&records[0]);
+        for (path, kind) in &paths {
+            assert!(
+                declared.contains(&(path.clone(), *kind)),
+                "{path} ({kind}) is walked and not declared"
+            );
+        }
+        for want in [
+            ("Declare.decl_queryable.queryable_info", "nested"),
+            ("Declare.decl_queryable.queryable_info.complete", "flag"),
+            ("Declare.decl_queryable.queryable_info.distance", "bits"),
+            ("Declare.decl_queryable.queryable_info.from_default", "flag"),
+        ] {
+            assert!(
+                paths.iter().any(|(p, k)| p == want.0 && *k == want.1),
+                "{} ({}) is not walked: {paths:?}",
+                want.0,
+                want.1
+            );
         }
     }
 

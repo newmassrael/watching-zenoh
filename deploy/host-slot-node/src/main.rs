@@ -74,6 +74,8 @@ use wz_runtime_posix::slot::PosixStack;
 #[cfg(not(feature = "tls"))]
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
+#[cfg(feature = "tls")]
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::caps::MAX_QUERYABLES;
 use wz_session_core::credential_identity::{zid_from_key_text, CREDENTIAL_ZID_BYTES};
 use wz_session_mcu::connect_manager::DeclaredPeer;
@@ -88,6 +90,8 @@ use wz_session_mcu::slot_node::{
     documents_of, BodyPool, ClientNode, Declared, Entities, LaunchedPeers, NodeIdentity,
     NodeStorage, SingleEndpoint,
 };
+#[cfg(feature = "tls")]
+use wz_tls_mbedtls::stream::RING_CELL_BYTES;
 
 wz_runtime_posix::posix_image_no_heap!();
 
@@ -127,6 +131,11 @@ type Storage =
     NodeStorage<Clock, Stack, PosixEntropy, TASKS, TASK_BYTES, TIMERS, SESSIONS, RX, TX, RUN>;
 
 static NODE: Storage = Storage::new();
+
+/// The two rings of the secure channel's stream, a cell for each session: out of the stream, so
+/// that a link moves into its slot without them.
+#[cfg(feature = "tls")]
+static RINGS: ByteCells<RING_CELL_BYTES, SESSIONS> = ByteCells::new();
 
 /// The command line may not ask for more documents than the registry holds queryables
 /// (`.cargo/config.toml` states the limit the image is built with).
@@ -402,7 +411,7 @@ fn run(args: Args) -> i32 {
         stack: Stack::new(args.local, &NODE.rx, &NODE.tx, PosixTcpDial)
             .with_idle_wait_ms(IDLE_WAIT_MS),
         #[cfg(feature = "tls")]
-        stack: tls::stack(args.local, &NODE.rx, &NODE.tx, channel_identity)
+        stack: tls::stack(args.local, &NODE.rx, &NODE.tx, &RINGS, channel_identity)
             .with_idle_wait_ms(IDLE_WAIT_MS),
         listening: Listening::NONE,
         plane: NoPlane,

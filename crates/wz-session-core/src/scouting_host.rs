@@ -575,6 +575,24 @@ impl HelloRow {
         row
     }
 
+    /// The locators kept written into `out` as views of the row's text, in wire order, as many as
+    /// `out` holds; how many were written. One loop over the kept ends, out of line: a reader that
+    /// keeps the views (an open dialling the node) reads the row once.
+    #[inline(never)]
+    pub fn locator_views<'a>(&'a self, out: &mut [&'a str]) -> usize {
+        let mut start = 0;
+        let mut written: usize = 0;
+        for (&end, view) in self.ends.iter().take(self.kept).zip(out.iter_mut()) {
+            let Some(text) = self.text.get(start..end).and_then(kept_text) else {
+                break;
+            };
+            *view = text;
+            start = end;
+            written = written.saturating_add(1);
+        }
+        written
+    }
+
     /// The locators kept, in wire order.
     pub fn locators(&self) -> impl Iterator<Item = &str> + '_ {
         (0..self.kept).filter_map(|k| HelloFacts::locator(self, k))
@@ -588,16 +606,6 @@ impl HelloRow {
     /// How many locators the Hello advertised, kept or skipped.
     pub fn advertised_locators(&self) -> usize {
         self.kept.saturating_add(self.skipped)
-    }
-
-    /// The Hello as a host keeps it, its kept locators copied.
-    pub fn to_hello(&self) -> ScoutedHello {
-        ScoutedHello {
-            version: self.version,
-            whatami: self.whatami,
-            zid: self.zid,
-            locators: self.locators().map(String::from).collect(),
-        }
     }
 }
 
@@ -619,8 +627,16 @@ impl HelloFacts for HelloRow {
             return None;
         }
         let end = *self.ends.get(k)?;
-        core::str::from_utf8(self.text.get(self.start_of(k)..end)?).ok()
+        kept_text(self.text.get(self.start_of(k)..end)?)
     }
+}
+
+/// A kept locator's bytes as the text they were kept from. Out of line: each reader of a row's
+/// locators (a scout's delivery to its callback, an open's views of the node it found) calls the
+/// one check, where each held an inlined copy of it.
+#[inline(never)]
+fn kept_text(bytes: &[u8]) -> Option<&str> {
+    core::str::from_utf8(bytes).ok()
 }
 
 /// The zid of a row no Hello was decoded into: a zid is never zero, and no read of a table reaches
