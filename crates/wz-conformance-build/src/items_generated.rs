@@ -37,8 +37,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced", &["core", "pico", "c"]),
     ("advanced-source-retention", &["core", "pico"]),
     ("advanced-node-clock", &["core", "pico"]),
-    ("advanced-time-grammar", &["pico"]),
-    ("advanced-miss-self-retract", &["pico"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("clock-source", &["core", "pico", "c"]),

@@ -1048,7 +1048,7 @@ id = "advanced-time-grammar"
 kconfig = "WZ_CAP_ADVANCED_TIME_GRAMMAR"
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["pico"]
+abis = ["core", "pico"]
 implies = []
 help = "The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing."
 
@@ -1064,7 +1064,7 @@ id = "advanced-miss-self-retract"
 kconfig = "WZ_CAP_ADVANCED_MISS_SELF_RETRACT"
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["pico"]
+abis = ["core", "pico"]
 implies = []
 help = "A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does."
 
