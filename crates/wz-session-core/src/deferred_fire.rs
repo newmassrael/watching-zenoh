@@ -117,6 +117,23 @@ use wz_runtime_core::Runtime;
 /// payload `Send` anyway).
 pub type FireJob = Box<dyn FnOnce() + Send + 'static>;
 
+/// The lock every staging window of a queue is held under, inside which a drain takes each batch
+/// ([`DeferredFireQueue::drain_under`]): a session's observer, or the application half the faces
+/// of one node share, whose one queue every face stages on.
+pub trait Serializer {
+    /// Run `f` with the lock held.
+    fn serialized<T>(&self, f: impl FnOnce() -> T) -> T;
+}
+
+/// A runtime mutex as the [`Serializer`] of a queue: what [`DeferredFireQueue::drain`] takes.
+struct ByMutex<'a, R: Runtime, G: Send + 'static>(&'a <R as Runtime>::Mutex<G>);
+
+impl<R: Runtime, G: Send + 'static> Serializer for ByMutex<'_, R, G> {
+    fn serialized<T>(&self, f: impl FnOnce() -> T) -> T {
+        R::with_mutex_mut(self.0, |_serialized| f())
+    }
+}
+
 /// Per-session staging queue for deferred callback fires. Cheap-`Clone`
 /// handle (an `Arc` over the queue's state); the session keeps one end,
 /// every deferred sink installed in a registry keeps another.
@@ -258,11 +275,8 @@ impl<R: Runtime> DeferredFireQueue<R> {
     ///
     /// The mark is read in the same window of the serializer as the take, so a batch is either
     /// before it (and was numbered when it was taken) or taken after this take found nothing.
-    fn run_batch<G>(&self, serializer: &<R as Runtime>::Mutex<G>) -> Taken
-    where
-        G: Send + 'static,
-    {
-        let (mut batch, number, mark) = R::with_mutex_mut(serializer, |_serialized| {
+    fn run_batch<S: Serializer + ?Sized>(&self, serializer: &S) -> Taken {
+        let (mut batch, number, mark) = serializer.serialized(|| {
             let batch = self.take_batch();
             R::with_mutex_mut(&self.state.batches, |batches| {
                 let mark = Mark(batches.taken);
@@ -327,6 +341,13 @@ impl<R: Runtime> DeferredFireQueue<R> {
     where
         G: Send + 'static,
     {
+        self.drain_under(&ByMutex::<R, G>(serializer))
+    }
+
+    /// [`Self::drain`] under any [`Serializer`]: the lock every staging window of this queue is
+    /// held under, whatever it is (the application half the faces of one node share, for the
+    /// queue that half owns).
+    pub fn drain_under<S: Serializer + ?Sized>(&self, serializer: &S) -> usize {
         let mut fired = 0usize;
         while !self.is_empty() {
             match self.run_batch(serializer) {
@@ -348,6 +369,11 @@ impl<R: Runtime> DeferredFireQueue<R> {
     where
         G: Send + 'static,
     {
+        self.drain_marked_under(&ByMutex::<R, G>(serializer))
+    }
+
+    /// [`Self::drain_marked`] under any [`Serializer`] ([`Self::drain_under`]).
+    pub fn drain_marked_under<S: Serializer + ?Sized>(&self, serializer: &S) -> (usize, Mark) {
         let mut fired = 0usize;
         loop {
             match self.run_batch(serializer) {

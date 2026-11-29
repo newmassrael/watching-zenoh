@@ -141,6 +141,19 @@ pub fn route_trace(line: core::fmt::Arguments<'_>) {
     route_event!("{}", line);
 }
 
+/// Whether a `wz::routing` line ([`route_trace`]) is written now: what a caller asks before it
+/// gathers what only such a line reads.
+pub fn route_tracing() -> bool {
+    #[cfg(feature = "tracing-spans")]
+    {
+        tracing::enabled!(target: "wz::routing", tracing::Level::DEBUG)
+    }
+    #[cfg(not(feature = "tracing-spans"))]
+    {
+        log::log_enabled!(target: "wz::routing", log::Level::Debug)
+    }
+}
+
 /// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
 /// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
 /// judge a duplicate delivery by this pair (`unique_timestamps`), so the router's egress lines,

@@ -243,6 +243,15 @@ fn hold_once<R>(lock: &dyn HalfLock, f: impl FnOnce(&mut SlotObserver) -> R) -> 
     unsafe { out.assume_init() }
 }
 
+/// The half's lock as the serializer of the one deferred queue the half owns: every face stages on
+/// that queue under it, so a drain from any face takes only whole staging windows.
+#[cfg(all(feature = "shared-application-half", feature = "deferred-fire"))]
+impl crate::deferred_fire::Serializer for dyn HalfLock {
+    fn serialized<T>(&self, f: impl FnOnce() -> T) -> T {
+        hold_once(self, |_half| f())
+    }
+}
+
 /// Where an observer keeps its application half: its own, in a build that shares none.
 #[cfg(not(feature = "shared-application-half"))]
 struct AppHalf(SlotObserver);
@@ -896,9 +905,34 @@ impl ApplicationLayerObserver {
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(&mut self, event: IterationEvent<'_, '_>) {
+        self.fan(event, |_peers| ());
+    }
+
+    /// [`Self::dispatch_event`], and `stage_finals` handed the `Final`s the dispatch left owed
+    /// ([`Self::take_pending_final_rids`]) in the same hold of the application half as the fan.
+    /// A half the faces of one node share serializes their one deferred queue: the jobs of the
+    /// handlers the fan staged and the `Final`s staged after them are one window of it, so no
+    /// drainer on another face takes the handlers' jobs without their `Final`s.
+    pub fn dispatch_event_staging_finals<Rt>(
+        &mut self,
+        event: IterationEvent<'_, '_>,
+        stage_finals: impl FnOnce(FinalStage) -> Rt,
+    ) -> Rt {
+        self.fan(event, |peers| stage_finals(peers.finals.take_owed()))
+    }
+
+    /// The fan of [`Self::dispatch_event`], with `then` run over the peer's tables in the same
+    /// hold of the application half.
+    fn fan<Rt>(
+        &mut self,
+        event: IterationEvent<'_, '_>,
+        then: impl FnOnce(&mut PeerTables) -> Rt,
+    ) -> Rt {
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
-        self.app
-            .with(|app| app.dispatch_event(&mut (), peers, requesters, event));
+        let out = self.app.with(|app| {
+            app.dispatch_event(&mut (), &mut *peers, requesters, event);
+            then(peers)
+        });
         // A peer's QUERYABLE Interest is answered from the queryables this
         // session holds (see `QueryableRegistry::respond_to_queryable_interest`).
         // Staged here and drained with the other interest-response chains, so no
@@ -956,6 +990,7 @@ impl ApplicationLayerObserver {
                 });
             }
         }
+        out
     }
 
     /// R311y521 — the LINK-LOSS hook: flush every remote liveliness token,
@@ -3554,5 +3589,100 @@ mod shared_half_tests {
             .expect("a table of the build's bound has room");
         assert_eq!(shared.read_app(|app| app.subscribers.len()), 1);
         assert_eq!(alone.read_app(|app| app.subscribers.len()), 0);
+    }
+}
+
+// A half the faces of one node share is the serializer of their one deferred queue: what a
+// dispatch stages, its handlers' jobs and the `Final`s owed after them, is staged in one hold of it.
+#[cfg(all(
+    test,
+    feature = "shared-application-half",
+    feature = "query-queryable",
+    feature = "codec-push"
+))]
+mod shared_half_window_tests {
+    use super::*;
+    use crate::driver_loop::DriverLoopOutcome;
+    use crate::network_message::NetworkMessage;
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use wz_codecs::lent::{
+        Query, Request, RequestVariant, Wireexpr, WireexprNonlocal, WireexprVariant,
+    };
+
+    /// A half behind a lock of the test's own that says whether it is held.
+    struct WatchedHalf {
+        half: Mutex<SlotObserver>,
+        held: Arc<AtomicBool>,
+    }
+
+    // SAFETY: `hold` runs `f` once, over the half the test's lock holds.
+    unsafe impl HalfLock for WatchedHalf {
+        fn hold(&self, f: &mut dyn FnMut(&mut SlotObserver)) {
+            let mut half = self.half.lock().unwrap();
+            self.held.store(true, Ordering::SeqCst);
+            f(&mut half);
+            self.held.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn query(suffix: &str) -> DriverLoopOutcome {
+        let keyexpr = Wireexpr {
+            body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
+                id: 0,
+                suffix_len: Some(suffix.len() as u64),
+                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+            }),
+        };
+        let request = Request {
+            rid: 42,
+            keyexpr,
+            body: RequestVariant::CodecZenohQuery(Query::default()),
+            ..Request::default()
+        }
+        .try_into_owned_in::<crate::wire::WireStorage>()
+        .unwrap();
+        DriverLoopOutcome::FramePayload {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable: true,
+            sn: 0,
+            messages: vec![NetworkMessage::Request(Box::new(request))],
+            has_ext: false,
+            extensions: Vec::new(),
+        }
+    }
+
+    /// The `Final` a query to the half's queryable leaves owed is handed over while the half is
+    /// still held by the dispatch's fan, and taken from the observer. Red on a `fan` that runs
+    /// `then` after the half's hold ends, where the hand-over finds the half let go.
+    #[test]
+    fn the_finals_a_dispatch_leaves_owed_are_handed_over_in_its_hold_of_the_half() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let held = Arc::new(AtomicBool::new(false));
+        let half: Arc<dyn HalfLock> = Arc::new(WatchedHalf {
+            half: Mutex::new(SlotObserver::new()),
+            held: Arc::clone(&held),
+        });
+        let mut observer = ApplicationLayerObserver::sharing(half, &limits);
+        observer
+            .with_app(|app| {
+                app.queryables.register("home/temp", |_query, responder| {
+                    responder.reply(b"21.0");
+                })
+            })
+            .expect("a table of the build's bound has room");
+        let mut handed: Vec<(bool, usize)> = Vec::new();
+        crate::driver_loop::deliver_frame(&query("home/temp"), |event| {
+            observer.dispatch_event_staging_finals(event, |finals| {
+                handed.push((held.load(Ordering::SeqCst), finals.into_iter().count()));
+            })
+        });
+        assert_eq!(handed, vec![(true, 1)]);
+        assert_eq!(observer.pending_final_count(), 0, "the final was taken");
+        assert!(!held.load(Ordering::SeqCst));
     }
 }

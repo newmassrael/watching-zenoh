@@ -316,6 +316,8 @@ pub(super) struct SharedSampleSink<R: SessionRuntime> {
     callback: SharedSampleCallback,
     queue: DeferredFireQueue<R>,
     row: RowKey,
+    /// Told each sample as it is offered, in the offering dispatch ([`super::OfferWatch`]).
+    watch: Option<super::OfferWatch>,
 }
 
 impl<R: SessionRuntime> SharedSampleSink<R> {
@@ -325,6 +327,20 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
             callback,
             queue,
             row: RowKey::new(),
+            watch: None,
+        }
+    }
+
+    /// This sink, `watch` told each sample it is offered.
+    pub(super) fn watched(mut self, watch: Option<super::OfferWatch>) -> Self {
+        self.watch = watch;
+        self
+    }
+
+    /// Tell the watch `view`, which this sink is being offered.
+    fn offered(&self, view: &dyn SampleView) {
+        if let Some(watch) = &self.watch {
+            watch(view);
         }
     }
 
@@ -448,6 +464,7 @@ fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn Sam
 
 impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
     fn sample(&mut self, view: &dyn SampleView) {
+        self.offered(view);
         let owed = match route_of(self.row) {
             Some(FrameRoute::Dropped) => return,
             Some(FrameRoute::Staged) => false,
@@ -461,6 +478,7 @@ impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
     }
 
     fn plain(&mut self, sample: &PlainSample<'_>) {
+        self.offered(sample);
         match offer_plain(self.row, sample) {
             Offered::Taken => {}
             Offered::Stage => self.stage(sample),
@@ -579,6 +597,47 @@ mod tests {
             ]
         );
         assert!(callback.retire(), "every call the span began has ended");
+    }
+
+    /// A watched row's watch is told each sample as it is offered, before any call is made: a
+    /// sample and a frame offered with no span open are watched at the offer and handed at the
+    /// drain. Red on a sink that tells the watch from the call (`offered` left out of `sample`
+    /// or `plain`), where nothing is watched before the drain.
+    #[test]
+    fn a_watched_row_is_told_each_sample_as_it_is_offered() {
+        let log = Log::default();
+        let callback = logging(&log);
+        let watched: Arc<Mutex<Vec<String>>> = Arc::default();
+        let watch: crate::session::OfferWatch = {
+            let watched = Arc::clone(&watched);
+            Arc::new(move |view: &dyn SampleView| {
+                watched
+                    .lock()
+                    .expect("the watch log")
+                    .push(view.keyexpr().to_owned());
+            })
+        };
+        let (sink, queue) = sink(&callback);
+        let mut sink = sink.watched(Some(watch));
+        let frame = RxBytes::from(b"abcd".to_vec());
+        sink.sample(&PlainSample::new(
+            "k/one",
+            &frame,
+            (0, 2),
+            Reliability::default(),
+            None,
+        ));
+        offer(&mut sink, &frame, &[("k/a", (2, 4), false)]);
+        assert_eq!(
+            *watched.lock().expect("the watch log"),
+            vec!["k/one".to_owned(), "k/a".to_owned()]
+        );
+        assert!(entries(&log).is_empty(), "no call is made at the offer");
+        assert_eq!(drain(&queue), 2);
+        assert_eq!(
+            entries(&log),
+            vec![entry("k/one", "ab", false), entry("k/a", "cd", false)]
+        );
     }
 
     /// A frame offered with no span open is staged on the queue, one job a `Put`, and handed
