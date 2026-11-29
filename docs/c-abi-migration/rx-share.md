@@ -17,13 +17,19 @@ counts a holder, and the transport reads into a new buffer while the old one is 
 
 ## 2. The structure
 
-- **The head.** Every buffer of a session's receive pool (`LentByteCells`,
-  `crates/wz-session-core/src/byte_cells.rs`) is laid out behind a head of its own: `refs` (an
-  `AtomicUsize`, the holders of the buffer) and `room` (its bytes, with a bit that says it is a
-  receive buffer). 16 bytes, aligned to 16, the layout of the payload block's head of the C ABI
-  (`BlockHead`, `bytes.rs`), which becomes this one type, defined in `wz-session-core`.
+- **The head.** The session's receive pool becomes a table of its own kind (`CountedByteCells`,
+  `crates/wz-session-core/src/byte_cells.rs`) whose every buffer is laid out behind a head:
+  `refs` (an `AtomicUsize`, the holders of the buffer) and `room` (its bytes, with a bit that says
+  it is a receive buffer). 16 bytes, aligned to 16, the layout of the payload block's head of the C
+  ABI (`BlockHead`, `bytes.rs`), which becomes this one type, defined in `wz-session-core`.
   `refs == 0` is a free buffer: a claim is one compare-and-swap 0 to 1, the link's release a
-  `fetch_sub`. The separate flags of the table (`CellFlag`) go: a count says what a flag said.
+  `fetch_sub`. Every other table of `LentByteCells` (link cells, groups, outbound slots, chain
+  staging, places, entity cells) keeps its flags and its layout: only a buffer a payload is lent
+  from needs a count, and a head on every cell would grow every table. The receive pool's users
+  move to the new kind: `LinkTables::rx` and `PooledRx` (`link_storage.rs`), the datagram link's
+  `LentRx` (`udp_link.rs`), and the arena that lays the pool out (`Arena::counted_cells`,
+  `crates/wz-session-core/src/bounded.rs`; `crates/wz-capi-coop/src/arena.rs`). A chain's staging
+  claims from its own table, which keeps its layout, so `LentStaging`'s capacity does not move.
 - **Who holds it.** The link that claimed it holds one count while it holds something of its own in
   it (`PooledRx`, as today). A payload that a callback keeps holds one more for each holder
   (`Block::share`, the same `fetch_add` a payload block's clone makes). The buffer is free again
@@ -60,20 +66,34 @@ counts a holder, and the transport reads into a new buffer while the old one is 
   payload: the buffers lie in the session's arena, so a payload kept past the close copies at its
   clone (the share rule finds the table gone) and none is shared across the close.
 
-## 4. The receive store (driver lane)
+## 4. The receive store (agreed with the driver lane, made in this lane)
 
-- `PooledRx::bytes` (`crates/wz-runtime-coop/src/link_storage.rs`): a held buffer whose `refs` is
-  above 1 is not written; the link claims another first.
-- `StreamDriver::receive` (`crates/wz-runtime-coop/src/stream_link.rs`, the move of an unread part
-  to the front, `part.copy_within(start.., 0)`): the move goes to the new buffer when the held one is
-  shared.
-- `udp_link` reads a datagram whole into a buffer it idles after (`buf.idle()`): no change beyond the
-  claim's.
+- Only a write below the link's `start` (its spent bytes) can reach what a payload holds: every byte
+  a payload was lent lies below it. A read into the bytes after `held` overwrites nothing held, so
+  a shared buffer is not left at every ask for the bytes, which would add a claim and a copy to the
+  fragment path for nothing.
+- `StreamDriver::receive` (`crates/wz-runtime-coop/src/stream_link.rs`) leaves a shared buffer
+  where the front would be written: a partial front with `start > 0` (the move,
+  `part.copy_within(start.., 0)`), and the start-over of a buffer handed over whole (`start == held`,
+  which reads into its first byte with no move). The switch claims another buffer, carries
+  `[start..held)` to its first byte and rebases `held -= start`, `spent = 0` in the same step, as
+  `Behind::Whole`, `Behind::Part` and `input_held` read those places. A shared buffer that holds a
+  whole batch is not left until a partial front or a start-over comes.
+- A batch the link was asked to keep (`rx.keeping`: lent again by the next receive, `start` not
+  moved) is never switched while it is kept: its bytes stay where `start` points.
+- A chain kept by `keep()` (`KeptBytes`) takes the chain's buffer out of its staging, which never
+  writes it after. The staging's table is not the receive pool, so its layout, its capacity and the
+  test helpers that lay its cells out (`reassembly_dispatch.rs`) do not move; the receive pool's
+  bytes are counted by its own sizing (`Arena::counted_cells_bytes`), heads included.
+- `udp_link` reads a datagram whole into a buffer it idles after (`buf.idle()`): the buffer goes back
+  only when its last count goes. `PooledRx::starved` reads `in_use`, so a shared buffer counts as in
+  use until its last payload goes: the subscribers that keep payloads can starve a link of buffers
+  down to the one the share rule keeps free (section 2, the spare).
 
 ## 5. Steps
 
 | step | what | test |
 |---|---|---|
-| X1 | the head in `wz-session-core`: `LentByteCells` buffers behind a counted head; claim and release by the count; the arena's layout of the table | `byte_cells`: a buffer claimed, shared and let go by its link is claimed by none until its last share goes |
+| X1 | the head in `wz-session-core`: `CountedByteCells`, buffers behind a counted head, claim and release by the count, its arena layout and sizing; the receive pool's users moved to it | `byte_cells`: a buffer claimed, shared and let go by its link is claimed by none until its last share goes |
 | X2 | the receive store (driver lane): a link reads into another buffer while one it held is shared, its unread part moved there | `stream_link`: a link reads into another buffer while one is held, and the unread part arrives whole |
 | X3 | the lent path: `SampleRef::payload_cell`, set by the engine's in-place walk; `ByteBuf::lent` keeps it; `try_clone` shares | `bytes.rs`: a clone of a lent payload shares its buffer and copies no byte; the last drop returns it to the pool |
