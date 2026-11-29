@@ -735,18 +735,19 @@ enum RowRead<'a> {
     /// Up to the deploy's bound of datagrams, the first group whose receive waits taking the time
     /// the read made no wait for, where the read hands one (`super::group::read_awaited`).
     Bound(&'a mut Option<u64>),
-    /// A quiet run's read of a group whose input its wait found ready: one receive of the
-    /// group's half with nothing of the session held, and the one datagram it kept stepped alone.
+    /// A quiet run's read of the groups after its wait found a group's input ready: one receive
+    /// of the group's half with nothing of the session held, and the one datagram it kept stepped
+    /// alone. Every group is read, as a whole read steps every group: a socket the wait did not
+    /// find ready answers nothing to its one receive.
     #[cfg(feature = "threads")]
-    Ready(&'a ReadyRows<'a>),
+    Ready(&'a ReadyRows),
 }
 
-/// What a quiet run's ready read of the groups is given and leaves (`RowRead::Ready`): the
-/// inputs its wait found ready, whether a group was stepped, and the reading of the clock taken
-/// after the last half read, where one was.
+/// What a quiet run's ready read of the groups leaves (`RowRead::Ready`): whether a group was
+/// stepped, and the reading of the clock taken after the last half read, where one was.
 #[cfg(all(feature = "threads", feature = "group"))]
-struct ReadyRows<'a> {
-    found: &'a [LinkWait],
+#[derive(Default)]
+struct ReadyRows {
     stepped: core::cell::Cell<bool>,
     read_us: core::cell::Cell<Option<u64>>,
 }
@@ -3125,8 +3126,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // What the wait found ready; none waited for while a face holds input, which its
             // step reads first.
-            let found: Option<&[LinkWait]> = if holds_input {
-                None
+            // A group's input found ready, and whether the wait found no input but the groups'.
+            let (found, groups): (Option<&[LinkWait]>, Option<bool>) = if holds_input {
+                (None, None)
             } else {
                 let left_ms = u32::try_from(until_us.saturating_sub(now_us).div_ceil(1000))
                     .unwrap_or(u32::MAX);
@@ -3142,34 +3144,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     self.takes.end_quiet(super::QuietEnd::Port);
                     return;
                 };
-                if found.iter().any(|wait| {
-                    !owns.contains(&Some(wait.on)) && !of_group(wait) && Some(wait.on) != woken_by
-                }) {
-                    #[cfg(test)]
-                    self.takes.quiet_ends_ready.fetch_add(1, Ordering::Relaxed);
-                    #[cfg(test)]
-                    self.takes.end_quiet(super::QuietEnd::Port);
-                    return;
+                // One walk of what the wait found: a port ends the run, and the groups' entries
+                // are told apart from the faces' and the wake's.
+                let mut any_group = false;
+                let mut all_groups = true;
+                for wait in found {
+                    let group = of_group(wait);
+                    if !group && !owns.contains(&Some(wait.on)) && Some(wait.on) != woken_by {
+                        #[cfg(test)]
+                        self.takes.quiet_ends_ready.fetch_add(1, Ordering::Relaxed);
+                        #[cfg(test)]
+                        self.takes.end_quiet(super::QuietEnd::Port);
+                        return;
+                    }
+                    any_group |= group;
+                    all_groups &= group;
                 }
-                Some(found)
+                (Some(found), any_group.then_some(all_groups))
             };
-            let groups_ready = found.is_some_and(|found| found.iter().any(of_group));
             // The groups the wait found are read first, each in its row with nothing of the
             // session held (`RowRead::Ready`): a pass whose wait found no input but the
             // groups', and whose reads found nothing for the session (a datagram of the group's own
             // the host looped back, sent while its sender held the session's lock), waits again
             // with that lock not taken.
             #[cfg(feature = "group")]
-            if let Some(found) = found.filter(|_| groups_ready) {
-                let rows = ReadyRows {
-                    found,
-                    stepped: core::cell::Cell::new(false),
-                    read_us: core::cell::Cell::new(None),
-                };
-                let goes = self
-                    .direct
-                    .group_rows()
-                    .all(|(_, row)| self.step_group_row(row, None, RowRead::Ready(&rows)));
+            if let Some(only_groups) = groups {
+                let rows = ReadyRows::default();
+                let goes = self.step_groups(None, Some(&rows));
                 let stepped = rows.stepped.get();
                 if stepped {
                     self.deliver();
@@ -3179,7 +3180,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     self.takes.end_quiet(super::QuietEnd::Group);
                     return;
                 }
-                let only_groups = found.iter().all(of_group);
                 if let Some(read_us) =
                     waits_again(stepped, rows.read_us.get(), only_groups, until_us)
                 {
@@ -3242,7 +3242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             for (&(_, face), own) in faces.iter().zip(owns) {
                 // A run of one face steps it after every wait that found no group's input, as the
                 // read of one face does: the wait found nothing but its link, or its deadline.
-                let ready = (count == 1 && !groups_ready)
+                let ready = (count == 1 && groups.is_none())
                     || found.is_some_and(|found| found.iter().any(|wait| Some(wait.on) == own))
                     || face.site.facts().read().holds_input;
                 if !ready {
@@ -3317,6 +3317,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .read_rows()
             .all(|row| <CoopForm as LockForm>::try_lock(&row.slot).is_some())
         {
+            #[cfg(feature = "threads")]
+            self.step_groups(None, None);
+            #[cfg(not(feature = "threads"))]
             self.step_groups(None);
             self.poll_groups();
         }
@@ -3326,13 +3329,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`DirectFaces::group_rows`) walked in its order with nothing held
     /// (`Self::step_group_row`), at `now_us`, a reading of the session's clock, where the caller
     /// took one.
+    /// A quiet run's read of the groups hands `ready` (`RowRead::Ready`). Whether the walk went
+    /// through every row: `false` where the session closed.
     #[cfg(feature = "group")]
-    fn step_groups(&self, now_us: Option<u64>) {
+    fn step_groups(
+        &self,
+        now_us: Option<u64>,
+        #[cfg(feature = "threads")] ready: Option<&ReadyRows>,
+    ) -> bool {
         for (_, row) in self.direct.group_rows() {
-            if !self.step_group_row(row, now_us, RowRead::Bound(&mut None)) {
-                return;
+            let mut unawaited = None;
+            let read = RowRead::Bound(&mut unawaited);
+            #[cfg(feature = "threads")]
+            let read = ready.map_or(read, RowRead::Ready);
+            if !self.step_group_row(row, now_us, read) {
+                return false;
             }
         }
+        true
     }
 
     /// Step the session of the group whose row is `row`, in the row of the group's place in the
@@ -3382,9 +3396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(pump) = slot.group.as_mut().filter(|pump| pump.holds_session()) else {
                     return true;
                 };
-                let Some(found) = pump.read_ready(rows.found) else {
-                    return true;
-                };
+                let found = pump.read_ready();
                 let read_us = pump.now_us();
                 rows.read_us.set(Some(read_us));
                 let read = match found {
@@ -3551,6 +3563,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if !self.joins_groups {
             return Ok(());
         }
+        #[cfg(feature = "threads")]
+        self.step_groups(None, None);
+        #[cfg(not(feature = "threads"))]
         self.step_groups(None);
         let held = self.live().ok_or(OpenError::NoEndpoint)?;
         // The open joined the config's groups in its order, each at the place of its row.

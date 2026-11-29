@@ -2288,18 +2288,6 @@ impl StepReads {
     }
 }
 
-/// What one receive of the half `rx` found after a wait found `ready` ready
-/// (`GroupReceive::read_ready`), made only where `ready` holds the half's own input: `None`, and
-/// nothing received, where it does not.
-#[cfg(all(feature = "threads", not(wz_round)))]
-fn ready_read(rx: &mut (dyn GroupReceive + 'static), ready: &[LinkWait]) -> Option<ReadyRead> {
-    let on = rx.input_wait()?;
-    ready
-        .iter()
-        .any(|wait| wait.on == on)
-        .then(|| rx.read_ready())
-}
-
 /// One step of a group's session, lent apart from what its read hands the step's records out
 /// with ([`GroupPump::lend`]), so the read's sink holds those while the step runs.
 #[cfg(not(wz_round))]
@@ -2439,13 +2427,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPump<K, C> {
         self.place.read_to_bound()
     }
 
-    /// One receive of the group's half after a wait found `ready` ready, made in the row's slot
-    /// with nothing of the session held (`ready_read`): `None` where the wait did not find the
-    /// half's input, or the half was let go of.
+    /// One receive of the group's half after a quiet run's wait found a group's input ready,
+    /// made in the row's slot with nothing of the session held (`GroupReceive::read_ready`):
+    /// nothing from a half that was let go of.
     #[cfg(feature = "threads")]
-    pub(super) fn read_ready(&mut self, ready: &[LinkWait]) -> Option<ReadyRead> {
-        let rx = self.rx.as_ref()?;
-        ready_read(&mut **rx.borrow_mut(), ready)
+    pub(super) fn read_ready(&mut self) -> ReadyRead {
+        self.rx
+            .as_ref()
+            .map_or(ReadyRead::Nothing, |rx| rx.borrow_mut().read_ready())
     }
 
     /// Whether the slot holds a session a read steps: from a join to the session's end.
@@ -3050,56 +3039,6 @@ mod side_tests {
             !awaits(&Waiting(true), &LinkWait::input(WaitOn::Socket(8))),
             "another socket's input"
         );
-    }
-
-    /// A receive half on socket 7 that answers each ready read with `answer`, and counts them.
-    #[cfg(feature = "threads")]
-    struct Ready {
-        answer: ReadyRead,
-        reads: usize,
-    }
-
-    #[cfg(feature = "threads")]
-    impl GroupReceive for Ready {
-        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-            false
-        }
-
-        fn input_wait(&self) -> Option<WaitOn> {
-            Some(WaitOn::Socket(7))
-        }
-
-        fn read_ready(&mut self) -> ReadyRead {
-            self.reads += 1;
-            self.answer
-        }
-
-        fn close(&mut self) {}
-    }
-
-    /// A ready read receives once from a half whose own input the wait found ready, and answers
-    /// what the half found; a wait that found only another input does not read the half. Turned
-    /// red by a read that asks every group's half whatever the wait found (`ready_read` without
-    /// its match), a receive that answers nothing for each group the wait did not find.
-    #[cfg(feature = "threads")]
-    #[test]
-    fn a_ready_read_reads_only_the_half_whose_input_the_wait_found() {
-        let mut half = Ready {
-            answer: ReadyRead::Kept,
-            reads: 0,
-        };
-        let other = [LinkWait::input(WaitOn::Socket(8))];
-        assert_eq!(ready_read(&mut half, &other), None);
-        assert_eq!(half.reads, 0, "another input's wait reads nothing");
-        let both = [
-            LinkWait::input(WaitOn::Socket(8)),
-            LinkWait::input(WaitOn::Socket(7)),
-        ];
-        assert_eq!(ready_read(&mut half, &both), Some(ReadyRead::Kept));
-        assert_eq!(half.reads, 1);
-        half.answer = ReadyRead::Nothing;
-        assert_eq!(ready_read(&mut half, &both), Some(ReadyRead::Nothing));
-        assert_eq!(half.reads, 2);
     }
 
     /// A step bound to a number leaves the mark of input where its reads end on it; the step of

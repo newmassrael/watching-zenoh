@@ -1058,6 +1058,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// Lend the next datagram a member sent to `f`, where it lies in the buffer: the one kept
     /// first, then one queued on the joined socket, past every datagram the group's own send
     /// socket sent. `false` when none is queued, the half was released, or the receive failed.
+    // Out of line: the transport's receive and its half's are each one call of this body, where
+    // a copy in each was the lend, the kept datagram and the loop twice.
+    #[inline(never)]
     fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         // A datagram kept lies in the receive buffer still: it is lent again from there.
         let (len, from) = match self.kept.take() {
