@@ -351,8 +351,11 @@ fn face_marks(engine: &Engine) -> usize {
 
 /// A plain put through a write filter is sent to each face marked as the session holder's send on
 /// it, as a publish is: a droppable publish that finds the session held by it reads which face the
-/// send holds, and not a step it waits behind. CONTROL: the general publish marks its one face
-/// too. Turned red by a filtered put that sends to the links unmarked.
+/// send holds, and not a step it waits behind. Where each face's leg is sent apart
+/// (`wz_face_places`), no put sends with the session held, and neither marks a face: a droppable
+/// publish meets the send in the face's own place. CONTROL: the general publish marks as the
+/// filtered put does. Turned red by a filtered put that sends to the links unmarked, or by a put
+/// that sends under the session where each face's leg is sent apart.
 #[test]
 fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
     let router = Router::start(CatchAll::None);
@@ -366,14 +369,15 @@ fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
         !engine.write_filter_active(filter)
     });
 
+    let marked = usize::from(!cfg!(wz_face_places));
     let before = face_marks(&engine);
     let published =
         engine.publish_on_wire_all("demo/x", &WireKey::literal(), b"v", &PublishOptions::put());
     assert!(published.is_ok(), "the publish is sent");
     assert_eq!(
         face_marks(&engine) - before,
-        1,
-        "CONTROL: the publish marks its one face"
+        marked,
+        "CONTROL: the publish marks its one face where it sends under the session"
     );
 
     let params = PublishOptions::put()
@@ -392,8 +396,8 @@ fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
     );
     assert_eq!(
         face_marks(&engine) - before,
-        1,
-        "the filtered put marks its one face"
+        marked,
+        "the filtered put marks its one face where it sends under the session"
     );
 }
 

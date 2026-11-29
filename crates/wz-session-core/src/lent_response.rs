@@ -373,26 +373,15 @@ impl<'a> ResponseWriter<'a> {
         sink: &mut crate::tx_buf::TxSink<'_, B>,
     ) -> Result<(), CodecError> {
         self.direct_bounds()?;
-        // A buffer with an end of its own hands out all its room: the reply is written in one
-        // pass, its length where the writer stopped, and nothing is counted first.
-        let at = sink.position();
-        if let Some(room) = sink.reserve_rest() {
-            let total = room.len();
-            let mut out = Layout::window(room);
-            self.write_layout(&mut out);
-            let written = out.left().map(|left| total.wrapping_sub(left));
-            sink.rewind_to(at.saturating_add(written.unwrap_or(0)));
-            return match written {
-                Some(_) => Ok(()),
-                None => Err(CodecError::BufferOverflow),
-            };
-        }
-        match sink.reserve(self.direct_len())? {
-            Some(window) => self.write_direct(window),
-            None if WINDOWLESS_REACHABLE => self.write_through(sink),
-            // Every buffer of a build without fragmentation hands out a window.
-            None => Err(CodecError::BufferOverflow),
-        }
+        // Every buffer of a build without fragmentation hands out a window.
+        crate::lent_layout::store_tx(
+            sink,
+            WINDOWLESS_REACHABLE,
+            &|out: &mut Layout<'_>| -> Result<(), CodecError> {
+                self.write_layout(out);
+                Ok(())
+            },
+        )
     }
 
     /// The bytes [`Self::encode_tx`] writes for this reply, counted by the direct layout with
@@ -441,19 +430,6 @@ impl<'a> ResponseWriter<'a> {
         let mut out = Layout::count();
         self.write_layout(&mut out);
         out.counted()
-    }
-
-    /// The reply's bytes into a window of exactly [`Self::direct_len`] bytes, as
-    /// [`Self::write_layout`] writes them: a window the layout leaves a byte of, or finds too
-    /// short, is a wrong measure, and the reply is refused.
-    fn write_direct(&self, window: &mut [u8]) -> Result<(), CodecError> {
-        let mut out = Layout::window(window);
-        self.write_layout(&mut out);
-        if out.left() == Some(0) {
-            Ok(())
-        } else {
-            Err(CodecError::BufferOverflow)
-        }
     }
 
     /// The reply's bytes into `out`, in the order the generated encoders write them: the
@@ -1534,7 +1510,7 @@ mod tests {
     /// transmit path (the direct writer for a plain reply), and counted alike. The literal is the
     /// CONTROL. A key past the literal's bound is refused by both sides whatever it is named by.
     ///
-    /// Turned red by a direct writer that writes the literal whatever the key (`write_direct`'s
+    /// Turned red by a direct writer that writes the literal whatever the key (`write_layout`'s
     /// header and key bytes), by a measure that counts the literal (`direct_len`), or by a
     /// `naming` that keeps no key.
     #[cfg(feature = "shared-key-ids")]

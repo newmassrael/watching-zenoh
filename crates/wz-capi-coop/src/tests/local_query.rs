@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
     EntityRow, FilterPlane, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal,
     ReplyCallback, SessionDrive, SessionEngine, WireKey,
@@ -155,21 +156,19 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         handed.store(0, Ordering::SeqCst);
         inside.lock().unwrap().clear();
         let ended = Arc::new(AtomicUsize::new(0));
+        let count = handed.clone();
+        let gone = Dropped(ended.clone());
         let issued = engine.get_on_wire(
             "demo/lq/a",
             &WireKey::literal(),
             &get_for(Locality::SessionLocal).with_consolidation(mode),
             None,
-            &mut || {
-                let count = handed.clone();
-                let gone = Dropped(ended.clone());
-                ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    let _ = &gone;
-                    if reply.kind() == ReplyKind::Put {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    }
-                })
-            },
+            ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                let _ = &gone;
+                if reply.kind() == ReplyKind::Put {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
         );
         assert_eq!(issued, Ok(1), "{mode:?}");
         assert_eq!(
@@ -540,7 +539,8 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 }
 
 /// A session with no row left to hold a Final refuses a get of its own whole: no queryable is
-/// asked, nothing is sent to the peer and no leg is minted, and the row given back holds the next.
+/// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
+/// back holds the next.
 /// The CONTROL is the first get, whose query a queryable keeps in the one row.
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
@@ -573,8 +573,15 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         "CONTROL: the kept query holds the one row"
     );
 
-    let minted = Arc::new(AtomicUsize::new(0));
-    let counting = minted.clone();
+    /// Counts the callback's drop.
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let gone = Dropped(dropped.clone());
     let asking = engine.clone();
     let refused = within_five_seconds("the refused get", move || {
         asking.get_on_wire(
@@ -582,14 +589,17 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
             &WireKey::literal(),
             &get_unconsolidated(),
             None,
-            &mut || {
-                counting.fetch_add(1, Ordering::SeqCst);
-                ReplyCallback::shared(|_view: &dyn ReplyView| {})
-            },
+            ReplyCallback::shared(move |_view: &dyn ReplyView| {
+                let _ = &gone;
+            }),
         )
     });
     assert_eq!(refused, Err(Refusal::TableFull));
-    assert_eq!(minted.load(Ordering::SeqCst), 0, "no leg was minted");
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        1,
+        "its callback was dropped in the call"
+    );
     assert_eq!(asked.load(Ordering::SeqCst), 1, "no queryable was asked");
     let quiet = Instant::now() + Duration::from_millis(100);
     while Instant::now() < quiet {
@@ -864,5 +874,41 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
         &engine,
         "the callback let go of once its call ended",
         || dropped.load(Ordering::SeqCst),
+    );
+}
+
+/// A fan cancelled while its get is issued (here by the session's own queryable, as the get's
+/// query is handed to it inside the call) is ended by the issue itself: the engine is attached to
+/// the fan only once the issue is over, and finding it cancelled then, it ends the get, so the
+/// get's callback is let go of before the call returns and the router's Final is not waited for.
+/// Turned red by an issue that does not end what a cancel it was not attached for tagged
+/// (`CoopEngine::attach_after_issue`), which leaves the get to its deadline.
+#[test]
+fn a_fan_cancelled_inside_its_issue_is_ended_by_the_issue() {
+    static FAN: CancellableFan = CancellableFan::new();
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    settle(&router, &engine, Command::Silence);
+    let _ = declare(&engine, "demo/lq/**", Locality::Any, |_, _, _| FAN.cancel());
+
+    let (issued, leg) = ask(
+        &engine,
+        "demo/lq/a",
+        &get_unconsolidated(),
+        Some(&FAN),
+        None,
+    );
+    assert_eq!(
+        issued,
+        Ok(2),
+        "a leg to the peer and one to the session's own"
+    );
+    assert!(
+        FAN.is_cancelled(),
+        "CONTROL: the queryable cancelled the fan"
+    );
+    assert!(
+        leg.lock().unwrap().ended,
+        "the issue ended the get it found cancelled, the peer's Final not waited for"
     );
 }

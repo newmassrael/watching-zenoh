@@ -330,49 +330,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
-            use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
-            // The watch holds its key in place: a key it cannot hold is refused before
-            // anything is registered or asked of the peer.
-            let criterion = wz_session_core::declare::subscriber::PublisherCriterion::new(
-                &self.keyexpr,
-                self.options.allowed_destination,
-            )
-            .map_err(|_| MatchingListenerError::KeyexprTooLong)?;
-            let erased: BoxedMatchingCallback = Box::new(callback);
-            let cell: MatchingListenerCell<R> =
-                wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
-            let queue = self.session.fires.clone();
-            let cell_for_sink = cell.clone();
-            let sink = wz_session_core::declare::matching::BoxedMatchingSink::new(move |m| {
-                let cell = cell_for_sink.clone();
-                cell.stage(&queue, move |cb| cb(MatchingStatus { matching: m }));
-            });
-            let id = R::with_mutex_mut(&self.session.observer, |obs| {
-                // R311y788 — seed with the SAME verdict the poll reports, so
-                // registration and `get_matching_status` cannot disagree at
-                // the instant the listener is created. The local half is
-                // gated on this publisher's own locality, exactly as the
-                // poll gates it.
-                let local = self.options.allowed_destination.allows_local()
-                    && obs.read_app(|app| app.subscribers.has_local_matching(&self.keyexpr));
-                // R311y797 — the watch now STORES the locality it was
-                // seeded under, so every later re-evaluation applies the
-                // same gate the seed and the poll do.
-                // A session at its MAX_MATCHING_LISTENERS refuses the watch in the same hold
-                // as it would register it, before the peer is asked anything; the sink it
-                // drops holds a clone of the cell only, so no callback of the caller runs.
-                obs.with_parts(|app, face| {
-                    app.admits_matching_listener().then(|| {
-                        app.remote_subscribers.declare_matching_listener_seeded(
-                            &*face.remote_subscribers,
-                            criterion,
-                            local,
-                            sink,
-                        )
-                    })
-                })
-            })
-            .ok_or(MatchingListenerError::TableFull)?;
+            let (id, cell) = self.register_matching_watch(callback)?;
             // R311y771 — ASK THE PEER FOR THE DECLARATIONS THIS WATCH IS FED
             // BY. Without it the watch is registered against a registry the
             // neighbour will never fill: propagation to a face is gated on
@@ -493,6 +451,95 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             // consumed.
             self.session.drain_registration_fires();
             Ok(listener)
+        }
+        #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
+        {
+            let _ = callback;
+            Err(MatchingListenerError::FeatureDisabled)
+        }
+    }
+
+    /// Register the watch of a matching listener of this publisher in the application half its
+    /// session reaches, its fires staged for `callback`'s cell, and ask nothing of the link: the
+    /// watch's id in its table and the cell. Refused as [`Self::declare_matching_listener`] is
+    /// refused before it asks the link.
+    #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+    fn register_matching_watch(
+        &self,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
+    {
+        use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
+        // The watch holds its key in place: a key it cannot hold is refused before
+        // anything is registered or asked of the peer.
+        let criterion = wz_session_core::declare::subscriber::PublisherCriterion::new(
+            &self.keyexpr,
+            self.options.allowed_destination,
+        )
+        .map_err(|_| MatchingListenerError::KeyexprTooLong)?;
+        let erased: BoxedMatchingCallback = Box::new(callback);
+        let cell: MatchingListenerCell<R> =
+            wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
+        let queue = self.session.fires.clone();
+        let cell_for_sink = cell.clone();
+        let sink = wz_session_core::declare::matching::BoxedMatchingSink::new(move |m| {
+            let cell = cell_for_sink.clone();
+            cell.stage(&queue, move |cb| cb(MatchingStatus { matching: m }));
+        });
+        let id = R::with_mutex_mut(&self.session.observer, |obs| {
+            // R311y788 — seed with the SAME verdict the poll reports, so
+            // registration and `get_matching_status` cannot disagree at
+            // the instant the listener is created. The local half is
+            // gated on this publisher's own locality, exactly as the
+            // poll gates it.
+            let local = self.options.allowed_destination.allows_local()
+                && obs.read_app(|app| app.subscribers.has_local_matching(&self.keyexpr));
+            // R311y797 — the watch now STORES the locality it was
+            // seeded under, so every later re-evaluation applies the
+            // same gate the seed and the poll do.
+            // A session at its MAX_MATCHING_LISTENERS refuses the watch in the same hold
+            // as it would register it, before the peer is asked anything; the sink it
+            // drops holds a clone of the cell only, so no callback of the caller runs.
+            obs.with_parts(|app, face| {
+                app.admits_matching_listener().then(|| {
+                    app.remote_subscribers.declare_matching_listener_seeded(
+                        &*face.remote_subscribers,
+                        criterion,
+                        local,
+                        sink,
+                    )
+                })
+            })
+        })
+        .ok_or(MatchingListenerError::TableFull)?;
+        Ok((id, cell))
+    }
+
+    /// The row of a matching listener of this publisher, registered in the application half its
+    /// session reaches and asked of no link: [`Session::announce_matching_row`] asks a link for
+    /// the declarations it counts, on this session or on any other over the same half. A
+    /// registration that already matches delivers its `true` before this returns, as
+    /// [`Self::declare_matching_listener`] does. The row is refused as that declaration is refused
+    /// before it asks the link; a build without `session-matching` or `declare-subscriber` refuses with
+    /// [`MatchingListenerError::FeatureDisabled`].
+    pub fn register_matching_row(
+        &self,
+        callback: impl FnMut(MatchingStatus) + Send + 'static,
+    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
+        #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+        {
+            let (callback, let_go) = super::matching_listener::latched(callback);
+            let (watch, cell) = self.register_matching_watch(callback)?;
+            let row = MatchingListenerRow::new(
+                self.session.observer.clone(),
+                watch,
+                MatchingScope::RemoteSubscribers,
+                self.keyexpr.clone(),
+                cell,
+                let_go,
+            );
+            self.session.drain_registration_fires();
+            Ok(row)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
         {

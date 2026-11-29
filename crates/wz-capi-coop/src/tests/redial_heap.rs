@@ -366,7 +366,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
             },
             kind: None,
             mtu: 0,
-            group_endpoint: None,
+            group: None,
         };
         let went = row.clone();
         let mut place = Untold::new();
@@ -537,7 +537,7 @@ fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
 /// asked. Turned red by a name over links without a resolver dialled, or refused as a link.
 #[test]
 fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
-    use crate::{EndpointRefusal, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, Refusal};
     use wz_runtime_coop::locator_text::DialRefused;
 
     // Asked through a function, as the transport asks it of the links it is generic over.
@@ -565,7 +565,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     assert_eq!(
         refused,
         Some(OpenError::Unreachable(EndpointRefusal::new(
-            endpoint,
+            EndpointAt::Dial(0),
             Refusal::Locator(DialRefused::NoResolver)
         )))
     );

@@ -27,8 +27,8 @@
 
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
-use core::str::FromStr;
 
+use crate::address_text::{read_ip_addr, read_socket_addr};
 use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
@@ -188,8 +188,7 @@ impl UdpGroup {
         }
         let mut joins = heapless::Vec::new();
         for text in config_values(config, JOIN_KEY).filter(|text| !text.is_empty()) {
-            let join = IpAddr::from_str(text)
-                .ok()
+            let join = read_ip_addr(text.as_bytes())
                 .filter(|join| join.is_ipv4() == group.is_ipv4() && join.is_multicast())
                 .ok_or(GroupLocatorError::BadValue(JOIN_KEY))?;
             joins
@@ -215,8 +214,7 @@ impl UdpGroup {
         let bind = match first(BIND_KEY) {
             None => None,
             Some(text) => Some(
-                SocketAddr::from_str(text)
-                    .ok()
+                read_socket_addr(text.as_bytes())
                     .filter(|bind| bind.is_ipv4() == group.is_ipv4())
                     .ok_or(GroupLocatorError::BadValue(BIND_KEY))?,
             ),
@@ -306,8 +304,7 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
         .strip_prefix(UDP_GROUP_PREFIX)
         .ok_or(GroupLocatorError::NotAGroup)?;
     let parts = split_locator_parts(body);
-    let group = SocketAddr::from_str(parts.address)
-        .ok()
+    let group = read_socket_addr(parts.address.as_bytes())
         .filter(|group| group.ip().is_multicast())
         .ok_or(GroupLocatorError::NotAGroup)?;
     kept_metadata(parts.metadata)?;
@@ -432,6 +429,49 @@ mod tests {
             [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))]
         );
         assert_eq!((v6.ttl(), v6.bind(), v6.dscp()), (None, None, None));
+    }
+
+    /// The group's address and a `join` are read as `core::net` reads an address of either
+    /// family, through the one reader of address text, so the multicast step links no reader of
+    /// its own. Turned red by a reader that takes what `core::net` refuses (a leading zero in an
+    /// octet, an empty scope) or refuses what it takes (a scope, a port with leading zeros).
+    #[test]
+    fn the_group_and_its_joins_are_read_as_core_reads_them() {
+        use core::str::FromStr;
+        for address in [
+            "239.1.2.3:7447",
+            "239.001.2.3:7447",
+            "239.1.2.3:+7447",
+            "239.1.2.3:07447",
+            "224.0.0.224:65536",
+            "[ff02::1]:7447",
+            "[ff02::1%3]:7447",
+            "[ff02::1%]:7447",
+            "[ff02::1]",
+        ] {
+            let core = SocketAddr::from_str(address)
+                .ok()
+                .filter(|group| group.ip().is_multicast());
+            let ours = parse_group_locator(&alloc::format!("udp/{address}"))
+                .ok()
+                .and_then(|group| group.udp().map(UdpGroup::group));
+            assert_eq!(ours, core, "{address}");
+        }
+        for join in [
+            "239.1.2.4",
+            "239.01.2.4",
+            "ff02::1",
+            "::ffff:239.1.2.4",
+            "239.1.2.4:1",
+        ] {
+            let core = IpAddr::from_str(join)
+                .ok()
+                .filter(|join| join.is_ipv4() && join.is_multicast());
+            let ours = parse_group_locator(&alloc::format!("udp/239.1.2.3:7447#join={join}"))
+                .ok()
+                .and_then(|group| group.udp().and_then(|group| group.joins().first().copied()));
+            assert_eq!(ours, core, "{join}");
+        }
     }
 
     /// Only a `udp/` locator of a multicast address names a group.

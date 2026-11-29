@@ -176,6 +176,407 @@ impl<R: SessionRuntime, T: TimeSource> MatchingListener<R, T> {
     }
 }
 
+/// What tells that the callback of a [`MatchingListenerRow`] has been let go of: set once its
+/// drop has run, so a wait that finds it set finds a drop that is over.
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+#[derive(Debug, Default)]
+pub(super) struct LetGo {
+    done: std::sync::Mutex<bool>,
+    told: std::sync::Condvar,
+    /// Whether a wait has begun, read by a test that must hold a call until the wait for it runs.
+    #[cfg(test)]
+    waited: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+impl LetGo {
+    fn tell(&self) {
+        *self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.told.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(test)]
+        self.waited.store(true, std::sync::atomic::Ordering::SeqCst);
+        while !*done {
+            done = self
+                .told
+                .wait(done)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Whether a wait for the callback has begun.
+    #[cfg(test)]
+    pub(super) fn waited_on(&self) -> bool {
+        self.waited.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Tells its [`LetGo`] as it drops.
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+struct TellsOnDrop(Arc<LetGo>);
+
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+impl Drop for TellsOnDrop {
+    fn drop(&mut self) {
+        self.0.tell();
+    }
+}
+
+/// A row's callback and what tells when it has been let go of. Fields drop in the order they are
+/// declared, so the telling comes after the callback's own drop.
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+struct Latched<F> {
+    callback: F,
+    _tells: TellsOnDrop,
+}
+
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+impl<F: FnMut(MatchingStatus)> Latched<F> {
+    fn call(&mut self, status: MatchingStatus) {
+        (self.callback)(status);
+    }
+}
+
+/// `callback` as a row holds it, and what tells when the row's cell has let it go.
+#[cfg(all(
+    feature = "session-matching",
+    any(feature = "declare-subscriber", feature = "declare-queryable")
+))]
+pub(super) fn latched(
+    callback: impl FnMut(MatchingStatus) + Send + 'static,
+) -> (impl FnMut(MatchingStatus) + Send + 'static, Arc<LetGo>) {
+    let let_go = Arc::new(LetGo::default());
+    let mut latched = Latched {
+        callback,
+        _tells: TellsOnDrop(Arc::clone(&let_go)),
+    };
+    // A method call takes the whole value into the closure, the telling with the callback.
+    (move |status| latched.call(status), let_go)
+}
+
+/// The row of a matching listener in the application half a session reaches, made by
+/// [`Publisher::register_matching_row`](super::Publisher::register_matching_row) or
+/// [`Querier::register_matching_row`](super::Querier::register_matching_row): the watch, its
+/// callback's cell, and what tells when the callback has been let go of. Nothing on any link: each
+/// link is asked by [`Session::announce_matching_row`].
+///
+/// The callback's calls run one at a time and in the order the watch's verdicts were staged, on
+/// whichever thread drains them (the cell's turns). Dropping the row kills the cell, so a verdict
+/// staged and not drained is not delivered, and takes the watch out of its table; a call running
+/// on another thread keeps the callback until it returns, and the callback is let go of then.
+/// [`Self::retire`] does the same and hands back what waits for that letting go, which a holder
+/// that must free what the callback holds before it returns waits on unless the call is its own.
+#[must_use = "a matching listener row takes its watch out of the table when it is dropped"]
+#[non_exhaustive]
+pub struct MatchingListenerRow<R: SessionRuntime = TokioRuntime> {
+    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+    watch: u64,
+    scope: MatchingScope,
+    keyexpr: String,
+    #[cfg(all(
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    cell: MatchingListenerCell<R>,
+    #[cfg(all(
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    let_go: Arc<LetGo>,
+}
+
+impl<R: SessionRuntime> MatchingListenerRow<R> {
+    #[cfg(all(
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    pub(super) fn new(
+        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
+        watch: u64,
+        scope: MatchingScope,
+        keyexpr: String,
+        cell: MatchingListenerCell<R>,
+        let_go: Arc<LetGo>,
+    ) -> Self {
+        Self {
+            observer,
+            watch,
+            scope,
+            keyexpr,
+            cell,
+            let_go,
+        }
+    }
+
+    /// The key the watch is over: the publisher's or the querier's.
+    pub fn keyexpr(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// Take the row out as its drop does, and hand back what waits until its callback has been
+    /// let go of.
+    pub fn retire(self) -> MatchingRowRelease {
+        #[cfg(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        let release = MatchingRowRelease {
+            let_go: Arc::clone(&self.let_go),
+        };
+        #[cfg(not(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        )))]
+        let release = MatchingRowRelease {};
+        drop(self);
+        release
+    }
+
+    /// What the row's wait reads, for a test that holds a call until the wait runs.
+    #[cfg(all(
+        test,
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    pub(super) fn let_go(&self) -> Arc<LetGo> {
+        Arc::clone(&self.let_go)
+    }
+}
+
+impl<R: SessionRuntime> Drop for MatchingListenerRow<R> {
+    fn drop(&mut self) {
+        // Read in every build: without the registries the scope has no value and the match
+        // below has no arm.
+        let _ = (&self.observer, self.watch, &self.keyexpr);
+        #[cfg(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        self.cell.kill();
+        let scope = self.scope;
+        match scope {
+            #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
+            MatchingScope::RemoteSubscribers => {
+                R::with_mutex_mut(&*self.observer, |obs| {
+                    obs.with_app(|app| {
+                        app.remote_subscribers
+                            .undeclare_matching_listener(self.watch)
+                    })
+                });
+            }
+            #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
+            MatchingScope::RemoteQueryables => {
+                R::with_mutex_mut(&*self.observer, |obs| {
+                    obs.with_app(|app| {
+                        app.remote_queryables
+                            .undeclare_matching_listener(self.watch)
+                    })
+                });
+            }
+        }
+    }
+}
+
+/// What waits until a retired [`MatchingListenerRow`]'s callback has been let go of: at once when
+/// no call of it ran, else as the call running on another thread returns. A holder retiring the row
+/// from inside a call of it, or of anything that call waits for, does not wait: the callback is let
+/// go of as that call returns.
+#[must_use = "a release that is not waited on frees nothing sooner"]
+pub struct MatchingRowRelease {
+    #[cfg(all(
+        feature = "session-matching",
+        any(feature = "declare-subscriber", feature = "declare-queryable")
+    ))]
+    let_go: Arc<LetGo>,
+}
+
+impl MatchingRowRelease {
+    /// Wait until the callback has been let go of.
+    pub fn wait(self) {
+        #[cfg(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        self.let_go.wait();
+    }
+}
+
+/// What one link was asked for a [`MatchingListenerRow`]: an `Interest` in the declarations the
+/// watch counts, whose drop sends the link its `Interest(Final)` and leaves the row registered. It
+/// holds its session weakly: once the session is gone its peer has seen it close, which ended the
+/// interest, and nothing is sent. A build without `declare-interest` asks nothing and sends
+/// nothing. Made by [`Session::announce_matching_row`].
+#[must_use = "a matching listener announcement ends its interest when it is dropped"]
+#[non_exhaustive]
+pub struct MatchingListenerAnnouncement<R: SessionRuntime = TokioRuntime, T: TimeSource = TokioTime>
+{
+    session: WeakSession<R, T, Unicast>,
+    interest_id: u64,
+}
+
+impl<R: SessionRuntime, T: TimeSource> MatchingListenerAnnouncement<R, T> {
+    /// The id of the `Interest` the link was sent (`0` where none was sent).
+    pub fn interest_id(&self) -> u64 {
+        self.interest_id
+    }
+}
+
+impl<R: SessionRuntime, T: TimeSource> Drop for MatchingListenerAnnouncement<R, T> {
+    fn drop(&mut self) {
+        #[cfg(all(
+            feature = "session-matching",
+            feature = "declare-interest",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        if let Some(session) = self.session.upgrade() {
+            session.actions().send_interest_final(self.interest_id);
+        }
+        #[cfg(not(all(
+            feature = "session-matching",
+            feature = "declare-interest",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        )))]
+        let _ = (&self.session, self.interest_id);
+    }
+}
+
+impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
+    /// Ask this session's link for the declarations `row` counts: an `Interest` in the
+    /// subscribers (a publisher's row) or the queryables (a querier's) on the row's key, current
+    /// and future, under an interest id of this session (the node's, when its links share one
+    /// space), recorded for the reconnect replay and sent as one step, as
+    /// [`Publisher::declare_matching_listener`](super::Publisher::declare_matching_listener)
+    /// asks. Refused with [`MatchingListenerError::IdsExhausted`] when no interest id is left and
+    /// [`MatchingListenerError::Wire`] when the send fails; the row is left as it was. A build
+    /// without `declare-interest` asks nothing; one without the registries refuses with
+    /// [`MatchingListenerError::FeatureDisabled`].
+    pub fn announce_matching_row(
+        &self,
+        row: &MatchingListenerRow<R>,
+    ) -> Result<MatchingListenerAnnouncement<R, T>, MatchingListenerError> {
+        #[cfg(all(
+            feature = "session-matching",
+            feature = "declare-interest",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        {
+            use wz_session_core::interest_build::InterestKinds;
+            let interest_id = u64::from(
+                self.actions()
+                    .alloc_next_interest_id()
+                    .ok_or(MatchingListenerError::IdsExhausted)?,
+            );
+            let keyexpr = Some(row.keyexpr());
+            let scope = row.scope;
+            let kinds = match scope {
+                #[cfg(feature = "declare-subscriber")]
+                MatchingScope::RemoteSubscribers => InterestKinds::SUBSCRIBERS,
+                #[cfg(feature = "declare-queryable")]
+                MatchingScope::RemoteQueryables => InterestKinds::QUERYABLES,
+            };
+            self.actions()
+                .declare_matching_interest_recorded(
+                    interest_id,
+                    wz_session_core::session_actions::InterestAsk {
+                        kinds,
+                        current: true,
+                        future: true,
+                        aggregate: false,
+                    },
+                    /*keyexpr_mapping_id=*/ 0,
+                    keyexpr,
+                    || {
+                        let interest = match scope {
+                            #[cfg(feature = "declare-subscriber")]
+                            MatchingScope::RemoteSubscribers => {
+                                wz_session_core::interest_build::build_interest_subscribers(
+                                    interest_id,
+                                    /*current=*/ true,
+                                    /*future=*/ true,
+                                    /*keyexpr_mapping_id=*/ 0,
+                                    keyexpr,
+                                )
+                            }
+                            #[cfg(feature = "declare-queryable")]
+                            MatchingScope::RemoteQueryables => {
+                                wz_session_core::interest_build::build_interest_queryables(
+                                    interest_id,
+                                    /*current=*/ true,
+                                    /*future=*/ true,
+                                    /*keyexpr_mapping_id=*/ 0,
+                                    keyexpr,
+                                )
+                            }
+                        };
+                        interest
+                            .map_err(wz_session_core::send_wire_error::SendWireError::Codec)
+                            .and_then(|interest| {
+                                self.send_network_message(
+                                    wz_session_core::network_message::NetworkMessage::Interest(
+                                        interest,
+                                    ),
+                                    /*reliable=*/ true,
+                                    /*express=*/ false,
+                                )
+                            })
+                    },
+                )
+                .map_err(MatchingListenerError::Wire)?;
+            Ok(MatchingListenerAnnouncement {
+                session: self.downgrade(),
+                interest_id,
+            })
+        }
+        #[cfg(all(
+            feature = "session-matching",
+            not(feature = "declare-interest"),
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        {
+            let _ = row;
+            Ok(MatchingListenerAnnouncement {
+                session: self.downgrade(),
+                interest_id: 0,
+            })
+        }
+        #[cfg(not(all(
+            feature = "session-matching",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        )))]
+        {
+            let _ = row;
+            Err(MatchingListenerError::FeatureDisabled)
+        }
+    }
+}
+
 /// Typed reject from `declare_matching_listener`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchingListenerError {

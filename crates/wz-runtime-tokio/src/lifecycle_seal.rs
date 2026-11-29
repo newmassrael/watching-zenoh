@@ -165,7 +165,7 @@ mod tests {
         let command = Command {
             verb: Verb::Status,
             node,
-            object: Object {
+            object: Object::Peer {
                 peer: zid(PEER),
                 generation: None,
             },
@@ -190,8 +190,9 @@ mod tests {
         let verifier =
             lifecycle_seal_with_echo(&node, &grants(&[commander]), key, echo).expect("a verifier");
 
+        let first_bytes = status(&signer, zid(&node), 1, None);
         let first = verifier
-            .verify(&status(&signer, zid(&node), 1, None))
+            .verify(&first_bytes)
             .expect("a command for this node verifies");
         assert_eq!(first.sealed().commander, commander);
         assert_eq!(
@@ -199,13 +200,13 @@ mod tests {
             Err(SealRefused::EchoRequired { echo })
         );
 
-        let repeat = verifier
-            .verify(&status(&signer, zid(&node), 2, Some(echo)))
-            .expect("the repeat verifies");
+        let repeat_bytes = status(&signer, zid(&node), 2, Some(echo));
+        let repeat = verifier.verify(&repeat_bytes).expect("the repeat verifies");
         assert_eq!(verifier.check(repeat.sealed()), Ok(()));
         assert!(verifier.take(repeat).is_ok(), "the repeat is taken");
+        let again_bytes = status(&signer, zid(&node), 2, Some(echo));
         let again = verifier
-            .verify(&status(&signer, zid(&node), 2, Some(echo)))
+            .verify(&again_bytes)
             .expect("the same command verifies");
         assert_eq!(
             verifier.check(again.sealed()),
@@ -335,9 +336,8 @@ mod tests {
             let (key, node) = node_key();
             let verifier =
                 lifecycle_seal_from_os_entropy(&node, &granted, key).expect("a verifier");
-            let verified = verifier
-                .verify(&status(&signer, zid(&node), 1, None))
-                .expect("verifies");
+            let bytes = status(&signer, zid(&node), 1, None);
+            let verified = verifier.verify(&bytes).expect("verifies");
             match verifier.check(verified.sealed()) {
                 Err(SealRefused::EchoRequired { echo }) => echo,
                 other => panic!("a started node challenges a new commander: {other:?}"),

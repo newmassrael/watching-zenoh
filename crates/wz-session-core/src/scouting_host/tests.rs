@@ -21,6 +21,14 @@ fn the_multicast_locator_grammar_is_exact() {
         Some((IpAddr::from([0xff05, 0, 0, 0, 0, 0, 0, 0x231]), 7446))
     );
     assert!(parse_multicast_locator("udp/ff05::231:7446").is_none());
+    // A scope is read and left out of the group, a config part refuses the locator, and an octet
+    // written with a leading zero is no address, as `SocketAddr`'s own reader answers each.
+    assert_eq!(
+        parse_multicast_locator("udp/[ff02::1%3]:7446"),
+        Some((IpAddr::from([0xff02, 0, 0, 0, 0, 0, 0, 1]), 7446))
+    );
+    assert!(parse_multicast_locator("udp/224.0.0.224:7446#iface=lo").is_none());
+    assert!(parse_multicast_locator("udp/224.0.0.010:7446").is_none());
 }
 
 fn hello(zid: u8) -> ScoutedHello {

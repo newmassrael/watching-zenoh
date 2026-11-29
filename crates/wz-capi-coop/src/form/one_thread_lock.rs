@@ -16,7 +16,6 @@
 //! the first against the build's contract fails there too.
 
 use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -36,31 +35,21 @@ pub(crate) struct OneThreadLock<T> {
 unsafe impl<T: Send> Sync for OneThreadLock<T> {}
 
 impl<T> OneThreadLock<T> {
-    /// A clear flag made in `place`, before the value `make` writes in the place it is handed
-    /// and lends back. A maker that lends back anything but the place it was handed has not
-    /// written it there, and is refused with a panic.
+    /// A clear flag made in `place`, and the place of its value handed back for the caller to
+    /// write there (`LockForm::init_lock_at`).
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is
-    /// overwritten without being dropped.
-    pub(super) unsafe fn init_at(
-        place: NonNull<Self>,
-        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
-    ) {
+    /// overwritten without being dropped; the caller writes a whole `T` at the place handed back
+    /// before the lock is taken or dropped.
+    pub(super) unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
         let at = place.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract), so each field is
-        // too, and each is written once: the value in its cell (`UnsafeCell<T>` and
-        // `MaybeUninit<T>` each have the layout of `T`) by `make`, which lent the cell back and
-        // so wrote it.
+        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the flag is
+        // written once, and the value's place lies inside `at` (`UnsafeCell<T>` has the layout of
+        // `T`), so it is not null.
         unsafe {
             addr_of_mut!((*at).held).write(AtomicBool::new(false));
-            let cell = &mut *addr_of_mut!((*at).value).cast::<MaybeUninit<T>>();
-            let field: *const T = cell.as_ptr();
-            let made: *const T = make(cell);
-            assert!(
-                core::ptr::eq(made, field),
-                "the value is written in the place it was handed"
-            );
+            NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
         }
     }
 
@@ -149,24 +138,23 @@ impl<T> Drop for OneThreadGuard<'_, T> {
 mod tests {
     use super::OneThreadLock;
 
-    /// A lock made in place is clear and holds the value written in its own place. Turned red by
-    /// a make that writes the value anywhere but inside the lock, or leaves the flag set.
+    /// A lock made in place is clear and holds the value written at the place it handed back,
+    /// inside its own. Turned red by a place handed back anywhere but inside the lock, or a make
+    /// that leaves the flag set.
     #[test]
     fn a_lock_made_in_place_holds_the_value_written_there() {
         let mut place = core::mem::MaybeUninit::<OneThreadLock<[u8; 32]>>::uninit();
         let start = place.as_ptr() as usize;
         let lock_bytes = start..start + core::mem::size_of::<OneThreadLock<[u8; 32]>>();
-        let mut handed = 0usize;
-        // SAFETY: the place is valid for writes of the lock, which stays there.
-        unsafe {
-            OneThreadLock::init_at(
+        // SAFETY: the place is valid for writes of the lock, which stays there; the value is
+        // written at the place handed back before the lock is taken.
+        let handed = unsafe {
+            let value = OneThreadLock::init_lock_at(
                 core::ptr::NonNull::from(&mut place).cast::<OneThreadLock<[u8; 32]>>(),
-                |value: &mut core::mem::MaybeUninit<[u8; 32]>| {
-                    handed = value.as_ptr() as usize;
-                    value.write([3; 32])
-                },
             );
-        }
+            value.as_ptr().write([3; 32]);
+            value.as_ptr() as usize
+        };
         assert!(
             lock_bytes.contains(&handed),
             "the value is written inside the lock's place"

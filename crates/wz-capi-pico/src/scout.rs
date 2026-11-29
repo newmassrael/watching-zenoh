@@ -1026,16 +1026,24 @@ impl<'a> ScoutConfig<'a> {
         // has no use for Unicode's, whose table a trim of it links.
         let get = |key: u8| cfg.and_then(|c| c.get(key)).map(str::trim_ascii);
         Ok(Self {
-            what: get(Z_CONFIG_SCOUTING_WHAT_KEY)
-                .and_then(|s| s.parse::<u8>().ok())
+            // A number past a byte states no mask, as `u8`'s own reader refuses it.
+            what: config_number(get(Z_CONFIG_SCOUTING_WHAT_KEY))
+                .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or(SCOUTING_WHAT_DEFAULT),
-            budget_ms: get(Z_CONFIG_SCOUTING_TIMEOUT_KEY)
-                .and_then(|s| s.parse::<u64>().ok())
+            budget_ms: config_number(get(Z_CONFIG_SCOUTING_TIMEOUT_KEY))
                 .unwrap_or(SCOUTING_TIMEOUT_DEFAULT_MS),
             locator: get(Z_CONFIG_MULTICAST_LOCATOR_KEY).unwrap_or(MULTICAST_LOCATOR_DEFAULT),
             zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
         })
     }
+}
+
+/// A scout config's number, as `str::parse` reads an unsigned one, or `None` for a value that
+/// states none. Out of line: both numeric keys are read through it, where a reader of each width
+/// inlined at each was a copy of the integer reader for each.
+#[inline(never)]
+fn config_number(text: Option<&str>) -> Option<u64> {
+    text?.parse::<u64>().ok()
 }
 
 /// The locators a `z_open` whose config names none opens on: pico's `_z_locators_by_scout`,
@@ -1377,6 +1385,25 @@ mod tests {
             Ok((SCOUTING_WHAT_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS)),
             "a no-break space is no ASCII whitespace"
         );
+    }
+
+    /// The scout's `what` is the number its value names when it fits a byte, read as `u8`'s own
+    /// reader reads it (leading zeros and a `+` taken), and a number past a byte states none and
+    /// leaves pico's default. Turned red by a mask cut to its low byte, which would scout for
+    /// another set of roles than none.
+    #[test]
+    fn a_scout_mask_is_its_number_when_it_fits_a_byte() {
+        let what = |text: &str| {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_SCOUTING_WHAT_KEY, text);
+            ScoutConfig::read(Some(&cfg)).map(|read| read.what)
+        };
+        assert_eq!(what("0003"), Ok(3));
+        assert_eq!(what("+3"), Ok(3));
+        assert_eq!(what("255"), Ok(255));
+        assert_eq!(what("256"), Ok(SCOUTING_WHAT_DEFAULT));
+        assert_eq!(what("-1"), Ok(SCOUTING_WHAT_DEFAULT));
+        assert_eq!(what(""), Ok(SCOUTING_WHAT_DEFAULT));
     }
 
     /// `z_scout` with a stated id the open refuses answers `Z_ERR_INVALID` before it scouts: the

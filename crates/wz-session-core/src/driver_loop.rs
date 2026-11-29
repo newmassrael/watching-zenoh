@@ -845,7 +845,29 @@ mod lent_delivery {
         let mut record = new_record_buf();
         let mut walked = 0usize;
         try_for_each_record(&batch, &mut record, RecordForm::LentControl, |one| {
-            report_lent_record(one, reliable, sn, priority, &mut *on_event);
+            report_lent_record(
+                one,
+                reliable,
+                sn,
+                priority,
+                #[cfg(all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "session-unicast",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate"),
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                None,
+                &mut *on_event,
+            );
             walked += 1;
             Ok(())
         })
@@ -1519,7 +1541,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn sent_by(mut self, sender: u64) -> Self {
         self.sender = sender;
@@ -1538,7 +1564,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(not(feature = "transport-stats"), feature = "reassembly"),
         not(feature = "routing-namespace"),
         not(feature = "multicast-declarations"),
-        not(feature = "multicast-ingress-gate")
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
     ))]
     pub(crate) fn past_sender_bound(mut self) -> Self {
         self.past_sender_bound = true;
@@ -1776,6 +1806,49 @@ pub trait EventSink {
     /// keeps `message` with it, for as long as it reads them there: no chain is staged into its
     /// buffer until it drops. Defaults to dropping it, which gives the buffer back at once.
     fn end_rejoined(&mut self, _message: crate::byte_cells::KeptBytes) {}
+
+    /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
+    /// before the next is decoded: how far the walk read, and whether it stopped before a record
+    /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined
+    /// message of a face is read through, a link's and a group's member's alike.
+    // Out of line and over the sink's own type: a link's read reaches it directly, and the group's
+    // receive, which holds the sink as an object, through the sink's table, so the session's sink
+    // has one record walk whichever face the payload came by, and no caller takes a copy of it.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))]
+    #[inline(never)]
+    fn walk_lent(
+        &mut self,
+        walk: LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        walk_lent_payload(walk, self)
+    }
 }
 
 impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
@@ -1784,16 +1857,149 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
     }
 }
 
+/// The sink of a step that reads nothing, such as a stopped session's last step, which sends its
+/// Close and returns before any receive: every event is let go of, and a payload handed to its
+/// walk is passed over unread. A host that holds the session's sink as an object hands this one
+/// where it has no sink of its own, so the object's table adds no second record walk beside the
+/// session's sink's.
+pub struct Unread;
+
+impl EventSink for Unread {
+    fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+    // Passed over whole and not stopped: no record of it is lent, so none is counted either.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))]
+    fn walk_lent(
+        &mut self,
+        walk: LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        Ok((walk.payload.len(), false))
+    }
+}
+
+/// The sink of one datagram's read, the one type every face's receive hands its walk: what is
+/// read goes to the session's sink `sink`, and whether another record is taken is the session's
+/// to say, whichever face the datagram came by. Whether the datagram stays where it lies when the
+/// read stops (`holds`) is the receive half's, read once for the datagram, since only the
+/// receive knows whether it lends the same bytes again.
+#[cfg(feature = "rx-in-place")]
+pub struct ReadSink<'a, F: ?Sized> {
+    holds: bool,
+    sink: &'a mut F,
+}
+
+#[cfg(feature = "rx-in-place")]
+impl<'a, F: EventSink + ?Sized> ReadSink<'a, F> {
+    /// The read of a datagram its receive keeps (`holds`) or not, into `sink`.
+    pub fn new(holds: bool, sink: &'a mut F) -> Self {
+        Self { holds, sink }
+    }
+}
+
+#[cfg(feature = "rx-in-place")]
+impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        self.sink.event(event)
+    }
+
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        self.sink.record(record)
+    }
+
+    fn takes_another(&mut self) -> bool {
+        self.sink.takes_another()
+    }
+
+    fn end_records(&mut self) {
+        self.sink.end_records()
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.holds
+    }
+
+    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
+        self.sink.lend_rejoined(message)
+    }
+
+    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
+        self.sink.end_rejoined(message)
+    }
+
+    // The session's sink walks the records: a read's sink adds nothing the walk reads, so every
+    // face's read reaches the one walk of the session's sink.
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                all(
+                    feature = "session-unicast",
+                    feature = "alloc",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "rx-lent-control",
+            not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+        )
+    ))]
+    #[inline]
+    fn walk_lent(
+        &mut self,
+        walk: LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        self.sink.walk_lent(walk)
+    }
+}
+
 /// Hand one record a walk LENT ([`crate::network_message::try_for_each_record`]) to
 /// `sink` as the record it carries ([`EventSink::record`]), with the carrying frame's
-/// own reliability, SN and priority. The one place a lent record is handed on, shared by
-/// the unicast receive path and the multicast one, so a Push is delivered the same
-/// whichever transport it arrived on.
+/// own reliability, SN and priority, as `lent_in_place` makes it. The one place a lent record
+/// is handed on as it is, shared by the unicast receive path and the multicast one, so a Push is
+/// delivered the same whichever transport it arrived on.
 ///
-/// A record the walk read and judged and no consumer reads further
-/// ([`WalkedRecord::Skipped`](crate::network_message::WalkedRecord::Skipped)) raises
-/// no event. An OWNED record is the caller's (it builds the outcome that reports it),
-/// so it is not handled here.
+/// Where the build keeps a group's members apart, `member` is the column of the member that sent
+/// it (`scope_lent_record`), `None` for a link's record.
 ///
 /// Its callers are the unicast walk (`drive`, which is `session-unicast`) and the
 /// multicast walk of a build with no allocator; a test build that has neither carries
@@ -1811,15 +2017,99 @@ impl<F: FnMut(IterationEvent<'_, '_>) + ?Sized> EventSink for F {
         feature = "rx-lent-control"
     )
 ))]
-// Its arguments are read by the arm of a kind the build reads; a slot build that reads none has no arm.
-#[allow(unused_variables)]
 pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, '_>,
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    member: Option<&mut crate::multicast_member_scope::MemberDeclarations>,
     sink: &mut S,
 ) {
+    if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "session-unicast",
+            feature = "rx-lent-control",
+            any(not(feature = "transport-stats"), feature = "reassembly"),
+            not(feature = "routing-namespace"),
+            not(feature = "multicast-declarations"),
+            not(feature = "multicast-ingress-gate"),
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        let mut scoped = None;
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "session-unicast",
+            feature = "rx-lent-control",
+            any(not(feature = "transport-stats"), feature = "reassembly"),
+            not(feature = "routing-namespace"),
+            not(feature = "multicast-declarations"),
+            not(feature = "multicast-ingress-gate"),
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        let record = match member {
+            Some(member) => scope_lent_record(record, member, &mut scoped),
+            None => record,
+        };
+        sink.record(record);
+    }
+}
+
+/// The record a walk LENT ([`crate::network_message::try_for_each_record`]) carries, with the
+/// carrying frame's own reliability, SN and priority: the one place a lent record becomes its
+/// [`InPlaceRecord`].
+///
+/// A record the walk read and judged and no consumer reads further
+/// ([`WalkedRecord::Skipped`](crate::network_message::WalkedRecord::Skipped)) is none. An OWNED
+/// record is the caller's (it builds the outcome that reports it), so it is none here too.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "session-unicast",
+        all(feature = "session-multicast", not(feature = "alloc"))
+    ),
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "rx-lent-control"
+    )
+))]
+// Its arguments are read by the arm of a kind the build reads; a slot build that reads none has no arm.
+#[allow(unused_variables)]
+// Inlined at each walk, so a link's walk hands its record on in one body as before.
+#[inline(always)]
+pub(crate) fn lent_in_place<'r, 'f>(
+    one: crate::network_message::WalkedRecord<'r, 'f>,
+    reliable: bool,
+    sn: u64,
+    priority: crate::qos::Priority,
+) -> Option<InPlaceRecord<'r, 'f>> {
     use crate::network_message::WalkedRecord;
     match one {
         // Owned: the caller's, see above.
@@ -1827,7 +2117,7 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "alloc",
             any(test, not(feature = "rx-lent-control"), feature = "routing-namespace")
         ))]
-        WalkedRecord::Owned(_) => {}
+        WalkedRecord::Owned(_) => None,
         #[cfg(all(
             feature = "codec-push",
             any(
@@ -1839,10 +2129,10 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             )
         ))]
         WalkedRecord::Push(push) => {
-            sink.record(InPlaceRecord::push_of_frame(push, reliable, sn, priority))
+            Some(InPlaceRecord::push_of_frame(push, reliable, sn, priority))
         }
         #[cfg(feature = "codec-request")]
-        WalkedRecord::Request(request) => sink.record(InPlaceRecord::request_of_frame(
+        WalkedRecord::Request(request) => Some(InPlaceRecord::request_of_frame(
             request, reliable, sn, priority,
         )),
         #[cfg(all(
@@ -1855,7 +2145,7 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
                 feature = "rx-response"
             )
         ))]
-        WalkedRecord::Response(response) => sink.record(InPlaceRecord::response_of_frame(
+        WalkedRecord::Response(response) => Some(InPlaceRecord::response_of_frame(
             response, reliable, sn, priority,
         )),
         // The control records, lent as the data records are (`rx-lent-control`).
@@ -1864,7 +2154,7 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "codec-declare",
             feature = "rx-control"
         ))]
-        WalkedRecord::Declare(declare) => sink.record(InPlaceRecord::declare_of_frame(
+        WalkedRecord::Declare(declare) => Some(InPlaceRecord::declare_of_frame(
             declare, reliable, sn, priority,
         )),
         #[cfg(all(
@@ -1872,11 +2162,11 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "codec-response-final",
             feature = "rx-response"
         ))]
-        WalkedRecord::ResponseFinal(response_final) => sink.record(
+        WalkedRecord::ResponseFinal(response_final) => Some(
             InPlaceRecord::response_final_of_frame(response_final, reliable, sn, priority),
         ),
         #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
-        WalkedRecord::Interest(interest) => sink.record(InPlaceRecord::interest_of_frame(
+        WalkedRecord::Interest(interest) => Some(InPlaceRecord::interest_of_frame(
             interest, reliable, sn, priority,
         )),
         // Read and judged, and nothing reads it further: no event, and the walk
@@ -1887,9 +2177,9 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
             feature = "transport-stats",
             feature = "alloc"
         ))]
-        WalkedRecord::Oam(_) => {}
+        WalkedRecord::Oam(_) => None,
         #[cfg(feature = "rx-lent-control")]
-        WalkedRecord::Skipped => {}
+        WalkedRecord::Skipped => None,
     }
 }
 
@@ -1909,47 +2199,106 @@ pub(crate) fn report_lent_record<S: EventSink + ?Sized>(
 /// The walk takes no session and holds one record at a time, so it allocates nothing
 /// whatever the peer put in the payload.
 ///
-/// The multicast receive path of a build with no allocator, and of a heap build whose every
+/// A link's walk where the build lends every record, the multicast receive path of a build with
+/// no allocator, and that of a heap build whose every
 /// record is lent (`rx-lent-control`) and that reads a unicast frame where it lies, whose readers
 /// this walk shares; any other heap build decodes a batch owned (`multicast_rx`). A build with the
 /// counters of `transport-stats` lends here only the datagrams its transport keeps, and hands
 /// `counted` each record it lends, as the unicast walk does.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "session-multicast",
-    any(
-        all(feature = "session-slot", not(feature = "alloc")),
-        all(
-            feature = "session-unicast",
-            feature = "alloc",
-            feature = "rx-lent-control",
-            any(not(feature = "transport-stats"), feature = "reassembly"),
-            not(feature = "routing-namespace"),
-            not(feature = "multicast-declarations"),
-            not(feature = "multicast-ingress-gate")
+///
+/// `walk` names the payload and what the carrying frame says of its records; its `member` is the
+/// column of the member that sent the payload, its declarations where the dispatcher keeps its
+/// members apart: each Declare is scoped by the member and every record goes under the member's
+/// tag (`scope_lent_record`). `None` (a link's records) hands each record on as it is.
+///
+/// Built where a link's walk lends every record or the group's receive (`multicast_rx`) is; its
+/// one caller is [`EventSink::walk_lent`], which both reach it through.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            all(
+                feature = "session-unicast",
+                feature = "alloc",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
         )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile",
+        feature = "rx-lent-control",
+        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
     )
 ))]
-pub(crate) fn walk_lent_payload(
-    payload: &[u8],
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
-    may_stop: bool,
-    on_event: &mut dyn EventSink,
-    #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
-        &crate::network_message::RecordClass<'_>,
-    ),
+pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
+    walk: LentWalk<'_>,
+    on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::network_message::{new_record_buf, try_for_each_record_while, RecordForm};
-    let mut record = new_record_buf();
+    use crate::network_message::{try_for_each_record_while, RecordForm};
+    // The record closure reads some of the walk's fields, the walk below is handed others.
+    let (payload, buffer) = (walk.payload, walk.record);
+    let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
+    #[cfg(feature = "alloc")]
+    let has_ext = walk.has_ext;
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    let mut member = walk.member;
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let counted = walk.counted;
     let mut dispatched = false;
     let walked = try_for_each_record_while(
         payload,
-        &mut record,
+        buffer,
         RecordForm::LentControl,
         |one| {
-            report_lent_record(one, reliable, sn, priority, &mut *on_event);
+            // One place makes the record and hands it on, whichever column it goes on with.
+            report_lent_record(
+                one,
+                reliable,
+                sn,
+                priority,
+                #[cfg(all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "session-unicast",
+                    feature = "rx-lent-control",
+                    any(not(feature = "transport-stats"), feature = "reassembly"),
+                    not(feature = "routing-namespace"),
+                    not(feature = "multicast-declarations"),
+                    not(feature = "multicast-ingress-gate"),
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                member.as_deref_mut(),
+                &mut *on_event,
+            );
             dispatched = true;
             // A host with no room for another record ends the walk before the next.
             Ok(!may_stop || on_event.takes_another())
@@ -1966,7 +2315,7 @@ pub(crate) fn walk_lent_payload(
             reliable,
             sn,
             messages: FrameRecords::new(),
-            has_ext: false,
+            has_ext,
             extensions: alloc::vec::Vec::new(),
             priority,
         }));
@@ -1978,6 +2327,214 @@ pub(crate) fn walk_lent_payload(
         }));
     }
     Ok(walked)
+}
+
+/// What a walk of a payload lent where it lies is handed ([`EventSink::walk_lent`]): the payload
+/// and the record buffer the walk passes around, the carrying frame's reliability, SN and
+/// priority, whether the walk may stop before a record the sink takes no further (a receive that
+/// keeps its datagram), and, by build, whether the frame carried an extension chain (an empty
+/// frame's report says so), the sending member's column and the counter of each record lent.
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            all(
+                feature = "session-unicast",
+                feature = "alloc",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile",
+        feature = "rx-lent-control",
+        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+    )
+))]
+pub struct LentWalk<'a> {
+    pub(crate) payload: &'a [u8],
+    pub(crate) record: &'a mut crate::network_message::RecordBuf,
+    pub(crate) reliable: bool,
+    pub(crate) sn: u64,
+    pub(crate) priority: crate::qos::Priority,
+    pub(crate) may_stop: bool,
+    #[cfg(feature = "alloc")]
+    pub(crate) has_ext: bool,
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
+}
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            all(
+                feature = "session-unicast",
+                feature = "alloc",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate")
+            )
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile",
+        feature = "rx-lent-control",
+        not(all(feature = "alloc", any(test, feature = "routing-namespace")))
+    )
+))]
+impl<'a> LentWalk<'a> {
+    /// The walk of `payload`'s records, of a frame of `reliable`, `sn` and `priority`, through
+    /// `record`, stopping before a record the sink takes no further where `may_stop`; handed no
+    /// member's column.
+    pub(crate) fn new(
+        payload: &'a [u8],
+        record: &'a mut crate::network_message::RecordBuf,
+        reliable: bool,
+        sn: u64,
+        priority: crate::qos::Priority,
+        may_stop: bool,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &'a mut dyn FnMut(
+            &crate::network_message::RecordClass<'_>,
+        ),
+    ) -> Self {
+        Self {
+            payload,
+            record,
+            reliable,
+            sn,
+            priority,
+            may_stop,
+            #[cfg(feature = "alloc")]
+            has_ext: false,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "session-unicast",
+                feature = "rx-lent-control",
+                any(not(feature = "transport-stats"), feature = "reassembly"),
+                not(feature = "routing-namespace"),
+                not(feature = "multicast-declarations"),
+                not(feature = "multicast-ingress-gate"),
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ))]
+            member: None,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted,
+        }
+    }
+
+    /// The same walk of a frame that carried an extension chain or not, `has_ext`, which a frame
+    /// with no record reports.
+    #[cfg(feature = "alloc")]
+    pub(crate) fn with_ext(self, has_ext: bool) -> Self {
+        Self { has_ext, ..self }
+    }
+
+    /// The same walk, each record handed under the column of the member that sent it, `member`.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "session-unicast",
+        feature = "rx-lent-control",
+        any(not(feature = "transport-stats"), feature = "reassembly"),
+        not(feature = "routing-namespace"),
+        not(feature = "multicast-declarations"),
+        not(feature = "multicast-ingress-gate"),
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn with_member(
+        self,
+        member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
+    ) -> Self {
+        Self { member, ..self }
+    }
+}
+
+/// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
+/// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
+/// borrow, one past the ids it may hold marked so, and every record under the member's tag, as the
+/// owned form scopes a batch (`MulticastDispatcher::apply_member_scope`).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "session-unicast",
+    feature = "rx-lent-control",
+    any(not(feature = "transport-stats"), feature = "reassembly"),
+    not(feature = "routing-namespace"),
+    not(feature = "multicast-declarations"),
+    not(feature = "multicast-ingress-gate"),
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+fn scope_lent_record<'a, 'f>(
+    record: InPlaceRecord<'a, 'f>,
+    member: &mut crate::multicast_member_scope::MemberDeclarations,
+    scoped: &'a mut Option<wz_codecs::lent::Declare<'f>>,
+) -> InPlaceRecord<'a, 'f> {
+    use crate::multicast_member_scope::PastBound;
+    let tag = member.tag();
+    match record.declare().map(|declare| member.scope_lent(declare)) {
+        Some(Ok(Some(declare))) => {
+            let declare: &'a wz_codecs::lent::Declare<'f> = scoped.insert(declare);
+            InPlaceRecord::declare_of_frame(
+                declare,
+                record.reliable(),
+                record.sn(),
+                record.priority(),
+            )
+            .sent_by(tag)
+        }
+        Some(Err(PastBound)) => record.past_sender_bound().sent_by(tag),
+        Some(Ok(None)) | None => record.sent_by(tag),
+    }
 }
 
 /// Build the [`DriverLoopOutcome`] a completed reassembly chain re-enters

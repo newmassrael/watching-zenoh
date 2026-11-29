@@ -1112,14 +1112,16 @@ pub const SCOUTING_WHAT_DEFAULT: u8 = 0x03;
 pub const SCOUT_TICK_MS: u64 = 50;
 
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
-/// writes it (`udp/[ff05::231]:7446`).
+/// writes it (`udp/[ff05::231]:7446`). The address is read by the image's one reader of address
+/// text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s `FromStr`
+/// reads, so a scout links no second reader of it.
 ///
 /// `None` for anything a UDP scouting window cannot bind, so an unsupported locator FAILS the
 /// scout rather than silently falling back to the default group: a scout that searches somewhere
 /// the caller did not ask about is worse than an error.
 pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
     let rest = locator.strip_prefix("udp/")?;
-    let addr: core::net::SocketAddr = rest.parse().ok()?;
+    let addr = crate::address_text::read_socket_addr(rest.as_bytes())?;
     Some((addr.ip(), addr.port()))
 }
 

@@ -150,8 +150,9 @@ impl Drop for QueryableSink {
     }
 }
 
-/// One leg of a get: it reads each reply that leg delivers, and dropping it is that leg's end
-/// (its final, its timeout, the loss of its face, its cancellation), whichever comes first. Called
+/// The one callback of a get: it reads each reply any leg of the get delivers, and dropping it is
+/// the get's end (its last leg's final, its timeout, the loss of its faces, its cancellation, with
+/// its issue returned), whichever comes last ([`crate::SessionEngine::get_on_wire`]). Called
 /// through a shared borrow, from any thread and at any depth, as a subscriber's callback is
 /// ([`crate::SubscriberSink`]).
 pub enum ReplyCallback {
@@ -181,7 +182,7 @@ unsafe impl Sync for ReplyCallback {}
 
 impl ReplyCallback {
     /// A C program's closure: `call` with `context` for each reply, and `drop` with `context`
-    /// once, at the leg's end.
+    /// once, at the get's end.
     ///
     /// # Safety
     /// As [`crate::SubscriberSink::raw`]'s.
@@ -220,7 +221,7 @@ impl Drop for ReplyCallback {
             ..
         }) = *self
         {
-            // SAFETY: `Self::raw`'s contract: this is its one drop, at the leg's end.
+            // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
             unsafe { drop(context) };
         }
     }

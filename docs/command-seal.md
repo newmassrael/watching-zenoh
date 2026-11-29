@@ -56,14 +56,21 @@ COSE_Key = {                        ; RFC 9052 section 7, RFC 9053 section 7.1.1
 }
 
 Payload = [
-    verb:    "open" / "open_passive" / "close" / "reset" / "status",
+    verb:    "open" / "open_passive" / "close" / "reset" / "status" / "configure",
     node:    bstr .size 16,         ; the commanded node's zid, sixteen-byte form
-    object:  [
-        peer:       bstr .size 16,  ; the peer the verb acts on
-        generation: uint / null,    ; a reset's generation; null for every other verb
-    ],
+    object:  Peer-Object / Write-Object, ; Write-Object for "configure", Peer-Object otherwise
     counter: uint,                  ; above every counter this commander sealed before
     ? echo:  bstr .size 16,         ; the node's echo, when the command repeats one refused for it
+]
+
+Peer-Object = [
+    peer:       bstr .size 16,      ; the peer the verb acts on
+    generation: uint / null,        ; a reset's generation; null for every other verb
+]
+
+Write-Object = [                    ; decision D22
+    key:   tstr .size (1..128),     ; the key written, as written
+    value: bstr .size 32,           ; the SHA-256 of the value, which the query carries as its payload
 ]
 ```
 
@@ -104,10 +111,13 @@ or the SPKI bytes themselves), and each was weighed:
 
 ### Sizes
 
-Every item of the protected header has a fixed size, so it is 83 bytes. The payload is at most 77
-bytes (a reset whose generation and counter each take eight, carrying an echo), the Sig_structure
-at most 177 and the whole object at most 233 (`MAX_SEALED_LEN`); without an echo each is 17 bytes
-less. A node opens one on its stack with no allocator.
+Every item of the protected header has a fixed size, so it is 83 bytes. The payload of a peer
+verb is at most 77 bytes (a reset whose generation and counter each take eight, carrying an echo),
+its Sig_structure at most 177 and the whole object at most 233. A write's key is at most 128 bytes
+(`MAX_KEY_LEN`, the bound of the admin image's key expressions), so a write's payload is at most
+219 bytes, its Sig_structure at most 319 and the whole object at most 375 (`MAX_SEALED_LEN`, the
+bound of every command); without an echo each is 17 bytes less. A node opens one on its stack with
+no allocator, in buffers of those bounds.
 
 ### A worked object
 
@@ -125,7 +135,7 @@ first that fails:
 | Check | Refusal |
 | --- | --- |
 | a head not in its deterministic form (an argument longer than needed, an indefinite length) | `NonCanonical` |
-| anything not the format: another item or count, map keys out of order, an unknown verb, a generation on a verb that takes none or none on a reset, a zid not of 16 bytes, a detached payload, a non-empty unprotected header, an untagged object, bytes after it | `Malformed` |
+| anything not the format: another item or count, map keys out of order, an unknown verb, a generation on a verb that takes none or none on a reset, a zid not of 16 bytes, a write's key empty, not UTF-8 or over 128 bytes, a digest not of 32 bytes, a detached payload, a non-empty unprotected header, an untagged object, bytes after it | `Malformed` |
 | an algorithm other than ES256 | `Algorithm` |
 | a key other than an EC2 P-256 key with both coordinates of 32 bytes | `Key` |
 | a node zid other than this node's | `WrongNode` |
@@ -241,7 +251,12 @@ lifecycle query that carries a sealed command, is written once for both profiles
    `open/passive/<peer>`), its peer is the key's peer (`zid_from_key_text` of the peer chunk),
    its generation is the key's for a reset and absent otherwise, and its node is the key's node
    (`verify_sealed` checked it against the node's own). A mismatch refuses
-   (`NotTheRequest`): a router must not move a sealed command onto another key.
+   (`NotTheRequest`): a router must not move a sealed command onto another key. A sealed write
+   (`configure`, decision D22) is the request `Command::Configure` whose key is the key it names,
+   character for character (`NotTheRequest` otherwise), and whose payload's SHA-256 is the
+   digest it signed (`NotTheValue` otherwise): a router must not move a sealed write onto another
+   value either. The monitor then judges the write by the node and the key, as a write that
+   arrived as a sample is judged, and the record keeps the first sixteen bytes of the digest.
 3. `Freshness::check`: a replay, or a granted commander with no counter yet and no echo, refuses,
    taking nothing. A commander with no slot passes to the monitor, which refuses it.
 4. The monitor judges the request with `Commander::Sealed(&sealed.commander)`. The entry point

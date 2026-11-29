@@ -37,7 +37,7 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::unicast_rx::RouterLend;
 
-use super::{EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession, WalkRefusal};
+use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
@@ -432,26 +432,14 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Begin a dial of `endpoint`, which the network answers later: of the address it names, or of
     /// a host it names at the addresses the network resolves it to, the one dial of every
-    /// endpoint ([`LinkSupervisor::begin_dial`]). [`TransportRefusal::Unreachable`] when the
-    /// endpoint does not parse, names a host no dial of a name reaches over these links, or the
-    /// network refuses the dial at once.
+    /// endpoint ([`LinkSupervisor::begin_dial`]). Refused with why when the endpoint does not
+    /// parse, names a host no dial of a name reaches over these links, or the network refuses the
+    /// dial at once; the caller, which knows which endpoint it handed, names it.
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, TransportRefusal> {
+    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
         self.links.begin_dial(endpoint)
-    }
-
-    /// The text of the endpoint a dial reaches: the session's, by its row, or the one the dial
-    /// named; empty for none.
-    pub fn endpoint_text<'a>(&'a self, endpoint: Option<&'a DialEndpoint>) -> &'a str {
-        endpoint.map_or("", |endpoint| endpoint.text(&self.endpoints))
-    }
-
-    /// The refusal the walk over the endpoints ends the session with: `refusal`, the text of
-    /// the endpoint it passed read in the session's texts now, once.
-    pub fn walk_refused(&self, refusal: &WalkRefusal) -> TransportRefusal {
-        refusal.with_text(self.endpoint_text(refusal.passed()))
     }
 
     /// A link to `endpoint` refused for want of a cell of the session's tables, as one past the
@@ -460,7 +448,7 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(never)]
     pub fn cells_exhausted(&self, endpoint: Option<&DialEndpoint>) -> TransportRefusal {
         TransportRefusal::Unreachable(EndpointRefusal::new(
-            self.endpoint_text(endpoint),
+            EndpointAt::of_dial(endpoint),
             Refusal::Link(LinkOpenError::Exhausted),
         ))
     }
@@ -584,25 +572,24 @@ impl<T: TransportFaces> TransportState<T> {
     /// (`parse_group_locator`). A member's link is reported by the endpoint the group was joined
     /// by, in a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins:
     /// the reading refuses an endpoint past its kind's bound before the group is joined, so no row
-    /// of this engine is held on the heap.
+    /// of this engine is held on the heap. Refused with why; the caller, which knows which of the
+    /// config's groups it handed, names it.
     #[cfg(feature = "group")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, TransportRefusal> {
-        let refused = |why| TransportRefusal::Group(EndpointRefusal::new(endpoint, why));
-        let group =
-            parse_group_locator(endpoint).map_err(|why| refused(Refusal::GroupEndpoint(why)))?;
+    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves, Refusal> {
+        let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
         let mut transport = self
             .links
             .links()
             .open_group(endpoint, &group)
-            .map_err(|why| refused(Refusal::Link(why)))?;
+            .map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
         // is joined with its two halves apart, as every stack of this engine gives them.
         let receive = transport
             .split_receive()
-            .ok_or_else(|| refused(Refusal::Link(LinkOpenError::Unsupported)))?;
+            .ok_or(Refusal::Link(LinkOpenError::Unsupported))?;
         Ok(GroupHalves { transport, receive })
     }
 
@@ -649,7 +636,8 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             let endpoint = self.endpoints.listen_text(row);
-            let refused = |why| TransportRefusal::Listen(EndpointRefusal::new(endpoint, why));
+            let refused =
+                |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
             let at =
                 parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
             // The key-wire form of a link taken on the port is the one stated for its endpoint
@@ -665,7 +653,7 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(not(feature = "listen"))]
         if self.endpoints.listens() > 0 {
             return Err(TransportRefusal::Listen(EndpointRefusal::new(
-                self.endpoints.listen_text(0),
+                EndpointAt::Listen(0),
                 Refusal::ListeningNotBuilt,
             )));
         }
@@ -880,12 +868,11 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Begin a dial of the session's endpoint at row `row` for the face at `at` and ask it once
     /// ([`LinkSupervisor::ask_dial`]): one the network has not answered yet is put in the face,
-    /// and `None` is handed back; one answered at once is handed back with its answer.
-    /// [`TransportRefusal::Unreachable`] when the endpoint does not parse or the network refuses
-    /// the dial at once.
+    /// and `None` is handed back; one answered at once is handed back with its answer. Refused
+    /// with why when the endpoint does not parse or the network refuses the dial at once.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn dial_row(&mut self, at: usize, row: usize) -> Result<AnswerOf<T>, TransportRefusal> {
+    pub fn dial_row(&mut self, at: usize, row: usize) -> Result<AnswerOf<T>, Refusal> {
         let begun = self.begin_dial(self.endpoints.dial_text(row))?;
         Ok(self.links.ask_dial(at, begun))
     }
@@ -899,7 +886,7 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> Result<OpenedOf<T>, TransportRefusal> {
         answer.map_err(|refused| {
             TransportRefusal::Unreachable(EndpointRefusal::new(
-                self.endpoint_text(endpoint),
+                EndpointAt::of_dial(endpoint),
                 Refusal::Link(refused),
             ))
         })

@@ -143,7 +143,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    DeclarationReach, EngineHolder, KeyHolds, RedeclareRefusal, SessionEngine, Tickers,
+    DeclarationReach, EngineHolder, KeyHolds, LivelinessGetAsk, RedeclareRefusal, SessionEngine,
+    Tickers,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -463,7 +464,93 @@ pub type TickerId = u64;
 /// What a periodic job does each time it is due, and whether it goes on: `false` ends it.
 ///
 /// It runs outside the engine's locks, so it may call back into the session (publish, declare).
-pub type Tick = Arc<dyn Fn() -> bool + Send + Sync>;
+/// The engine holds it while the job stands and lets it go once, when the job has ended (stopped,
+/// answered `false`, or its session gone) and no run of it is under way: one an engine runs where
+/// its table holds it moves it out for the run and back after, and one that runs in a task of its
+/// own shares it ([`Self::into_shared`]).
+pub enum Tick {
+    /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
+    Raw(RawTick),
+    /// A Rust program's closure, shared ([`Self::shared`]).
+    Shared(Arc<SharedTickFn>),
+}
+
+/// A Rust program's periodic job, as [`Tick::Shared`] shares it.
+pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
+
+/// The parts of a job given as a plain function ([`Tick::Raw`]).
+#[derive(Clone, Copy)]
+pub struct RawTick {
+    call: unsafe fn(context: *mut core::ffi::c_void) -> bool,
+    context: *mut core::ffi::c_void,
+    drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+}
+
+// SAFETY: a raw job is made only by `Tick::raw`, whose caller promises that its function may be
+// called with its context from any thread and its drop once on any thread; the shared one is
+// `Send + Sync` itself.
+unsafe impl Send for Tick {}
+// SAFETY: as `Send`.
+unsafe impl Sync for Tick {}
+
+impl Tick {
+    /// A job given as a Rust function: `call` with `context` each time it is due, and `drop` with
+    /// `context` once, when the engine lets the job go.
+    ///
+    /// # Safety
+    /// `call` may be called with `context` from any thread, one call at a time, until `drop` is
+    /// called; `drop`, when given, may be called with `context` once, on any thread, after the
+    /// last call has returned.
+    pub unsafe fn raw(
+        call: unsafe fn(context: *mut core::ffi::c_void) -> bool,
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    ) -> Self {
+        Self::Raw(RawTick {
+            call,
+            context,
+            drop,
+        })
+    }
+
+    /// A Rust program's closure, shared.
+    pub fn shared(call: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self::Shared(Arc::new(call))
+    }
+
+    /// Run the job once: whether it goes on.
+    pub fn call(&self) -> bool {
+        match self {
+            // SAFETY: `Self::raw`'s contract: the call may be made from here, now, and the engine
+            // makes one at a time.
+            Self::Raw(raw) => unsafe { (raw.call)(raw.context) },
+            Self::Shared(call) => call(),
+        }
+    }
+
+    /// The job as a shared closure, for an engine that runs it in a task of its own: a raw job is
+    /// let go of with the last count of the closure.
+    pub fn into_shared(self) -> Arc<SharedTickFn> {
+        if let Self::Shared(call) = &self {
+            return Arc::clone(call);
+        }
+        Arc::new(move || self.call())
+    }
+}
+
+impl Drop for Tick {
+    fn drop(&mut self) {
+        if let Self::Raw(RawTick {
+            context,
+            drop: Some(drop),
+            ..
+        }) = *self
+        {
+            // SAFETY: `Self::raw`'s contract: this is its one drop, after its last call.
+            unsafe { drop(context) };
+        }
+    }
+}
 
 /// A periodic job running on an engine, ended when this is dropped.
 ///
@@ -2591,15 +2678,15 @@ mod tests {
     fn a_job_on_an_engine_of_its_own_type_stops_with_its_handle() {
         use core::sync::atomic::Ordering;
         let jobs = Arc::new(CountedJobs::default());
-        let tick: Tick = Arc::new(|| true);
+        let job = || Tick::shared(|| true);
         let held: Ticker<Arc<CountedJobs>> =
-            Ticker::start_on(Arc::clone(&jobs), 5, Arc::clone(&tick)).expect("started");
+            Ticker::start_on(Arc::clone(&jobs), 5, job()).expect("started");
         assert_eq!(Arc::strong_count(&jobs), 2, "the handle keeps the engine");
         drop(held);
         assert_eq!(jobs.stopped.load(Ordering::SeqCst), 1);
         assert_eq!(Arc::strong_count(&jobs), 1);
 
-        Ticker::start_on(Arc::clone(&jobs), 5, Arc::clone(&tick))
+        Ticker::start_on(Arc::clone(&jobs), 5, job())
             .expect("started")
             .detach();
         assert_eq!(jobs.started.load(Ordering::SeqCst), 2);
@@ -2610,7 +2697,7 @@ mod tests {
         );
 
         let object: Arc<dyn Tickers> = jobs.clone();
-        drop(Ticker::start(object, 5, Arc::clone(&tick)).expect("started"));
+        drop(Ticker::start(object, 5, job()).expect("started"));
         assert_eq!(jobs.stopped.load(Ordering::SeqCst), 2);
 
         let refusing = Arc::new(CountedJobs {
@@ -2618,8 +2705,70 @@ mod tests {
             ..CountedJobs::default()
         });
         assert!(matches!(
-            Ticker::start_on(refusing, 5, tick),
+            Ticker::start_on(refusing, 5, job()),
             Err(Refusal::NotBuilt)
         ));
+    }
+
+    /// The runs a raw job counts, and its drops.
+    #[derive(Default)]
+    struct RawRuns {
+        runs: core::sync::atomic::AtomicUsize,
+        drops: core::sync::atomic::AtomicUsize,
+    }
+
+    /// A raw job's run: counted, and it goes on for its first two.
+    unsafe fn counted_run(context: *mut core::ffi::c_void) -> bool {
+        // SAFETY: the context is a `RawRuns` the test keeps past the job.
+        let runs = unsafe { &*context.cast_const().cast::<RawRuns>() };
+        runs.runs.fetch_add(1, core::sync::atomic::Ordering::SeqCst) < 2
+    }
+
+    /// A raw job's drop: counted.
+    unsafe fn counted_drop(context: *mut core::ffi::c_void) {
+        // SAFETY: as `counted_run`'s.
+        let runs = unsafe { &*context.cast_const().cast::<RawRuns>() };
+        runs.drops
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A raw job runs its function with its context each time it is called and is let go of once,
+    /// when the job is dropped; shared for a task of its own, it is let go of with the last count
+    /// of the closure and not before. Turned red by a drop that runs on each call, or by
+    /// `into_shared` letting the raw job go when it wraps it.
+    #[test]
+    fn a_raw_job_runs_its_function_and_is_let_go_of_once() {
+        use core::sync::atomic::Ordering;
+        let counted = RawRuns::default();
+        let context = core::ptr::from_ref(&counted)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `counted` stands past the job, and the two functions read it shared.
+        let tick = unsafe { Tick::raw(counted_run, context, Some(counted_drop)) };
+        assert!(tick.call(), "the first run goes on");
+        assert!(tick.call(), "the second run goes on");
+        assert!(!tick.call(), "the third run ends the job");
+        assert_eq!(counted.runs.load(Ordering::SeqCst), 3);
+        assert_eq!(counted.drops.load(Ordering::SeqCst), 0, "no run lets it go");
+        drop(tick);
+        assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
+
+        let counted = RawRuns::default();
+        let context = core::ptr::from_ref(&counted)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: as above.
+        let shared = unsafe { Tick::raw(counted_run, context, Some(counted_drop)) }.into_shared();
+        let second = Arc::clone(&shared);
+        assert!(shared(), "the shared closure runs the raw job");
+        drop(shared);
+        assert_eq!(
+            counted.drops.load(Ordering::SeqCst),
+            0,
+            "a count of the closure still holds the job"
+        );
+        drop(second);
+        assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(counted.runs.load(Ordering::SeqCst), 1);
     }
 }

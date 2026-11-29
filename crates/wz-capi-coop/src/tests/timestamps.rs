@@ -105,18 +105,15 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
         ] {
             let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
             let into = seen.clone();
+            let callback = ReplyCallback::shared(move |reply: &dyn ReplyView| {
+                // Read as the pico ABI reads it (`wz-capi-pico`'s `get.rs`): where the view holds
+                // it first, since a reply of the delivery lane carries its timestamp as parts and
+                // no hint.
+                let stamped = reply.timestamp_parts().is_some() || reply.timestamp().is_some();
+                into.lock().unwrap().push(stamped);
+            });
             let issued =
-                engine.get_on_wire("demo/ts/a", &WireKey::literal(), &opts, None, &mut || {
-                    let into = into.clone();
-                    ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                        // Read as the pico ABI reads it (`wz-capi-pico`'s `get.rs`): where the
-                        // view holds it first, since a reply of the delivery lane carries its
-                        // timestamp as parts and no hint.
-                        let stamped =
-                            reply.timestamp_parts().is_some() || reply.timestamp().is_some();
-                        into.lock().unwrap().push(stamped);
-                    })
-                });
+                engine.get_on_wire("demo/ts/a", &WireKey::literal(), &opts, None, callback);
             assert_eq!(issued, Ok(1), "one leg, to the router");
             until(&engine, "the stamped reply", || {
                 !seen.lock().unwrap().is_empty()

@@ -988,6 +988,19 @@ pub trait FaceForwarder {
         None
     }
 
+    /// Held face `id` as its drive calls it, resolved once when the drive starts. A forwarder
+    /// that answers [`forward`](Self::forward), [`ingress`](Self::ingress) and
+    /// [`next_extra_deadline_ms`](Self::next_extra_deadline_ms) by looking the face up in a
+    /// table of its own, under that table's lock, hands the face over here instead, and every
+    /// event and every wake of the drive reaches it with no lookup. `None` (the default) has
+    /// the drive call those three with the face's id.
+    ///
+    /// Asked once the face is admitted; the drive holds the answer until it ends, which is
+    /// before the face is deregistered.
+    fn held_face(&self, _id: FaceId) -> Option<Arc<dyn HeldFace>> {
+        None
+    }
+
     /// The periodic timer fired (cadence from [`tick_period`](Self::tick_period)).
     /// The forwarder's hook for time-driven work that is the FORWARDER's own
     /// obligation, not a caller policy. Putting it on the seam (rather than in a
@@ -1214,6 +1227,17 @@ pub trait FaceForwarder {
     /// The joined link left the aggregate (its own death): drop the joined->primary
     /// mapping so a later [`FaceId`] reuse cannot mis-resolve. Default no-op.
     fn deregister_joined(&self, _joined_id: FaceId) {}
+}
+
+/// One held face as its drive calls it ([`FaceForwarder::held_face`]): the forwarder's hooks
+/// of every event and every wake, with the face in hand.
+pub trait HeldFace: Send + Sync {
+    /// [`FaceForwarder::forward`] of this face.
+    fn forward(&self, event: IterationEvent<'_, '_>);
+    /// [`FaceForwarder::ingress`] of this face.
+    fn ingress(&self, outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome);
+    /// [`FaceForwarder::next_extra_deadline_ms`] of this face.
+    fn next_extra_deadline_ms(&self) -> Option<u64>;
 }
 
 /// The hold-only [`FaceForwarder`]: the `routing-router` foundation holds
@@ -2033,11 +2057,23 @@ where
     F: FaceForwarder + ?Sized,
     S: 'f,
 {
+    // The face the forwarder hands over, when it does, is one handle for the three hooks.
+    let held = forwarder.held_face(id);
+    let (on_event, on_wake, on_ingress) = (held.clone(), held.clone(), held);
     DriveClosures {
-        on_event: move |event: IterationEvent<'_, '_>| forwarder.forward(id, event),
-        next_extra_deadline: move || forwarder.next_extra_deadline_ms(id),
+        on_event: move |event: IterationEvent<'_, '_>| match &on_event {
+            Some(face) => face.forward(event),
+            None => forwarder.forward(id, event),
+        },
+        next_extra_deadline: move || match &on_wake {
+            Some(face) => face.next_extra_deadline_ms(),
+            None => forwarder.next_extra_deadline_ms(id),
+        },
         ingress: move |outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome| {
-            forwarder.ingress(id, outcome)
+            match &on_ingress {
+                Some(face) => face.ingress(outcome),
+                None => forwarder.ingress(id, outcome),
+            }
         },
         after_dispatch: move || gated(forwarder, id),
     }
@@ -5547,6 +5583,86 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use wz_session_core::locator::Proto;
+
+    /// A forwarder that hands its face over is called through the face for every event, wake and
+    /// ingress of the face's drive, and never by the face's id; one that hands nothing over is
+    /// called by the id. Red on hooks that ask by the id when the face was handed over.
+    #[test]
+    fn a_face_the_forwarder_hands_over_takes_its_drives_calls() {
+        /// How many calls reached the forwarder by the face's id, and how many its face.
+        #[derive(Default)]
+        struct Calls {
+            by_id: AtomicUsize,
+            by_face: AtomicUsize,
+        }
+        struct Face(Arc<Calls>);
+        impl HeldFace for Face {
+            fn forward(&self, _event: IterationEvent<'_, '_>) {
+                self.0.by_face.fetch_add(1, SeqCst);
+            }
+            fn ingress(&self, _outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome) {
+                self.0.by_face.fetch_add(1, SeqCst);
+            }
+            fn next_extra_deadline_ms(&self) -> Option<u64> {
+                self.0.by_face.fetch_add(1, SeqCst);
+                Some(7)
+            }
+        }
+        struct HandsOver {
+            calls: Arc<Calls>,
+            hands: bool,
+        }
+        impl FaceForwarder for HandsOver {
+            fn register(&self, _id: FaceId, _actions: &Arc<SessionLinkActions>) {}
+            fn deregister(&self, _id: FaceId) {}
+            fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {
+                self.calls.by_id.fetch_add(1, SeqCst);
+            }
+            fn ingress(
+                &self,
+                _id: FaceId,
+                _outcome: &mut wz_session_core::driver_loop::DriverLoopOutcome,
+            ) {
+                self.calls.by_id.fetch_add(1, SeqCst);
+            }
+            fn next_extra_deadline_ms(&self, _id: FaceId) -> Option<u64> {
+                self.calls.by_id.fetch_add(1, SeqCst);
+                Some(9)
+            }
+            fn held_face(&self, _id: FaceId) -> Option<Arc<dyn HeldFace>> {
+                self.hands
+                    .then(|| Arc::new(Face(Arc::clone(&self.calls))) as Arc<dyn HeldFace>)
+            }
+        }
+        for hands in [true, false] {
+            let calls = Arc::new(Calls::default());
+            let forwarder = HandsOver {
+                calls: Arc::clone(&calls),
+                hands,
+            };
+            let mut hooks = face_hooks(&forwarder, FaceId(3), |_, _| None::<()>);
+            (hooks.on_event)(IterationEvent::Lease(
+                crate::session_glue::LeaseCheckOutcome::NotMonitored,
+            ));
+            let wake = (hooks.next_extra_deadline)();
+            let mut outcome = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
+            (hooks.ingress)(&mut outcome);
+            let seen = (calls.by_face.load(SeqCst), calls.by_id.load(SeqCst), wake);
+            if hands {
+                assert_eq!(
+                    seen,
+                    (3, 0, Some(7)),
+                    "the face handed over takes every call"
+                );
+            } else {
+                assert_eq!(
+                    seen,
+                    (0, 3, Some(9)),
+                    "with no face handed over, the id does"
+                );
+            }
+        }
+    }
 
     /// The executor that wraps nothing has its drives polled on the loop's runtime, which is the
     /// one the face's link was registered with when it was accepted, so a drive it spawns keeps
