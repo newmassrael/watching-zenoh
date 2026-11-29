@@ -1905,7 +1905,9 @@ impl<P: Storage> PeerTokens<P> {
     /// Bind the token a peer declared under `id` on `resolved`, whichever form carried the
     /// declaration: the id the table holds it under, `None` for a repeat, which is silent, and for
     /// a token refused, which is counted.
+    // Out of line: the owned and the lent forms of a token's declaration both bind it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn bind_declared(&mut self, id: u64, resolved: &str) -> Option<u64> {
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in

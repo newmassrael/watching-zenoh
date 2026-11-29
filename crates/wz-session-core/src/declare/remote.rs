@@ -508,8 +508,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
     /// `locality` says, by the rule `complete_required` and `remote_includes` name (`reach_of`):
-    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused.
+    /// a poll asks it with the keyexpr borrowed, so nothing is copied and nothing refused. Out of
+    /// line: every kind's table and every judge of a filter asks it, by one body for each policy.
     #[cfg(feature = "storage-profile")]
+    #[inline(never)]
     pub fn reaches(
         &self,
         kind: DeclKind,
@@ -946,7 +948,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text), tell the observers once per entity, and flip-fire the matching watches.
+    // Out of line: the owned and the lent forms of a declaration both apply it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn apply_declared<Q: Storage>(
         &mut self,
         kind: DeclKind,

@@ -355,7 +355,9 @@ impl FaceTables {
 
     /// Give the set back where it lies, for the next face: what its peer wrote is dropped, its rows
     /// of the session's pools back to them, one step for each, and its pending gets end, as the
-    /// loss of the face they were asked of ends them, each table keeping the rows it was lent.
+    /// loss of the face they were asked of ends them, each table keeping the rows it was lent. Out of
+    /// line: a face that goes, the faces a close ends and the registry's let-go each give a set back.
+    #[inline(never)]
     fn give_back(&mut self) {
         self.gets.clear();
         self.peer.forget_peer();
@@ -2479,8 +2481,10 @@ fn reconcile_face(app: &App, face: &mut FaceTables) {
 /// `keys`, the session's key arena, whose directory names the session's pools what its peer writes
 /// lies in, and hand it back: a set is never a value of its own in this frame. The dial face's set
 /// of a session that dials nothing is this alone, lent no rows, as it never has a peer to write
-/// into it. `None` when `sets` holds every row it was lent.
+/// into it. `None` when `sets` holds every row it was lent. Out of line: the open's dial face and
+/// every set lent are written by it.
 #[cfg(wz_lent)]
+#[inline(never)]
 fn push_unpeered<'s>(
     sets: &'s mut BoundedVec<FaceTables, MAX_FACE_SETS, RowPolicy>,
     keys: KeySpace,
