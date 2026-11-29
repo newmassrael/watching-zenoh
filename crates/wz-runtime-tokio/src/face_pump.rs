@@ -25,6 +25,13 @@ use wz_session_core::unicast_transport::UnicastTransport;
 use crate::runtime_impl::{TokioRuntime, TokioTime};
 use crate::session_glue::{DriverOutcome, SessionLinkActions};
 
+// The TCP and UDP links a face's thread reads, and their waker: the poll is `libc`'s and
+// `windows-sys`'s, which `transport-link-tcp` pulls in through `link-interfaces`.
+#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
+mod link;
+#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
+pub use link::{DatagramLink, LinkWaker, StreamLink};
+
 /// The session machine of a pumped face, the tokio engine's.
 pub type FaceEngine = SessionEngine<TokioRuntime, TokioTime>;
 
