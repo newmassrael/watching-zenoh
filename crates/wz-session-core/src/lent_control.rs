@@ -69,7 +69,7 @@ use wz_codecs::lent::{
 };
 
 #[cfg(feature = "codec-declare")]
-use wz_codecs::declare::{DeclareSource, DeclareVariantSource};
+use wz_codecs::declare::{DeclareEnvelopeSource, DeclareSource, DeclareVariantSource};
 #[cfg(feature = "codec-declare")]
 use wz_codecs::lent::{
     DeclFinal, DeclKexpr, DeclQueryable, DeclSubscriber, DeclToken, Declare, DeclareVariant,
@@ -346,10 +346,9 @@ impl<'a, B: DeclarationBody<'a>> DeclarationOf<'a, B> {
     }
 }
 
-// The signatures are the codec's trait's.
-#[allow(clippy::type_complexity)]
+// The signatures are the codec's traits'.
 #[cfg(feature = "codec-declare")]
-impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
+impl<'a, B: DeclarationBody<'a>> DeclareEnvelopeSource for DeclarationOf<'a, B> {
     fn header(&self) -> u8 {
         self.header
     }
@@ -371,6 +370,11 @@ impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
             )
         })
     }
+}
+
+#[allow(clippy::type_complexity)]
+#[cfg(feature = "codec-declare")]
+impl<'a, B: DeclarationBody<'a>> DeclareSource for DeclarationOf<'a, B> {
     fn body(
         &self,
     ) -> DeclareVariantSource<
