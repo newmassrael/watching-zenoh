@@ -73,6 +73,13 @@ pub struct FacePump<R = FaceRouter> {
     // stated wake once it is due, so a deadline is stated again only when the host's moves: a
     // past one its sweep did not take away is not told a second time.
     stated_wake: Option<u64>,
+    /// What ends the link's wait from a task's wake (`Self::ring_with`): the futures the drive
+    /// loop raced against the read are polled with it before each wait, so what wakes them ends
+    /// the wait. None: the link's wait is ended by its bound and its unit alone.
+    ring: Option<std::task::Waker>,
+    /// The revision of the host's deadline (a get's leg issued or ended, the face's
+    /// `deadline_revised`), which ends the wait so the next step reads the new deadline.
+    revised: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl FacePump {
@@ -98,6 +105,8 @@ impl FacePump {
             engine,
             actions,
             stated_wake: None,
+            ring: None,
+            revised: None,
         }
     }
 }
@@ -106,6 +115,14 @@ impl<R: RxReassembly> FacePump<R> {
     /// The actions of the pumped session.
     pub fn actions(&self) -> &Arc<SessionLinkActions> {
         &self.actions
+    }
+
+    /// End the link's wait with `ring` (a waker that ends it, `LinkWaker`'s) when a request from
+    /// outside the loop is staged on the session, or when `revised` is notified: what the drive
+    /// loop's `select!` raced against its read.
+    pub fn ring_with(&mut self, ring: std::task::Waker, revised: Option<Arc<tokio::sync::Notify>>) {
+        self.ring = Some(ring);
+        self.revised = revised;
     }
 
     /// Whether the session is finished: its machine is in a final state.
@@ -171,7 +188,7 @@ impl<R: RxReassembly> FacePump<R> {
             }
         }
         let wait_ms = self.wait_ms(before_ms);
-        let waited = link.wait_unit(wait_ms);
+        let waited = self.wait_rung(link, wait_ms)?;
         // The time of the turn is when the link returned, which what it read is stamped with. The
         // turn raises the application wake, if due, before the unit, so a due get is swept
         // whatever ended the wait.
@@ -188,6 +205,50 @@ impl<R: RxReassembly> FacePump<R> {
             Waited::Lost(cause) => turn.lose(&mut self.engine, cause, on_event),
         }
         None
+    }
+
+    /// One wait of `link`, with what the drive loop raced against its read polled first with the
+    /// ring (`Self::ring_with`) and held while the link waits, so that what wakes it ends the
+    /// wait. `None`, with no wait, when one of them is ready already: the next step takes it.
+    fn wait_rung<L: BlockingLink + ?Sized>(
+        &self,
+        link: &mut L,
+        wait_ms: Option<u64>,
+    ) -> Option<Waited> {
+        use core::future::Future;
+        let Some(ring) = &self.ring else {
+            return Some(link.wait_unit(wait_ms));
+        };
+        let mut cx = core::task::Context::from_waker(ring);
+        let mut signalled = core::pin::pin!(self.actions.out_of_band_signalled());
+        if signalled.as_mut().poll(&mut cx).is_ready() {
+            return None;
+        }
+        let mut revised = self
+            .revised
+            .as_deref()
+            .map(|revised| Box::pin(revised.notified()));
+        if let Some(revised) = revised.as_mut() {
+            if revised.as_mut().poll(&mut cx).is_ready() {
+                return None;
+            }
+        }
+        Some(link.wait_unit(wait_ms))
+    }
+}
+
+/// A task's waker that ends a face's link wait: what the pump polls the drive loop's races with.
+#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
+pub struct RingLink(pub LinkWaker);
+
+#[cfg(all(feature = "transport-link-tcp", any(unix, windows)))]
+impl std::task::Wake for RingLink {
+    fn wake(self: Arc<Self>) {
+        self.0.wake();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.wake();
     }
 }
 
@@ -225,6 +286,39 @@ mod tests {
             FacePump::new(actions, engine, SessionTimeouts::spec_defaults()),
             driver,
         )
+    }
+
+    /// A revision of the host's deadline made while the link waits ends the wait: the pump polls
+    /// the revision with its ring before the wait, so the notification made during it wakes the
+    /// ring. Red on a pump that waits without polling the revision first (`Self::wait_rung`):
+    /// the notification would find no waiter and wake nothing.
+    #[test]
+    fn a_deadline_revised_during_the_wait_rings_the_link() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        struct Count(AtomicUsize);
+        impl std::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, SeqCst);
+            }
+        }
+        struct Revising(Arc<tokio::sync::Notify>);
+        impl BlockingLink for Revising {
+            fn wait_unit(&mut self, _wait_ms: Option<u64>) -> Waited {
+                self.0.notify_one();
+                Waited::Woken
+            }
+        }
+        let (mut pump, _driver) = listening(0x02);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let revised = Arc::new(tokio::sync::Notify::new());
+        pump.ring_with(
+            std::task::Waker::from(Arc::clone(&count)),
+            Some(Arc::clone(&revised)),
+        );
+        let mut link = Revising(revised);
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
+        assert_eq!(count.0.load(SeqCst), 1, "the revision woke the ring once");
     }
 
     /// The link waits until the first thing due: the handshake's deadline while the session
