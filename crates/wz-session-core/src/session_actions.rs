@@ -10349,15 +10349,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage == DispatchStage::Probe;
         #[cfg(all(feature = "alloc", not(feature = "tx-probe")))]
         let probing = false;
-        let deadline = core::cell::Cell::new(if covered {
+        let deadline = if covered {
             PushDeadline::covered(droppable, &self.params.tx_queue)
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
-        });
+        };
         #[cfg(feature = "tx-probe")]
-        if probing {
-            deadline.set(PushDeadline::probe(droppable));
-        }
+        let deadline = if probing {
+            PushDeadline::probe(droppable)
+        } else {
+            deadline
+        };
         // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -10443,12 +10445,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // under a reservation holds room already and waits for the lock. A build without the heap
         // waits for it whatever the message.
         #[cfg(feature = "alloc")]
-        let take = if probing {
-            crate::transport_tx::ConduitTake::Once
-        } else if droppable && !reserved {
+        let take = if droppable && !reserved {
             crate::transport_tx::ConduitTake::Try(self.params.tx_queue.held_drop)
         } else {
             crate::transport_tx::ConduitTake::Wait
+        };
+        #[cfg(feature = "tx-probe")]
+        let take = if probing {
+            crate::transport_tx::ConduitTake::Once
+        } else {
+            take
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
@@ -10466,18 +10472,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 mtu,
                 sn_mask,
                 max_reassembly_bytes,
-                deadline: deadline.get(),
+                deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,
             },
-            &deadline,
             encode_body,
         );
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
         let push = match pushed {
             crate::transport_tx::Pushed::Written(push) => push,
-            #[cfg(feature = "alloc")]
+            #[cfg(feature = "tx-probe")]
             crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
             crate::transport_tx::Pushed::NotTaken => {
                 Ok(crate::transport_tx::UnicastPush::Congested)

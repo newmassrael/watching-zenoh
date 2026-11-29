@@ -5453,7 +5453,7 @@ mod group_tx_tests {
     /// taken, its body is not written and the link is asked nothing, even under a queue profile that
     /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
     /// the link for room, or writes behind the holder.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-probe")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
@@ -5468,7 +5468,6 @@ mod group_tx_tests {
                 written.set(true);
                 body(sink)
             };
-            let deadline = core::cell::Cell::new(PushDeadline::new(true, &limits().tx_queue));
             let pushed = group.route().push(
                 ConduitTake::Once,
                 PushOn {
@@ -5483,10 +5482,9 @@ mod group_tx_tests {
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
                     max_reassembly_bytes: usize::MAX,
-                    deadline: deadline.get(),
+                    deadline: PushDeadline::new(true, &limits().tx_queue),
                     worst_case_payload: 2,
                 },
-                &deadline,
                 &probe_body,
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));

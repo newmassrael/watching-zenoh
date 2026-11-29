@@ -1665,8 +1665,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// write: the one body a link's dispatch and a group's send both end in, as zenoh-pico's sends
     /// of either kind end in one (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). The lock is taken as `take` says;
-    /// the frame is written by [`Self::write`] with `emit`, whose deadline is what is left of
-    /// `deadline` when the lock is taken, since a wait for room behind a holder spends from it.
+    /// the frame is written by [`Self::write`] with `emit`, whose deadline is, where a wait for room
+    /// behind a holder is compiled (`tx-held-wait`), what that wait left of it.
     ///
     /// A sender holds its conduit's lock across its wait for room, up to `wait_before_close` for a
     /// blocking message, so a droppable one that waited for the lock would wait out a blocking
@@ -1692,26 +1692,22 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         take: ConduitTake,
         on: PushOn,
         emit: FrameEmit,
-        deadline: &core::cell::Cell<crate::tx_deadline::PushDeadline>,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Pushed {
+        #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+        let left = core::cell::Cell::new(emit.deadline);
         let write = |batch: &mut BatchTx| {
-            self.write(
-                batch,
-                on.held,
-                on.priority,
-                on.reserved,
-                FrameEmit {
-                    deadline: deadline.get(),
-                    ..emit
-                },
-                body,
-            )
+            #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+            let emit = FrameEmit {
+                deadline: left.get(),
+                ..emit
+            };
+            self.write(batch, on.held, on.priority, on.reserved, emit, body)
         };
         let conduit = self.tx.conduits.conduit(on.priority);
         let held_drop = match take {
             ConduitTake::Wait => return Pushed::Written(R::with_mutex_mut(conduit, write)),
-            #[cfg(all(feature = "alloc", feature = "session-unicast"))]
+            #[cfg(feature = "tx-probe")]
             ConduitTake::Once => {
                 return match R::try_with_mutex_mut(conduit, write) {
                     Some(pushed) => Pushed::Written(pushed),
@@ -1734,14 +1730,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             }
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
-                let mut left = deadline.get();
+                let mut spent = left.get();
                 let full = self.congested_within(
                     crate::reliability::Reliability::from_reliable_bool(emit.reliable),
                     on.priority,
                     false,
-                    &mut left,
+                    &mut spent,
                 );
-                deadline.set(left);
+                left.set(spent);
                 if full {
                     return Pushed::Written(Ok(UnicastPush::Congested));
                 }
@@ -3109,11 +3105,11 @@ impl<R: SessionRuntime> GroupTx<R> {
         if priority == Priority::Control {
             crate::link::BoxedLinkDriver::tx_fence(self.link.link_driver());
         }
-        let deadline = core::cell::Cell::new(if reserved {
+        let deadline = if reserved {
             PushDeadline::covered(message.droppable, conf)
         } else {
             PushDeadline::new(message.droppable, conf)
-        });
+        };
         let route = self.route();
         let take = if try_lock {
             ConduitTake::Try(conf.held_drop)
@@ -3134,11 +3130,10 @@ impl<R: SessionRuntime> GroupTx<R> {
                 mtu: self.limits.frame_budget,
                 sn_mask: self.limits.sn_mask,
                 max_reassembly_bytes: self.limits.max_reassembly_bytes,
-                deadline: deadline.get(),
+                deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.worst_case_payload,
             },
-            &deadline,
             body,
         ) {
             Pushed::Written(pushed) => pushed,
@@ -4650,7 +4645,8 @@ pub(crate) enum ConduitTake {
     /// writes: none is a congestion drop.
     Try(crate::session_init_params::HeldDrop),
     /// Try the lock once: a probe, which waits for nothing, so a held lane has no room for it.
-    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
+    /// Only a build with probes (`tx-probe`) has the arm.
+    #[cfg(feature = "tx-probe")]
     Once,
 }
 
