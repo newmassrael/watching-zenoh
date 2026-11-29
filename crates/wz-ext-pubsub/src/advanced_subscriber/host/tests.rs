@@ -1811,33 +1811,36 @@ fn given_back_into(given: &AtomicU64) -> *mut core::ffi::c_void {
         .cast::<core::ffi::c_void>()
 }
 
-/// Forms lodged where their host put them, and the names an entity's form keeps through a lodged
-/// count, are handed around, read and let go of with no memory taken, and the forms' place goes
-/// back once, after the last copy of the handle and the last name.
+/// Forms their host lends, and the names an entity's form keeps through a lodged count, are
+/// handed around, read and let go of with no memory taken: the handle and its copies hold no count
+/// of the forms, and a name's place goes back once, after its last count, the key's among them.
 ///
 /// # Control
 ///
 /// A handle that boxes the forms (`FormsHandle::new(Arc::new(..))`) counts an allocation; a name
 /// whose copy takes no count gives the place back early, which reds the second assertion.
 #[test]
-fn lodged_forms_and_kept_names_take_no_memory() {
-    struct Lodged;
-    impl DeclarationForms for Lodged {}
+fn lent_forms_and_kept_names_take_no_memory() {
+    struct Lent;
+    impl DeclarationForms for Lent {}
+    let forms = Lent;
     let given = AtomicU64::new(0);
-    let mut place = Lodging::<Lodged>::vacant();
+    let mut place = Lodging::<u32>::vacant();
 
     let before = allocations();
     // SAFETY: `place` is free and outlives every count; `given` outlives the give-back.
-    let forms = unsafe {
+    let named = unsafe {
         Strong::lodge(
             core::ptr::NonNull::from(&mut place),
-            Lodged,
+            7_u32,
             count_given_back,
             given_back_into(&given),
         )
     };
-    let name = Kept::lodged(forms.clone());
-    let handle = FormsHandle::lodged(forms);
+    let name = Kept::lodged(named);
+    // SAFETY: `forms` stands on this frame, unmoved, past the handle and its copy, both dropped
+    // below.
+    let handle = unsafe { FormsHandle::lent(core::ptr::NonNull::from(&forms)) };
     let copy = handle.clone();
     let form = copy.forms().subscriber("demo/data").keeping(name.clone());
     let wire = super::wire_of(&form);
@@ -1852,7 +1855,7 @@ fn lodged_forms_and_kept_names_take_no_memory() {
     );
     assert_eq!(
         given_while_named, 0,
-        "the key's kept name still holds the forms"
+        "the key's kept name still holds its place"
     );
     assert_eq!(
         given.load(Ordering::SeqCst),

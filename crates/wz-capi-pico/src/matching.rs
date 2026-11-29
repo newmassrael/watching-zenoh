@@ -147,6 +147,9 @@ pub(crate) struct MatchingKept {
     link: FilterLink,
 }
 
+// The closure and the link are each taken out by what holds them, so the place ends nothing.
+impl crate::object_slot::KeptPast for MatchingKept {}
+
 /// A matching listener's place: its handle's state, which the handle lets go of (none for a
 /// background listener, which has no handle), and what is kept past it; the last of the handle,
 /// the closure and the filter's hold gives the place back (`crate::object_slot::Answering`).

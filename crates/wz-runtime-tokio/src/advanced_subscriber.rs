@@ -248,7 +248,7 @@ impl<E> Held<E> {
 /// run `finish` on the terminal Final OR (R311y89 review C3) on a GET that failed to
 /// issue (the deadline sweep can never release it). The recovery and history issuers
 /// differ ONLY in the KE, the selector `opts`, and the `finish` action
-/// (`finish_recovery(key)` vs `finish_history()`), so both delegate here. MUST be
+/// (`finish_recovery(tag)` vs `finish_history()`), so both delegate here. MUST be
 /// called with the [`State`] lock RELEASED — `Session::query` re-enters the session
 /// (and re-locks the state from the reply callback).
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -378,8 +378,8 @@ fn issue_recovery_query<R, T>(
     <R as SessionRuntime>::LinkSink: Send + Sync,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    let zid_hex = zid_to_zenoh_hex(&req.zid);
-    let recovery_ke = crate::advanced_ke::recovery_get_ke(base_keyexpr, &zid_hex, req.eid);
+    let zid_hex = zid_to_zenoh_hex(req.source.zid());
+    let recovery_ke = crate::advanced_ke::recovery_get_ke(base_keyexpr, &zid_hex, req.source.eid());
     // Open `_sn=from..` (sample-driven / periodic) or bounded `_sn=from..to`
     // (heartbeat, which knows the publisher's last sn) — zenoh `seq_num_range`.
     // R311y442 — `_anyke` rides the recovery GET for the same reason it rides the
@@ -428,8 +428,8 @@ fn issue_recovery_query<R, T>(
 
     // The finish action decrements the source's in-flight count + flushes
     // (`finish_recovery` also handles the C3 failed-to-issue rollback via the
-    // shared [`issue_recovery_get`]).
-    let key = (req.zid, req.eid);
+    // shared [`issue_recovery_get`]), naming the source by its row's tag.
+    let tag = req.tag;
     issue_recovery_get(
         session,
         statesref,
@@ -437,7 +437,7 @@ fn issue_recovery_query<R, T>(
         &recovery_ke,
         base_keyexpr,
         opts,
-        move |state| state.finish_recovery(&key),
+        move |state| state.finish_recovery(tag),
     );
 }
 
@@ -520,6 +520,7 @@ fn issue_late_publisher_query<R, T>(
     base_keyexpr: &str,
     zid: Vec<u8>,
     eid: u32,
+    tag: wz_ext_pubsub::advanced_subscriber::SourceTag,
     sample_depth: Option<usize>,
     max_age: Option<core::time::Duration>,
     dest: Locality,
@@ -550,7 +551,6 @@ fn issue_late_publisher_query<R, T>(
     // the subscriber holding a single sample of a ring it just discovered.
     #[cfg(feature = "query-consolidation")]
     let opts = opts.with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
-    let key = (zid, eid);
     issue_recovery_get(
         session,
         statesref,
@@ -558,7 +558,7 @@ fn issue_late_publisher_query<R, T>(
         &recovery_ke,
         base_keyexpr,
         opts,
-        move |state| state.finish_recovery(&key),
+        move |state| state.finish_recovery(tag),
     );
 }
 
@@ -592,7 +592,7 @@ fn issue_timestamped_late_publisher_query<R, T>(
     pending: &Arc<PendingGets>,
     base_keyexpr: &str,
     token_keyexpr: &str,
-    zid: Vec<u8>,
+    tag: wz_ext_pubsub::advanced_subscriber::SourceTag,
     sample_depth: Option<usize>,
     max_age: Option<core::time::Duration>,
     dest: Locality,
@@ -623,7 +623,7 @@ fn issue_timestamped_late_publisher_query<R, T>(
         token_keyexpr,
         base_keyexpr,
         opts,
-        move |state| state.finish_timestamped_recovery(&zid),
+        move |state| state.finish_timestamped_recovery(tag),
     );
 }
 
@@ -755,21 +755,18 @@ fn on_late_publisher_detected<R, T>(
     }
     match parse_heartbeat_source(sample_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
-            let issue = {
+            let asked = {
                 let mut states = lock_state(statesref);
                 // R2621 — the token's PUT arm is where `alive` becomes true,
                 // upstream's `state.alive = true;`. Ordered before the late-
                 // publisher decision so the state exists to mark.
-                let issue = states.handle_late_publisher(
-                    zid.clone(),
-                    eid,
-                    session.clock().now_monotonic_ms(),
-                );
+                let asked =
+                    states.handle_late_publisher(&zid, eid, session.clock().now_monotonic_ms());
                 #[cfg(feature = "ext-pubsub-advanced-recovery")]
                 states.set_source_alive(&zid, Some(eid), true);
-                issue
+                asked
             };
-            if issue {
+            if let Some(tag) = asked {
                 issue_late_publisher_query(
                     session,
                     statesref,
@@ -777,6 +774,7 @@ fn on_late_publisher_detected<R, T>(
                     base_keyexpr,
                     zid,
                     eid,
+                    tag,
                     sample_depth,
                     max_age,
                     dest,
@@ -785,25 +783,23 @@ fn on_late_publisher_detected<R, T>(
             }
         }
         Some(AdvPublisherSource::Timestamped { zid }) => {
-            let issue = {
+            let asked = {
                 let mut states = lock_state(statesref);
                 // R2621 — the `uhlc` twin of the sequenced Put arm above.
-                let issue = states.handle_late_timestamped_publisher(
-                    zid.clone(),
-                    session.clock().now_monotonic_ms(),
-                );
+                let asked = states
+                    .handle_late_timestamped_publisher(&zid, session.clock().now_monotonic_ms());
                 #[cfg(feature = "ext-pubsub-advanced-recovery")]
                 states.set_source_alive(&zid, None, true);
-                issue
+                asked
             };
-            if issue {
+            if let Some(tag) = asked {
                 issue_timestamped_late_publisher_query(
                     session,
                     statesref,
                     pending,
                     base_keyexpr,
                     sample_keyexpr,
-                    zid,
+                    tag,
                     sample_depth,
                     max_age,
                     dest,

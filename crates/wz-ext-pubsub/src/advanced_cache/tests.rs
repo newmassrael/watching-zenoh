@@ -1117,44 +1117,50 @@ fn a_record_past_the_ring_is_refused_and_a_ring_too_short_makes_no_cache() {
     assert!(CacheStore::in_ring(CacheConfig::default(), Box::new(short)).is_none());
 }
 
-/// A cache holds the publisher's key for as long as it is and lets a second one go at once.
+/// A lender of a ring that counts how many times the ring is taken.
+struct CountedRing {
+    ring: test_ring::HeapRing,
+    takes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CacheBytes for CountedRing {
+    fn with_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
+        self.takes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.ring.with_bytes(with);
+    }
+}
+
+/// A cache in the ring takes the ring's lock once for an answer, its count of the matches and its
+/// replies both, and once for a put, and keeps no lock of its own beside it. Turned red by an
+/// answer whose two walks each take the ring (a put between them would change the `_max` cut), or
+/// by a put that takes the ring twice.
 #[test]
-fn a_cache_holds_one_key_until_it_goes() {
+fn a_ring_cache_takes_the_ring_once_for_an_answer_and_once_for_a_put() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct Key(Arc<AtomicUsize>);
-    impl Drop for Key {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    let released = Arc::new(AtomicUsize::new(0));
-    let ring = test_ring::HeapRing::new(1024);
-    let store = ring_store(&ring, 1);
-    store.hold_key(Retained::new(Arc::new(Key(Arc::clone(&released)))));
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        0,
-        "the cache holds the key"
-    );
-    store.hold_key(Retained::new(Arc::new(Key(Arc::clone(&released)))));
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        1,
-        "a second key goes at once"
-    );
+    let takes = Arc::new(AtomicUsize::new(0));
+    let store = CacheStore::in_ring(
+        CacheConfig {
+            max_samples: 3,
+            ..CacheConfig::default()
+        },
+        Box::new(CountedRing {
+            ring: test_ring::HeapRing::new(1024),
+            takes: Arc::clone(&takes),
+        }),
+    )
+    .expect("the ring holds a record");
+    assert_eq!(takes.load(Ordering::SeqCst), 1, "the cache's owner id");
+    takes.store(0, Ordering::SeqCst);
     keep_plain(&store, 0);
+    assert_eq!(takes.load(Ordering::SeqCst), 1, "a put takes the ring once");
     keep_plain(&store, 1);
+    keep_plain(&store, 2);
+    takes.store(0, Ordering::SeqCst);
+    assert_eq!(answered(&store, Some(b"_max=+2")), vec![1, 2]);
     assert_eq!(
-        released.load(Ordering::SeqCst),
+        takes.load(Ordering::SeqCst),
         1,
-        "an eviction keeps the key"
-    );
-    drop(store);
-    assert_eq!(
-        released.load(Ordering::SeqCst),
-        2,
-        "the key goes with the cache"
+        "an answer counts and replies under one take"
     );
 }

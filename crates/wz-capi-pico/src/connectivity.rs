@@ -804,6 +804,9 @@ impl Listener {
 /// hub's hold and a dispatch in flight gives the place back (`crate::object_slot::Answering`).
 pub(crate) type ListenerPlace = Answering<ListenerState, Listener>;
 
+// The hub's retire takes the closure out of the delivery, so the place ends nothing of the part.
+impl crate::object_slot::KeptPast for Listener {}
+
 /// A declared listener as the hub holds it: its id, its object, and the hub's hold of its place,
 /// which keeps the place standing while a dispatch can reach it.
 struct Entry {
