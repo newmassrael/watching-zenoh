@@ -6,8 +6,8 @@
 //! The due is one word a row of its driver's table of links reads for its one wait, written by the
 //! link's timers as they read the deadlines (`hold_due`) and by every door that may bring one
 //! earlier (`rearm`). The table outlives each link it holds, so the table owns the word and lends
-//! it to the link at the link's making ([`DueLend`], asked of the runtime by
-//! `SessionRuntime::lent_due`): the wait reads the table's words with nothing of a link held, and a
+//! it to the link at the link's making ([`DueLend`], handed to the making of the link's halves,
+//! `HalvesMaking::lend_due`): the wait reads the table's words with nothing of a link held, and a
 //! link let go of leaves its row's word behind, which the row sets to [`NO_DUE`]. A driver with no
 //! such table lends nothing, and the link keeps a word of its own ([`DueWord::own`]).
 //!
