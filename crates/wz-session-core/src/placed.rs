@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::NonNull;
 
-use crate::bounded::{Arena, LendRefused, ARENA_ALIGN};
+use crate::bounded::{Arena, LendRefused, TableLender, ARENA_ALIGN};
 
 /// One value of `T` in a span of an [`Arena`], owned here: dropped where it lies when this is.
 pub struct Placed<T> {
@@ -197,7 +197,10 @@ impl Arena {
                 "a placed value asks for more alignment than an arena's spans start on"
             )
         };
-        let (start, _) = self.lend_rows(1, 1, Self::table_bytes::<T>(1))?;
+        // A table of one row, lent through the lender's one body and refused as it refuses it.
+        let mut lend = TableLender::new(self);
+        let (start, _) = lend.lend_stride(1, 1, core::mem::size_of::<T>());
+        lend.finish()?;
         Ok(Vacant {
             at: start.cast::<T>(),
         })

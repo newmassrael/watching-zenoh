@@ -4026,6 +4026,11 @@ fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkAction
 /// [`LeaseDeadlines`] of `actions`' link: `None` while the monitor is not running or no baseline
 /// exists. The watch has no deadline without the establishment stamp, which is a baseline itself,
 /// so no watch is lost to a `None`.
+///
+/// One body for the wait and the check of every drive loop (`TransportTimers`), which read it
+/// only when a reading no longer holds: inlined, each caller would carry its own copy of the
+/// stamps' read and the adopted lease's, and no step between two readings runs it.
+#[inline(never)]
 pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<LeaseDeadlines> {
@@ -4115,8 +4120,10 @@ impl KeepaliveDeadlines {
 }
 
 /// [`KeepaliveDeadlines`] of `actions`' link, `None` while its keepalive worker
-/// is not running.
+/// is not running. Out of line for the reason `lease_deadlines` is: the wait and the check
+/// read the same deadlines, and only when a reading no longer holds.
 #[cfg(feature = "transport-keepalive")]
+#[inline(never)]
 pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<KeepaliveDeadlines> {

@@ -124,7 +124,14 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
     // stack refuses to join is refused when it answers.
     for endpoint in ["udp/192.0.2.9:7447", "udp/239.9.9.9:7447#iface=lan9"] {
         match open_member(&network, 1, member_config(1, endpoint)) {
-            Err(OpenError::Group(why)) => assert!(why.endpoint.starts_with(endpoint), "{why}"),
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert_eq!(
+                    member_config(1, endpoint).endpoint_text(why.endpoint),
+                    endpoint,
+                    "the group's text is read from its row of the config"
+                );
+            }
             Err(other) => panic!("{endpoint}: refused as {other:?}"),
             Ok(_) => panic!("{endpoint}: opened"),
         }

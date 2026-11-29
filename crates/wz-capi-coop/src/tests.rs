@@ -3888,36 +3888,33 @@ fn made_bytes_of_zero_or_seventeen_are_refused_as_a_zid() {
     );
 }
 
-/// The open's refusals of memory, built out of line where they are read, are the values each step
-/// answered in line: the lend's own refusal as the arena gave it, `asked` bytes past none left, and
-/// the heap's refusal of `bytes`. Turned red by a maker that builds a refusal of another class or
-/// size than the step's.
+/// The open's refusals of memory are the arena's, each the value its step answered: `asked` bytes
+/// past none left and the heap's refusal of `bytes`; and the `?` that returns one makes it the
+/// open's refusal of its arena, whatever the arena's refusal is. Turned red by a maker that builds
+/// a refusal of another class or size than the step's, or by a conversion that answers the arena's
+/// refusal as another of the open's or changes it on the way.
 #[test]
 fn the_opens_refusals_of_memory_are_the_values_its_steps_answered() {
     use crate::arena::ArenaRefused;
-    use crate::engine::{heap_refused, lend_exhausted, lend_refused};
+    use crate::engine::{heap_refused, lend_exhausted};
     use crate::OpenError;
     use wz_session_core::bounded::LendRefused;
 
-    let over = LendRefused::OverCeiling {
-        rows: 3,
-        ceiling: 2,
-    };
-    assert_eq!(
-        lend_refused(over),
-        OpenError::Arena(ArenaRefused::Lend(over))
-    );
     assert_eq!(
         lend_exhausted(96),
-        OpenError::Arena(ArenaRefused::Lend(LendRefused::Exhausted {
+        ArenaRefused::Lend(LendRefused::Exhausted {
             asked: Some(96),
             left: 0
-        }))
+        })
     );
-    assert_eq!(
-        heap_refused(40),
-        OpenError::Arena(ArenaRefused::NoMemory { bytes: 40 })
-    );
+    assert_eq!(heap_refused(40), ArenaRefused::NoMemory { bytes: 40 });
+    let over = ArenaRefused::Lend(LendRefused::OverCeiling {
+        rows: 3,
+        ceiling: 2,
+    });
+    for refused in [over, heap_refused(40), ArenaRefused::TooLarge] {
+        assert_eq!(OpenError::from(refused), OpenError::Arena(refused));
+    }
 }
 
 /// The limits an open holds its tables to are read where the config holds them: every reader
@@ -4105,56 +4102,68 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
 
 /// A build without groups refuses a session that names one by name, before it dials anything,
 /// and opens no group instead of it: the session would be missing the group it was told to join.
+/// The refusal names the group by its row of the config, and reads as its text through the config.
 #[cfg(not(feature = "group"))]
 #[test]
 fn a_build_without_groups_refuses_a_session_that_joins_one() {
-    use crate::{EndpointRefusal, OpenError, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
+    let joining = || CoopConfig {
+        groups: vec![GroupJoin {
+            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 2_500,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+        }],
+        ..client_config()
+    };
     let refused = Engine::open(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         PosixClock,
         PosixEntropy,
-        CoopConfig {
-            groups: vec![GroupJoin {
-                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
-                profile: GroupProfile {
-                    lease_ms: 10_000,
-                    join_interval_ms: 2_500,
-                    max_sessions: None,
-                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                    req_id_res: 0x02,
-                    batch_size: 2_048,
-                    is_qos: false,
-                    compression: false,
-                    join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
-                },
-                is_shm: false,
-                declarations: GroupDeclarations::Entities,
-            }],
-            ..client_config()
-        },
+        joining(),
     )
     .err();
     assert_eq!(
         refused,
         Some(OpenError::Group(EndpointRefusal::new(
-            "udp/239.7.7.7:7447#iface=lan7",
+            EndpointAt::Group(0),
             Refusal::GroupsNotBuilt,
         )))
+    );
+    assert_eq!(
+        read_through(&joining(), refused.as_ref()),
+        "udp/239.7.7.7:7447#iface=lan7: joining a group is not built"
     );
 }
 
 /// A refusal is a value, and reads as the endpoint and the reason only when a program prints it:
-/// one that names no endpoint reads as the reason alone, and the reasons that carry another's
-/// refusal read as it.
+/// read with its endpoint's text, as the text and then the reason, one that names no endpoint as
+/// the reason alone, and the reasons that carry another's refusal as it; printed alone, it names
+/// the endpoint by its row of the config. Turned red by a reading that changes a byte of the text
+/// a refusal read as when it held the text, or cuts the text inside a character.
 #[test]
 fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
-    use crate::{EndpointRefusal, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, Refusal};
     use wz_runtime_coop::locator_text::DialRefused;
     use wz_runtime_coop::session_drive::LinkOpenError;
 
-    let refusal = |endpoint: &str, why| EndpointRefusal::new(endpoint, why).to_string();
+    let refusal = |endpoint: &str, why| {
+        EndpointRefusal::new(EndpointAt::Dial(0), why)
+            .reads_as(endpoint)
+            .to_string()
+    };
     assert_eq!(
         refusal("udp/239.7.7.7:7447", Refusal::GroupsNotBuilt),
         "udp/239.7.7.7:7447: joining a group is not built"
@@ -4187,31 +4196,36 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
         refusal("tcp/127.0.0.1:7447", Refusal::TextTooLong),
         "tcp/127.0.0.1:7447: the endpoint is longer than MAX_LOCATOR_LEN"
     );
-    // A text longer than a row keeps the whole characters that fit in one, and no more.
+    // A text longer than a row reads as the whole characters that fit in one, and no more.
     let long = format!(
         "tcp/{}",
         "\u{e9}".repeat(wz_session_core::caps::MAX_LOCATOR_LEN)
     );
-    let kept = EndpointRefusal::new(&long, Refusal::TextTooLong).endpoint;
-    assert!(
-        long.starts_with(kept.as_str()),
-        "a cut at a character's end"
-    );
+    let read = refusal(&long, Refusal::TextTooLong);
+    let kept = read
+        .strip_suffix(": the endpoint is longer than MAX_LOCATOR_LEN")
+        .expect("the text, then why");
+    assert!(long.starts_with(kept), "a cut at a character's end");
     assert!(kept.len() <= wz_session_core::caps::MAX_LOCATOR_LEN);
     assert!(
         kept.len() + 2 > wz_session_core::caps::MAX_LOCATOR_LEN,
         "every whole character that fits is kept"
+    );
+    assert_eq!(
+        EndpointRefusal::new(EndpointAt::Listen(1), Refusal::ListeningNotBuilt).to_string(),
+        "endpoint 1 to listen on: listening is not built"
     );
 }
 
 /// A dial refused before any link is made names its endpoint and its cause: a text that names no
 /// address the build reads, and no host either, is refused by the locator, a protocol the links do
 /// not carry by the links. Without `dial-address-reader` an address is the host's resolver's to
-/// read, so the text refused is one that names no port, which no resolver is asked about. Turned
-/// red by a refusal that names the other cause or loses the endpoint.
+/// read, so the text refused is one that names no port, which no resolver is asked about. The
+/// endpoint is named by its row, and reads through the config as its text did. Turned red by a
+/// refusal that names the other cause, another row, or reads as another text.
 #[test]
 fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
-    use crate::{EndpointRefusal, OpenError, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_runtime_coop::locator_text::DialRefused;
     use wz_runtime_coop::session_drive::LinkOpenError;
 
@@ -4219,22 +4233,32 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
     let unread = "tcp/127.0.0.256:7447";
     #[cfg(not(feature = "dial-address-reader"))]
     let unread = "tcp/127.0.0.1:0";
-    for (endpoint, why) in [
-        (unread, Refusal::Locator(DialRefused::BadAddress)),
+    for (endpoint, why, read) in [
+        (
+            unread,
+            Refusal::Locator(DialRefused::BadAddress),
+            format!("{unread}: BadAddress"),
+        ),
         (
             "tls/127.0.0.1:7447",
             Refusal::Link(LinkOpenError::Unsupported),
+            "tls/127.0.0.1:7447: Unsupported".to_owned(),
         ),
     ] {
-        let refused = open_with_result(CoopConfig {
+        let dialling = || CoopConfig {
             endpoints: vec![endpoint.into()],
             ..client_config()
-        });
+        };
+        let refused = open_with_result(dialling());
         assert_eq!(
             refused,
-            Some(OpenError::Unreachable(EndpointRefusal::new(endpoint, why))),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                why
+            ))),
             "{endpoint}"
         );
+        assert_eq!(read_through(&dialling(), refused.as_ref()), read);
     }
 }
 
@@ -4246,7 +4270,7 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
 #[cfg(all(feature = "listen", not(feature = "udp-listen")))]
 #[test]
 fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
-    use crate::{EndpointRefusal, OpenError, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_runtime_coop::session_drive::LinkOpenError;
 
     let listening_on = |endpoint: &str| CoopConfig {
@@ -4255,12 +4279,17 @@ fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
         ..client_config()
     };
     let udp = "udp/127.0.0.1:0";
+    let refused = open_with_result(listening_on(udp));
     assert_eq!(
-        open_with_result(listening_on(udp)),
+        refused,
         Some(OpenError::Listen(EndpointRefusal::new(
-            udp,
+            EndpointAt::Listen(0),
             Refusal::Link(LinkOpenError::Unsupported)
         )))
+    );
+    assert_eq!(
+        read_through(&listening_on(udp), refused.as_ref()),
+        "udp/127.0.0.1:0: Unsupported"
     );
     assert_eq!(
         open_with_result(listening_on("tcp/127.0.0.1:0")),
@@ -4273,39 +4302,49 @@ fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
 /// is refused by name, an endpoint to dial as unreachable and one to listen on as a port not
 /// listened on, and more endpoints than the build's rows refuse the arena. A face attached after
 /// the open keeps its endpoint's text in a row's length too, and one longer is refused before any
-/// dial. The CONTROL is the open of the same config with a text that fits.
+/// dial, named as one the program named apart. Each refusal reads, through the config or the text
+/// the program named, as the text cut to a row and its reason. The CONTROL is the open of the same
+/// config with a text that fits.
 #[test]
 fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
     use crate::arena::ArenaRefused;
-    use crate::{EndpointRefusal, OpenError, Refusal};
+    use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
     use wz_session_core::caps::{MAX_LOCATOR_LEN, MAX_STATIC_CONNECT};
 
     let router = Router::start(CatchAll::None);
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
-    let refused = open_with_result(CoopConfig {
+    let read = format!(
+        "{}: the endpoint is longer than MAX_LOCATOR_LEN",
+        &long[..MAX_LOCATOR_LEN]
+    );
+    let dialling = || CoopConfig {
         endpoints: vec![long.clone()],
         ..config(&router)
-    });
+    };
+    let refused = open_with_result(dialling());
     assert_eq!(
         refused,
         Some(OpenError::Unreachable(EndpointRefusal::new(
-            &long,
+            EndpointAt::Dial(0),
             Refusal::TextTooLong
         )))
     );
-    let refused = open_with_result(CoopConfig {
+    assert_eq!(read_through(&dialling(), refused.as_ref()), read);
+    let listening = || CoopConfig {
         listen: vec![long.clone()],
         max_faces: 0,
         accept_pending: 1,
         ..config(&router)
-    });
+    };
+    let refused = open_with_result(listening());
     assert_eq!(
         refused,
         Some(OpenError::Listen(EndpointRefusal::new(
-            &long,
+            EndpointAt::Listen(0),
             Refusal::TextTooLong
         )))
     );
+    assert_eq!(read_through(&listening(), refused.as_ref()), read);
     let refused = open_with_result(CoopConfig {
         endpoints: vec![router.endpoint(); MAX_STATIC_CONNECT + 1],
         ..config(&router)
@@ -4324,13 +4363,32 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
     #[cfg(feature = "listen")]
     {
         let engine = open(&router);
+        let refused = engine.attach_face(&long).err();
         assert_eq!(
-            engine.attach_face(&long).err(),
+            refused,
             Some(OpenError::Unreachable(EndpointRefusal::new(
-                &long,
+                EndpointAt::Named,
                 Refusal::TextTooLong
             )))
         );
+        let Some(OpenError::Unreachable(why)) = refused else {
+            panic!("refused as unreachable");
+        };
+        assert_eq!(why.reads_as(&long).to_string(), read);
+    }
+}
+
+/// What the refusal of an open of `config` reads as when a program prints it: its endpoint's text
+/// read from `config`, at the row the refusal names, then why, as the open's caller reads it where
+/// it reports it. A refusal that names no endpoint reads as its value; none as an empty text.
+fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> String {
+    use crate::OpenError;
+    match refused {
+        Some(OpenError::Listen(why) | OpenError::Group(why) | OpenError::Unreachable(why)) => {
+            why.reads_as(config.endpoint_text(why.endpoint)).to_string()
+        }
+        Some(other) => format!("{other:?}"),
+        None => String::new(),
     }
 }
 
