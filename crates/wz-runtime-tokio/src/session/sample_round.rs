@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 
+use super::frame_offer::{FrameOffers, RowKey};
 use wz_session_core::deferred_fire::DeferredFireQueue;
 use wz_session_core::link::{RxBytes, SessionRuntime};
 use wz_session_core::reliability::Reliability;
@@ -210,11 +211,14 @@ impl Owing {
     }
 }
 
-/// This thread's round: the span a dispatch of it has open, and what the span owes.
+/// This thread's round: the span a dispatch of it has open, what the span owes, and how each row
+/// offered the frame this thread is reading delivers it.
 struct Round {
     /// The number of the span open on this thread, `None` when none is.
     open: Option<u64>,
     owing: Owing,
+    /// The route of each row offered a plain `Put` of the frame being read, until its end.
+    routes: FrameOffers<FrameRoute>,
 }
 
 impl Round {
@@ -222,6 +226,7 @@ impl Round {
         Self {
             open: None,
             owing: Owing::new(),
+            routes: FrameOffers::new(),
         }
     }
 }
@@ -291,11 +296,10 @@ impl Drop for RoundScope {
     }
 }
 
-/// How a row delivers the plain `Put`s of the frame the dispatch is offering it.
+/// How a row delivers the plain `Put`s of the frame a dispatch on this thread is offering it; a
+/// row with no route on this thread is offered no frame here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameRoute {
-    /// No frame is being offered.
-    Idle,
     /// Owed to span `span` of this thread, as its owed call `owed`.
     Owed { span: u64, owed: u32 },
     /// Staged on the queue, one job a `Put`.
@@ -305,11 +309,13 @@ enum FrameRoute {
 }
 
 /// The sink a shared callback's row keeps in the subscriber table: what it is offered under the
-/// observer's lock it owes to the dispatch's span on this thread, or stages on the queue.
+/// observer's lock it owes to the dispatch's span on this thread, or stages on the queue. The
+/// route of the frame it is being offered is the offering thread's (`Round::routes`), so two
+/// threads offering it a frame each never read each other's.
 pub(super) struct SharedSampleSink<R: SessionRuntime> {
     callback: SharedSampleCallback,
     queue: DeferredFireQueue<R>,
-    frame: FrameRoute,
+    row: RowKey,
 }
 
 impl<R: SessionRuntime> SharedSampleSink<R> {
@@ -318,7 +324,7 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
         Self {
             callback,
             queue,
-            frame: FrameRoute::Idle,
+            row: RowKey::new(),
         }
     }
 
@@ -339,25 +345,37 @@ impl<R: SessionRuntime> SharedSampleSink<R> {
     /// Route the frame of `sample`, the first of it this row is offered, and deliver `sample`.
     fn open_frame(&mut self, sample: &PlainSample<'_>) {
         // Owed only while nothing staged before it waits on the queue.
-        if self.queue.is_empty() {
-            if let Some(route) = owe_frame(&self.callback, sample) {
-                self.frame = route;
-                return;
-            }
+        if self.queue.is_empty() && owe_frame(self.row, &self.callback, sample) {
+            return;
         }
-        self.frame = FrameRoute::Staged;
+        set_route(self.row, FrameRoute::Staged);
         self.stage(sample);
     }
 }
 
+/// The route `row` has on this thread, if it is being offered a frame here.
+fn route_of(row: RowKey) -> Option<FrameRoute> {
+    ROUND.with(|round| round.borrow().routes.get(row).copied())
+}
+
+/// Make `route` the route of `row` on this thread.
+fn set_route(row: RowKey, route: FrameRoute) {
+    ROUND.with(|round| round.borrow_mut().routes.set(row, route));
+}
+
 /// Owe `sample`, the first plain `Put` of a frame, to the span open on this thread, beginning a
-/// call of `callback` for the frame: the frame's route, or `None` when no span is open.
-fn owe_frame(callback: &SharedSampleCallback, sample: &PlainSample<'_>) -> Option<FrameRoute> {
+/// call of `callback` for the frame, and route the rest of the frame for `row` the same way:
+/// `false` when no span is open, and no route is set.
+fn owe_frame(row: RowKey, callback: &SharedSampleCallback, sample: &PlainSample<'_>) -> bool {
     ROUND.with(|round| {
         let mut round = round.borrow_mut();
-        let span = round.open?;
+        let round = &mut *round;
+        let Some(span) = round.open else {
+            return false;
+        };
         let Some(call) = Begun::of(callback.begin()) else {
-            return Some(FrameRoute::Dropped);
+            round.routes.set(row, FrameRoute::Dropped);
+            return true;
         };
         let owing = &mut round.owing;
         let owed = owing.owed.len() as u32;
@@ -368,20 +386,37 @@ fn owe_frame(callback: &SharedSampleCallback, sample: &PlainSample<'_>) -> Optio
             reliability: sample.reliability(),
         });
         owing.push_plain(owed, sample);
-        Some(FrameRoute::Owed { span, owed })
+        round.routes.set(row, FrameRoute::Owed { span, owed });
+        true
     })
 }
 
-/// Owe `sample` as a plain `Put` of owed call `owed` of span `span`: `false` when that span is
-/// not the one open on this thread.
-fn owe_plain(span: u64, owed: u32, sample: &PlainSample<'_>) -> bool {
+/// What a plain `Put` offered to a row comes to under the route the row has on this thread.
+enum Offered {
+    /// Owed to the span, or dropped with an undeclared subscriber.
+    Taken,
+    /// Staged behind the frame's earlier `Put`s.
+    Stage,
+    /// The first of its frame this row is offered here, or one whose route an earlier span left.
+    Open,
+}
+
+/// Offer `sample` to `row` under the route it has on this thread, owing it where the frame is
+/// owed to the span open now.
+fn offer_plain(row: RowKey, sample: &PlainSample<'_>) -> Offered {
     ROUND.with(|round| {
         let mut round = round.borrow_mut();
-        if round.open != Some(span) {
-            return false;
+        let round = &mut *round;
+        match round.routes.get(row).copied() {
+            Some(FrameRoute::Owed { span, owed }) if round.open == Some(span) => {
+                round.owing.push_plain(owed, sample);
+                Offered::Taken
+            }
+            // A route of an earlier span, whose frame did not end, is not this frame's.
+            Some(FrameRoute::Owed { .. }) | None => Offered::Open,
+            Some(FrameRoute::Staged) => Offered::Stage,
+            Some(FrameRoute::Dropped) => Offered::Taken,
         }
-        round.owing.push_plain(owed, sample);
-        true
     })
 }
 
@@ -413,12 +448,12 @@ fn owe_sample(span: Option<u64>, callback: &SharedSampleCallback, view: &dyn Sam
 
 impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
     fn sample(&mut self, view: &dyn SampleView) {
-        let owed = match self.frame {
-            FrameRoute::Dropped => return,
-            FrameRoute::Staged => false,
+        let owed = match route_of(self.row) {
+            Some(FrameRoute::Dropped) => return,
+            Some(FrameRoute::Staged) => false,
             // Beside the frame it interrupts: owed after its earlier `Put`s.
-            FrameRoute::Owed { span, .. } => owe_sample(Some(span), &self.callback, view),
-            FrameRoute::Idle => self.queue.is_empty() && owe_sample(None, &self.callback, view),
+            Some(FrameRoute::Owed { span, .. }) => owe_sample(Some(span), &self.callback, view),
+            None => self.queue.is_empty() && owe_sample(None, &self.callback, view),
         };
         if !owed {
             self.stage(view);
@@ -426,22 +461,18 @@ impl<R: SessionRuntime> FrameSink for SharedSampleSink<R> {
     }
 
     fn plain(&mut self, sample: &PlainSample<'_>) {
-        match self.frame {
-            FrameRoute::Owed { span, owed } => {
-                // A route of an earlier span, whose frame did not end, is not this frame's.
-                if !owe_plain(span, owed, sample) {
-                    self.open_frame(sample);
-                }
-            }
-            FrameRoute::Staged => self.stage(sample),
-            FrameRoute::Dropped => {}
-            FrameRoute::Idle => self.open_frame(sample),
+        match offer_plain(self.row, sample) {
+            Offered::Taken => {}
+            Offered::Stage => self.stage(sample),
+            Offered::Open => self.open_frame(sample),
         }
     }
 
     fn plain_frame_end(&mut self) {
         // The frame's call is the span's to make: nothing is handed over here.
-        self.frame = FrameRoute::Idle;
+        ROUND.with(|round| {
+            round.borrow_mut().routes.take(self.row);
+        });
     }
 }
 
@@ -737,6 +768,59 @@ mod tests {
         assert_eq!(
             entries(&log),
             vec![entry("k/a", "ab", false), entry("k/b", "cd", false)]
+        );
+    }
+
+    /// A frame another thread left staged and did not end decides nothing of this thread's frame:
+    /// offered in a span with the queue empty, it is owed to the span and handed when the span
+    /// ends. Red on a route the row keeps for every thread, where the other thread's `Staged`
+    /// stages this frame on the queue.
+    #[test]
+    fn a_route_another_thread_left_does_not_decide_this_threads_frame() {
+        let log = Log::default();
+        let callback = logging(&log);
+        let (sink, queue) = sink(&callback);
+        let sink = Mutex::new(sink);
+        let first = Arc::clone(&log);
+        queue.stage(Box::new(move || {
+            first
+                .lock()
+                .expect("the log")
+                .push(("job".to_owned(), Vec::new(), false));
+        }));
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    // Behind the staged job, so staged; its frame does not end on that thread.
+                    let frame = RxBytes::from(b"ab".to_vec());
+                    sink.lock().expect("the sink").plain(&PlainSample::new(
+                        "k/a",
+                        &frame,
+                        (0, 2),
+                        Reliability::default(),
+                        None,
+                    ));
+                })
+                .join()
+                .expect("the other thread");
+        });
+        assert_eq!(drain(&queue), 2);
+        let frame = RxBytes::from(b"cd".to_vec());
+        let span = RoundScope::enter();
+        offer(
+            &mut sink.lock().expect("the sink"),
+            &frame,
+            &[("k/b", (0, 2), false)],
+        );
+        drop(span);
+        assert!(queue.is_empty(), "owed to this thread's span, not staged");
+        assert_eq!(
+            entries(&log),
+            vec![
+                entry("job", "", false),
+                entry("k/a", "ab", false),
+                entry("k/b", "cd", false),
+            ]
         );
     }
 

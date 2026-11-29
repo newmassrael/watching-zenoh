@@ -523,6 +523,8 @@ mod querier;
 mod held_query;
 #[cfg(feature = "transport-unicast")]
 mod queryable;
+// What a row's sink keeps between a frame's plain `Put`s and its end, kept by the offering thread.
+mod frame_offer;
 // The calls a dispatch owes the session's shared subscriber callbacks, which only a unicast
 // session's declarations make.
 #[cfg(feature = "transport-unicast")]
