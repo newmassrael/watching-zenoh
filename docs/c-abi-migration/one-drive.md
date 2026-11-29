@@ -341,3 +341,46 @@ step: the read's turn over one table and one wait set. Estimates, est.: the two 
 2,000 to 3,500 B in the twin (one walk and one place lookup a turn, the second index and its
 bookkeeping gone) and 300 to 600 in the client; the one wait set about 800 to 1,500 in the twin and
 100 to 250 in the client.
+
+## 15. The read's one turn, one wait set and one table: the design to build
+
+Merged `twin-sessions-1128` at `9255f9d818` (R2 and R3: a group is a row of the face table and is
+turned in the walk of the rows). From here this lane owns `read_faces`, `read_quiet`, `link_wait`,
+`wait_on_faces`, `waited` and the wait-set code of `engine/direct.rs` and `engine.rs`.
+
+What the read is now (threads with listen or group): a whole read (`read_faces`: gather the waits
+under the session's lock, wait, then for every face a look under the session's lock and a step of
+its pump) followed, for the read task, by a quiet run (`read_quiet`: a second wait set gathered
+once, `LinkSupervisor::run_waits`, kept across passes; each pass one take of the session's lock for
+the clock and what the session owes; each ready face's pump stepped with no look; sixteen reasons
+to end the run, `QuietEnd`). Two loops, two wait sets, two ways to decide a face needs nothing.
+
+The one turn (T1 with T2, one step, since either alone raises the read task's Ir):
+
+- **T2, the wait set a column of the face table.** `LinkSupervisor` keeps the set it gathered,
+  stamped with the table's `moves` and `generation` and with each entry's look; `idle_wait` answers
+  the kept set while neither stamp moved and every face's look is the one it was gathered at, and
+  gathers again otherwise. `run_waits` and `LoneWaits` go; `owing_waits` reads the same column
+  (the entries whose look is `OwesWrite`).
+- **T1, one turn.** Each pass: the wait on the set (nothing held); one take of the session's lock
+  that hands the wait back, reads the clock and asks the session's own owes (ledger, jobs, ports,
+  retraction, the wake) once; then each face in the table's order: a face whose last look found it
+  quiet, before its quiet deadline, whose facts still say so and whose pump is not due, has its
+  pump stepped with no look; any other face is turned whole (`face_turn`). The first face takes the
+  look the session's owes ask for. `read_quiet`, `QuietEnd`, `quiet_until`'s second form of the
+  owes, the read task's second loop and the `Takes` counters of the run go; the read task's loop is
+  `ReaderBody::run`'s own.
+- **T3, one table.** `DirectFace` takes the supervisor's row as a column under the session's lock
+  (the engine's `FacePlaces` store lends its rows from `DirectFaces`), so a turn reaches a face's
+  record through the row it holds and not by its place in a second table.
+
+Tests that move with T1 and T2: the quiet run's tests in `tests/listen.rs` and
+`tests/listen_host.rs` (each of section 8.14.6 of `docs/c-abi-architecture.md`'s rows: a write left
+owed, a connection arriving, a close from another thread, a get asked during the run, an attach, a
+callback's read) restated on the one turn: each asserts the same outcome through the turn's own
+counters (a face stepped with no look, a whole turn taken) instead of `QuietEnd`.
+
+Expected: the twin `run_body` 6,008 to about 2,500 (the quiet run's 3,500 gone, its pass folded into
+the walk), `link_wait` and `waited` with `run_waits` about -600; the client unchanged (no quiet run,
+one face). Receive Ir: the read task's steady pass is the quiet run's (one wait, one lock take, a
+step), so it must not rise; the whole read of a program's step unchanged.
