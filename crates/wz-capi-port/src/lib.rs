@@ -140,7 +140,7 @@ pub mod time_base;
 pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareKind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
 pub use deliveries::EngineDeliveries;

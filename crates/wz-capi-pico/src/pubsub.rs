@@ -3969,12 +3969,15 @@ unsafe fn declare_subscriber_in(
         keyexpr: ke,
         own: wz_capi_port::OwnPrefix::NonWild,
         held: declared_of(keyexpr).and_then(|existing| existing.held_on(engine)),
-        kind: wz_capi_port::DeclareKind::Subscriber {
-            announced_on: wire_key_of(keyexpr, crate::session::EngineHold::as_ref(engine)),
+        announced_on: Some(wire_key_of(
+            keyexpr,
+            crate::session::EngineHold::as_ref(engine),
+        )),
+        retracts_naming_key: crate::keyexpr::retraction_names_key(
+            crate::write_filter::session_mode(handle),
+        ),
+        order: wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: subscriber_origin(options),
-            retracts_naming_key: crate::keyexpr::retraction_names_key(
-                crate::write_filter::session_mode(handle),
-            ),
             sink,
         },
     };

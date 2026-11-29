@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    DeclareKind, DeclareRefusal, DeclareRequest, FilterPlane, FilteredRequest, HeldDeclaration,
+    DeclareRefusal, DeclareRequest, EntityOrder, FilterPlane, FilteredRequest, HeldDeclaration,
     HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionDrive,
     SessionEngine, SessionKeys, SubscriberSink, WireKey,
 };
@@ -786,10 +786,10 @@ fn subscriber_request<'a>(
         keyexpr,
         own,
         held,
-        kind: DeclareKind::Subscriber {
-            announced_on: WireKey::literal(),
+        announced_on: Some(WireKey::literal()),
+        retracts_naming_key: true,
+        order: EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            retracts_naming_key: true,
             sink: sink(dropped),
         },
     }
@@ -1053,7 +1053,9 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 keyexpr: "demo/tok/*",
                 own: OwnPrefix::Whole,
                 held: None,
-                kind: DeclareKind::Token,
+                announced_on: None,
+                retracts_naming_key: true,
+                order: EntityOrder::Token,
             })
             .expect("the engine has liveliness");
         assert!(token.key.is_absent(), "a token answers no key");
@@ -1062,7 +1064,9 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 keyexpr: "demo/ls/**",
                 own: OwnPrefix::Whole,
                 held: None,
-                kind: DeclareKind::LivelinessSubscriber {
+                announced_on: None,
+                retracts_naming_key: false,
+                order: EntityOrder::LivelinessSubscriber {
                     history: false,
                     sink: LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
                 },
@@ -1106,10 +1110,11 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 keyexpr: "demo/qr/*/x",
                 own: OwnPrefix::NonWild,
                 held: None,
-                kind: DeclareKind::Queryable {
+                announced_on: None,
+                retracts_naming_key: true,
+                order: EntityOrder::Queryable {
                     complete: false,
                     allowed_origin: Locality::Any,
-                    retracts_naming_key: true,
                     sink: QueryableSink::shared(
                         |_query: &dyn QueryView,
                          _out: &mut dyn ReplyOut,

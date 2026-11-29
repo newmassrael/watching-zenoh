@@ -157,7 +157,10 @@ pub(crate) fn declare_token(
         keyexpr,
         own: wz_capi_port::OwnPrefix::Whole,
         held: existing.and_then(|existing| existing.held_on(session.engine)),
-        kind: wz_capi_port::DeclareKind::Token,
+        announced_on: None,
+        // Its retraction names the key it was announced on.
+        retracts_naming_key: true,
+        order: wz_capi_port::EntityOrder::Token,
     };
     // The session's record holds the declaration from here on, by the hold the engine's key step
     // took.
@@ -446,7 +449,10 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         keyexpr,
         own: wz_capi_port::OwnPrefix::Whole,
         held: existing.and_then(|existing| existing.held_on(engine)),
-        kind: wz_capi_port::DeclareKind::LivelinessSubscriber { history, sink },
+        announced_on: None,
+        // Its Interest ends by its id alone.
+        retracts_naming_key: false,
+        order: wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
     };
     // The session's record holds the declaration the key is announced on from here on, by the
     // hold the engine's key step took; the key is lent from the record.

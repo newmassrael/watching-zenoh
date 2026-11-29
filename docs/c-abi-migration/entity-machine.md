@@ -349,9 +349,13 @@ E5, the port's half: the seven per-kind declare and undeclare methods of the por
 per-kind link-set declarations are one `declare_entity_on_wire` taking an `EntityOrder` (the
 kind and the facts only it states), one `declare_entity_on_link_set` and one `undeclare_entity`
 taking the row, in every engine (the cooperative one, the registry, the router node and the
-advanced subscriber's scripted test engine). The key step's one body turns the door's
-`DeclareKind` into the order, so a door still states what its ABI states and no engine reads a
-door's vocabulary. An undeclaration reads the kind off the row: given a row of another kind it
+advanced subscriber's scripted test engine). A door's request carries the order itself beside
+the key the entity is announced on (none for its own declaration) and whether its retraction
+names its key, so the key step's one body holds no match on the kind: the engine's one
+declaration is the one place the kind is read. (The first cut kept a door-side kind enum and
+turned it into the order in the key step; with the key step's take and settle inlined into both
+declarations, the client's two key-step bodies were 2,322 bytes against the 974 of the pico
+doors' key steps they replaced, em16 against the base.) An undeclaration reads the kind off the row: given a row of another kind it
 retracts that row's entity, every kind being a row of the one table, so the per-kind refusal the
 port documented is gone with the per-kind methods. The doors' half (pico's queryable door family
 into the subscriber's, `clone_query_marshal`'s drops) is the next step.

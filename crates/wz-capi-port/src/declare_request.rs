@@ -72,47 +72,9 @@ pub struct HeldDeclaration {
     pub prefix_len: usize,
 }
 
-/// The kind of entity a request declares, with the facts only that kind states.
-pub enum DeclareKind {
-    /// A subscriber, announced on `announced_on`, the caller's own key, as zenoh-pico announces
-    /// it, and not on its own declaration.
-    Subscriber {
-        /// How the caller's key goes on the wire.
-        announced_on: WireKey,
-        /// Whose publications it receives.
-        allowed_origin: Locality,
-        /// Whether its undeclaration names its own key beside its id.
-        retracts_naming_key: bool,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: SubscriberSink,
-    },
-    /// A queryable, announced on its own declaration.
-    Queryable {
-        /// Whether its declaration says it answers completely.
-        complete: bool,
-        /// Whose queries it answers.
-        allowed_origin: Locality,
-        /// Whether its undeclaration names its own key beside its id.
-        retracts_naming_key: bool,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: QueryableSink,
-    },
-    /// A liveliness token, announced on its own declaration and retracted naming it. Its
-    /// declaration answers its id alone ([`KeyView::ABSENT`]): no door lends a token's key.
-    Token,
-    /// A liveliness subscriber, whose Interest names its own declaration.
-    LivelinessSubscriber {
-        /// Whether the tokens already alive are delivered first.
-        history: bool,
-        /// Its callback, let go of with its row, or with the refusal.
-        sink: LivelinessSink,
-    },
-}
-
-/// What an engine records of an entity past its key ([`SessionEngine::declare_entity_on_wire`]):
-/// its kind, as data the engine reads the row it keeps by, and the facts only that kind states.
-/// A door states a [`DeclareKind`]; the key step names the entity's key on the wire and its
-/// retraction, and what is left of the kind is this.
+/// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
+/// the facts only that kind states: what a door states of the entity past its key
+/// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
 pub enum EntityOrder {
     /// A subscriber.
     Subscriber {
@@ -149,8 +111,16 @@ pub struct DeclareRequest<'a> {
     pub own: OwnPrefix,
     /// The declaration the caller's key is on this session, when it is one.
     pub held: Option<HeldDeclaration>,
-    /// The kind of entity, and what it alone states.
-    pub kind: DeclareKind,
+    /// The key the entity is announced on when its own declaration is not: the caller's key, as
+    /// zenoh-pico announces a subscriber. `None` announces it on its own declaration, as
+    /// zenoh-pico announces a queryable, a token and a liveliness subscriber's Interest.
+    pub announced_on: Option<WireKey>,
+    /// Whether its undeclaration names its own key beside its id. A token's names the key it was
+    /// announced on, and a liveliness subscriber's Interest ends by its id alone whatever this says.
+    pub retracts_naming_key: bool,
+    /// The kind of entity, and what it alone states; its callback goes with its row, or with the
+    /// refusal.
+    pub order: EntityOrder,
 }
 
 /// Why [`SessionEngine::declare_entity`] declared nothing, by the step that refused: an ABI
@@ -330,8 +300,23 @@ impl OwnDeclaration {
         }
     }
 
+    /// The entity's key as the engine is handed it: announced on `announced_on`, or on this
+    /// declaration when that is `None`, stating this declaration as the entity's own
+    /// ([`Self::owning_in`]), and its retraction naming its own key when `retracts_naming_key`.
+    fn naming(
+        &self,
+        keyexpr: &str,
+        announced_on: Option<WireKey>,
+        retracts_naming_key: bool,
+    ) -> (WireKey, Option<RetractionKey>) {
+        let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire(keyexpr)));
+        (wire, retracts_naming_key.then(|| self.retraction(keyexpr)))
+    }
+
     /// The entity declared or refused: a row that stands took over the hold the key step took,
     /// which leaves its holders unreturned; a refusal gives it back.
+    // Out of line for the reason `take` is: both declarations end with it.
+    #[inline(never)]
     fn settle<E: SessionEngine + ?Sized>(self, engine: &E, recorded: bool) {
         match self.taken {
             Some(hold) if recorded => hold.handed_over(engine),
@@ -350,51 +335,13 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         keyexpr,
         own,
         held,
-        kind,
+        announced_on,
+        retracts_naming_key,
+        order,
     } = request;
     let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
-    let retraction = own.retraction(keyexpr);
-    // Every kind but the subscriber is announced on its own declaration; a token's retraction
-    // names its key always, and a liveliness subscriber's Interest ends by its id alone.
-    let (wire, retraction, order) = match kind {
-        DeclareKind::Subscriber {
-            announced_on,
-            allowed_origin,
-            retracts_naming_key,
-            sink,
-        } => (
-            own.owning_in(announced_on),
-            retracts_naming_key.then_some(retraction),
-            EntityOrder::Subscriber {
-                allowed_origin,
-                sink,
-            },
-        ),
-        DeclareKind::Queryable {
-            complete,
-            allowed_origin,
-            retracts_naming_key,
-            sink,
-        } => (
-            own.owning_in(own.wire(keyexpr)),
-            retracts_naming_key.then_some(retraction),
-            EntityOrder::Queryable {
-                complete,
-                allowed_origin,
-                sink,
-            },
-        ),
-        DeclareKind::Token => (
-            own.owning_in(own.wire(keyexpr)),
-            Some(retraction),
-            EntityOrder::Token,
-        ),
-        DeclareKind::LivelinessSubscriber { history, sink } => (
-            own.owning_in(own.wire(keyexpr)),
-            None,
-            EntityOrder::LivelinessSubscriber { history, sink },
-        ),
-    };
+    // No match on the kind here: the engine's one declaration reads it.
+    let (wire, retraction) = own.naming(keyexpr, announced_on, retracts_naming_key);
     let declared = engine.declare_entity_on_wire(keyexpr, wire, retraction, order);
     own.settle(engine, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
@@ -418,16 +365,20 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
     // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
     // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-    let Some(entity) = engine.next_entity_id() else {
-        own.settle(engine, false);
-        return Err(DeclareRefusal::Id);
-    };
     let wire = own.wire(keyexpr);
-    let owning = own.owning_in(own.wire(keyexpr));
-    let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
-    let declared = engine.declare_write_filter(plane, keyexpr, &owning, ask, count_local);
+    let declared = match engine.next_entity_id() {
+        Some(entity) => {
+            let owning = own.owning_in(own.wire(keyexpr));
+            let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
+            engine
+                .declare_write_filter(plane, keyexpr, &owning, ask, count_local)
+                .map(|declared| (entity, declared))
+                .map_err(DeclareRefusal::Entity)
+        }
+        None => Err(DeclareRefusal::Id),
+    };
     own.settle(engine, declared.is_ok());
-    let declared = declared.map_err(DeclareRefusal::Entity)?;
+    let (entity, declared) = declared?;
     Ok(DeclaredFiltered {
         filter: declared.id,
         entity,
@@ -498,6 +449,36 @@ mod tests {
         };
         assert_eq!(whole.retraction(key).names(key), (0, key));
         assert!(whole.wire(key).is_literal());
+    }
+
+    /// A request's key is announced on its own declaration unless it names another, and its
+    /// retraction names its own key only when it asks to; either way the declaration is the
+    /// entity's own. Turned red by a key step that announces on its own declaration whatever the
+    /// request names, or that names the key in every retraction.
+    #[test]
+    fn a_request_names_its_announcement_and_its_retraction_as_it_states() {
+        let key = "demo/kd/ret/**";
+        let own = OwnDeclaration {
+            declaration: KeyexprRef::by_id(5),
+            prefix_len: "demo/kd/ret".len(),
+            taken: None,
+        };
+        let (wire, retraction) = own.naming(key, None, true);
+        assert_eq!(
+            wire.names_in(key),
+            (5, Some("/**")),
+            "on its own declaration"
+        );
+        assert_eq!(retraction.map(|named| named.names(key)), Some((5, "/**")));
+        assert_eq!(wire.own_declared().id, 5, "the declaration is its own");
+        let (wire, retraction) = own.naming(key, Some(WireKey::literal()), false);
+        assert!(wire.is_literal(), "on the key the request names");
+        assert!(retraction.is_none(), "a retraction by its id alone");
+        assert_eq!(
+            wire.own_declared().id,
+            5,
+            "the declaration is still its own"
+        );
     }
 
     /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the

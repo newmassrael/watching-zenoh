@@ -1639,12 +1639,13 @@ pub(crate) fn declare_queryable_on(
         keyexpr,
         own: wz_capi_port::OwnPrefix::NonWild,
         held: existing.and_then(|existing| existing.held_on(session.engine)),
-        kind: wz_capi_port::DeclareKind::Queryable {
+        announced_on: None,
+        // A peer or router-hat session retracts the queryable naming its key
+        // (`_z_undeclare_queryable`) — the announced one, for a queryable.
+        retracts_naming_key: crate::keyexpr::retraction_names_key(session.mode),
+        order: wz_capi_port::EntityOrder::Queryable {
             complete,
             allowed_origin,
-            // A peer or router-hat session retracts the queryable naming its key
-            // (`_z_undeclare_queryable`) — the announced one, for a queryable.
-            retracts_naming_key: crate::keyexpr::retraction_names_key(session.mode),
             sink,
         },
     };

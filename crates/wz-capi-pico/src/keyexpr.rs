@@ -4519,10 +4519,10 @@ mod arena_key_tests {
                 keyexpr: "demo/hand/**",
                 own: wz_capi_port::OwnPrefix::NonWild,
                 held: None,
-                kind: wz_capi_port::DeclareKind::Subscriber {
-                    announced_on: WireKey::literal(),
+                announced_on: Some(WireKey::literal()),
+                retracts_naming_key: true,
+                order: wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: wz_session_core::locality::Locality::Any,
-                    retracts_naming_key: true,
                     sink,
                 },
             })
