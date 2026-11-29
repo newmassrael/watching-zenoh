@@ -1238,59 +1238,29 @@ mod receiving_from_tests {
     }
 }
 
-/// Declare a subscriber on one face in `wire`'s form, its row watched by `watch`
-/// ([`reception_watch`]) and limited to `links`, which the face's link always is among.
-fn declare_subscriber_on(
-    session: &TokioSession,
-    keyexpr: &str,
-    wire: &WireKey,
-    options: SubscribeOptions,
-    links: LinkRestriction,
-    watch: OfferWatch,
-    callback: impl Fn(&dyn SampleView) + Send + Sync + 'static,
-) -> Option<FaceSub> {
-    let options = options.with_links(RowLinks::of(links));
-    let row = session
-        .register_subscriber_row_watched(keyexpr, options, callback, watch)
-        .ok()?;
-    // The link's naming of the key outlives the announcement that borrows its suffix.
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
-    let announced = session
-        .announce_subscriber_row(&row, mapping_id, suffix)
-        .ok()?;
-    Some(FaceSub {
-        _row: Some(row),
-        _announced: announced,
-    })
-}
-
-/// What `session`'s link is told of `row`, a subscription the registry's entry holds, in
-/// `wire`'s form: the plane's hold, whose row is the entry's.
+/// What `session`'s link is told of `row`, a subscription the registry's entry holds in the
+/// node's half, in `wire`'s form.
 fn announce_subscriber_on(
     session: &TokioSession,
     row: &SubscriberRow<TokioRuntime>,
     keyexpr: &str,
     wire: &WireKey,
 ) -> Option<FaceSub> {
+    // The link's naming of the key outlives the announcement that borrows its suffix.
     let on_wire = on_link(session, keyexpr, wire);
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
     let announced = session
         .announce_subscriber_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceSub {
-        _row: None,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C subscription: its row in the application half the face reaches, unless
-/// the registry's entry holds it (the plane's), and what the face's link was told of it. The row is
-/// the first field so that it is dropped first (`SubscriberRow`): no drive loop announces the
+/// What one link was told of a C subscription, whose row the registry's entry holds: dropped
+/// after the row (`SharedSession::undeclare_subscriber`), so no drive loop announces the
 /// subscription after its retraction.
 struct FaceSub {
-    _row: Option<SubscriberRow<TokioRuntime>>,
     _announced: SubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -1319,32 +1289,6 @@ fn on_link<'w>(
     wz_capi_port::LinkKey::Lent(wire)
 }
 
-/// Declare a queryable on one face in `wire`'s form, its row limited to `links`.
-fn declare_queryable_on(
-    session: &TokioSession,
-    keyexpr: &str,
-    wire: &WireKey,
-    options: QueryableOptions,
-    links: LinkRestriction,
-    callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
-) -> Option<FaceQbl> {
-    let options = options.with_links(RowLinks::of(links));
-    let row = session
-        .register_queryable_row(keyexpr, options, callback)
-        .ok()?;
-    // The link's naming of the key outlives the announcement that borrows its suffix.
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
-    let announced = session
-        .announce_queryable_row(&row, mapping_id, suffix)
-        .ok()?;
-    Some(FaceQbl {
-        _row: Some(row),
-        _announced: announced,
-    })
-}
-
 /// What `session`'s link is told of `row`, a queryable the registry's entry holds, in `wire`'s
 /// form, as [`announce_subscriber_on`] tells it of a subscription.
 fn announce_queryable_on(
@@ -1359,43 +1303,17 @@ fn announce_queryable_on(
         .announce_queryable_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceQbl {
-        _row: None,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C queryable, as [`FaceSub`] is of a subscription: the row first, unless
-/// the entry holds it, so that it is dropped before the retraction is sent.
+/// What one link was told of a C queryable, as [`FaceSub`] is of a subscription.
 struct FaceQbl {
-    _row: Option<QueryableRow<TokioRuntime>>,
     _announced: QueryableAnnouncement,
 }
 
-/// Declare liveliness token `id` on one face in `wire`'s form: its row in the face's half, then what
-/// the face's link is told of it, both under the id the session issued the token. A face does
-/// not number a token on its own: the half answers an interest with the id the link was told.
-fn declare_token_on(
-    session: &TokioSession,
-    id: TokenId,
-    keyexpr: &str,
-    wire: &WireKey,
-    options: LivelinessOptions,
-    links: LinkRestriction,
-) -> Option<FaceToken> {
-    let options = options.with_links(RowLinks::of(links));
-    let row = session.register_token_row(id, keyexpr, options).ok()?;
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the declaration takes the row with it, as a refused declare did.
-    let announced = session.announce_token_row(&row, mapping_id, suffix).ok()?;
-    Some(FaceToken {
-        _row: Some(row),
-        _announced: announced,
-    })
-}
-
-/// What `session`'s link is told of `row`, a token the registry's entry holds, in `wire`'s form,
-/// as [`announce_subscriber_on`] tells it of a subscription.
+/// What `session`'s link is told of `row`, a token the registry's entry holds under the id the
+/// session issued it, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
 fn announce_token_on(
     session: &TokioSession,
     row: &LivelinessTokenRow<TokioRuntime>,
@@ -1406,48 +1324,18 @@ fn announce_token_on(
     let (mapping_id, suffix) = on_wire.names_in(keyexpr);
     let announced = session.announce_token_row(row, mapping_id, suffix).ok()?;
     Some(FaceToken {
-        _row: None,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C liveliness token, as [`FaceSub`] is of a subscription: the row first,
-/// unless the entry holds it, so that it is dropped before the retraction is sent.
+/// What one link was told of a C liveliness token, as [`FaceSub`] is of a subscription.
 struct FaceToken {
-    _row: Option<LivelinessTokenRow<TokioRuntime>>,
     _announced: LivelinessTokenAnnouncement<TokioRuntime>,
 }
 
-/// Declare liveliness subscriber `id` on one face in `wire`'s form: its row in the face's half,
-/// under the id the session issued it, then the face's `Interest`, which names the key as the
-/// face's key-wire form says, as a token's declaration does.
-fn declare_liveliness_subscriber_on(
-    session: &TokioSession,
-    id: SubId,
-    keyexpr: &str,
-    wire: &WireKey,
-    options: LivelinessSubscriberOptions,
-    links: LinkRestriction,
-    sink: impl for<'a> FnMut(LivelinessSample<'a>) + Send + 'static,
-) -> Option<FaceLiveSub> {
-    let options = options.with_links(RowLinks::of(links));
-    let row = session
-        .register_liveliness_subscriber_row(id, keyexpr, options, sink)
-        .ok()?;
-    let on_wire = on_link(session, keyexpr, wire);
-    let (mapping_id, suffix) = on_wire.names_in(keyexpr);
-    // A link that refuses the interest takes the row with it, as a refused declare did.
-    let announced = session
-        .announce_liveliness_subscriber_row(&row, mapping_id, suffix)
-        .ok()?;
-    Some(FaceLiveSub {
-        _row: Some(row),
-        _announced: announced,
-    })
-}
-
 /// What `session`'s link is asked for `row`, a liveliness subscription the registry's entry
-/// holds, in `wire`'s form, as [`announce_subscriber_on`] tells it of a subscription.
+/// holds, in `wire`'s form: the link's `Interest` names the key as the link's key-wire form says,
+/// as a token's declaration does.
 fn announce_liveliness_subscriber_on(
     session: &TokioSession,
     row: &LivelinessSubscriberRow<TokioRuntime>,
@@ -1460,16 +1348,14 @@ fn announce_liveliness_subscriber_on(
         .announce_liveliness_subscriber_row(row, mapping_id, suffix)
         .ok()?;
     Some(FaceLiveSub {
-        _row: None,
         _announced: announced,
     })
 }
 
-/// One face's hold of a C liveliness subscription, as [`FaceSub`] is of a subscription: the row
-/// first, unless the entry holds it, so that its callback is killed before the face's interest
-/// is ended.
+/// What one link was asked for a C liveliness subscription, as [`FaceSub`] is of a
+/// subscription: dropped after the row, so the callback is killed before the link's interest is
+/// ended.
 struct FaceLiveSub {
-    _row: Option<LivelinessSubscriberRow<TokioRuntime>>,
     _announced: LivelinessSubscriberAnnouncement<TokioRuntime>,
 }
 
@@ -2938,9 +2824,9 @@ pub struct SharedSession {
     links: Arc<wz_runtime_tokio::link_registry::LinkRegistry>,
     /// R311y557 — THE FACE-INDEPENDENT LOCAL PLANE.
     ///
-    /// One session-scope [`TokioSession`] over an [`InertLinkDriver`], carrying
-    /// every C declaration a second time and serving the LOOPBACK half of
-    /// `publish` / `query` alone. The faces carry the wire half and nothing
+    /// One session-scope [`TokioSession`] over an [`InertLinkDriver`], which
+    /// registers every C declaration's one row in the node's half (`half`) and
+    /// serves the LOOPBACK half of `publish` / `query` alone. The faces carry the wire half and nothing
     /// else: every fan-out below hands each face [`Locality::Remote`] and the
     /// plane [`Locality::SessionLocal`], so the two halves are disjoint by
     /// construction rather than by a first-face convention.
@@ -3000,6 +2886,9 @@ pub struct SharedSession {
     /// The node's one id space, the registry's own (`Inner::node_ids`), held here as well so a
     /// face's bundle is handed it before the registry is locked for the face.
     node_ids: Arc<NodeIds>,
+    /// The node's one application half and its deferred queue: the plane and every face are
+    /// opened over it, so a declaration of the program is one row whichever link hears it.
+    half: wz_runtime_tokio::observer::SharedHalf,
     /// R3065 -- the shared-memory reader this node was opened over, installed on the plane and on
     /// every face session for the same reason the clock is one: a descriptor arrives on whichever
     /// session the peer's face is, and each must read it through the node's own clients.
@@ -3573,6 +3462,7 @@ impl SharedSession {
             local_wake,
             node_hlc,
             node_ids,
+            half,
             shm_clients,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
@@ -4087,10 +3977,13 @@ impl SharedSession {
         actions: &Arc<SessionLinkActions>,
         dialled: bool,
     ) -> Option<LinkAnnounced> {
-        // A face's tables mirror what the plane admitted (the replay declares each of the
-        // plane's entities on it), so the limits are the plane's to hold, once, where the
-        // program declares; a mirror held to them again could refuse what the node admitted.
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
+        // The face is opened over the node's half, which holds what the program declared and
+        // keeps the limits the node was made with; the tables of the face's own (what its peer
+        // declares, what it asks) are held to the build's.
+        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
+            self.half.lock(),
+            &SessionLimits::defaults(),
+        )));
         // Before the face's session exists, so nothing it declares or asks is numbered by the
         // link's own counters.
         actions.share_node_ids(self.node_ids.clone());
@@ -4116,6 +4009,7 @@ impl SharedSession {
         // drains. zenoh-pico still wants that for the plane; zenoh-c, whose
         // callbacks run on the calling thread, does not (R3069).
         let session = TokioSession::new(actions.clone(), observer, Arc::new(self.clock))
+            .over_shared_half(&self.half)
             .with_node_clock(self.node_hlc.clone())
             .with_local_delivery_drain(LocalDeliveryDrain::DriveTask);
         // The link the face's peer is heard through and told to, which each row's links are
@@ -4275,28 +4169,16 @@ impl SharedSession {
                 .actions()
                 .send_declare_keyexpr(entry.id(), entry.key());
         }
+        // The face reaches the entries' rows through the node's half, so it is told of each and
+        // registers none.
         let mut subs = BTreeMap::new();
-        let watch = reception_watch(self.zid);
         for entry in &guard.subs {
             // A subscription limited to some links is not replayed onto a link it does not name.
             if held.subs.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(sub) = declare_subscriber_on(
-                &session,
-                &entry.keyexpr,
-                &entry.wire,
-                SubscribeOptions::default()
-                    .with_allowed_origin(entry.allowed_origin)
-                    .with_retraction_naming(
-                        entry
-                            .retraction
-                            .map(|key| RetractionName::of(key, &entry.keyexpr)),
-                    ),
-                entry.links,
-                Arc::clone(&watch),
-                (entry.sink)(),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(sub) = announce_subscriber_on(&session, row, &entry.keyexpr, &entry.wire) {
                 subs.insert(entry.id, sub);
             }
         }
@@ -4313,18 +4195,8 @@ impl SharedSession {
             if held.qbls.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(qbl) = declare_queryable_on(
-                &session,
-                &entry.keyexpr,
-                &entry.wire,
-                queryable_options(entry.complete, entry.allowed_origin).with_retraction_naming(
-                    entry
-                        .retraction
-                        .map(|key| RetractionName::of(key, &entry.keyexpr)),
-                ),
-                entry.links,
-                (entry.sink)(&TokioQueryHolder::Unicast(session.clone())),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(qbl) = announce_queryable_on(&session, row, &entry.keyexpr, &entry.wire) {
                 qbls.insert(entry.id, qbl);
             }
         }
@@ -4344,14 +4216,8 @@ impl SharedSession {
             if held.tokens.contains_key(&entry.id) || !entry.links.allows(link_slot_of_face(id)) {
                 continue;
             }
-            if let Some(tok) = declare_token_on(
-                &session,
-                entry.id,
-                &entry.keyexpr,
-                &entry.wire,
-                entry.options.clone(),
-                entry.links,
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(tok) = announce_token_on(&session, row, &entry.keyexpr, &entry.wire) {
                 tokens.insert(entry.id, tok);
             }
         }
@@ -4361,17 +4227,10 @@ impl SharedSession {
             {
                 continue;
             }
-            let mut opts = LivelinessSubscriberOptions::default();
-            opts.history = entry.history;
-            if let Some(sub) = declare_liveliness_subscriber_on(
-                &session,
-                entry.id,
-                &entry.keyexpr,
-                &entry.wire,
-                opts,
-                entry.links,
-                (entry.sink)(),
-            ) {
+            let Some(row) = &entry.row else { continue };
+            if let Some(sub) =
+                announce_liveliness_subscriber_on(&session, row, &entry.keyexpr, &entry.wire)
+            {
                 live_subs.insert(entry.id, sub);
             }
         }
@@ -4404,11 +4263,11 @@ impl SharedSession {
         // stating, because it is not the general rule in this file:
         // `Publisher::declare_matching_listener` delivers an already-matching
         // registration synchronously, which would put a C callback under the
-        // lock. It cannot fire here — `session` was constructed by
-        // `face_up_announced` with a FRESH `ApplicationLayerObserver`, so its remote-
-        // subscriber registry is empty and the initial verdict is necessarily
-        // `false`. A future refactor that hands `face_up` an already-populated
-        // observer must move this replay out of the lock.
+        // lock. It cannot fire here: a face's watch counts what its own peer declares
+        // (`Locality::Remote`), and `face_up_announced` gave the face fresh peer tables, so the
+        // watch is seeded with no vote and its initial verdict is `false`, whatever the other
+        // faces' peers declare in the half it shares. A refactor that hands `face_up` peer
+        // tables already holding declarations must move this replay out of the lock.
         let mut matches = BTreeMap::new();
         for entry in guard.matches.iter().filter(|entry| entry.count_remote) {
             if held.matches.contains_key(&entry.id) {
@@ -6058,30 +5917,25 @@ impl SharedSession {
         // against upstream's `1`), while across a real face both saw it. The
         // machinery was never broken; the declaration just never reached the
         // plane, because the plane had no `tokens` slot to reach.
-        for (face_id, face) in &mut guard.faces {
-            if !links.allows(link_slot_of_face(*face_id)) {
-                continue;
-            }
-            if let Some(tok) =
-                declare_token_on(&face.session, id, &keyexpr, &wire, options.clone(), links)
-            {
-                face.tokens.insert(id, tok);
-            }
-        }
-        // The plane's row is the entry's, as a subscription's is.
-        let row = guard.local_face.as_mut().and_then(|plane| {
-            let row = plane
+        // The entry's row, registered once under the id the session issued, as a subscription's
+        // is: the half answers a token interest from any face with that id.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
                 .session
                 .register_token_row(
                     id,
                     keyexpr.as_str(),
                     options.clone().with_links(RowLinks::of(links)),
                 )
-                .ok()?;
-            let tok = announce_token_on(&plane.session, &row, &keyexpr, &wire)?;
-            plane.tokens.insert(id, tok);
-            Some(row)
+                .ok()
         });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(tok) = announce_token_on(&face.session, row, &keyexpr, &wire) {
+                    face.tokens.insert(id, tok);
+                }
+            }
+        }
         // Open-debt item 913 — and every group the session joined is told of it, as its ABI
         // says.
         #[cfg(feature = "multicast-transport")]
@@ -6219,25 +6073,10 @@ impl SharedSession {
         // R2580 — the plane included, which is the receiving half of the same
         // measurement: without it this subscriber cannot hear a token its own
         // session declared, however many peers it has or has not.
-        for (face_id, face) in &mut guard.faces {
-            if !links.allows(link_slot_of_face(*face_id)) {
-                continue;
-            }
-            if let Some(sub) = declare_liveliness_subscriber_on(
-                &face.session,
-                id,
-                &keyexpr,
-                &wire,
-                options.clone(),
-                links,
-                sink(),
-            ) {
-                face.live_subs.insert(id, sub);
-            }
-        }
-        // The plane's row is the entry's, as a subscription's is.
-        let row = guard.local_face.as_mut().and_then(|plane| {
-            let row = plane
+        // The entry's row, registered once under the id the session issued, as a subscription's
+        // is; each link the restriction names is asked for the tokens it holds.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
                 .session
                 .register_liveliness_subscriber_row(
                     id,
@@ -6245,11 +6084,17 @@ impl SharedSession {
                     options.clone().with_links(RowLinks::of(links)),
                     sink(),
                 )
-                .ok()?;
-            let sub = announce_liveliness_subscriber_on(&plane.session, &row, &keyexpr, &wire)?;
-            plane.live_subs.insert(id, sub);
-            Some(row)
+                .ok()
         });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(sub) =
+                    announce_liveliness_subscriber_on(&face.session, row, &keyexpr, &wire)
+                {
+                    face.live_subs.insert(id, sub);
+                }
+            }
+        }
         // The groups hear the tokens of their members, which no face of a unicast peer carries.
         #[cfg(all(feature = "multicast-transport", feature = "liveliness"))]
         let replayed_on_groups = if links.is_restricted() {
@@ -7195,42 +7040,32 @@ impl SharedSession {
         //
         // R2580 — and it is in the walk rather than in a second block after it.
         // The second block is what the other six planes did not have.
-        let watch = reception_watch(self.zid);
         let options = SubscribeOptions::default()
             .with_allowed_origin(allowed_origin)
-            .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)));
-        for (face_id, face) in &mut guard.faces {
-            if !links.allows(link_slot_of_face(*face_id)) {
-                continue;
-            }
-            if let Some(sub) = declare_subscriber_on(
-                &face.session,
-                &keyexpr,
-                &wire,
-                options.clone(),
-                links,
-                Arc::clone(&watch),
-                sink(),
-            ) {
-                face.subs.insert(id, sub);
-            }
-        }
-        // The plane's row is the entry's, registered once; the plane's link is told of it as a
-        // face's is, and a refusal there takes the row with it.
-        let row = guard.local_face.as_mut().and_then(|plane| {
-            let row = plane
+            .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)))
+            .with_links(RowLinks::of(links));
+        // The entry's row, registered once in the node's half through the plane: every face is
+        // opened over that half, so the row hears each link its restriction admits. Each link the
+        // restriction names is then told of it, the plane's as a face's; a link that refuses the
+        // announcement goes untold and the row stays, for the links that took it.
+        let row = guard.local_face.as_ref().and_then(|plane| {
+            plane
                 .session
                 .register_subscriber_row_watched(
                     &keyexpr,
-                    options.with_links(RowLinks::of(links)),
+                    options,
                     sink(),
-                    Arc::clone(&watch),
+                    reception_watch(self.zid),
                 )
-                .ok()?;
-            let sub = announce_subscriber_on(&plane.session, &row, &keyexpr, &wire)?;
-            plane.subs.insert(id, sub);
-            Some(row)
+                .ok()
         });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
+                    face.subs.insert(id, sub);
+                }
+            }
+        }
         // Every listener that counts the session's own entities reads it again, whatever origin
         // this one accepts: a listener of upstream's rule counts it either way.
         let local_key = Some(keyexpr.clone());
@@ -8245,32 +8080,27 @@ impl SharedSession {
             queryable_options(complete, allowed_origin)
                 .with_retraction_naming(retraction.map(|key| RetractionName::of(key, &keyexpr)))
         };
-        for (face_id, face) in &mut guard.faces {
-            if !links.allows(link_slot_of_face(*face_id)) {
-                continue;
-            }
-            let callback = sink(&TokioQueryHolder::Unicast(face.session.clone()));
-            if let Some(qbl) =
-                declare_queryable_on(&face.session, &keyexpr, &wire, options(), links, callback)
-            {
-                face.qbls.insert(id, qbl);
-            }
-        }
-        // The plane's row is the entry's, as a subscription's is.
-        let row = guard.local_face.as_mut().and_then(|plane| {
+        // The entry's row, registered once as a subscription's is. Its handler is minted over the
+        // plane's session, and a query a face delivers is answered on that face's link and held
+        // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
+        let row = guard.local_face.as_ref().and_then(|plane| {
             let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
-            let row = plane
+            plane
                 .session
                 .register_queryable_row(
                     keyexpr.as_str(),
                     options().with_links(RowLinks::of(links)),
                     callback,
                 )
-                .ok()?;
-            let qbl = announce_queryable_on(&plane.session, &row, &keyexpr, &wire)?;
-            plane.qbls.insert(id, qbl);
-            Some(row)
+                .ok()
         });
+        if let Some(row) = &row {
+            for face in guard.declaration_targets_on(links) {
+                if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
+                    face.qbls.insert(id, qbl);
+                }
+            }
+        }
         let local_key = Some(keyexpr.clone());
         let entry = QblEntry {
             held,
@@ -13168,8 +12998,8 @@ mod token_id_tests {
     /// A face holds each token under the id the session issued it, the id the C ABI was handed,
     /// whether the token was declared before the face came up (its replay) or after (the walk
     /// over the faces). The session's first id goes to a subscriber, so a face that numbered its
-    /// tokens on its own would hold the first under `1`. Red when `declare_token_on` registers
-    /// the row under an id other than the `id` it is given.
+    /// tokens on its own would hold the first under `1`. Red when the walk or the plane registers
+    /// the entry's row (`register_token_row`) under an id other than the one the session issued.
     #[tokio::test]
     async fn a_face_holds_a_token_under_the_id_the_session_issued() {
         let pair = establish_capability_pair_between(0x07, 0x08, false, false, |_| {}).await;
@@ -13275,8 +13105,8 @@ mod token_id_tests {
 
     /// A face holds a C liveliness subscription under the id the session issued it, whether the
     /// subscription was declared before the face came up (its replay) or after (the walk), and
-    /// not under an interest id of the face's own. Red when `declare_liveliness_subscriber_on`
-    /// registers the row under an id other than the `id` it is given.
+    /// not under an interest id of the face's own. Red when the entry's row
+    /// (`register_liveliness_subscriber_row`) is registered under an id other than the issued one.
     #[tokio::test]
     async fn a_face_holds_a_liveliness_subscription_under_the_id_the_session_issued() {
         let pair = establish_capability_pair_between(0x09, 0x0a, false, false, |_| {}).await;
@@ -13339,9 +13169,8 @@ mod plane_half_tests {
     }
 
     /// A C subscription is one row of the plane's half, the registry entry's, and its
-    /// undeclaration takes it out. Red when the walk registers the plane's row through
-    /// `declare_subscriber_on` beside the entry's (two rows), or when `undeclare_subscriber`
-    /// leaves the entry's row in.
+    /// undeclaration takes it out. Red when a face or the plane registers a row of its own beside
+    /// the entry's (two rows), or when `undeclare_subscriber` leaves the entry's row in.
     #[tokio::test]
     async fn a_subscription_is_one_row_of_the_planes_half() {
         let shared = SharedSession::new(
@@ -13367,9 +13196,66 @@ mod plane_half_tests {
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
-    /// A C queryable is one row of the plane's half, as a subscription is. Red when the walk
-    /// registers the plane's row through `declare_queryable_on` beside the entry's, or when
-    /// `undeclare_queryable` leaves the entry's row in.
+    /// A face is opened over the node's half: a subscription declared before the face came up
+    /// and one declared after are each one row there, the entry's, which the face reaches. Red
+    /// when `face_up_announced` opens the face over a half of its own
+    /// (`ApplicationLayerObserver::new()` in place of `sharing(self.half.lock(), ..)`), where the
+    /// face would reach no row, or when a face registers a row beside the entry's.
+    #[tokio::test]
+    async fn a_face_reaches_the_entries_rows_in_the_nodes_half() {
+        let pair = wz_runtime_tokio_test_support::establish_capability_pair_between(
+            0x0d,
+            0x0e,
+            false,
+            false,
+            |_| {},
+        )
+        .await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let rows = |session: &TokioSession| {
+            session
+                .observer()
+                .guard()
+                .read_app(|app_half| app_half.subscribers.len())
+        };
+        let before = rows(shared.local_session());
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .declare_subscriber(
+                "wz/flip/replayed".to_owned(),
+                Locality::Any,
+                Arc::clone(&sink),
+            )
+            .expect("the id space has room");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
+        shared
+            .declare_subscriber("wz/flip/walked".to_owned(), Locality::Any, sink)
+            .expect("the id space has room");
+        let face = shared
+            .face_sessions()
+            .pop()
+            .expect("the face has a session");
+        assert!(face.shares_application_half());
+        assert_eq!(
+            rows(shared.local_session()),
+            before + 2,
+            "one row for each subscription"
+        );
+        assert_eq!(
+            rows(&face),
+            before + 2,
+            "the face reaches the same rows, and holds none of its own"
+        );
+    }
+
+    /// A C queryable is one row of the plane's half, as a subscription is. Red when a face or
+    /// the plane registers a row of its own beside the entry's, or when `undeclare_queryable`
+    /// leaves the entry's row in.
     #[cfg(feature = "queryable")]
     #[tokio::test]
     async fn a_queryable_is_one_row_of_the_planes_half() {
@@ -13398,8 +13284,8 @@ mod plane_half_tests {
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
-    /// A C liveliness token is one row of the plane's half, as a subscription is. Red when the
-    /// walk registers the plane's row through `declare_token_on` beside the entry's, or when
+    /// A C liveliness token is one row of the plane's half, as a subscription is. Red when a face
+    /// or the plane registers a row of its own beside the entry's, or when
     /// `undeclare_liveliness_token` leaves the entry's row in.
     #[cfg(feature = "liveliness")]
     #[tokio::test]
@@ -13427,8 +13313,8 @@ mod plane_half_tests {
     }
 
     /// A C liveliness subscription is one row of the plane's half, as a subscription is. Red when
-    /// the walk registers the plane's row through `declare_liveliness_subscriber_on` beside the
-    /// entry's, or when `undeclare_subscriber` leaves the entry's row in.
+    /// a face or the plane registers a row of its own beside the entry's, or when
+    /// `undeclare_subscriber` leaves the entry's row in.
     #[cfg(feature = "liveliness")]
     #[tokio::test]
     async fn a_liveliness_subscription_is_one_row_of_the_planes_half() {
