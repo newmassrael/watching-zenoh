@@ -8615,6 +8615,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(wz_round)]
         let samples = unsafe { core.session.lane.share() };
         let wire = core.transport.wire_zid;
+        // The links' milliseconds count from this reading: what the faces' rows read their links'
+        // due words on.
+        #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
+        let due_epoch_us = core.session_time.us_at_ms(0);
         // SAFETY: the engine holds the handles beside the `Core` that owns the planes and reads
         // them last in its own drop, before its fields, `core` among them, are dropped.
         #[cfg(feature = "queryable")]
@@ -8666,6 +8670,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 router,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 taken,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                due_epoch_us,
             );
             #[cfg(all(not(wz_round), feature = "group"))]
             addr_of_mut!((*at).joins_groups).write(joins_groups);

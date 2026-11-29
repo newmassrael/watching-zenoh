@@ -439,3 +439,20 @@ each its own batch, waited for on the kept set at least once every two puts (`Ta
 Expected: the read task's steady receive is the run's again (one wait on the kept set, one take of
 the lock, a step); the twin grows by `pass_on_kept` and `KeptWaits` (est. +600 to +900 B) on the
 section 16 fall; the client unchanged.
+
+## 18. The row owns the link's due word
+
+The lease and keep-alive due of a link is one word (transport lane, `LinkState`'s due, lazily
+re-armed: a receipt stores its stamp and writes nothing to it). The face table outlives each link
+it holds, so the row owns the word and lends it to the link at its making
+(`wz_session_core::due_word`: `DueLend`, `HalvesMaking::lend_due`; the cooperative transport's
+`PumpPlace::due`, handed on by `TransportState::place_actions`). A read's wait reads the rows'
+words with nothing of a link held (`DirectFace::wait_due_us`, in `faces_due_us` and the kept set's
+bound), each only while its link is established, so what a link let go of left there ends no
+wait. A row lends its word where the link's word is an atomic (`LendsRowDue`); where the session's
+values are cells under its one lock the link keeps its own word and the wait reads the due the
+face's read last noted, as before. A group's row lends the same column to its group's timers (the
+group lane). Test: `tests::listen::an_established_faces_row_holds_its_links_due`.
+
+T3a (`1aa7e0b989`): the face table's places may lie in rows another table keeps
+(`LentRows`); the records' move into the read's rows (T3b) follows.

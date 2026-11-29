@@ -1077,6 +1077,48 @@ pub(super) const DECIDING: usize = usize::MAX - 4;
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 const QUIET_RUN: usize = 8;
 
+/// The word a link's session keeps its due in, as the session's lock kind makes it.
+#[cfg(any(feature = "listen", feature = "group"))]
+type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Word;
+
+/// How a face's row lends its due word to the link it holds (`DirectFace::due_word`): where the
+/// link's word is an atomic, the row's is lent, and the read's wait reads it with nothing of the
+/// link held; where it is a cell, reached under the session's one lock, the link keeps a word of
+/// its own, and the wait reads the due the face's read last noted.
+#[cfg(any(feature = "listen", feature = "group"))]
+trait LendsRowDue: Sized {
+    /// Whether a row lends its word.
+    #[cfg(test)]
+    const LENDS: bool;
+
+    /// The lend of `row`'s word to the link the row is given, or none.
+    fn lend(row: &AtomicU64) -> Option<wz_session_core::due_word::DueLend<Self>>;
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl LendsRowDue for AtomicU64 {
+    #[cfg(test)]
+    const LENDS: bool = true;
+
+    fn lend(row: &AtomicU64) -> Option<wz_session_core::due_word::DueLend<Self>> {
+        // SAFETY: the row lies where it was made for the session's life, longer than any link it
+        // holds, and the word is written by the link it is lent to; a link let go of may still
+        // have it read anew (a close's re-arm), which costs the next wait a read, and the wait
+        // reads it only while the row's link is established (`DirectFace::wait_due_us`).
+        Some(unsafe { wz_session_core::due_word::DueLend::new(NonNull::from(row)) })
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl LendsRowDue for core::cell::Cell<u64> {
+    #[cfg(test)]
+    const LENDS: bool = false;
+
+    fn lend(_row: &AtomicU64) -> Option<wz_session_core::due_word::DueLend<Self>> {
+        None
+    }
+}
+
 /// What the one take of the session's lock a read makes for the faces found quiet left them
 /// (`CoopEngine::quiet_pass`): the reading of the clock their steps are made at, and what the
 /// read's wait found ready.
@@ -1916,6 +1958,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// reads the due there, so a build of that face alone keeps no copy of it.
     #[cfg(any(feature = "listen", feature = "group"))]
     due_us: AtomicU64,
+    /// The word the row's link keeps its lease and keep-alive due in, lent to the link as it is
+    /// placed (`CoopEngine::place_link_session`, `wz_session_core::due_word`): the row owns it, as
+    /// the table outlives each link it holds, so a read's wait reads it with nothing of the link
+    /// held. Read only while the row's link is established, so what a link let go of left in it
+    /// ends no wait.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    due_word: AtomicU64,
     /// Whether the face table's row of the face holds a face, so a read turns it: set as the row
     /// is given to a link taken off a port or a dial attached beside the dial role's, and cleared
     /// as that face goes with its link. A read of many rows turns those alone, so a row no face
@@ -2012,6 +2061,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 addr_of_mut!((*at).due_us).write(AtomicU64::new(u64::MAX));
+                addr_of_mut!((*at).due_word)
+                    .write(AtomicU64::new(wz_session_core::due_word::NO_DUE));
                 addr_of_mut!((*at).rests).write(AtomicBool::new(row != 0));
             }
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -2053,6 +2104,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
             slot.noted_us = due_us;
             self.due_us.store(due_us, Ordering::Relaxed);
         }
+    }
+
+    /// When a read's wait for the face is to end, on the session's clock in microseconds: the due
+    /// its read last noted (`Self::note_due`), or its link's due word (`Self::due_word`) where
+    /// that is earlier and the link is established. `epoch_us`: the reading the links'
+    /// milliseconds count from.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn wait_due_us(&self, epoch_us: u64) -> u64 {
+        let due_us = self.due_us.load(Ordering::Relaxed);
+        if !self.site.facts().read().established {
+            return due_us;
+        }
+        let due_ms = wz_session_core::due_word::wait_due_ms(&self.due_word);
+        due_us.min(epoch_us.saturating_add(due_ms.saturating_mul(1000)))
     }
 
     /// Show what the face's look found of its steps with no look: until `until_us`, or none.
@@ -2113,6 +2179,10 @@ pub(super) struct DirectFaces<L: CoopLinks + 'static, C: ClockSource + 'static> 
     /// the faces several times, so its walks end there.
     #[cfg(any(feature = "listen", feature = "group"))]
     held_rows: core::sync::atomic::AtomicUsize,
+    /// The reading of the session's clock, in microseconds, its millisecond clock counts from: what
+    /// a row's due word, in the links' milliseconds, is read on (`DirectFace::wait_due_us`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    epoch_us: u64,
     /// The last mark an operation's hold of the faces was given (`Self::next_mark`).
     #[cfg(wz_face_places)]
     marks: core::sync::atomic::AtomicUsize,
@@ -2208,6 +2278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
         at: NonNull<Self>,
         #[cfg(not(any(feature = "listen", feature = "group")))] router: SessionReassembly,
         #[cfg(any(feature = "listen", feature = "group"))] rows: FaceSlots<L, C>,
+        #[cfg(any(feature = "listen", feature = "group"))] epoch_us: u64,
     ) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
@@ -2224,6 +2295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFaces<L, C>
             {
                 addr_of_mut!((*at).rows).write(rows);
                 addr_of_mut!((*at).held_rows).write(core::sync::atomic::AtomicUsize::new(1));
+                addr_of_mut!((*at).epoch_us).write(epoch_us);
             }
             #[cfg(wz_face_places)]
             {
@@ -3263,7 +3335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             holds_input |= read.holds_input;
             until_us = until_us
                 .min(face.quiet_until_us.load(Ordering::Relaxed))
-                .min(face.due_us.load(Ordering::Relaxed));
+                .min(face.wait_due_us(self.direct.epoch_us));
         }
         if faces != kept.owns.len() {
             return KeptPass::Gather;
@@ -3680,7 +3752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn faces_due_us(&self) -> u64 {
         self.direct
             .walked()
-            .map(|face| face.due_us.load(Ordering::Relaxed))
+            .map(|face| face.wait_due_us(self.direct.epoch_us))
             .min()
             .unwrap_or(u64::MAX)
     }
@@ -4258,6 +4330,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 place: &mut slot.pump,
                 end,
                 lend: slot.lend.clone(),
+                #[cfg(any(feature = "listen", feature = "group"))]
+                due: <LinkWord as LendsRowDue>::lend(&face.due_word),
+                #[cfg(not(any(feature = "listen", feature = "group")))]
+                due: None,
             },
         )?;
         let PlacedWire {
@@ -4905,6 +4981,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ))]
     pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
         self.read_on_task()
+    }
+
+    /// Whether the faces' rows lend their links their due words (`LendsRowDue`), and the word of
+    /// each row whose link is established, as a read's wait reads it.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    pub(crate) fn established_due_words(&self) -> (bool, Vec<u64>) {
+        let words = self
+            .direct
+            .walked()
+            .filter(|face| face.site.facts().read().established)
+            .map(|face| face.due_word.load(Ordering::Acquire))
+            .collect();
+        (<LinkWord as LendsRowDue>::LENDS, words)
     }
 
     /// How many faces their last look found quiet (`DirectFace::quiet`).
