@@ -537,7 +537,7 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for WsLinks<S, O, N>
 where
-    S: PlacesLink<WsKindOf<O, N>, N>,
+    S: PlacesLink<WsKindOf<O, N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
 {
@@ -656,7 +656,7 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for WsLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<WsKindOf<O, N>, N>,
+    S: PlacesLink<K, N> + PlacesLink<WsKindOf<O, N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
     N: CountKind,

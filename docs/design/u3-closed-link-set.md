@@ -282,6 +282,10 @@ named by type (`ListenerBeside`). C3b: `ComposedLinks::ClosedOver<K>` (wz-capi-c
 closed set over the kinds, wz-runtime-posix names each kind (`PosixWsLink`, `PosixSerialLink`,
 `PosixUnixpipeLink`, `WindowsWsLink`), and wz-capi-pico's `ReadSocketLinks` is closed in every
 build, over `Kinds<WsLink, SerialLink, PipeLink>`, each `NoLink` where the build has no such link.
+A build with none of the three kinds (`ws`, `serial`, `unixpipe` of wz-runtime-coop) keeps the
+held kind itself as the added variant's field, so it writes and tests no tag of `AddedLink`'s. The
+twin, which builds none, moved +279 B at C3a (579,078 against C1a's 578,799); this is the change
+measured against it.
 
 **TL1, read against the holders of a link's cells.** The step as twin-areas 9.5 lays it (a face's
 link by value in the face, every other handle a pointer that counts nothing) is sound only if every

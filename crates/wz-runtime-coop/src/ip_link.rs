@@ -511,6 +511,7 @@ where
 /// A link of the kind its composer adds is held as the added variant's held kind, in a cell of the
 /// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
 /// the session sends through and as a handle on the held link, which the composer reads it by.
+#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
 impl<U, S, T, N, W, X, K> HoldsLink<X, N> for IpLink<U, S, T, N, W, AddedLink<X, K>>
 where
     U: DatagramSocket + 'static,
@@ -538,6 +539,33 @@ where
                 .part(|added| field_of::<AddedLink<X, K>, X>(added))
         };
         Some((whole, held))
+    }
+}
+
+/// A link of the kind its composer adds is held as the added variant itself where the build has no
+/// wrapping stack's kind ([`ClosedSet`]), in a cell of the heap, written where it lies as a
+/// stack's link is in its cell, and handed back as the whole link the session sends through and as
+/// a handle on the variant's field, which the composer reads it by.
+#[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+impl<U, S, T, N, W, X> HoldsLink<X, N> for IpLink<U, S, T, N, W, X>
+where
+    U: DatagramSocket + 'static,
+    S: StreamSocket + 'static,
+    T: StreamSocket + 'static,
+    N: CountKind,
+    W: InputWaiter,
+    X: SessionDatagramLink + BoxedLinkDriver + 'static,
+{
+    fn hold(link: X) -> Option<(CellRc<Self, N>, CellRc<X, N>)> {
+        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
+            // maker leaves a whole `X` at the place it is handed.
+            .made(|place| unsafe {
+                Self::write_variant::<X>(place, ADDED, |field| field.write(link))
+            })?;
+        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`.
+        let added = unsafe { Self::variant::<X>(whole.clone()) };
+        Some((whole, added))
     }
 }
 
@@ -1081,7 +1109,12 @@ where
     K: AddedKinds,
     N: CountKind,
 {
+    // The held kind alone where the build has no wrapping stack's kind, so the added variant
+    // carries no tag of its own to write and test.
+    #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
     type Added = AddedLink<X, K>;
+    #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+    type Added = X;
     type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> = ClosedLink<E, N>;
 
     fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(

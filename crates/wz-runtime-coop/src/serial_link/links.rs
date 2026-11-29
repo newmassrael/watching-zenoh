@@ -1017,7 +1017,7 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for SerialLinks<S, O, N>
 where
-    S: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    S: PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
     O: SerialOpen + Clone + 'static,
     O::Device: 'static,
 {
@@ -1139,7 +1139,7 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for SerialLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<SerialKindOf<O::Device, N>, N>,
+    S: PlacesLink<K, N> + PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
     O: SerialOpen + Clone + 'static,
     O::Device: 'static,
     N: CountKind,

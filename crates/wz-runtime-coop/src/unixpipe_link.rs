@@ -728,7 +728,7 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for UnixpipeLinks<S, O, N>
 where
-    S: PlacesLink<PipeKindOf<O::Fifo, N>, N>,
+    S: PlacesLink<PipeKindOf<O::Fifo, N>, N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
 {
@@ -841,7 +841,7 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for UnixpipeLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<O::Fifo, N>, N>,
+    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<O::Fifo, N>, N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
     N: CountKind,

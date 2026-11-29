@@ -3578,8 +3578,19 @@ mod tests {
         let (whole, link) =
             <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)).expect("a heap cell");
         one_type(&datagram.sink, &whole);
-        let IpLink::Added(crate::ip_link::AddedLink::Held(field)) = &*whole else {
+        // Where a wrapping stack's kind is built the held link is a variant of the added link,
+        // which carries a tag of its own; elsewhere it is the added variant's field itself.
+        #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+        let (IpLink::Added(crate::ip_link::AddedLink::Held(field)), offset) = (
+            &*whole,
+            core::mem::align_of::<crate::ip_link::AddedLink<Added, crate::ip_link::NoKinds>>()
+                + core::mem::align_of::<Added>(),
+        ) else {
             panic!("the added link is the stack's added variant, the held kind");
+        };
+        #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+        let (IpLink::Added(field), offset) = (&*whole, core::mem::align_of::<Added>()) else {
+            panic!("the added link is the stack's added variant");
         };
         assert!(
             core::ptr::eq(field, CellRc::as_ptr(&link)),
@@ -3587,9 +3598,8 @@ mod tests {
         );
         assert_eq!(
             CellRc::as_ptr(&link) as usize - CellRc::as_ptr(&whole) as usize,
-            core::mem::align_of::<crate::ip_link::AddedLink<Added, crate::ip_link::NoKinds>>()
-                + core::mem::align_of::<Added>(),
-            "the field lies where the two variants' layouts put it"
+            offset,
+            "the field lies where the variants' layouts put it"
         );
         assert_eq!(CellRc::handles(&whole), 2, "the two handles share one cell");
         assert_eq!(
