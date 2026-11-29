@@ -92,7 +92,7 @@ unrolls the fill, and `HelloRow::locator` with its `from_utf8` with it, once per
 |---|---|---|---|---|
 | DD1 | `refactor(capi-pico)`: the connectivity values' exports through one body per op over `ValueFacts`; `ConnValue::duplicate` goes (its one reader was the clone exports) | doors -1,200 to -1,600 (2,254 to about 600: five bodies about 330, 24 exports about 260), driver -30 | 0: no body of the receive walk changes (a listener's delivery builds its value as before) | `every_value_null_is_all_zero_bits` (a `null()` that sets a field reds it); `the_facts_find_each_values_zid` (the event facts' zid offset without the event's own offset of its value reds it); `a_link_event_clone_owns_its_texts_and_drop_releases_them` (`LINK_EVENT` without `texts_at` shares the texts: the `assert_ne!` of the starts reds); `a_transport_event_take_moves_and_nulls_the_source` and the refused null pointers |
 | DD2 | `refactor(capi-pico)`: a kept hello written by one loop over its own count, a locator's bytes read by one out-of-line body, the views past the count left empty in one write | doors -1,100 to -1,300 (`z_hello_clone` 1,727 to about 500) | 0 | `a_kept_hello_writes_its_count_and_empties_the_rest` (over a place filled with `0xAA`: removing the views' or the text's tail write reds it); the existing `a_kept_hello_lies_in_the_pools_and_owns_its_locators` |
-| DD3 | `refactor(capi-pico)`: the scout's views filled by one loop over the Hello's count | doors -700 to -1,000 (one copy of `HelloRow::locator` per kind of Hello, not eight) | 0 on a sample's receive; a delivered Hello reads its count of locators where it read the bound's | `a_delivered_hello_lends_only_its_count` (views past the count empty, those within it the Hello's own bytes: a fill that skips the count reds it); the existing `a_delivered_hello_lends_the_scouted_locators` |
+| DD3 | `refactor(capi-pico)`: the scout's views filled by one loop over the Hello's count | doors -700 to -1,000 (one copy of `HelloRow::locator` per kind of Hello, not eight) | 0 on a sample's receive; a delivered Hello reads its count of locators where it read the bound's | `a_hello_as_long_as_the_views_lends_each_locator` (a Hello of `MAX_ADMIN_LOCATORS` locators: a fill that stops short of the count leaves the last view empty and reds it); the existing `a_delivered_hello_lends_the_scouted_locators` and `a_window_row_lends_its_own_text` |
 
 The three are independent and each compiles alone. Together: doors -3,000 to -3,900 est., in the
 scout step's and the connectivity step's cells.
@@ -113,7 +113,21 @@ that tip:
 | `z_liveliness_declare_token` | 253 | 9 | the token a declare of the one declare body, the kind as data (B6) |
 | `issue_get`, `get_inner` | 1,768, 1,720 | 355 (`z_get_with_parameters_substr`) | the get one row of the table set (B6) |
 
-## 6. Not stepped, and why
+## 6. Where the steps stand
+
+Committed on `twin-doors-data-1128`, not built or run by this lane; main builds each SHA.
+
+| step | commit | tests added |
+|---|---|---|
+| DD1 | `af2334726e` `refactor(capi-pico): Write the connectivity value doors as one body each` | `connectivity::tests`: `every_value_null_is_all_zero_bits`, `the_facts_find_each_values_zid`, `a_link_event_clone_owns_its_texts_and_drop_releases_them`, `a_transport_event_take_moves_and_nulls_the_source` |
+| DD2 | `e7474dc4f6` `refactor(capi-pico): Write a kept hello by one loop over its own count` | `scout::tests::a_kept_hello_writes_its_count_and_empties_the_rest` (under `wz_process_pools`) |
+| DD3 | `5b78389015` `refactor(capi-pico): Fill a scouted hello's views over its own count` | `scout::tests::a_hello_as_long_as_the_views_lends_each_locator` |
+
+What to measure: the twin's per-feature run, its connectivity step's doors cell (+2,385 today)
+and its scout step's (+6,874), against section 5's ranges; the client case does not change (none
+of these bodies is in it); `subprofile` receive Ir unchanged.
+
+## 7. Not stepped, and why
 
 - `session_handle` (22 copies, 545 B; client 12, 265) and `keyexpr::lent_of` (10 copies, 529;
   client 5, 402): each one body out of line (`twin-doors.md` section 5), -450 to -550 in the twin;
