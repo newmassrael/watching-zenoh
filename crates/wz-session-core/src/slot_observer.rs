@@ -703,14 +703,16 @@ impl TokenHolders {
                 true
             }
             Holding::Lost => match self.held.get_mut(keyexpr) {
-                Some(holders) if *holders > 1 => {
-                    *holders -= 1;
-                    false
-                }
-                Some(_) => {
-                    self.held.remove(keyexpr);
-                    true
-                }
+                Some(holders) => match holders.checked_sub(1).filter(|left| *left > 0) {
+                    Some(left) => {
+                        *holders = left;
+                        false
+                    }
+                    None => {
+                        self.held.remove(keyexpr);
+                        true
+                    }
+                },
                 // A token the count never saw bound is told as one peer's table tells it.
                 None => true,
             },
