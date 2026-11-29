@@ -162,6 +162,9 @@ struct Book {
     /// Whether a declaration that finds no free row adds a block of rows.
     grows: bool,
     blocks: Vec<Box<[Row; BLOCK]>>,
+    /// The retractions waiting for a running call, which a test reads to know one is held there.
+    #[cfg(test)]
+    waiting: usize,
 }
 
 /// The listener rows of one session; see the module doc.
@@ -194,6 +197,8 @@ impl ExtListenerRows {
                     next_id: 1,
                     grows,
                     blocks: Vec::new(),
+                    #[cfg(test)]
+                    waiting: 0,
                 })
             });
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
@@ -330,9 +335,17 @@ impl ExtListenerRows {
         if !wait {
             return;
         }
+        #[cfg(test)]
+        {
+            book.waiting = book.waiting.saturating_add(1);
+        }
         // SAFETY: as above, read under the lock each time the wait wakes.
         while unsafe { (*(*at).state.get()).id } == id {
             book = self.vacated.wait(book);
+        }
+        #[cfg(test)]
+        {
+            book.waiting = book.waiting.saturating_sub(1);
         }
     }
 
@@ -402,6 +415,12 @@ impl ExtListenerRows {
             unsafe { *(*at).state.get() = VACANT };
         }
         self.vacated.notify_all();
+    }
+
+    /// The retractions waiting now for a call of a row they retracted.
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        self.book.lock().waiting
     }
 
     /// The rows of `owner` declared and not retracted.

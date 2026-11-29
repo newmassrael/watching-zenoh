@@ -4,7 +4,7 @@
 use super::*;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
 use std::vec::Vec;
 
 /// What a test callback saw: its calls and its drops. Leaked, so a pointer to it rides as the
@@ -202,11 +202,13 @@ fn a_row_retracted_inside_its_call_goes_after_it() {
 }
 
 /// A retraction made outside a callback, on another thread, returns only once the running call
-/// has ended and the callback's drop has run.
+/// has ended and the callback's drop has run. The order is forced by hand: the call signals that it
+/// entered and holds at a gate the test opens only once the retraction is known to wait on it.
 ///
 /// # Control
 ///
-/// A retraction that does not wait returns while the call still runs, before `ended` is set.
+/// A retraction that does not wait never counts itself waiting and returns while the call is
+/// held, so the test sees it returned before it opens the gate.
 #[test]
 fn a_retraction_outside_a_callback_waits_for_the_running_call() {
     let rows = table(false);
@@ -214,25 +216,48 @@ fn a_retraction_outside_a_callback_waits_for_the_running_call() {
     let Ok(row) = rows.insert(5, listener, 4) else {
         panic!("a free row");
     };
-    let (entered, ended) = (AtomicBool::new(false), AtomicBool::new(false));
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (enter, entered) = mpsc::channel::<()>();
+    let (open, gate) = mpsc::channel::<()>();
+    let (ended, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (rows, ended, returned) = (&*rows, &ended, &returned);
+    // The scope's closure owns the gate's opener, so a failed assertion drops it and the held call
+    // goes on rather than holding the scope's join.
+    std::thread::scope(move |scope| {
+        scope.spawn(move || {
             rows.each(5, &mut |_| {
-                entered.store(true, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(50));
+                enter.send(()).expect("the test waits for the call");
+                let _ = gate.recv();
                 ended.store(true, Ordering::SeqCst);
             });
         });
-        while !entered.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
+        entered.recv().expect("the call entered");
+        let retractor = scope.spawn(move || {
+            rows.retract(row, true);
+            returned.store(true, Ordering::SeqCst);
+            (
+                ended.load(Ordering::SeqCst),
+                counts.drops.load(Ordering::SeqCst),
+            )
+        });
+        // Until the retraction waits on the held call, or has returned past it.
+        while rows.waiting() == 0 && !returned.load(Ordering::SeqCst) {
+            std::thread::yield_now();
         }
-        rows.retract(row, true);
         assert!(
-            ended.load(Ordering::SeqCst),
-            "the retraction waited for the call"
+            !returned.load(Ordering::SeqCst),
+            "the retraction returned while the call was held"
         );
-        assert_eq!(counts.drops.load(Ordering::SeqCst), 1, "and for its drop");
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "the held call still reads its callback"
+        );
+        open.send(()).expect("the call holds at its gate");
+        let (ended_first, drops) = retractor.join().expect("the retracting thread");
+        assert!(ended_first, "the retraction returned after the call ended");
+        assert_eq!(drops, 1, "and after the callback's drop");
     });
+    assert_eq!(rows.waiting(), 0);
 }
 
 /// Retracting an owner lets every row of it go and no other's, and the name of a row it let go of
