@@ -71,6 +71,26 @@ impl LentContainers {
             .is_some_and(|last| last.ordinal == ordinal && Arc::ptr_eq(&last.capture, capture))
     }
 
+    /// These containers without the ones numbered below `ordinal`: a place
+    /// kept in one of those reads as no bytes from then on, and the caller's
+    /// buffer is held no longer.
+    pub(crate) fn from_ordinal(&self, ordinal: usize) -> Self {
+        Self {
+            pieces: self
+                .pieces
+                .iter()
+                .filter(|piece| piece.ordinal >= ordinal)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The capture offset of the first byte of the oldest container still
+    /// lent, or `None` when none is.
+    pub(crate) fn first_byte(&self) -> Option<usize> {
+        self.pieces.first().map(|piece| piece.first_byte)
+    }
+
     /// The number of the container that holds capture offset `at`.
     pub(crate) fn ordinal_of(&self, at: usize) -> Option<usize> {
         self.piece_of(at).map(|piece| piece.ordinal)
@@ -116,6 +136,40 @@ mod tests {
         assert_eq!(two.ordinal_of(5), Some(0));
         assert_eq!(two.ordinal_of(6), Some(1));
         assert_eq!(LentContainers::default().ordinal_of(0), None);
+    }
+
+    /// The containers below a number are let go of: a place in one of them
+    /// reads nothing, the ones after it read as before, and the first byte
+    /// held moves to the oldest container kept.
+    #[test]
+    fn the_containers_below_a_number_are_let_go_of() {
+        let three = LentContainers::default()
+            .with(lent(b"abc"), 0, 0)
+            .with(lent(b"def"), 3, 1)
+            .with(lent(b"ghi"), 6, 2);
+        assert_eq!(three.first_byte(), Some(0));
+        let kept = three.from_ordinal(1);
+        assert_eq!(
+            kept.lent(1, 2),
+            None,
+            "the released container reads nothing"
+        );
+        assert_eq!(kept.lent(3, 3), Some(&b"def"[..]));
+        assert_eq!(kept.lent(7, 2), Some(&b"hi"[..]));
+        assert_eq!(kept.ordinal_of(2), None);
+        assert_eq!(kept.ordinal_of(4), Some(1));
+        assert_eq!(kept.first_byte(), Some(3));
+        assert_eq!(
+            three.from_ordinal(0).first_byte(),
+            Some(0),
+            "nothing below 0"
+        );
+        assert_eq!(
+            three.from_ordinal(3).first_byte(),
+            None,
+            "every one let go of"
+        );
+        assert_eq!(LentContainers::default().first_byte(), None);
     }
 
     /// Lending the container already lent under its number changes nothing.

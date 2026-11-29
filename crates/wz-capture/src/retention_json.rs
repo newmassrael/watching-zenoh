@@ -74,6 +74,17 @@
 //! alike; they now agree by being the same figure unrounded, and a consumer
 //! comparing them is comparing the capture's own timestamps.
 //!
+//! # `released_with_containers`
+//!
+//! A capture written as several containers can lose its oldest ones: the tool
+//! writing it deletes them, and the handle is told so
+//! ([`Dissection::release_containers`]). What went with them is not held and
+//! is not a loss by this reader either, so it is neither in `held` nor in
+//! `dropped_by_limits`: `containers` is how many containers were released so
+//! far, and `messages` and `scouting` the transport messages and scouting
+//! datagrams that went with them, cumulative. A caption that reads "older
+//! files deleted" next to the window it shows reads these.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -228,7 +239,13 @@ pub fn retention_json(d: &Dissection) -> String {
         Some(ns) => wz_session_core::json::u64_into(ns, &mut out),
         None => out.push_str("null"),
     }
-    out.push_str("},\"dropped_by_limits\":");
+    let released = d.containers_released();
+    let _ = write!(
+        out,
+        "}},\"released_with_containers\":{{\"containers\":{},\"messages\":{},\"scouting\":{}}},\
+         \"dropped_by_limits\":",
+        released.containers, released.messages, released.scouting,
+    );
     out.push_str(&crate::report::dropped_by_limits_json(d));
     out.push('}');
     out
@@ -283,10 +300,11 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":6},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":7},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
              \"stream_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\
+             \"released_with_containers\":{\"containers\":0,\"messages\":0,\"scouting\":0},\
              \"dropped_by_limits\":{\"frames\":0,\"stream_bytes\":0,\"skipped\":0,\"flows\":0,\
              \"scouting\":0,\"scout_askers\":0,\"caps\":{\"frames_per_flow\":null,\
              \"frames_total\":null,\"stream_bytes_per_direction\":null,\
@@ -561,7 +579,7 @@ mod tests {
             doc.contains("\"oldest_ts_ns\":\"1700000000000000000\"}"),
             "a real-clock instant is the digits in a string: {doc}"
         );
-        assert!(doc.contains("\"revision\":6"), "{doc}");
+        assert!(doc.contains("\"revision\":7"), "{doc}");
 
         // The last millisecond that stays a number: 9_007_199_254 ms is 9.007e15 ns
         // and under the line; one more is over it.
@@ -690,6 +708,82 @@ mod tests {
                 _ => assert!(d.drops().frames > 0, "{name}: no list was trimmed"),
             }
         }
+    }
+
+    /// WHAT A RELEASE OF CONTAINERS TOOK is its own group: the stream messages
+    /// and the scouting datagram of the packets before the released
+    /// container's end go, the ones after stay held, the skipped packet before
+    /// it goes, and nothing is counted in `dropped_by_limits`. A second release
+    /// at or under the first takes nothing.
+    #[test]
+    fn what_a_release_of_containers_took_is_counted_apart_from_what_a_ceiling_took() {
+        let mut d = Dissection::new();
+        // Container 0: two stream keep-alives (packets 0, 1), a scout (2) and a
+        // packet nothing reads (3). Container 1, from packet 4: a third stream
+        // keep-alive and a second scout.
+        push_stream_keepalives(&mut d, &[Some(1_000), Some(2_000)]);
+        let scout = scout_message();
+        d.push_packet(
+            LINKTYPE_ETHERNET,
+            2,
+            &udp_packet([10, 0, 0, 9], 43210, SCOUT_GROUP, SCOUT_PORT, &scout),
+        );
+        d.push_packet(0xFFFF, 3, &[0u8; 20]);
+        d.push_packet_at(
+            LINKTYPE_ETHERNET,
+            4,
+            Some(5_000),
+            &tcp_packet(1000 + 3 * 2, &framed_keepalive()),
+        );
+        d.push_packet(
+            LINKTYPE_ETHERNET,
+            5,
+            &udp_packet([10, 0, 0, 9], 43210, SCOUT_GROUP, SCOUT_PORT, &scout),
+        );
+        let before = Retention::of(&d);
+        assert_eq!((before.frames, before.scouting, before.skipped), (3, 2, 1));
+
+        let now = d.release_containers(1, 4);
+        assert_eq!(
+            now,
+            crate::ContainersReleased {
+                containers: 1,
+                messages: 2,
+                scouting: 1,
+            }
+        );
+        let held = Retention::of(&d);
+        assert_eq!((held.frames, held.scouting, held.skipped), (1, 1, 0));
+        assert_eq!(
+            held.oldest_ms,
+            Some(5_000),
+            "the window begins after the release"
+        );
+        assert_eq!(
+            d.drops(),
+            crate::DissectionDrops::default(),
+            "no ceiling took anything"
+        );
+
+        let doc = retention_json(&d);
+        let released = scope_holding(&doc, "containers");
+        assert_eq!(value(&released, "containers"), "1");
+        assert_eq!(value(&released, "messages"), "2");
+        assert_eq!(value(&released, "scouting"), "1");
+        let dropped = scope_holding(&doc, "scout_askers");
+        assert_eq!(value(&dropped, "frames"), "0");
+        assert_eq!(value(&dropped, "scouting"), "0");
+
+        assert_eq!(
+            d.release_containers(1, 4),
+            crate::ContainersReleased::default(),
+            "a release at the number already released takes nothing"
+        );
+        assert_eq!(
+            d.release_containers(0, 0),
+            crate::ContainersReleased::default()
+        );
+        assert_eq!(d.containers_released().messages, 2, "the totals stand");
     }
 
     /// The skipped-packet list is bounded by its own ceiling and counted

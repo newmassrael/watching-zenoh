@@ -510,6 +510,10 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // the reassembled bytes every TCP flow keeps together. No symbol moves. The
     // `caps` group of every document that carries `dropped_by_limits` gained
     // `stream_bytes_total` on the same step.
+    // 68, for `wz_dissect_live_release_containers`: a handle told that the
+    // oldest containers of its capture are gone lets go of what it kept from
+    // them. The retention document moved to revision 7 on the same step
+    // (`released_with_containers`), which moves no symbol.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -527,7 +531,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 67;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 68;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -4290,9 +4294,10 @@ fn follow_answer(walked: Result<usize, wz_capture::FollowError>) -> c_int {
 /// # Safety
 /// As for [`wz_dissect_live_follow`], and the `len` bytes at `bytes` must stay
 /// readable and unchanged until the handle is closed, a later call to this
-/// door names the container where it then is, or
+/// door names the container where it then is,
 /// [`wz_dissect_live_oldest_container`] answers an `oldest` above this
-/// container's number. The handle reads them during any call made on it, so no
+/// container's number, or [`wz_dissect_live_release_containers`] was handed a
+/// number above it. The handle reads them during any call made on it, so no
 /// call may be made on it while the container is moving.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_follow_lent(
@@ -4420,9 +4425,10 @@ pub unsafe extern "C" fn wz_dissect_live_follow_next(
 /// # Safety
 /// As for [`wz_dissect_live_follow_next`], and the `len` bytes at `bytes` must
 /// stay readable and unchanged until the handle is closed, a later
-/// [`wz_dissect_live_follow_lent`] names the container where it then is, or
+/// [`wz_dissect_live_follow_lent`] names the container where it then is,
 /// [`wz_dissect_live_oldest_container`] answers an `oldest` above this
-/// container's number.
+/// container's number, or [`wz_dissect_live_release_containers`] was handed a
+/// number above it.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_follow_next_lent(
     handle: *mut live::LiveDissection,
@@ -4473,6 +4479,54 @@ pub unsafe extern "C" fn wz_dissect_live_oldest_container(
         *oldest = held as u64;
         *current = now as u64;
     }
+    WZ_DISSECT_OK
+}
+
+/// (ABI 68) — THE CONTAINERS NUMBERED BELOW `below` ARE GONE: the tool writing
+/// the capture deleted them, and the handle lets go of everything it kept from
+/// them. `*released` is how many messages and scouting datagrams went with
+/// this call.
+///
+/// Containers are numbered as [`wz_dissect_live_oldest_container`] numbers
+/// them. A message goes when its first packet came in one of those containers;
+/// sessions, declared keys, open fragment chains and the census stay. It is a
+/// front trim to every other door and not a loss:
+/// [`wz_dissect_live_lost`] and `dropped_by_limits` do not move, and the
+/// retention document counts it under `released_with_containers`. Afterwards
+/// the handle reads no container numbered below `below`. See
+/// [`live::LiveDissection::release_containers`].
+///
+/// A `below` at or under what was released before is [`WZ_DISSECT_OK`] with
+/// `*released` zero.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null argument, and for a `below` past
+/// the container followed now, which cannot be released; nothing changes and
+/// `*released` is not written.
+///
+/// # Safety
+/// `handle` must be a live handle that has not been closed, and `released` a
+/// writable `uint64_t`. Neither may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_release_containers(
+    handle: *mut live::LiveDissection,
+    below: u64,
+    released: *mut u64,
+) -> c_int {
+    if handle.is_null() || released.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    let Ok(below) = usize::try_from(below) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: caller contract above.
+    let handle = unsafe { &mut *handle };
+    let Some(went) = handle.release_containers(below) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: null-checked above.
+    unsafe { *released = went };
     WZ_DISSECT_OK
 }
 
@@ -7066,8 +7120,9 @@ fn lent(bytes: *const u8, len: usize) -> std::sync::Arc<dyn wz_capture::LentCapt
 /// # Safety
 /// As for [`wz_dissect_pcap_replay`], and the `len` bytes at `bytes` must stay
 /// readable and unchanged until the handle is closed, a later
-/// [`wz_dissect_live_follow_lent`] names the container where it then is, or
-/// [`wz_dissect_live_oldest_container`] answers an `oldest` above `0`. The
+/// [`wz_dissect_live_follow_lent`] names the container where it then is,
+/// [`wz_dissect_live_oldest_container`] answers an `oldest` above `0`, or
+/// [`wz_dissect_live_release_containers`] was handed a number above `0`. The
 /// handle reads them during any call made on it.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_pcap_replay_lent(
@@ -11181,7 +11236,10 @@ mod tests {
         // `uint64_t` the caller owns out. No struct is new.
         // 67, for the options struct growing `stream_bytes_total`; no symbol
         // moves.
-        assert_eq!(wz_dissect_abi_version(), 67);
+        // 68, for `wz_dissect_live_release_containers`: one symbol, an integer
+        // in and a `uint64_t` the caller owns out; it retains nothing and lets
+        // go of the caller's containers below that number. No struct is new.
+        assert_eq!(wz_dissect_abi_version(), 68);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
