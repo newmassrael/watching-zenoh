@@ -203,7 +203,41 @@ TL1b's place holds); TL3 and TL4 after TL1b; C3 last.
   `SessionLinks` is absent there; nothing changes.
 - **The AP (tokio) engine**: keeps its `Arc<dyn BoxedLinkDriver + Send + Sync>` sinks (2.2).
 
-## 6. What this note does not claim
+## 6. As landed
+
+**G1** (`869d853dca`). `GroupJoiner::Transport` and `SessionLinks::Group` name the group's
+transport; `HostGroups<S>` joins `HostGroupTransport<S>`, `RawethJoiner` an
+`EitherGroup<J::Transport, RawEthGroup<_>>`, `AppLinks` its own `AppGroupTransport`, `EitherLinks` an
+`EitherGroup` of its two sides, every other stack `NoGroup`. The engine's group types take the
+transport as a parameter (`FaceDriver<G> = GroupDriver<G, DriverPace<G>>`, `GroupFace<K, C, G>` and
+the seat, pump, stage and replies with it, `G = GroupOf<L>`), and `ComposedLinks::Closed` closes the
+set over `FaceDriver<G::Transport>`. No `Box<dyn GroupTransport>` is left outside tests. Tests:
+`a_group_of_either_kind_answers_as_the_transport_it_holds` (`group_transport`; red if an arm of
+`on_group` answers for the other side or a call falls to the provided answer),
+`links_that_join_no_group_refuse_each_as_unsupported` (`group_transport`; red if `NoGroups` answers
+anything but unsupported), `the_hosts_group_is_held_as_its_own_type` (wz-capi-coop
+`tests/host_group.rs`; red, by not compiling, if the links or the closed set box the group).
+
+**L1** (`106c92481c`). `SessionLinks::Listener` names the port; `IpLinks`' is `IpListenerOf`
+(`Udp` under `udp-listen`, `Tcp`, `Tls`), `EitherLinks`' an unboxed `EitherListener`, and a stack that
+listens on nothing names `NoListener<P, N>`. `NoListener` names the stack's pump: an uninhabited
+listener generic over every pump would leave a listener that holds it beside another (`EitherListener`)
+with no one pump at a concrete call. `AppLinks` and the ws, serial and unixpipe stacks keep
+`Box<dyn LinkListener>` (2.2; C3 closes the wrappers). The `Tls` arm stays in `IpListenerOf`'s match
+where the build has no secure channel; its accept ends at the `NoStream` it cannot bind. Test:
+`a_port_is_the_variant_its_locator_names` (`ip_stack`; red if an arm of `on_port` answers for
+another variant, or a stream port is asked at every step).
+
+**G2, read before it was written.** `GroupReceive` and `split_receive` exist only under
+`session-unicast`, `alloc` and not `session-slot`, and the transports of other crates
+(`wz-runtime-posix`'s `HostGroupTransport` among them) state `split_receive` under the same gate. An
+associated `GroupTransport::Receive` has to be stated by every transport in every build, so the step
+first makes `GroupReceive` a trait of every build (its `input_wait` and `give_back_rx` gated as they
+are on `GroupTransport`), then names `type Receive` in each transport (`NoReceive` where its halves are
+one), and holds the receive half by value in the direct read's `GroupPump` (the round form keeps its
+`RoundReceive` box). About twenty transports, five crates.
+
+## 7. What this note does not claim
 
 No step here is measured yet. The estimates of G1, G2, L1, C1 and C2 are read off the bodies of
 section 1.2 and the arms each removes; TL1, TL3 and TL4 are twin-areas 9.3's. A step whose
