@@ -193,3 +193,51 @@ merged into one store with the kind as data, which is the entity machine lane's 
 
 What is left of section 6: RS4 and RS5 as planned there are read again against the explain of RS3,
 since the region form's pools would add to the client the pool code it links none of today.
+
+## 10. The replacement, closed
+
+**What was replaced.** Before this lane the rows of the session lived in three stores: the
+session's own tables (`slot_map`, a meta column and a row column over one untyped core), the
+peers' pools (`row_pool`, an engine of its own: a pool state, a free list and links inside the
+rows, with a second layout for a session of one face, each table attached to its pool), and the
+per-policy id tables. Now every row of an arena-lent session lies in one store, the slot core:
+
+- a peer relation is a pool, and a pool is a slot map of the lent policy in a span of its own
+  (`slot_map::ChainSlots`), its slots taken, added and freed by the same bodies as every lent and
+  region table, a table of a face a chain through the slots' metadata;
+- one form of the relation whatever the faces: a session of one face is the same pools with one
+  face in them;
+- the directory of the pools is data, each slot its rows and the layout they were laid out for,
+  read by one body for every kind;
+- the walks of every slot table are the one shared walk.
+
+**What was deleted.** `OwnSpans`, `RowSpace::lent_own`, `own_bytes`, `RowSource`, `RowLender`,
+rows handed out by handle (`RowPool::take`, `give_back`, `RowHandle`), `PooledRows::attach`
+and every `keep_rows_in`, `keep_repeat_rows_in`, `keep_alias_rows_in`, `keep_interest_rows_in`,
+`DeclaredAliases::attach`, the `PeerPools` type, `Arena::lend_own`, `decl_end`, the pool's own
+state, link and counts (`PoolState`, `Link`, `STATE_BYTES`, `RowCounts`), the pool's own lazy
+growth, `InterestRows`, `InterestSpace`, `RowSpace::as_kind` and the per-kind directory match, the
+registry's `push_rowless`.
+
+**What stays, and why it is no second store.** The policy's id tables are the storage axis of the
+same relation (the owner's ruling of 2026-11-27: storage is a preset axis): on the lent policy a
+pooled table on the slot core, on the region and static policies an inline table of the face's
+bound (`FixedIdMap`), on the on-use policy a table taken at its first row, on the heap one a map.
+Every holder reaches them through the policy's type selection (`Storage::Ids`, `Storage::Pooled`)
+and the one `IdMap` trait: no call site outside `bounded.rs` and `id_map.rs` names a backing
+(`Static::ids` makes the static policy's for a `const` holder). The region form is kept because
+moving it onto the slot core adds to the client the pool code it links none of today, which the
+measure forbids.
+
+**Sizes per step** (the size ledger's reading of both cases; base `1a462b7ffa`: twin 612,642,
+client 178,498):
+
+| at | twin | client |
+|---|---:|---:|
+| `f3cd67207f` (RS2) | 607,851 (-4,791) | 178,498 (0) |
+| `051d10419d` (RS2 to RS3b, the walk) | 605,764 (-6,878) | 178,341 (-157) |
+| `e6208eaed7` (with the scan and the repeats as ids, taken back after) | 605,439 (-7,203) | 178,763 (+265) |
+| `d60ad8a3fc` (the take-back, the single copies) | main's reading | main's reading |
+
+The stores' remaining share lies in the per-kind entity bodies (section 9), the entity machine
+lane's step.

@@ -3844,7 +3844,7 @@ fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
 #[cfg(all(feature = "alloc", feature = "storage-profile"))]
 #[test]
 fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
-    use crate::id_map::{key_text_as, FixedIdMap, IdMap, PeerAliases};
+    use crate::id_map::{key_text_as, IdMap, PeerAliases};
     use crate::wireexpr_resolve::{
         resolve_wireexpr_into_over, KeyexprBuf, MappingSpaces, OwnMappingSpace, OwnSpace,
     };
@@ -3854,7 +3854,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
 
     let mut tables = SessionTables::<Sinks>::new();
     let declared = tables.declare_keyexpr("ours/temp").unwrap();
-    let mut peer: PeerAliases<Static> = FixedIdMap::new();
+    let mut peer: PeerAliases<Static> = Static::ids();
     let key = key_text_as::<Static>(&crate::bounded::InlineKeys, "peers/temp")
         .expect("the key fits a row");
     peer.bind(crate::wire_id::peer_key(declared.id), key)

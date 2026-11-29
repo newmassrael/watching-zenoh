@@ -18,7 +18,7 @@ use crate::bounded::{Profile, Static, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{FixedIdMap, IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
+use crate::id_map::{IdMap, IdRead, PeerDeclaration, PeerDeclarations, PeerIds};
 #[cfg(feature = "storage-profile")]
 use crate::row_pool::PeerSlot;
 
@@ -323,7 +323,7 @@ impl RemoteDeclPeer<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            declared: FixedIdMap::new(),
+            declared: Static::ids(),
             #[cfg(feature = "storage-profile")]
             quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
             #[cfg(feature = "storage-profile")]

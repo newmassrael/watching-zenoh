@@ -753,6 +753,17 @@ impl Storage for Heap {
 /// `N` is refused and hands the value back.
 pub struct Static;
 
+impl Static {
+    /// An empty table of a peer's ids of this policy (`Storage::Ids`), `const` so a session slot
+    /// that holds one can be a `static`: the one place outside the policy's type selection that
+    /// makes one, so every holder reaches the table through the policy and [`IdMap`] alone.
+    ///
+    /// [`IdMap`]: crate::id_map::IdMap
+    pub const fn ids<V, const N: usize>() -> <Self as Storage>::Ids<V, N> {
+        crate::id_map::FixedIdMap::new()
+    }
+}
+
 impl Storage for Static {
     const ENFORCES_CAPACITY: bool = true;
     const LENT_AT_OPEN: bool = false;

@@ -98,7 +98,7 @@ use crate::driver_loop::IterationEvent;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{DeclaredKeys, FixedIdMap, IdMap, IdRead, KeyText, PeerIds};
+use crate::id_map::{DeclaredKeys, IdMap, IdRead, KeyText, PeerIds};
 use crate::key_arena::{KeySpace, LentKeys};
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
@@ -601,7 +601,7 @@ impl PeerTokens<Static> {
     pub const fn new_static() -> Self {
         Self {
             #[cfg(feature = "storage-profile")]
-            table: FixedIdMap::new(),
+            table: Static::ids(),
             #[cfg(feature = "storage-profile")]
             quota: crate::limits::MaxRemoteDeclsHeld::build_default(),
             #[cfg(feature = "storage-profile")]

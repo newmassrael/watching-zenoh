@@ -1669,7 +1669,7 @@ mod bounded_space_tests {
     use super::*;
     use crate::bounded::InlineKeys;
     use crate::codec_owned::owned_string;
-    use crate::id_map::{key_text_as, FixedIdMap, IdMap};
+    use crate::id_map::{key_text_as, IdMap};
     use wz_codecs::wireexpr_local::WireexprLocalOwned;
     use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
 
@@ -1701,7 +1701,7 @@ mod bounded_space_tests {
     /// A static table holding `literal` under id `7`, the id every test here
     /// asks about, so a read out of the wrong table finds the other literal.
     fn table_of(literal: &str) -> PeerAliases<Static> {
-        let mut table: PeerAliases<Static> = FixedIdMap::new();
+        let mut table: PeerAliases<Static> = Static::ids();
         let key = key_text_as::<Static>(&InlineKeys, literal).expect("the key fits a row");
         table
             .bind(crate::wire_id::peer_key(7), key)
@@ -1904,7 +1904,7 @@ mod bounded_space_tests {
     fn a_declared_scope_binds_only_where_the_spaces_cannot_disagree() {
         let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
         let agreeing = table_of("peers/space/temp");
-        let empty: PeerAliases<Static> = FixedIdMap::new();
+        let empty: PeerAliases<Static> = Static::ids();
         let (own, same) = (
             MappingSpaces::from(&ours).peer(),
             MappingSpaces::from(&agreeing).peer(),

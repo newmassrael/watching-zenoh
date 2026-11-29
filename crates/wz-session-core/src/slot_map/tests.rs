@@ -1059,9 +1059,9 @@ fn a_region_table_of_zero_bytes_placed_by_its_lines_holds_n_rows() {
 /// A table keyed by a peer's ids, of all zero bytes, holds no id and takes one.
 #[test]
 fn a_fixed_id_map_of_zero_bytes_is_empty() {
-    use crate::id_map::{FixedIdMap, IdMap};
-    // SAFETY: `FixedIdMap` is `ZeroEmpty`.
-    let mut ids: FixedIdMap<u32, 2> = unsafe { core::mem::zeroed() };
+    use crate::id_map::IdMap;
+    // SAFETY: the static policy's id table is `ZeroEmpty`.
+    let mut ids: <Static as Storage>::Ids<u32, 2> = unsafe { core::mem::zeroed() };
     assert!(ids.find(7).is_none());
     assert!(matches!(ids.bind(7, 70), Ok(None)));
     assert_eq!(ids.find(7), Some(&70));

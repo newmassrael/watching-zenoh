@@ -3130,7 +3130,7 @@ impl SubscriberPeer<crate::bounded::Static> {
         Self {
             #[cfg(feature = "storage-profile")]
             naming: PeerNaming {
-                aliases: crate::id_map::FixedIdMap::new(),
+                aliases: crate::bounded::Static::ids(),
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
                 keys: crate::bounded::InlineKeys,
