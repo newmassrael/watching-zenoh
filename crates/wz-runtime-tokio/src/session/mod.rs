@@ -521,6 +521,9 @@ mod querier;
 // R2953 — a query that outlives its handler, and the route it answers on.
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
 mod held_query;
+// The session a message arrived on, for a row of a half the faces of one node share.
+#[cfg(feature = "transport-unicast")]
+mod arrival;
 #[cfg(feature = "transport-unicast")]
 mod queryable;
 // What a row's sink keeps between a frame's plain `Put`s and its end, kept by the offering thread.
@@ -5021,11 +5024,23 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // that answer the peer's interests) is decided under the observer and sent once the
         // observer is let go, all under the declaration order ([`SessionInner::declaration_order`]).
         R::with_mutex_mut(&self.declaration_order, |owed| {
-            self.dispatch_under_observer(event, under_lock, owed);
+            self.arriving(|| self.dispatch_under_observer(event, under_lock, owed));
             owed.send(self.actions().as_ref());
         });
         drop(round);
         self.drain_deferred_fires();
+    }
+
+    /// Run `f`, a dispatch of what this session's link carried, with this session as the one the
+    /// messages arrived on (`arrival`), when it is one face of a node whose faces share an
+    /// application half: a row of that half was registered through another session, and what it
+    /// owes the link (a query's replies) is sent on this one. A session alone has only its own rows.
+    fn arriving<U>(&self, f: impl FnOnce() -> U) -> U {
+        if self.shared_half.is_some() {
+            arrival::arriving(self, f)
+        } else {
+            f()
+        }
     }
 
     /// The part of [`Self::dispatch_iteration_event_with`] that holds the observer: the dispatch

@@ -10253,6 +10253,66 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert!(!first.has_pending_fires(), "the one queue was drained");
 }
 
+/// A queryable row registered through one face of a node whose faces share a half answers a query
+/// another face's link carried on that face's link, and its handler runs with that face as the one
+/// the query arrived on. Red on a deferred query sink that keeps the registering session's route
+/// (the reply would leave on the registrar's link), or a dispatch that opens no arrival span
+/// (`Session::arriving`).
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let (registrar, registrar_driver) = face(&half);
+    let (carrier, carrier_driver) = face(&half);
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&arrived);
+    let _row = registrar
+        .register_queryable_row(
+            "home/**",
+            QueryableOptions::default(),
+            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                if TokioQueryHolder::arrived().is_some() {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                out.reply(b"22.5");
+            },
+        )
+        .expect("query-queryable on in this lane");
+    let registrar_base = registrar_driver.frame_count();
+    let carrier_base = carrier_driver.frame_count();
+    let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
+    carrier.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&outcome));
+    assert_eq!(
+        arrived.load(Ordering::SeqCst),
+        1,
+        "the handler ran with the carrier as the face the query arrived on"
+    );
+    assert_eq!(
+        registrar_driver.frame_count(),
+        registrar_base,
+        "nothing left on the registrar's link"
+    );
+    assert_eq!(
+        carrier_driver.frame_count() - carrier_base,
+        2,
+        "the Response and its ResponseFinal left on the carrier's link"
+    );
+    assert!(carrier_driver
+        .frame_bytes(carrier_base)
+        .windows(4)
+        .any(|w| w == b"22.5"));
+}
+
 /// A liveliness subscriber row with history is replayed the keys alive in the half its session
 /// reaches, one `Put` per key with `token_id` `0`, through the deferred queue; a row without
 /// history is replayed nothing. The peer holds two tokens on one key, so a replay of the peer's

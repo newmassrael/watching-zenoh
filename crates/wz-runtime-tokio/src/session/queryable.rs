@@ -479,7 +479,21 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let owned = OwnedQueryEvent::from_view(view);
             let cell = cell_for_sink.clone();
             let observer = observer.clone();
-            let route = route.clone();
+            // A query a face of a node whose faces share the half offers is answered on that face's
+            // link, whichever session registered the row (`arrival`), and its handler is run
+            // with that face as the one the query arrived on, so an escape holds it there.
+            // The session's own query is answered into its own pending GET, wherever it is asked.
+            let arrival = if owned.is_local {
+                None
+            } else {
+                super::arrival::arrival(|face: &Self| {
+                    (Tp::reply_route(&face.transport), face.downgrade())
+                })
+            };
+            let (route, arrived) = match arrival {
+                Some((route, face)) => (route, Some(face)),
+                None => (route.clone(), None),
+            };
             let reply_clock = reply_clock.clone();
             // A local GET's Final must follow this job's replies whichever
             // thread runs the job: taken here, inside the query's own loopback
@@ -548,7 +562,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     if let Some(clock) = &reply_clock {
                         responder.with_reply_clock(clock);
                     }
-                    handler(view, &mut responder);
+                    match arrived.as_ref().and_then(|face| face.upgrade()) {
+                        Some(face) => {
+                            super::arrival::arriving(&face, || handler(view, &mut responder));
+                        }
+                        None => super::arrival::apart(|| handler(view, &mut responder)),
+                    }
                 }
                 // The Final this job owes is staged behind those replies, and taken by the
                 // loop that runs the job once the job has returned: a drain made here would
@@ -589,6 +608,15 @@ pub enum TokioQueryHolder {
 }
 
 impl TokioQueryHolder {
+    /// The face the query whose handler runs on this thread arrived on, when the queryable is a
+    /// row of an application half the faces of one node share: the session an escape holds the
+    /// query on, in place of the one the row was registered through. `None` for a query of a
+    /// session alone, and for the session's own.
+    #[cfg(feature = "query-queryable")]
+    pub fn arrived() -> Option<Self> {
+        super::arrival::arrival(|face: &super::TokioSession| Self::Unicast(face.clone()))
+    }
+
     /// Keep the query `view` describes past its handler, on this session; see
     /// [`Session::hold_query`].
     #[cfg(feature = "query-queryable")]
