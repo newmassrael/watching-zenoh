@@ -1448,10 +1448,10 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         // or a start-over at the front would write: the part goes to another
                         // buffer of the pool instead, read where it was asked again once one is
                         // free. Asked here alone, where the front is written.
-                        // Refused, the link reads the front again at its next receive and asks again;
-                        // meanwhile it holds no input to take, so it waits for a buffer as a link the
-                        // pool has none for does (`SessionDatagramLink::waits_for_buffer`) rather
-                        // than turn on a part it cannot read.
+                        // Refused, the link reads the front again at its next receive and asks
+                        // again; meanwhile it holds no input to take, so it waits for a buffer as a
+                        // link the pool has none for does (`SessionDatagramLink::waits_for_buffer`)
+                        // rather than turn on a part it cannot read.
                         let shared = B::POOLED && buf.shared();
                         if shared {
                             if !buf.leave(start, held) {
