@@ -25,6 +25,11 @@ use crate::ext_header::EXT_FLAG_Z;
 pub(crate) struct Layout<'w> {
     /// What is left of the window: empty for a sink in turn and for a count.
     rest: &'w mut [u8],
+    /// What a store that finds no room in the window does: counted (`Layout::past`), or counted
+    /// and written to the sink in turn (`Layout::past_into_sink`). Named by the layout and not
+    /// chosen in one body, so the code of an image that writes no sink in turn holds no call of
+    /// one: the sink's function is linked only where a layout in turn is made.
+    overflow: fn(&mut Layout<'w>, &[u8], usize),
     /// The bytes of the window the layout stores into or has stored into: its length, less what a
     /// store that did not fit left of it, which no store takes after it.
     whole: usize,
@@ -43,6 +48,7 @@ impl<'w> Layout<'w> {
         Self {
             whole: window.len(),
             rest: window,
+            overflow: Self::past,
             beyond: 0,
             sink: None,
             refused: None,
@@ -53,6 +59,7 @@ impl<'w> Layout<'w> {
     pub(crate) fn in_turn(sink: &'w mut dyn SceSink<Error = CodecError>) -> Self {
         Self {
             rest: Default::default(),
+            overflow: Self::past_into_sink,
             whole: 0,
             beyond: 0,
             sink: Some(sink),
@@ -64,6 +71,7 @@ impl<'w> Layout<'w> {
     pub(crate) fn count() -> Self {
         Self {
             rest: Default::default(),
+            overflow: Self::past,
             whole: 0,
             beyond: 0,
             sink: None,
@@ -98,7 +106,7 @@ impl<'w> Layout<'w> {
                 self.rest = rest;
             }
             // Nothing of the window is left to give up.
-            None => self.past(&[value], 0),
+            None => (self.overflow)(self, &[value], 0),
         }
     }
 
@@ -111,7 +119,7 @@ impl<'w> Layout<'w> {
                 into.copy_from_slice(value);
                 self.rest = rest;
             }
-            None => self.past(value, room),
+            None => (self.overflow)(self, value, room),
         }
     }
 
@@ -146,13 +154,20 @@ impl<'w> Layout<'w> {
     }
 
     /// A store that found no room in the window, which gave up the `dropped` bytes it had left:
-    /// counted, and written to the sink in turn when the layout has one and it has refused nothing
-    /// yet.
+    /// counted.
     #[cold]
     #[inline(never)]
     fn past(&mut self, value: &[u8], dropped: usize) {
         self.whole = self.whole.saturating_sub(dropped);
         self.beyond = self.beyond.saturating_add(value.len());
+    }
+
+    /// [`Self::past`] for a layout in turn: counted, and written to its sink while the sink has
+    /// refused nothing.
+    #[cold]
+    #[inline(never)]
+    fn past_into_sink(&mut self, value: &[u8], dropped: usize) {
+        self.past(value, dropped);
         let Some(sink) = self.sink.as_mut() else {
             return;
         };
