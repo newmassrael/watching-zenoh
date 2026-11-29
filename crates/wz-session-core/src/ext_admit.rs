@@ -662,6 +662,400 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     }
 }
 
+/// The one chain hook of this crate: what a generated read that judges a chain as it reads it
+/// (a view's `decode_with`) shows each entry to. One concrete type for every message, told apart
+/// by the data it holds (the carrier the chain is judged against), so the generated read is
+/// instantiated once for every message that reads through it; a hook type per reader is one more
+/// copy of each generated read it reaches.
+///
+/// Every entry is admitted to the read, so the read goes to the message's end and its own refusals
+/// stay its own; the rule's verdict ([`Self::verdict`]) is made in the read's one walk, the verdict
+/// [`judge_entries`] gives the chain. A transport chain is judged by its headers, as
+/// [`judge_ext_chain`] judges one; any other is judged by the rule's one body, an entry the screen
+/// passes read past by its header and one it cannot decoded from the bytes the read shows. The
+/// hook also answers what the session takes of a handshake chain (`inbound::ChainAnswers`) and
+/// holds the first refusal of keeping an entry until the read is done ([`Self::finish`]).
+#[cfg(any(
+    all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
+pub(crate) struct ChainAdmission<'a> {
+    carrier: ExtCarrier,
+    /// The verdict of the first entry the rule answers for; `None` while each was read past.
+    answer: Option<ExtAdmission>,
+    /// How many entries the read showed: whether the message carried a chain, and where the last
+    /// region entry stands among them.
+    shown: usize,
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ))]
+    answers: crate::inbound::ChainAnswers<'a>,
+    /// The last region entry the read showed, by its place: its bytes outlive the call that shows
+    /// it only as an entry of the view, so it is taken from the view once the read is done.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-init-body",
+        feature = "handshake-regions"
+    ))]
+    region_at: Option<usize>,
+    /// The first refusal of keeping an entry, as the slot profile's keeping answers it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "session-slot",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ))]
+    refused: Option<crate::parse_error::InboundParseError>,
+    /// The frame the read's chain lies in, which a handshake's answers borrow.
+    _frame: core::marker::PhantomData<&'a ()>,
+}
+
+#[cfg(any(
+    all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
+impl<'a> ChainAdmission<'a> {
+    /// The chain of the message `carrier` names, before the read shows an entry.
+    pub(crate) fn new(carrier: ExtCarrier) -> Self {
+        Self {
+            carrier,
+            answer: None,
+            shown: 0,
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-frame",
+                feature = "session-unicast",
+                any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                )
+            ))]
+            answers: crate::inbound::ChainAnswers::NONE,
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "codec-init-body",
+                feature = "handshake-regions"
+            ))]
+            region_at: None,
+            #[cfg(all(
+                feature = "alloc",
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "session-slot",
+                any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                )
+            ))]
+            refused: None,
+            _frame: core::marker::PhantomData,
+        }
+    }
+
+    /// The rule's verdict on the chain the read showed: the first verdict the rule answered, else
+    /// the end of a chain against the carrier's space, and admissible for a message with no chain.
+    pub(crate) fn verdict(&self) -> ExtAdmission {
+        match self.answer {
+            Some(answer) => answer,
+            None if self.shown > 0 => judge_end(self.carrier),
+            None => ExtAdmission::Admissible,
+        }
+    }
+
+    /// One entry the read showed, as the bytes it occupies. Out of line: one body for every read
+    /// that shows its chain to this hook.
+    #[inline(never)]
+    fn show(&mut self, entry: &[u8]) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        let Some(&header) = entry.first() else {
+            return Ok(());
+        };
+        if self.answer.is_none() && may_refuse(header) {
+            self.answer = self.judge(header, entry)?;
+        }
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "session-slot",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ))]
+        if self.refused.is_none() && crate::ext_chain::reads_received_ext(header) {
+            let kept = wz_codecs::ext_entry::ExtEntryView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(entry),
+            )
+            .map_err(crate::parse_error::InboundParseError::Codec)
+            .and_then(|view| crate::ext_chain::received_entry(&view));
+            if let Err(refused) = kept {
+                self.refused = Some(refused);
+            }
+        }
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ))]
+        self.answers.note_shown(entry);
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "codec-init-body",
+            feature = "handshake-regions"
+        ))]
+        if ext_eid(header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
+            self.region_at = Some(self.shown);
+        }
+        self.shown = self.shown.saturating_add(1);
+        Ok(())
+    }
+
+    /// The verdict on one entry the screen cannot pass: a transport chain's by its header, any
+    /// other's by the rule's one body over the entry decoded from the bytes the read shows. The read
+    /// shows only an entry it read whole, so its decode does not fail; were it to, the entry is
+    /// refused, never read past.
+    #[inline(always)]
+    fn judge(
+        &self,
+        header: u8,
+        entry: &[u8],
+    ) -> Result<Option<ExtAdmission>, sce_forge_runtime::codec::EntryRefused> {
+        // A build with no reader of a network or body chain through the hook judges headers alone,
+        // and links no decode of an entry for it.
+        #[cfg(any(
+            all(
+                feature = "codec-frame",
+                feature = "codec-response-final",
+                feature = "rx-response",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "rx-control",
+                feature = "rx-lent-control",
+                any(
+                    all(test, feature = "alloc"),
+                    feature = "session-unicast",
+                    all(feature = "session-multicast", not(feature = "alloc"))
+                )
+            )
+        ))]
+        if !matches!(self.carrier, ExtCarrier::Transport(_)) {
+            let view = wz_codecs::ext_entry::ExtEntryView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(entry),
+            )
+            .map_err(|_| sce_forge_runtime::codec::EntryRefused)?;
+            return Ok(judge_entry(self.carrier, JudgedEntry::of(&view)));
+        }
+        let _ = entry;
+        Ok(judge_entry(self.carrier, JudgedEntry::header(header)))
+    }
+
+    /// The chain's verdict and what its readers take, or the refusal of keeping an entry: asked
+    /// after the read's own refusals of the message, in the decoder's order.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ))]
+    pub(crate) fn finish(
+        self,
+    ) -> Result<
+        (ExtAdmission, crate::inbound::ChainAnswers<'a>),
+        crate::parse_error::InboundParseError,
+    > {
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "session-slot",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ))]
+        if let Some(refused) = self.refused {
+            return Err(refused);
+        }
+        Ok((self.verdict(), self.answers))
+    }
+
+    /// [`Self::finish`] for an Init, whose region name is read off `walk`, the walk of the chain
+    /// the read showed, at the last region entry it showed: a walk to that entry, and none for a
+    /// chain that carries no region.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "codec-init-body",
+        feature = "handshake-regions"
+    ))]
+    pub(crate) fn finish_init(
+        self,
+        mut walk: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
+    ) -> Result<
+        (ExtAdmission, crate::inbound::ChainAnswers<'a>),
+        crate::parse_error::InboundParseError,
+    > {
+        let region_at = self.region_at;
+        let (admission, mut answers) = self.finish()?;
+        if let Some(region) = region_at.and_then(|at| walk.nth(at)) {
+            answers.note_region(&region);
+        }
+        Ok((admission, answers))
+    }
+}
+
+#[cfg(any(
+    all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "session-unicast",
+        any(
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            all(test, feature = "alloc"),
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    )
+))]
+impl sce_forge_runtime::codec::ChainHook for ChainAdmission<'_> {
+    #[inline(always)]
+    fn entry(
+        &mut self,
+        _site: sce_forge_runtime::codec::ChainSite,
+        entry: &[u8],
+    ) -> Result<(), sce_forge_runtime::codec::EntryRefused> {
+        self.show(entry)
+    }
+}
+
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
 /// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module
@@ -1091,6 +1485,119 @@ mod tests {
     };
     use super::*;
     use crate::ext_header::EXT_ENC_MASK;
+
+    /// The crate's chain hook gives a final's chain the verdict the rule gives the chain's own walk: an entry no rule refuses read past, the first offender kept over a later
+    /// one, and a chain against a space this build cannot name unjudged where a message with no
+    /// chain is admissible.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-response-final",
+        feature = "rx-response",
+        feature = "rx-lent-control",
+        any(
+            feature = "alloc",
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    #[test]
+    fn the_chain_hook_gives_a_final_the_verdict_the_rule_gives_its_own_walk() {
+        use wz_codecs::response_final::ResponseFinalView;
+        let named = ExtCarrier::Network(NetworkEnvelope::ResponseFinal);
+        let unnamed = ExtCarrier::Transport(0x1F);
+        let mid = wire_const::N_MID_RESPONSE_FINAL;
+        let z = wire_const::FLAG_N_Z;
+        // Request id 4; 0x0F is id 0xF unit, 0x1F the same with M, 0x9E id 0xE with M and Z.
+        let cases: [(&[u8], ExtCarrier, ExtAdmission); 6] = [
+            (&[mid, 4], named, ExtAdmission::Admissible),
+            (&[mid | z, 4, 0x0F], named, ExtAdmission::Admissible),
+            (
+                &[mid | z, 4, 0x1F],
+                named,
+                ExtAdmission::UnknownMandatory { eid: 0x1F },
+            ),
+            (
+                &[mid | z, 4, 0x9E, 0x1F],
+                named,
+                ExtAdmission::UnknownMandatory { eid: 0x1E },
+            ),
+            (&[mid, 4], unnamed, ExtAdmission::Admissible),
+            (&[mid | z, 4, 0x0F], unnamed, ExtAdmission::Unjudged),
+        ];
+        for (wire, carrier, expected) in cases {
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+            let mut view = ResponseFinalView::default();
+            let mut hook = ChainAdmission::new(carrier);
+            ResponseFinalView::decode_with(&mut cursor, &mut view, &mut hook)
+                .expect("the final reads");
+            assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
+            assert_eq!(view.request_id, 4, "{wire:02x?}");
+            assert_eq!(hook.verdict(), expected, "{wire:02x?}");
+            let walked = view
+                .extensions
+                .as_ref()
+                .map(|chain| crate::ext_view::walked(Some(chain)));
+            assert_eq!(
+                hook.verdict(),
+                judge_entries(carrier, walked),
+                "{wire:02x?}: as the rule judges the chain's own walk"
+            );
+        }
+    }
+
+    /// An Oam's chain is judged by the same hook against the Oam's space: what its read hands the
+    /// walk, the id read and the chain's verdict the rule's over the chain's own walk, the first
+    /// offender reported over a later entry. Turned red if the hook stops asking the rule
+    /// (`self.answer = self.judge(header, entry)?` in `ChainAdmission::show`): the third and fourth
+    /// chains would read as admissible.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        feature = "rx-lent-control",
+        any(
+            feature = "alloc",
+            feature = "session-unicast",
+            all(feature = "session-multicast", not(feature = "alloc"))
+        )
+    ))]
+    #[test]
+    fn the_chain_hook_judges_an_oams_chain_against_the_oams_space() {
+        use wz_codecs::oam::OamView;
+        let carrier = ExtCarrier::Network(NetworkEnvelope::Oam);
+        let mid = wire_const::N_MID_OAM;
+        let z = wire_const::FLAG_N_Z;
+        // Id 6, a unit body; 0x0E is id 0xE unit, 0x1E the same with M, 0x9E with M and Z.
+        let cases: [(&[u8], ExtAdmission); 4] = [
+            (&[mid, 6], ExtAdmission::Admissible),
+            (&[mid | z, 6, 0x0E], ExtAdmission::Admissible),
+            (
+                &[mid | z, 6, 0x1E],
+                ExtAdmission::UnknownMandatory { eid: 0x1E },
+            ),
+            (
+                &[mid | z, 6, 0x9E, 0x0E],
+                ExtAdmission::UnknownMandatory { eid: 0x1E },
+            ),
+        ];
+        for (wire, expected) in cases {
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+            let mut view = OamView::default();
+            let mut hook = ChainAdmission::new(carrier);
+            OamView::decode_with(&mut cursor, &mut view, &mut hook).expect("the oam reads");
+            assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
+            assert_eq!(view.id, 6, "{wire:02x?}");
+            assert_eq!(hook.verdict(), expected, "{wire:02x?}");
+            let walked = view
+                .extensions
+                .as_ref()
+                .map(|chain| crate::ext_view::walked(Some(chain)));
+            assert_eq!(
+                hook.verdict(),
+                judge_entries(carrier, walked),
+                "{wire:02x?}: as the rule judges the chain's own walk"
+            );
+        }
+    }
 
     /// The rule's whole job, on the message space that has NO mandatory
     /// extension at all: a `KEEP_ALIVE` whose chain carries one must be

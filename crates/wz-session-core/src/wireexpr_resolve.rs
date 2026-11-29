@@ -1111,10 +1111,20 @@ pub fn id_suffix_and_space_viewed<'f>(
 /// (`WireexprView`): the same two arms, which the view holds as the codec's own arm types (a
 /// wireexpr has no list, so each arm is its own view). The arm is copied into the codec's variant
 /// (an id and a reference to the suffix, a few words) and the rule is the one rule.
-#[cfg(any(feature = "codec-request", feature = "codec-response"))]
 pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
+    out: &'k mut dyn KeyexprOut,
+) -> Result<Option<&'k str>, KeyexprPastBound> {
+    resolve_wireexpr_viewed_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+}
+
+/// [`resolve_wireexpr_viewed`] with our own space given apart from the pair
+/// ([`resolve_wireexpr_view_over`]): what an Interest read as its view is answered by.
+pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+    spaces: MappingSpaces<'k, P, O>,
+    own: Option<OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1122,7 +1132,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
         V::WireexprLocal(arm) => WireexprVariantIn::WireexprLocal(arm.clone()),
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
-    resolve_wireexpr_view(&body, spaces, out)
+    resolve_wireexpr_view_over(&body, spaces, own, out)
 }
 
 /// [`resolve_wireexpr_viewed`], with the key of the session's key arena the answer is the whole

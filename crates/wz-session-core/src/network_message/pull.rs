@@ -184,7 +184,7 @@ enum ResponseFinalBody {}
 
 #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
 impl<'f> RecordBody<'f> for ResponseFinalBody {
-    type View = wz_codecs::lent::ResponseFinal<'f>;
+    type View = wz_codecs::response_final::ResponseFinalView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -226,7 +226,7 @@ enum InterestBody {}
 
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for InterestBody {
-    type View = wz_codecs::lent::Interest<'f>;
+    type View = wz_codecs::interest::InterestView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,
@@ -247,7 +247,7 @@ enum OamBody {}
 
 #[cfg(feature = "rx-control")]
 impl<'f> RecordBody<'f> for OamBody {
-    type View = wz_codecs::lent::Oam<'f>;
+    type View = wz_codecs::oam::OamView<'f>;
     fn read(
         cursor: &mut SceCursor<'f>,
         view: &mut Self::View,

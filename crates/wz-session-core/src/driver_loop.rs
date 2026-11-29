@@ -1225,13 +1225,13 @@ enum LentRecord<'a, 'f> {
         feature = "codec-response-final",
         feature = "rx-response"
     ))]
-    ResponseFinal(&'a wz_codecs::lent::ResponseFinal<'f>),
+    ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
     #[cfg(all(
         feature = "rx-lent-control",
         feature = "codec-frame",
         feature = "rx-control"
     ))]
-    Interest(&'a wz_codecs::lent::Interest<'f>),
+    Interest(&'a wz_codecs::interest::InterestView<'f>),
 }
 
 impl<'a, 'f> InPlaceRecord<'a, 'f> {
@@ -1442,7 +1442,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         allow(dead_code)
     )]
     pub(crate) fn response_final_of_frame(
-        response_final: &'a wz_codecs::lent::ResponseFinal<'f>,
+        response_final: &'a wz_codecs::response_final::ResponseFinalView<'f>,
         reliable: bool,
         sn: u64,
         priority: crate::qos::Priority,
@@ -1474,7 +1474,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         allow(dead_code)
     )]
     pub(crate) fn interest_of_frame(
-        interest: &'a wz_codecs::lent::Interest<'f>,
+        interest: &'a wz_codecs::interest::InterestView<'f>,
         reliable: bool,
         sn: u64,
         priority: crate::qos::Priority,
@@ -1683,11 +1683,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         None
     }
 
-    /// The ResponseFinal, as it is decoded. `None` when the record is of another
+    /// The ResponseFinal, as its view reads it. `None` when the record is of another
     /// kind, and always in a build that does not lend its control records
     /// (`rx-lent-control`) or reads no Response off the wire (`rx-response`).
     #[cfg(all(feature = "codec-frame", feature = "codec-response-final"))]
-    pub fn response_final(&self) -> Option<&'a wz_codecs::lent::ResponseFinal<'f>> {
+    pub fn response_final(&self) -> Option<&'a wz_codecs::response_final::ResponseFinalView<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-response"))]
         if let LentRecord::ResponseFinal(response_final) = self.record {
             return Some(response_final);
@@ -1709,12 +1709,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         false
     }
 
-    /// The Interest, as it is decoded, its keyexpr and extensions ranges of the
+    /// The Interest, as its view reads it, its keyexpr and extensions ranges of the
     /// frame. `None` when the record is of another kind, and always in a build that
     /// does not lend its control records (`rx-lent-control`) or reads none off the
     /// wire (`rx-control`).
     #[cfg(feature = "codec-frame")]
-    pub fn interest(&self) -> Option<&'a wz_codecs::lent::Interest<'f>> {
+    pub fn interest(&self) -> Option<&'a wz_codecs::interest::InterestView<'f>> {
         #[cfg(all(feature = "rx-lent-control", feature = "rx-control"))]
         if let LentRecord::Interest(interest) = self.record {
             return Some(interest);

@@ -2335,7 +2335,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// answered with the terminating `Final` alone) over the interest as it is
     /// decoded where its frame lies, then the one staging SSOT both forms funnel
     /// into. The keyexpr is resolved by the rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_wireexpr_view`]).
+    /// ([`crate::wireexpr_resolve::resolve_wireexpr_viewed_over`]).
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
@@ -2345,7 +2345,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     fn respond_to_subscriber_interest_view<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
-        interest: &wz_codecs::lent::Interest<'_>,
+        interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
     ) {
         let SubscriberPeer {
@@ -2368,7 +2368,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         }
         let mut frame = Default::default();
         let pattern: Option<&str> = match &body.keyexpr {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_view_over(
+            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces().from_sender(sender),
                 subs.own_space(),
