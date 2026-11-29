@@ -3028,9 +3028,11 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         let _ = self
             .dispatch_network_message_at(
                 DispatchStage::Fresh,
-                self.reply_conduit(qos.priority(), true),
-                qos,
-                size,
+                crate::transport_tx::Outbound {
+                    conduit: self.reply_conduit(qos.priority(), true),
+                    qos,
+                    size,
+                },
                 class,
                 as_encoder(&|sink| writer.encode_tx(sink)),
             )
@@ -15177,9 +15179,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
-                    self.reply_conduit(qos.priority(), true),
-                    qos,
-                    len,
+                    crate::transport_tx::Outbound {
+                        conduit: self.reply_conduit(qos.priority(), true),
+                        qos,
+                        size: len,
+                    },
                     crate::stats::NetworkStatsClass::control(
                         crate::stats::MessageLabel::ResponseFinal,
                     ),
