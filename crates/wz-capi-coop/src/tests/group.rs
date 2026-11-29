@@ -2679,7 +2679,7 @@ mod in_place {
     fn a_kept_group_datagram_is_read_on_from_where_the_host_stopped() {
         use core::net::SocketAddr;
         use wz_session_core::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
-        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
+        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher, TableRef};
         use wz_session_core::multicast_rx::dispatch_multicast_inbound_kept;
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
         use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
@@ -2765,7 +2765,7 @@ mod in_place {
         };
         let mut walk = |host: &mut Host, resume| {
             dispatch_multicast_inbound_kept(
-                &mut dispatcher,
+                &mut TableRef::of(&mut dispatcher),
                 &mut reasm,
                 &local,
                 wz_session_core::multicast_rx::GroupDatagram {
@@ -2830,7 +2830,7 @@ mod in_place {
         #[cfg(feature = "transport-stats")]
         let counted = &Counted::default();
         let stopped = dispatch_multicast_inbound_kept(
-            &mut dispatcher,
+            &mut TableRef::of(&mut dispatcher),
             &mut reasm,
             &local,
             wz_session_core::multicast_rx::GroupDatagram {

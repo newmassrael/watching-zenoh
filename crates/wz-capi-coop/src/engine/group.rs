@@ -83,6 +83,7 @@ use {
     wz_session_core::due_word::{DueLend, DueWord},
     wz_session_core::handshake_encode::encode_multicast_close_into_slice,
     wz_session_core::link::LostCause,
+    wz_session_core::multicast_dispatch::TableRef,
     wz_session_core::multicast_rx::{
         dispatch_multicast_inbound_kept, sweep_multicast_kept, GroupDatagram, GroupResume,
         GroupWalk,
@@ -1818,7 +1819,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             return Some(MulticastOutcome::Stopped);
         };
         // SAFETY: the dispatcher is built while a session is held (`Self::build`).
-        let dispatcher = unsafe { self.dispatcher.assume_init_mut() };
+        let mut dispatcher = TableRef::of(unsafe { self.dispatcher.assume_init_mut() });
         if core::mem::take(&mut run.fresh) {
             reasm.abort_every();
         }
@@ -1827,7 +1828,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             run.beaconed_ms = None;
             run.due.rearm();
         }
-        let outcome = run.step(dispatcher, reasm, &turn, events);
+        let outcome = run.step(&mut dispatcher, reasm, &turn, events);
         match outcome {
             // A datagram the transport keeps is read on at once, and a chain a member began since
             // the due was held may come before it: either has the due read anew.
@@ -1856,7 +1857,7 @@ impl<T: GroupTransport> GroupRun<T> {
     /// the Close.
     fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S>(
         &mut self,
-        dispatcher: &mut GroupDispatcher,
+        dispatcher: &mut TableRef<'_, GROUP_MEMBERS>,
         reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S>,
         turn: &GroupTurn<'_, C>,
         events: &mut dyn EventSink,
@@ -1894,7 +1895,7 @@ impl<T: GroupTransport> GroupRun<T> {
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
 
-        if !dispatcher.is_running() {
+        if !dispatcher.get().is_running() {
             return Some(MulticastOutcome::Stopped);
         }
         if turn.stop.get() {
@@ -1911,13 +1912,17 @@ impl<T: GroupTransport> GroupRun<T> {
                 stats.datagram_sent(close.len(), 1);
             }
             transport.service();
-            let stopped = dispatcher.stop();
-            perform_link_duties(dispatcher, &mut *transport, stopped);
+            // SAFETY: nothing is handed out while the session is stopped.
+            let table = unsafe { dispatcher.exclusive() };
+            let stopped = table.stop();
+            perform_link_duties(table, &mut *transport, stopped);
             return Some(MulticastOutcome::Stopped);
         }
         if !transport.carrier_up() {
-            let lost = dispatcher.notify_link_lost();
-            perform_link_duties(dispatcher, &mut *transport, lost);
+            // SAFETY: nothing is handed out while the session is let go of.
+            let table = unsafe { dispatcher.exclusive() };
+            let lost = table.notify_link_lost();
+            perform_link_duties(table, &mut *transport, lost);
             return Some(MulticastOutcome::LinkLost(LostCause::OsError));
         }
 
@@ -1990,7 +1995,8 @@ impl<T: GroupTransport> GroupRun<T> {
         }
         *read_to_bound = read == turn.most.get();
         // A member admitted, or one that restated its lease, may lapse before the held due.
-        if dispatcher.take_lapse_rearm() {
+        // SAFETY: the datagrams' records are all handed out by now.
+        if unsafe { dispatcher.exclusive() }.take_lapse_rearm() {
             due.rearm();
         }
         // The members and chains are judged on a step that read nothing, the due held past until
@@ -2008,7 +2014,7 @@ impl<T: GroupTransport> GroupRun<T> {
         });
         due.hold(
             beacon_due(*beaconed_ms)
-                .min(dispatcher.lapse_due_ms())
+                .min(dispatcher.get().lapse_due_ms())
                 .min(reasm.due_ms()),
         );
         None

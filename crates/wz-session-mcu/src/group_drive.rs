@@ -165,7 +165,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
 use wz_session_core::link::LostCause;
 use wz_session_core::multicast_dispatch::{
-    FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties,
+    FixedTable, MulticastConfig, MulticastDispatcher, MulticastLinkDuties, TableRef,
 };
 use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
 use wz_session_core::multicast_params::{MulticastDriveConfig, MulticastOutcome, MulticastParams};
@@ -181,7 +181,7 @@ use wz_session_core::policy::SessionPolicy;
 // fragmenting-TX node auto-reassembles inbound.
 use wz_session_core::driver_loop::EventSink;
 #[cfg(not(feature = "reassembly"))]
-use wz_session_core::multicast_rx::{dispatch_multicast_inbound, MulticastRxNext};
+use wz_session_core::multicast_rx::{dispatch_multicast_inbound_held, MulticastRxNext};
 #[cfg(feature = "reassembly")]
 use wz_session_core::multicast_rx::{
     dispatch_multicast_inbound_kept, sweep_multicast_kept, GroupResume,
@@ -1162,7 +1162,9 @@ impl TxBacklog {
 /// so a caller that drives it by hand owns that pass, as with the unicast
 /// `SessionPump`.
 pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {
-    dispatcher: &'a mut MulticastDispatcher<MAX_PEERS>,
+    /// The group's member table, read while the walk hands its records out and changed only
+    /// between two hand-outs ([`TableRef`]).
+    dispatcher: TableRef<'a, MAX_PEERS>,
     params: &'a MulticastParams,
     tick_ms: u64,
     max_iters: Option<usize>,
@@ -1237,13 +1239,25 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         transport: &'a mut T,
     ) -> Self {
         Self::with_pass(
-            dispatcher,
+            TableRef::of(dispatcher),
             cfg,
             policy,
             runtime,
             transport,
             ExecutorPass::Hosted,
         )
+    }
+
+    /// [`Self::new`] over a member table its holder shares with readers of its own
+    /// ([`TableRef::at`]): the pump changes it only between two hand-outs.
+    pub fn over(
+        table: TableRef<'a, MAX_PEERS>,
+        cfg: MulticastDriveConfig<'a>,
+        policy: &SessionPolicy,
+        runtime: &'a CoopRuntime<C>,
+        transport: &'a mut T,
+    ) -> Self {
+        Self::with_pass(table, cfg, policy, runtime, transport, ExecutorPass::Hosted)
     }
 
     /// Make the JOIN beacon due now: the next step sends it, and the cadence runs from there, as
@@ -1288,7 +1302,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
 
     #[cfg_attr(not(feature = "reassembly"), allow(unused_variables))]
     fn with_pass(
-        dispatcher: &'a mut MulticastDispatcher<MAX_PEERS>,
+        mut dispatcher: TableRef<'a, MAX_PEERS>,
         cfg: MulticastDriveConfig<'a>,
         policy: &SessionPolicy,
         runtime: &'a CoopRuntime<C>,
@@ -1311,8 +1325,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // the session's link, and the machine hears whether it could. A
         // dispatcher already Running (a second drive of the same session) asks
         // for nothing and keeps the link it has.
-        let created = dispatcher.create();
-        let lost_at_open = !perform_link_duties(dispatcher, transport, created);
+        // SAFETY: nothing is handed out while the session is brought up.
+        let table = unsafe { dispatcher.exclusive() };
+        let created = table.create();
+        let lost_at_open = !perform_link_duties(table, transport, created);
 
         let tx_sn = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
         // Emit the first JOIN beacon immediately, then every join_interval_ms;
@@ -1362,7 +1378,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
 
     /// The peer table the pump drives, for a caller that reports its group.
     pub fn dispatcher(&self) -> &MulticastDispatcher<MAX_PEERS> {
-        self.dispatcher
+        self.dispatcher.get()
     }
 
     /// When the pump next has work that no datagram brings, as a reading of its runtime's clock
@@ -1378,7 +1394,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         if self.resume.is_some() {
             return self.runtime.clock().now_us();
         }
-        let ticks = self.dispatcher.active_peers() > 0 || self.tx_held();
+        let ticks = self.dispatcher.get().active_peers() > 0 || self.tx_held();
         let due_ms = if ticks {
             self.next_join_ms.min(self.next_sweep_ms)
         } else {
@@ -1491,7 +1507,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         let params = self.params;
         let tick_ms = self.tick_ms;
         let max_iters = self.max_iters;
-        let dispatcher = &mut *self.dispatcher;
+        let dispatcher = &mut self.dispatcher;
         let transport = &mut *self.transport;
         let clock = &self.clock;
         let tx_sn = &mut self.tx_sn;
@@ -1541,7 +1557,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
 
-        if !dispatcher.is_running() {
+        if !dispatcher.get().is_running() {
             return Some(MulticastOutcome::Stopped);
         }
         // R2375 — GRACEFUL STOP: the §3.1 Running -> Stopped event, the MCU twin
@@ -1612,8 +1628,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
             // transport, after the Close above has left, exactly as the
             // link-loss path does. Returning the outcome without it would leave
             // a Stopped session still holding peers and its socket.
-            let stopped = dispatcher.stop();
-            perform_link_duties(dispatcher, transport, stopped);
+            // SAFETY: nothing is handed out while the session is stopped.
+            let table = unsafe { dispatcher.exclusive() };
+            let stopped = table.stop();
+            perform_link_duties(table, transport, stopped);
             return Some(MulticastOutcome::Stopped);
         }
         // R2390 — LINK LOSS: the third way out, and the one this loop did not
@@ -1640,8 +1658,10 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         // the test guard `IterationLimit` because the budget happened to run
         // out on the same iteration.
         if !transport.carrier_up() {
-            let lost = dispatcher.notify_link_lost();
-            perform_link_duties(dispatcher, transport, lost);
+            // SAFETY: nothing is handed out while the session is let go of.
+            let table = unsafe { dispatcher.exclusive() };
+            let lost = table.notify_link_lost();
+            perform_link_duties(table, transport, lost);
             // `OsError` is the AP's cause for a socket that stopped working
             // (`udp_pipeline.rs:596`), which is what a dropped carrier is here:
             // not a peer's announced departure (`PeerClosed`) and not a lease
@@ -1844,7 +1864,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 #[cfg(all(not(feature = "reassembly"), feature = "transport-stats"))]
                 stats.datagram_received(bytes.len());
                 #[cfg(not(feature = "reassembly"))]
-                let next = dispatch_multicast_inbound(
+                let next = dispatch_multicast_inbound_held(
                     dispatcher,
                     params,
                     bytes,
@@ -1859,9 +1879,14 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                     // Both loops fire the identical event so an application's
                     // membership view does not depend on which profile it runs on;
                     // that is the same argument the shared RX/TX SSOTs already make.
-                    dispatcher.close_by_src_with(src, |lost| {
-                        on_event.event(IterationEvent::MulticastPeerLost(lost));
+                    let mut closed = None;
+                    // SAFETY: the member is let go of before its departure is handed out.
+                    unsafe { dispatcher.exclusive() }.close_by_src_with(src, |lost| {
+                        closed = Some(lost);
                     });
+                    if let Some(lost) = closed {
+                        on_event.event(IterationEvent::MulticastPeerLost(lost));
+                    }
                 }
             });
             #[cfg(feature = "reassembly")]
@@ -1898,11 +1923,17 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
                 on_event.event(event)
             });
             #[cfg(not(feature = "reassembly"))]
-            dispatcher.sweep_with(
-                now,
-                |_| {},
-                |lost| on_event.event(IterationEvent::MulticastPeerLost(lost)),
-            );
+            {
+                let mut idx = 0;
+                // SAFETY: each expired member is let go of before its departure is handed out.
+                while let Some(departed) =
+                    unsafe { dispatcher.exclusive() }.sweep_one(now, &mut idx, &mut |_| {})
+                {
+                    if let Some(lost) = departed {
+                        on_event.event(IterationEvent::MulticastPeerLost(lost));
+                    }
+                }
+            }
             *next_sweep_ms = now.saturating_add(tick_ms);
         }
         None
@@ -1972,7 +2003,7 @@ where
     } = session;
     drive_group_session(
         runtime,
-        &mut dispatcher,
+        TableRef::of(&mut dispatcher),
         transport,
         params,
         &policy,
@@ -2019,7 +2050,7 @@ struct GroupHolding {
 #[allow(clippy::too_many_arguments)]
 async fn drive_group_session<'g, C, T, F, G, H, const MAX_PEERS: usize>(
     runtime: CoopRuntime<C>,
-    dispatcher: &mut MulticastDispatcher<MAX_PEERS>,
+    dispatcher: TableRef<'_, MAX_PEERS>,
     mut transport: T,
     params: MulticastParams,
     policy: &SessionPolicy,
@@ -2062,8 +2093,13 @@ where
         feature = "face-departures",
         target_has_atomic = "ptr"
     ))]
-    dispatcher.set_member_watch(member_watch);
-    let mut pump = MulticastPump::new(
+    let dispatcher = {
+        let mut table = dispatcher;
+        // SAFETY: nothing is handed out before the pump is made.
+        unsafe { table.exclusive() }.set_member_watch(member_watch);
+        table
+    };
+    let mut pump = MulticastPump::over(
         dispatcher,
         MulticastDriveConfig {
             params: &params,
@@ -2303,7 +2339,7 @@ where
     let mut dispatcher = Placed::<MAX_PEERS>::build(&mut slot, config);
     drive_group_session(
         runtime,
-        dispatcher.get(),
+        TableRef::of(dispatcher.get()),
         transport,
         params,
         &policy,
