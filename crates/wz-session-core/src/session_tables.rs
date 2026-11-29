@@ -74,11 +74,12 @@ use crate::declare_form::RetractionKey;
 use crate::key_arena::{KeySpace, LentKeys};
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{keyexpr_intersects, KeyFacts};
+use crate::link_restriction::{FaceLink, RowLinks};
 use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_marked, fire_into_memoized, past_matcher_depth,
-    row_reaches, scan_subscribers, Admission, MatchMemo, RowRef, SubscriberRows,
+    row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, PeerOf, RowRef, SubscriberRows,
 };
 #[cfg(feature = "storage-profile")]
 use crate::query::any_local_queryable;
@@ -4805,6 +4806,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> SubscriberRows
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                 };
                 f(place, found, handle, RowAccess::InPlace(&row.callback));
             }
@@ -4815,6 +4817,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> SubscriberRows
                     pattern: text(&row.key.key),
                     facts: row.facts,
                     origin: row.origin,
+                    links: RowLinks::ANY,
                 };
                 f(place, found, handle, RowAccess::Held(&mut row.callback));
             }
@@ -4827,6 +4830,7 @@ impl<Key: KeyBacking, Cb: RowCallback, P: Storage> SubscriberRows
                 pattern: text(&row.key.key),
                 facts: row.facts,
                 origin: row.origin,
+                links: RowLinks::ANY,
             })
         })
     }
@@ -4909,7 +4913,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             &mut self.memo,
             self.subscriber_epoch,
             key,
-            !local,
+            HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
             deliver,
         )
@@ -4930,8 +4934,9 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         ) {
             return 0;
         }
+        let heard = HeardFrom::Peer(how.face);
         if how.no_allocation && !P::ENFORCES_CAPACITY {
-            return scan_subscribers(&mut self.subscribers, key, true, deliver, |_| {})
+            return scan_subscribers(&mut self.subscribers, key, heard, deliver, |_| {})
                 .unwrap_or(0);
         }
         fire_into_memoized(
@@ -4939,7 +4944,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             &mut self.memo,
             self.subscriber_epoch,
             key,
-            true,
+            heard,
             how.repeats_previous,
             deliver,
         )
@@ -4950,6 +4955,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         &mut self,
         key: &str,
         class: Option<ClassId>,
+        face: FaceLink,
         mark: &mut crate::match_set::MatchEntry,
         deliver: D,
     ) -> usize {
@@ -4959,7 +4965,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             self.subscriber_epoch,
             key,
             &mut self.key_gate,
-            class,
+            PeerOf { class, face },
             deliver,
         )
     }
@@ -5056,8 +5062,15 @@ fn fan_reaches<Key: KeyBacking, Cb>(fan: &PinnedFanOut<'_>, row: &SubscriberRow<
         pattern: text(&row.key.key),
         facts: row.facts,
         origin: row.origin,
+        links: RowLinks::ANY,
     };
-    row_reaches(&found, fan.key, fan.facts, fan.remote)
+    // The table set's rows state no links, so the face the message came in on decides nothing.
+    row_reaches(
+        &found,
+        fan.key,
+        fan.facts,
+        HeardFrom::remote_through(fan.remote, FaceLink::UNNAMED),
+    )
 }
 
 impl<'k> PinnedFanOut<'k> {

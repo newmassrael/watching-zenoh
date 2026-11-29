@@ -703,6 +703,7 @@ fn delivered_marked(
         tables,
         key,
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         mark,
         |_, row| seen.push(*row.row()),
     );
@@ -820,11 +821,18 @@ fn latched_marked(
     mark: &mut crate::match_set::MatchEntry,
 ) -> Vec<u32> {
     let mut calls = Vec::new();
-    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(tables, key, None, mark, |_, row| {
-        if let Some(call) = row.row().begin() {
-            calls.push(call);
-        }
-    });
+    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(
+        tables,
+        key,
+        None,
+        crate::link_restriction::FaceLink::UNNAMED,
+        mark,
+        |_, row| {
+            if let Some(call) = row.row().begin() {
+                calls.push(call);
+            }
+        },
+    );
     calls
         .into_iter()
         .map(|call| {
@@ -856,6 +864,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
         &mut tables,
         "k",
         None,
+        crate::link_restriction::FaceLink::UNNAMED,
         &mut mark,
         |_, row| running.extend(row.row().begin()),
     );
@@ -950,6 +959,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     &mut held.0,
                     "k",
                     None,
+                    crate::link_restriction::FaceLink::UNNAMED,
                     &mut mark,
                     |_, row| calls.extend(row.row().begin()),
                 );
