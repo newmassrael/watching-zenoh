@@ -1038,12 +1038,14 @@ pub(crate) unsafe fn session_handle<'a>(
     held_at(val)
 }
 
-/// The handle of a session a declaration or a get is made on: `Z_ERR_NULL` when there is none,
+/// The handle of a session a get is made on: `Z_ERR_NULL` when there is none,
 /// `_Z_ERR_SESSION_CLOSED` when it is closed, as pico's entry points answer both. One body every
-/// such door calls, so the reading and its codes are not copied into each.
+/// get calls, so the reading and its codes are not copied into each; a declaration reads its
+/// session with its key ([`declaration_prologue`]). Only a build with gets has one.
 ///
 /// # Safety
 /// As [`session_handle`].
+#[cfg(feature = "query")]
 #[inline(never)]
 pub(crate) unsafe fn open_session_handle<'a>(
     zs: *const z_loaned_session_t,
@@ -1136,7 +1138,7 @@ impl SessionTail {
 /// What stays beside the handle of the session `zs` names.
 ///
 /// # Safety
-/// `zs` names a session [`open_session_handle`] read, whose place still stands.
+/// `zs` names a session a door read open, whose place still stands.
 unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
     // SAFETY: the caller's: `_val` is the place `z_open` filled, and it stands.
     unsafe { (*((*zs)._val as *const SessionPlace)).beside() }
@@ -1147,8 +1149,8 @@ unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
 /// until it is let go of.
 ///
 /// # Safety
-/// `zs` names a session [`open_session_handle`] read, whose handle is not let go of before what is
-/// counted is.
+/// `zs` names a session a door read open, whose handle is not let go of before what is counted
+/// is.
 pub(crate) unsafe fn session_count(zs: *const z_loaned_session_t) -> crate::ffi::CountIn {
     // SAFETY: the caller's: the session's place stands, as its handle is held.
     unsafe { count_at(core::ptr::NonNull::new_unchecked((*zs)._val)) }
@@ -5218,8 +5220,9 @@ mod session_place_tests {
         }
     }
 
-    /// The doors that declare or ask on a session read it through one body: an open session is
-    /// read, and once closed it is refused with pico's code for a closed session.
+    /// The gets read their session through one body: an open session is read, and once closed it
+    /// is refused with pico's code for a closed session.
+    #[cfg(feature = "query")]
     #[test]
     fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
         // SAFETY: every pointer is to a live owned value of this frame.
@@ -5302,8 +5305,9 @@ mod session_place_tests {
 mod open_session_handle_tests {
     use super::*;
 
-    /// No session, and a session whose handle slot is empty, are `Z_ERR_NULL` to every door that
-    /// reads one, whatever engine the build has.
+    /// No session, and a session whose handle slot is empty, are `Z_ERR_NULL` to every get, whatever
+    /// engine the build has.
+    #[cfg(feature = "query")]
     #[test]
     fn no_session_is_refused_as_null() {
         // SAFETY: a null pointer, and a loaned session of this frame whose slot is null.
