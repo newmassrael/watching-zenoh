@@ -36,10 +36,10 @@ const fn fixed_capacity(value: usize) -> Option<usize> {
     }
 }
 
-/// The capacity of a parameter whose bytes a session's arena lends when it opens, under the
+/// The capacity of a limit whose rows or bytes a session's arena lends when it opens, under the
 /// build's value: `value` where the build's tables are fixed in size or its engine lends from
 /// an arena (`limits-lent-at-open`), so a stage after the build only lowers it; none where the
-/// heap sizes the bytes from the session's own value.
+/// heap sizes the storage from the session's own value.
 const fn lent_capacity(value: usize) -> Option<usize> {
     if crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN {
         Some(value)
@@ -101,7 +101,7 @@ impl LimitSpec for MaxSubscriptions {
     const LIMIT: &'static str = "MAX_SUBSCRIPTIONS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_SUBSCRIPTIONS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_SUBSCRIPTIONS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -209,7 +209,7 @@ impl LimitSpec for MaxQueryables {
     const LIMIT: &'static str = "MAX_QUERYABLES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_QUERYABLES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_QUERYABLES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -230,7 +230,7 @@ impl LimitSpec for MaxPendingQueries {
     const LIMIT: &'static str = "MAX_PENDING_QUERIES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PENDING_QUERIES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_QUERIES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -274,7 +274,7 @@ impl LimitSpec for MaxDeclObservers {
     const LIMIT: &'static str = "MAX_DECL_OBSERVERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_DECL_OBSERVERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_DECL_OBSERVERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -294,7 +294,7 @@ impl LimitSpec for MaxLivelinessSubscriptions {
     const LIMIT: &'static str = "MAX_LIVELINESS_SUBSCRIPTIONS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_LIVELINESS_SUBSCRIPTIONS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_LIVELINESS_SUBSCRIPTIONS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -315,7 +315,7 @@ impl LimitSpec for MaxLocalTokens {
     const LIMIT: &'static str = "MAX_LOCAL_TOKENS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_LOCAL_TOKENS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_LOCAL_TOKENS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -336,7 +336,7 @@ impl LimitSpec for MaxPublishers {
     const LIMIT: &'static str = "MAX_PUBLISHERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PUBLISHERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PUBLISHERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -357,7 +357,7 @@ impl LimitSpec for MaxQueriers {
     const LIMIT: &'static str = "MAX_QUERIERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_QUERIERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_QUERIERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -378,7 +378,7 @@ impl LimitSpec for MaxMatchingListeners {
     const LIMIT: &'static str = "MAX_MATCHING_LISTENERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_MATCHING_LISTENERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_MATCHING_LISTENERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -399,7 +399,7 @@ impl LimitSpec for MaxDeclWatches {
     const LIMIT: &'static str = "MAX_DECL_WATCHES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_DECL_WATCHES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_DECL_WATCHES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -420,7 +420,7 @@ impl LimitSpec for MaxTransportEventsListeners {
     const LIMIT: &'static str = "MAX_TRANSPORT_EVENTS_LISTENERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_TRANSPORT_EVENTS_LISTENERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_TRANSPORT_EVENTS_LISTENERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -442,7 +442,7 @@ impl LimitSpec for MaxLinkEventsListeners {
     const LIMIT: &'static str = "MAX_LINK_EVENTS_LISTENERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_LINK_EVENTS_LISTENERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_LINK_EVENTS_LISTENERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -464,7 +464,7 @@ impl LimitSpec for MaxDeclaredKeyexprs {
     const LIMIT: &'static str = "MAX_DECLARED_KEYEXPRS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_DECLARED_KEYEXPRS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_DECLARED_KEYEXPRS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -485,7 +485,7 @@ impl LimitSpec for MaxPendingLivelinessGets {
     const LIMIT: &'static str = "MAX_PENDING_LIVELINESS_GETS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PENDING_LIVELINESS_GETS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_LIVELINESS_GETS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -508,7 +508,7 @@ impl LimitSpec for MaxPendingDeclares {
     const LIMIT: &'static str = "MAX_PENDING_DECLARES";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PENDING_DECLARES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_DECLARES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -530,7 +530,7 @@ impl LimitSpec for MaxInboundSubInterests {
     const LIMIT: &'static str = "MAX_INBOUND_SUB_INTERESTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_INBOUND_SUB_INTERESTS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_INBOUND_SUB_INTERESTS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -616,7 +616,7 @@ impl LimitSpec for MaxPendingReplies {
     const LIMIT: &'static str = "MAX_PENDING_REPLIES";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PENDING_REPLIES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_REPLIES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -637,7 +637,7 @@ impl LimitSpec for MaxPendingFinals {
     const LIMIT: &'static str = "MAX_PENDING_FINALS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_PENDING_FINALS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_FINALS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -723,7 +723,7 @@ impl LimitSpec for MaxAdvancedPublishers {
     const LIMIT: &'static str = "MAX_ADVANCED_PUBLISHERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_ADVANCED_PUBLISHERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_ADVANCED_PUBLISHERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -746,7 +746,7 @@ impl LimitSpec for MaxAdvancedSubscribers {
     const LIMIT: &'static str = "MAX_ADVANCED_SUBSCRIBERS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_ADVANCED_SUBSCRIBERS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_ADVANCED_SUBSCRIBERS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -809,7 +809,7 @@ impl LimitSpec for MaxFaces {
     const LIMIT: &'static str = "MAX_FACES";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_FACES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_FACES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -830,7 +830,7 @@ impl LimitSpec for MaxAcceptPending {
     const LIMIT: &'static str = "MAX_ACCEPT_PENDING";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::MAX_ACCEPT_PENDING);
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_ACCEPT_PENDING);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -896,7 +896,7 @@ impl LimitSpec for ReassemblyChains {
     const LIMIT: &'static str = "REASSEMBLY_CHAINS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::REASSEMBLY_CHAINS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::REASSEMBLY_CHAINS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -917,7 +917,7 @@ impl LimitSpec for SessionMaxPeerKeyexprAliases {
     const LIMIT: &'static str = "SESSION_MAX_PEER_KEYEXPR_ALIASES";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::SESSION_MAX_PEER_KEYEXPR_ALIASES);
+    const CAPACITY: Option<usize> = lent_capacity(caps::SESSION_MAX_PEER_KEYEXPR_ALIASES);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -940,7 +940,7 @@ impl LimitSpec for SessionMaxRemoteDecls {
     const LIMIT: &'static str = "SESSION_MAX_REMOTE_DECLS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::SESSION_MAX_REMOTE_DECLS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::SESSION_MAX_REMOTE_DECLS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }
@@ -963,7 +963,7 @@ impl LimitSpec for SessionMaxInboundSubInterests {
     const LIMIT: &'static str = "SESSION_MAX_INBOUND_SUB_INTERESTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = fixed_capacity(caps::SESSION_MAX_INBOUND_SUB_INTERESTS);
+    const CAPACITY: Option<usize> = lent_capacity(caps::SESSION_MAX_INBOUND_SUB_INTERESTS);
     const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
     const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
 }

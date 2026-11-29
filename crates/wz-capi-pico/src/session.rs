@@ -2779,162 +2779,24 @@ const PRESET_APP: PresetRegions =
     preset_over::<wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>>();
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
-// when it is compiled, not at every open of that shape. The refusal names each refused shape by
-// its place in `preset_shapes` and what refused it, limit and values included.
+// when it is compiled, not at every open of that shape.
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(any(feature = "config-policy", feature = "config-limits"))
 ))]
-const _: () = {
-    let regions: &wz_capi_coop::arena::OpenRegions = &PRESET;
-    preset_refusals(regions.regions(), "over the host's links");
-};
+const _: () = assert!(
+    PRESET.refused().is_none(),
+    "the pico preset lays out no arena for a shape of this build under its limits"
+);
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "app-transport",
     not(any(feature = "config-policy", feature = "config-limits"))
 ))]
-const _: () = {
-    let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_APP;
-    preset_refusals(regions.regions(), "over the program's transport");
-};
-
-/// Fail the build's evaluation, naming each of `regions` refused by its place in
-/// `preset_shapes` and its refusal; nothing where every shape has its region.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-))]
-const fn preset_refusals(
-    regions: &[Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>],
-    over: &str,
-) {
-    let mut text = RefusalText::new()
-        .push("the pico preset lays out no arena ")
-        .push(over)
-        .push(":");
-    let mut refused = false;
-    let mut at = 0;
-    while at < regions.len() {
-        if let Err(why) = &regions[at] {
-            refused = true;
-            text = text
-                .push(" shape ")
-                .number(at)
-                .push(" of ")
-                .number(regions.len())
-                .push(" refused ")
-                .refusal(*why)
-                .push(";");
-        }
-        at += 1;
-    }
-    if refused {
-        text.fail();
-    }
-}
-
-/// The text a refused preset fails the build's evaluation with, written where no allocator is.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-))]
-struct RefusalText {
-    bytes: [u8; 1024],
-    len: usize,
-}
-
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-))]
-impl RefusalText {
-    const fn new() -> Self {
-        Self {
-            bytes: [0; 1024],
-            len: 0,
-        }
-    }
-
-    const fn push(self, text: &str) -> Self {
-        self.push_bytes(text.as_bytes())
-    }
-
-    /// `bytes` appended, cut where the text is full.
-    const fn push_bytes(mut self, bytes: &[u8]) -> Self {
-        let mut at = 0;
-        while at < bytes.len() && self.len < self.bytes.len() {
-            self.bytes[self.len] = bytes[at];
-            self.len += 1;
-            at += 1;
-        }
-        self
-    }
-
-    /// `value` appended in decimal.
-    const fn number(self, value: usize) -> Self {
-        let mut digits = [0u8; 20];
-        let mut first = digits.len();
-        let mut rest = value;
-        loop {
-            first -= 1;
-            digits[first] = b'0' + (rest % 10) as u8;
-            rest /= 10;
-            if rest == 0 {
-                break;
-            }
-        }
-        let (_, shown) = digits.split_at(first);
-        self.push_bytes(shown)
-    }
-
-    /// `refused` appended: its variant, and the limit and the values it carries.
-    const fn refusal(self, refused: wz_capi_coop::arena::ArenaRefused) -> Self {
-        use wz_capi_coop::arena::ArenaRefused;
-        use wz_session_core::bounded::LendRefused;
-        use wz_session_core::limit_binding::UnlentRows;
-        match refused {
-            ArenaRefused::Limit { limit, why } => {
-                let text = self.push("Limit ").push(limit.name());
-                match why {
-                    UnlentRows::NoCeiling => text.push(" NoCeiling"),
-                    UnlentRows::OverCeiling { value, ceiling } => text
-                        .push(" OverCeiling value ")
-                        .number(value)
-                        .push(" ceiling ")
-                        .number(ceiling),
-                }
-            }
-            ArenaRefused::TooLarge => self.push("TooLarge"),
-            ArenaRefused::NoMemory { bytes } => self.push("NoMemory bytes ").number(bytes),
-            ArenaRefused::Lend(LendRefused::OverCeiling { rows, ceiling }) => self
-                .push("Lend OverCeiling rows ")
-                .number(rows)
-                .push(" ceiling ")
-                .number(ceiling),
-            ArenaRefused::Lend(LendRefused::Exhausted {
-                asked: Some(asked),
-                left,
-            }) => self
-                .push("Lend Exhausted asked ")
-                .number(asked)
-                .push(" left ")
-                .number(left),
-            ArenaRefused::Lend(LendRefused::Exhausted { asked: None, left }) => self
-                .push("Lend Exhausted asked past the address space left ")
-                .number(left),
-        }
-    }
-
-    /// Fail the evaluation with the text.
-    const fn fail(self) -> ! {
-        let (shown, _) = self.bytes.split_at(self.len);
-        match core::str::from_utf8(shown) {
-            Ok(text) => panic!("{}", text),
-            Err(_) => panic!("the pico preset lays out no arena for a shape of this build"),
-        }
-    }
-}
+const _: () = assert!(
+    PRESET_APP.refused().is_none(),
+    "the pico preset lays out no arena for a shape of this build over the program's transport"
+);
 
 /// The build's regions where an open refers to them.
 #[cfg(not(feature = "engine-tokio"))]
@@ -2970,6 +2832,56 @@ mod preset_region_tests {
         {
             let region = region.as_ref().expect("the shape's region lays out");
             assert_eq!(Ok(*region.shape()), shape);
+        }
+    }
+
+    /// The limits every session of the build opens under hold no count past the build's value of
+    /// its limit: each table the arena lends at the open has the build's value as its capacity, on
+    /// every system the cooperative engine runs on (`limits-lent-at-open`), and the preset's bound
+    /// is laid out inside it, so an image whose limits are fewer than the preset's (an MCU's) lays
+    /// its regions out at its own. Turned red by an entity count sized only where the build's tables
+    /// are fixed, which leaves the preset's two tokens or queriers over an image's one and refuses
+    /// the image's region when it is compiled.
+    #[test]
+    fn the_opening_limits_hold_no_count_past_the_builds_values() {
+        use wz_session_core::caps;
+        use wz_session_core::limit_binding::{LimitSpec, LimitValue};
+        use wz_session_core::limits::{
+            MaxDeclaredKeyexprs, MaxFaces, MaxLivelinessSubscriptions, MaxLocalTokens,
+            MaxMatchingListeners, MaxPendingQueries, MaxQueriers, SESSION_LIMITS,
+        };
+
+        assert_eq!(MaxLocalTokens::CAPACITY, Some(caps::MAX_LOCAL_TOKENS));
+        assert_eq!(
+            MaxLivelinessSubscriptions::CAPACITY,
+            Some(caps::MAX_LIVELINESS_SUBSCRIPTIONS)
+        );
+        assert_eq!(MaxQueriers::CAPACITY, Some(caps::MAX_QUERIERS));
+        assert_eq!(
+            MaxMatchingListeners::CAPACITY,
+            Some(caps::MAX_MATCHING_LISTENERS)
+        );
+        assert_eq!(MaxPendingQueries::CAPACITY, Some(caps::MAX_PENDING_QUERIES));
+        assert_eq!(
+            MaxDeclaredKeyexprs::CAPACITY,
+            Some(caps::MAX_DECLARED_KEYEXPRS)
+        );
+        assert_eq!(MaxFaces::CAPACITY, Some(caps::MAX_FACES));
+        let opening = opening_limits();
+        for entry in SESSION_LIMITS.iter() {
+            let Some(capacity) = entry.capacity() else {
+                continue;
+            };
+            match entry.value_in(&opening) {
+                LimitValue::Integer(value) => assert!(
+                    value <= capacity,
+                    "{}: the build opens at {value}, past the build's {capacity}",
+                    entry.id()
+                ),
+                LimitValue::Unbounded => {
+                    panic!("{}: unbounded past the build's {capacity}", entry.id())
+                }
+            }
         }
     }
 

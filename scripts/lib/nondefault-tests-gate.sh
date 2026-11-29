@@ -2789,6 +2789,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # runs in the default build on the declared range; this row runs it on the lent one.
     "wz-session-core|hook|limits-lent-at-open|\
 limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent"
+    # The same selector over a bound an open counts (an entity table, the faces): its domain stops
+    # at the build's value and the pico presets hold none past it.
+    "wz-session-core|hook|limits-lent-at-open|\
+limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent"
     # The key expressions a session declared, kept on the session for every link
     # (`session-keeps-keyexprs`, a selector the C library's cooperative engine names): a link of such
     # a build has no room for a table and records nothing it is told, where the default build's link
