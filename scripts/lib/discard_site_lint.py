@@ -121,7 +121,10 @@ ACCOUNTING = (
     # A COORDINATE advance. These bytes were CONSUMED rather than discarded --
     # the deframer handed them upward and stepped the stream position over them
     # -- and a position that keeps advancing is what proves nothing was quietly
-    # skipped (R311y661).
+    # skipped (R311y661). A live handle's table of where each container began
+    # (`ContainerStarts` in `wz-capi-dissect/live.rs`) advances the same way:
+    # its base is the number of the container at its front, and the release
+    # that drops entries moves it by exactly the entries dropped.
     "self.base +=",
     # R2102 (open-debt item 524) — the LIVE drain's loss tally. Same kind as
     # `self.drops.` above and it could not wear that name: the counter is
@@ -137,6 +140,15 @@ ACCOUNTING = (
     # received, and lands in the row's `ended_transfers`. A census of what went,
     # read by the gate rather than excused by an entry.
     "ended.push(",
+    # A RELEASE RECEIPT: what a release of containers took from a list, counted
+    # where the list lets go of it (the segments held behind a gap and their
+    # bytes, the kept records, the plaintext a stream read its messages from)
+    # and handed up as a `#[must_use]` `Released` (`wz-capture/released.rs`)
+    # that `ContainersReleased::fold` adds to the account the retention
+    # document renders. Each constructor takes the count of what went, so the
+    # token is a real count; a receipt that counted something and is dropped
+    # unfolded fails a debug build, so the count cannot fall out of the account.
+    "Released::of_",
 )
 
 # (crate/file, the exact source line, why it owes nothing). Matched on the
@@ -986,20 +998,10 @@ ALLOWED = [
         "flow's message list (`end_chains`), which records each as expired: a "
         "transfer, and the sweep's loss is absorbed into `chain_loss` beside it",
     ),
-    # A live handle releases the containers of a rotating capture that the
-    # capture tool deleted (wz_dissect_live_release_containers, ABI 68). The
-    # messages and scouting datagrams that go are counted in
-    # `ContainersReleased` and their receipts folded into `released_frames`
-    # beside the removal; the four sites below are what goes with them and is
-    # not a message.
-    (
-        "wz-capi-dissect/live.rs",
-        "self.container_starts.drain(..below - released);",
-        "the handle's table of the first packet number of each container it "
-        "followed: the entries of the containers just released name packets "
-        "no list holds any more, and the release's own count "
-        "(`containers_released`) says how many went",
-    ),
+    # A recovered QUIC stream's run map names the packet that carried each
+    # stretch of its plaintext; a release lets go of the stretches behind the
+    # oldest message held together with the plaintext they name, and the
+    # plaintext is what the release's receipt counts.
     (
         "wz-capture/lib.rs",
         "let _ = self.log.pop_front();",
@@ -1008,23 +1010,6 @@ ALLOWED = [
         "behind the oldest message the stream still holds, so no held message "
         "loses its place; the messages a release takes are counted where the "
         "release counts them",
-    ),
-    (
-        "wz-capture/tcp.rs",
-        "self.pending.retain(|held| held.packet_index >= packet);",
-        "segments held behind a gap whose packets are in a container the "
-        "caller released because the capture tool deleted it: not messages, "
-        "so not in the message count, and not a loss by this reader (the "
-        "caller asked for it, as it asks a ceiling for nothing); the gap stays "
-        "open and its patience counts as before",
-    ),
-    (
-        "wz-capture/tls.rs",
-        "self.kept[index].drain(..cut);",
-        "the kept records whose first bytes a release of containers is letting "
-        "go of: a record whose bytes are gone cannot be opened, and the "
-        "messages read from them are counted by the release; not in "
-        "`dropped`, which is the bound's own count",
     ),
 ]
 

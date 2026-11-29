@@ -7974,7 +7974,9 @@ int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
  * held. It is not a loss by this reader: wz_dissect_live_lost and
  * `dropped_by_limits` do not move -- what a ceiling took before the call is
  * still counted there. The retention document (wz_dissect_live_retention)
- * counts what went under `released_with_containers`.
+ * counts what went under `released_with_containers`: the messages and
+ * scouting datagrams, and from retention revision 8 the held segments, the
+ * kept records and the stream and plaintext bytes that went with them.
  *
  * AFTERWARDS no call on the handle reads a container numbered below `below`,
  * a lent one included, and wz_dissect_live_oldest_container answers an
@@ -9854,7 +9856,9 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *              "stream_bytes":B,"stream_flows":N,"datagram_flows":M,
  *              "fullest_window":{"messages":W,"stream_bytes":X},
  *              "oldest_ts_ns":T},
- *      "released_with_containers":{"containers":C,"messages":G,"scouting":H},
+ *      "released_with_containers":{"containers":C,"messages":G,"scouting":H,
+ *              "segments":Q,"segment_bytes":U,"records":V,"stream_bytes":Y,
+ *              "plaintext_bytes":Z},
  *      "dropped_by_limits":{...}}
  *
  * T is nanoseconds since 1970, about 1.7e18 on a real clock: past 2^53, so from
@@ -9903,6 +9907,15 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *     scouting datagrams that went with them, cumulative. Not held, and not a
  *     loss by this reader, so in neither held nor dropped_by_limits. All zero
  *     on a handle never told so.
+ *     From retention revision 8 the group also counts what went that is not a
+ *     message, cumulative and zero on a handle never told so: `segments` and
+ *     `segment_bytes`, the segments a TCP stream held behind a gap and the
+ *     bytes they carried; `records`, the encrypted records a TCP flow kept
+ *     for a decryptor; `stream_bytes`, the reassembled bytes the TCP
+ *     streams let go of, those records' bytes among them; and
+ *     `plaintext_bytes`, what a decrypted TLS flow or a recovered QUIC
+ *     stream kept to read its messages from. Each is counted by the list that
+ *     let it go, so the group is the whole of what the release took.
  *
  * oldest_ts_ns is the capture instant of the oldest retained message or
  * scouting datagram, in the unit and on the clock a drained record's ts_ns
