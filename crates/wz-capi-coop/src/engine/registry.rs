@@ -163,7 +163,10 @@ impl Gets {
 /// Admit `reply`, an answer of the kind `answers` names, to the get `get` names under its kind,
 /// standing, gate and consolidation (`SessionTables::admit_reply`): the call begun on its row for a
 /// reply let through, to make once the session is let go of; none for one held back or dropped.
+/// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
+/// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
+#[inline(never)]
 fn admit_to(
     tables: &mut super::CoopTables,
     get: PendingGetHandle,
