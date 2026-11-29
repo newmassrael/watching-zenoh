@@ -1040,7 +1040,6 @@ mod tests {
                     crate::sn::mask_from_res(0x02),
                     0,
                     face,
-                    None,
                     sink,
                 );
             }

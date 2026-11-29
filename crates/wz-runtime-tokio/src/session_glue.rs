@@ -844,15 +844,18 @@ type DriveRouter = TokioReassembly;
 #[cfg(not(feature = "reassembly"))]
 type DriveRouter = ();
 
-/// The Router of a session's drive loop, configured by the session's policy.
-fn drive_router(actions: &Arc<SessionLinkActions>) -> DriveRouter {
+/// The receive of a session's drive loop, over the Router its session's policy configures.
+fn drive_rx(actions: &Arc<SessionLinkActions>) -> UnicastRx<DriveRouter> {
     #[cfg(feature = "reassembly")]
     {
-        TokioReassembly::new(reassembly_config(&actions.params.policy))
+        UnicastRx::new(TokioReassembly::new(reassembly_config(
+            &actions.params.policy,
+        )))
     }
     #[cfg(not(feature = "reassembly"))]
     {
         let _ = actions;
+        UnicastRx::new(())
     }
 }
 
@@ -1602,7 +1605,7 @@ impl SessionDrive {
     ) -> Self {
         Self {
             deadline_tracker: HandshakeDeadlineTracker::new(*timeouts),
-            rx: UnicastRx::new(drive_router(actions)),
+            rx: drive_rx(actions),
             armed_ms: None,
             max_iters,
             iter: 0,

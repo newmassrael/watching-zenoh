@@ -17495,22 +17495,24 @@ pub(crate) struct NamespaceAdmit<'a, R: SessionRuntime, T: TimeSource>(
 #[cfg(all(feature = "routing-namespace", feature = "codec-frame"))]
 impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for NamespaceAdmit<'_, R, T> {
     fn push(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
-        use crate::namespace::LentIngress as _;
-        self.0.admit_namespace(true, |ing| ing.push(key))
+        self.0
+            .admit_namespace(true, |ing| crate::namespace::LentIngress::push(ing, key))
     }
 
     fn keyed(&mut self, key: &mut wz_codecs::wireexpr::WireexprView<'_>) -> bool {
-        use crate::namespace::LentIngress as _;
-        self.0.admit_namespace(false, |ing| ing.keyed(key))
+        self.0
+            .admit_namespace(false, |ing| crate::namespace::LentIngress::keyed(ing, key))
     }
 
     fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
-        use crate::namespace::LentIngress as _;
-        self.0.admit_namespace(false, |ing| ing.declare(declare))
+        self.0.admit_namespace(false, |ing| {
+            crate::namespace::LentIngress::declare(ing, declare)
+        })
     }
 
     fn interest(&mut self, interest: &mut wz_codecs::interest::InterestView<'_>) -> bool {
-        use crate::namespace::LentIngress as _;
-        self.0.admit_namespace(false, |ing| ing.interest(interest))
+        self.0.admit_namespace(false, |ing| {
+            crate::namespace::LentIngress::interest(ing, interest)
+        })
     }
 }

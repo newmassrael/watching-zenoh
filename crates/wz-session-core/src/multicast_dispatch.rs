@@ -3281,7 +3281,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         sn_mask,
         now_ms,
         face,
-        None,
         on_event,
     );
 }
