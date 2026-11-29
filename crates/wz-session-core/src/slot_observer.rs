@@ -2069,46 +2069,49 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // A caller that dispatches each Declare of an owned frame itself
         // (`TakenAhead::declares`) leaves the frame's to the planes below it alone.
         let declares = !(taken.ahead.declares && owned_frame(event));
+        // The session's own half of every kind's verdict: one closure, which each kind's table asks
+        // of its own kind's criteria alone (`dispatch_iteration_event_of_kind`).
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let local_half = |criterion: &crate::declare::remote::Criterion| {
+            use crate::declare::remote::Criterion;
+            crate::declare::holds_watches::<M>()
+                && match criterion {
+                    Criterion::Publisher(c) => {
+                        (c.locality.allows_local()
+                            && own_tables.has_local_matching(c.keyexpr.as_str()))
+                            || others.subscribes(c)
+                    }
+                    Criterion::Querier(c) => {
+                        #[cfg(feature = "query-queryable")]
+                        let here = c.locality.allows_local()
+                            && own_tables.queryables().is_some_and(|queryables| {
+                                queryables
+                                    .has_local_queryable(c.keyexpr.as_str(), c.complete_required)
+                            });
+                        #[cfg(not(feature = "query-queryable"))]
+                        let here = false;
+                        here || others.answers(c)
+                    }
+                }
+        };
         #[cfg(feature = "declare-subscriber")]
         if declares {
-            let subscribers = &self.tables;
-            self.remote_subscribers.dispatch_iteration_event_with_local(
+            self.remote_subscribers.dispatch_iteration_event_of_kind(
                 &mut peers.remote_subscribers,
                 event,
                 peer_table,
-                &|c| {
-                    crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && subscribers.has_local_matching(c.keyexpr.as_str()))
-                            || others.subscribes(c))
-                },
+                &local_half,
             );
         }
-        #[cfg(all(feature = "declare-queryable", feature = "query-queryable"))]
+        #[cfg(feature = "declare-queryable")]
         if declares {
-            let queryables = self.tables.queryables();
-            self.remote_queryables.dispatch_iteration_event_with_local(
+            self.remote_queryables.dispatch_iteration_event_of_kind(
                 &mut peers.remote_queryables,
                 event,
                 peer_table,
-                &|c| {
-                    crate::declare::holds_watches::<M>()
-                        && ((c.locality.allows_local()
-                            && queryables.is_some_and(|queryables| {
-                                queryables
-                                    .has_local_queryable(c.keyexpr.as_str(), c.complete_required)
-                            }))
-                            || others.answers(c))
-                },
-            );
-        }
-        #[cfg(all(feature = "declare-queryable", not(feature = "query-queryable")))]
-        if declares {
-            self.remote_queryables.dispatch_iteration_event_with_local(
-                &mut peers.remote_queryables,
-                event,
-                peer_table,
-                &|c| crate::declare::holds_watches::<M>() && others.answers(c),
+                &local_half,
             );
         }
         // A `Declare(DeclToken)` whose outer `interest_id` names a pending

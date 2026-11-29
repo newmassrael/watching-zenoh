@@ -942,6 +942,26 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
             &publisher_half(local_matching),
         );
     }
+
+    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
+    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
+    /// own kind's criteria alone, so the caller writes no half of this kind's.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteSubscriberPeer<Q>,
+        event: IterationEvent<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            local,
+        );
+    }
 }
 
 /// R311gb-3d — AP / `alloc`-profile convenience constructors. The
@@ -1535,6 +1555,70 @@ mod tests {
             *log.lock().unwrap(),
             vec![true],
             "the local subscriber still receives, so the link loss flips nothing"
+        );
+    }
+
+    /// The observer's one local half reaches the subscriber table by its kind: the table asks it
+    /// of its publishers' criteria alone, so a half that answers publishers holds a watch through
+    /// a peer's undeclaration, and one that answers only queriers lets the watch fall.
+    ///
+    /// # Control
+    ///
+    /// A `dispatch_iteration_event_of_kind` that handed the table the other kind reads no
+    /// subscriber's undeclaration and reds `falls`.
+    #[cfg(all(feature = "session-matching", feature = "storage-profile"))]
+    #[test]
+    fn the_one_local_half_is_asked_of_this_kinds_criteria() {
+        use crate::declare::matching::BoxedMatchingSink;
+        use crate::declare::remote::Criterion;
+        use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
+
+        let undeclared = DriverLoopOutcome::FramePayload {
+            reliable: true,
+            sn: 0,
+            messages: crate::driver_loop::frame_records(vec![NetworkMessage::Declare(Box::new(
+                declare_envelope_undecl_subscriber(undecl_subscriber(1)),
+            ))]),
+            has_ext: false,
+            extensions: Vec::new(),
+            priority: crate::qos::Priority::DEFAULT,
+        };
+        let watched = |local: &dyn Fn(&Criterion) -> bool| -> Arc<Mutex<Vec<bool>>> {
+            let log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+            let log_cb = log.clone();
+            let mut reg = RemoteSubscriberRegistry::new();
+            reg.declare_matching_listener_seeded(
+                PublisherCriterion::any_locality("home/temp").expect("a short key"),
+                /*local_matching=*/ true,
+                BoxedMatchingSink::new(move |m| log_cb.lock().unwrap().push(m)),
+            );
+            let body = DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                1,
+                0,
+                Some("home/temp"),
+            ));
+            reg.dispatch_declare(&body, &HashMap::new());
+            reg.table.dispatch_iteration_event_of_kind(
+                &mut reg.peer,
+                IterationEvent::Poll(&undeclared),
+                &HashMap::new(),
+                local,
+            );
+            log
+        };
+        assert_eq!(
+            *watched(&|c| matches!(c, Criterion::Publisher(_)))
+                .lock()
+                .unwrap(),
+            vec![true],
+            "holds"
+        );
+        assert_eq!(
+            *watched(&|c| matches!(c, Criterion::Querier(_)))
+                .lock()
+                .unwrap(),
+            vec![true, false],
+            "falls"
         );
     }
 

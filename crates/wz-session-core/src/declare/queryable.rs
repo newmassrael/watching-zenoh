@@ -1004,6 +1004,26 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             &querier_half(local_matching),
         );
     }
+
+    /// [`Self::dispatch_iteration_event_with_local`] with the session's own half of every kind's
+    /// verdict, as the observer's fan hands one to each kind's table: this table asks it of its
+    /// own kind's criteria alone, so the caller writes no half of this kind's.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn dispatch_iteration_event_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
+        &mut self,
+        peer: &mut RemoteQueryablePeer<Q>,
+        event: IterationEvent<'_, '_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        local: &dyn Fn(&Criterion) -> bool,
+    ) {
+        self.0.dispatch_iteration_event_with_local(
+            KIND,
+            &mut peer.0,
+            event,
+            peer_keyexpr_table,
+            local,
+        );
+    }
 }
 
 /// R311gb-3d — AP / `alloc`-profile convenience constructors (the
