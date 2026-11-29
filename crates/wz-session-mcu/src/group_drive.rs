@@ -179,9 +179,9 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use wz_session_core::multicast_rx::GroupResume;
-// `MulticastTxOffer` is the unconditional pull-seam item type of the build's profile (the owned
-// `MulticastTxItem` on the heap, a borrowed `Put` with no allocator; uninhabited without a TX body
-// codec), and `multicast_tx_offer_encoded` hands it to the group's transmit state either way.
+// `MulticastTxOffer` is the unconditional pull-seam item type of the build's profile (an owned
+// message on the heap, a borrowed `Put` with no allocator, nothing without a TX body codec), and
+// `multicast_tx_offer_encoded` hands it to the group's transmit state either way.
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-response",
@@ -189,6 +189,7 @@ use wz_session_core::multicast_rx::GroupResume;
     feature = "liveliness-token"
 ))]
 use wz_session_core::multicast_tx::multicast_tx_offer_encoded;
+use wz_session_core::multicast_tx::MulticastTxOffer;
 #[cfg(all(
     feature = "alloc",
     any(
@@ -198,12 +199,11 @@ use wz_session_core::multicast_tx::multicast_tx_offer_encoded;
         feature = "liveliness-token"
     )
 ))]
-use wz_session_core::multicast_tx::MulticastTxItem;
-use wz_session_core::multicast_tx::MulticastTxOffer;
+use wz_session_core::owned_send::OwnedSend;
 // R311ma/R311mb/R311md — the no_std multicast reply backing (MulticastReplyQueue,
 // below): the observer drains its staged replies through the shared generic
 // wz_session_core::multicast_reply_sink::MulticastReplySink<MulticastReplyQueue>,
-// which constructs each MulticastTxItem and calls this backing's
+// which constructs each owned reply and calls this backing's
 // MulticastReplyEnqueue::enqueue (push_back); the loop's next_tx seam drains them
 // back out via pop(). Backed by alloc (Rc<RefCell<VecDeque>>) rather than a tokio
 // mpsc, because the busy-poll loop is single-task (no cross-thread Send). R311md
@@ -343,7 +343,7 @@ pub use shared::{GroupShared, JoinCells};
 /// [`flush_declare_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_declare_replies)
 /// (liveliness) and/or
 /// [`flush_query_replies`](wz_session_core::observer::ApplicationLayerObserver::flush_query_replies)
-/// (queryable) with that sink; the sink constructs each [`MulticastTxItem`] and
+/// (queryable) with that sink; the sink constructs each owned reply ([`OwnedSend`]) and
 /// calls this backing's [`MulticastReplyEnqueue::enqueue`], and the loop's
 /// `next_tx` seam drains them back out via [`Self::pop`], sending each through
 /// the group's transmit state.
@@ -368,11 +368,11 @@ pub use shared::{GroupShared, JoinCells};
 /// The storage grows on demand up to the bound and is not reserved up front.
 ///
 /// R311md: the `ResponseSink` / `DeclareReplySink` construction (which
-/// `MulticastTxItem`, the `build_*_reply` + `Box::new`) moved to the shared
+/// owned message, the `build_*_reply` + `Box::new`) moved to the shared
 /// [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 /// SSOT, so this backing names no wz_codecs type — the wz-codecs dep R311mb added
 /// here is gone, and the duplicated AP/MCU impls collapsed to one. The backing
-/// exists when any variant inhabits `MulticastTxItem` (the codec-push / codec-response /
+/// exists when the build frames an owned message a group sends (the codec-push / codec-response /
 /// codec-response-final / liveliness-token union): a host that puts its own Push items on the
 /// group queues them here beside the replies, so what it sends leaves in the order it was asked
 /// for.
@@ -415,7 +415,7 @@ pub struct MulticastReplyQueue {
 ))]
 #[derive(Default)]
 struct HeapReplies {
-    items: VecDeque<MulticastTxItem>,
+    items: VecDeque<OwnedSend>,
     dropped: u32,
 }
 
@@ -467,11 +467,11 @@ impl MulticastReplyQueue {
 
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty — the loop then keeps serving RX + the JOIN beacon.
-    pub fn pop(&self) -> Option<MulticastTxItem> {
+    pub fn pop(&self) -> Option<OwnedSend> {
         self.queue.borrow_mut().items.pop_front()
     }
 
-    fn push(&self, item: MulticastTxItem) {
+    fn push(&self, item: OwnedSend) {
         let refused = {
             let mut queue = self.queue.borrow_mut();
             if self.quota.get().admits(queue.items.len().saturating_add(1)) {
@@ -489,7 +489,7 @@ impl MulticastReplyQueue {
 }
 
 // R311md — the single enqueue backing the shared MulticastReplySink<Q> drains
-// into. The observer-drain construction (which MulticastTxItem the staged reply
+// into. The observer-drain construction (which owned message the staged reply
 // becomes, the build_*_reply + Box::new) lives ONCE in
 // wz_session_core::multicast_reply_sink; this backing owns only the bounded
 // push onto the single-task queue (the MCU analogue of the AP backing's mpsc
@@ -505,7 +505,7 @@ impl MulticastReplyQueue {
     )
 ))]
 impl MulticastReplyEnqueue for MulticastReplyQueue {
-    fn enqueue(&self, item: MulticastTxItem) {
+    fn enqueue(&self, item: OwnedSend) {
         self.push(item);
     }
 
@@ -513,7 +513,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     // the wire cannot carry is not queued.
     #[inline(always)]
     fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.to_item() {
+        if let Some(item) = reply.owned() {
             self.push(item);
         }
     }
@@ -551,7 +551,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// // next_tx: || REPLIES.pop()
 /// ```
 ///
-/// What stays on the heap is the ITEM: the sink builds each `MulticastTxItem` with a
+/// What stays on the heap is the MESSAGE: the sink builds each owned message with a
 /// boxed owned message (the codec owned mirrors, a step of their own), and the
 /// queue's own storage is the table, not the items' bodies.
 ///
@@ -569,8 +569,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     )
 ))]
 pub struct MulticastReplyQueue {
-    items:
-        RefCell<heapless::Deque<MulticastTxItem, { wz_session_core::caps::MAX_MULTICAST_REPLIES }>>,
+    items: RefCell<heapless::Deque<OwnedSend, { wz_session_core::caps::MAX_MULTICAST_REPLIES }>>,
     dropped: core::cell::Cell<u32>,
     /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its storage:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
@@ -644,11 +643,11 @@ impl MulticastReplyQueue {
 
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty: the loop then keeps serving RX and the JOIN beacon.
-    pub fn pop(&self) -> Option<MulticastTxItem> {
+    pub fn pop(&self) -> Option<OwnedSend> {
         wz_runtime_coop::cs::with(|_| self.items.borrow_mut().pop_front())
     }
 
-    fn push(&self, item: MulticastTxItem) {
+    fn push(&self, item: OwnedSend) {
         let refused = wz_runtime_coop::cs::with(|_| {
             let mut items = self.items.borrow_mut();
             let refused = if self.quota.get().admits(items.len().saturating_add(1)) {
@@ -693,14 +692,14 @@ impl Default for MulticastReplyQueue {
     )
 ))]
 impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
-    fn enqueue(&self, item: MulticastTxItem) {
+    fn enqueue(&self, item: OwnedSend) {
         self.push(item);
     }
 
     // As the heap form's: the reply lent for the call queued as its owned item.
     #[inline(always)]
     fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.to_item() {
+        if let Some(item) = reply.owned() {
             self.push(item);
         }
     }
@@ -2702,7 +2701,8 @@ mod tests {
     use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastDriveConfig, MulticastParams};
-    use wz_session_core::multicast_tx::{multicast_put_literal, MulticastTxItem};
+    use wz_session_core::multicast_tx::multicast_put_literal;
+    use wz_session_core::owned_send::OwnedSend;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
@@ -2811,7 +2811,7 @@ mod tests {
         }
     }
 
-    fn put(payload: &str) -> MulticastTxItem {
+    fn put(payload: &str) -> OwnedSend {
         multicast_put_literal("demo/backlog", payload.as_bytes()).expect("a put")
     }
 
@@ -2868,7 +2868,7 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> =
+        let queue: RefCell<VecDeque<OwnedSend>> =
             RefCell::new(PAYLOADS[..2].iter().copied().map(put).collect());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2919,7 +2919,7 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> =
+        let queue: RefCell<VecDeque<OwnedSend>> =
             RefCell::new(PAYLOADS[..2].iter().copied().map(put).collect());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2949,17 +2949,13 @@ mod tests {
     fn the_reply_queue_hands_out_its_items_in_the_order_they_were_queued() {
         let queue = MulticastReplyQueue::new();
         let mut urgent = put("second");
-        if let MulticastTxItem::Push { priority, .. } = &mut urgent {
-            *priority = Priority::RealTime;
-        }
+        urgent.priority = Priority::RealTime;
         queue.enqueue(put("first"));
         queue.enqueue(urgent);
         queue.enqueue(put("third"));
         let mut order = Vec::new();
         while let Some(item) = queue.pop() {
-            if let MulticastTxItem::Push { priority, .. } = item {
-                order.push(priority);
-            }
+            order.push(item.priority);
         }
         assert_eq!(
             order,
@@ -2992,9 +2988,7 @@ mod tests {
 
         // The reply let on once a slot is free is told apart by its band.
         let mut third = put("third");
-        if let MulticastTxItem::Push { priority, .. } = &mut third {
-            *priority = Priority::RealTime;
-        }
+        third.priority = Priority::RealTime;
         assert!(queue.pop().is_some());
         sink.enqueue(third);
         assert_eq!(
@@ -3009,13 +3003,7 @@ mod tests {
         }
         assert!(queue.is_empty());
         assert!(
-            matches!(
-                last,
-                Some(MulticastTxItem::Push {
-                    priority: Priority::RealTime,
-                    ..
-                })
-            ),
+            last.is_some_and(|send| send.priority == Priority::RealTime),
             "the reply let on after the drop is queued behind the others"
         );
     }
@@ -3033,7 +3021,7 @@ mod tests {
         params.join_interval_ms = 10_000;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
@@ -3097,7 +3085,7 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let cells = super::JoinCells::new(());
@@ -3154,7 +3142,7 @@ mod tests {
         let params = params();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let queue: RefCell<VecDeque<MulticastTxItem>> = RefCell::new(VecDeque::new());
+        let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = pump(&mut dispatcher, &params, &runtime, &mut socket);
@@ -3246,7 +3234,7 @@ mod tests {
         params.join_interval_ms = 1_000;
         let runtime = CoopRuntime::try_new(Counted).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
+        let mut next_tx = || None::<OwnedSend>;
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
             &mut dispatcher,
@@ -3280,7 +3268,7 @@ mod tests {
         wire.borrow_mut().inbound = core::iter::repeat_n(join, 1).collect();
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut next_tx = || None::<MulticastTxItem>;
+        let mut next_tx = || None::<OwnedSend>;
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
         let mut pump = MulticastPump::new(
             &mut dispatcher,

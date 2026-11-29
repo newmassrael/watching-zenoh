@@ -95,7 +95,7 @@ pub trait GroupTxAnswers {
 
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
     /// counted. An owned reply is handed as one
-    /// ([`multicast_tx_item_encoded`](wz_session_core::multicast_tx::multicast_tx_item_encoded)),
+    /// ([`with_send`](wz_session_core::owned_send::with_send)),
     /// so this table of methods reaches no encoder of an owned message.
     #[cfg(any(
         feature = "codec-push",

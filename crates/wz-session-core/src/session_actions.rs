@@ -10838,21 +10838,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<(), SendWireError> {
         let class = self.outbound_push_class(&push);
-        self.dispatch_network_message_at(
-            DispatchStage::Fresh,
-            // R2923 — every arm's congestion control comes off the message's
-            // OWN ext_qos, as upstream's `congestion_control()` reads it
-            // (`commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Push(msg) => msg.ext_qos.get_congestion_control(),`).
-            // What THIS message can encode to, and not the codec's reserve hint for any message.
-            crate::transport_tx::OutboundMessage::publication(
-                priority,
-                reliable,
-                crate::declare_ext_qos::read_push_qos(&push),
-                size_hint(|| crate::frame_encode::push_capacity_hint(&push)),
-                class,
-                as_encoder(&crate::frame_encode::push_body(&push)),
-            ),
-        )
+        crate::owned_send::push(&push, priority, reliable, class, |message| {
+            self.dispatch_network_message_at(DispatchStage::Fresh, message)
+        })
         .map(|_| ())
     }
 
@@ -10868,20 +10856,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
         let class = self.outbound_push_class(push);
-        let encode_body = crate::frame_encode::push_body(push);
-        self.dispatch_network_message_at(
-            stage,
-            // What THIS message can encode to, and not the codec's reserve hint for any message
-            // (a delivered copy cost 2.4 KiB of buffer an eighteen-byte Put never filled).
-            crate::transport_tx::OutboundMessage::publication(
-                priority,
-                reliable,
-                crate::declare_ext_qos::read_push_qos(push),
-                size_hint(|| crate::frame_encode::push_capacity_hint(push)),
-                class,
-                as_encoder(&encode_body),
-            ),
-        )
+        crate::owned_send::push(push, priority, reliable, class, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// R2371 (`transport-stats`) — classify an outbound `Push` for the network
@@ -11960,22 +11937,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declare: &crate::transport_profile::owned::DeclareOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| declare.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
-        self.dispatch_network_message_at(
-            stage,
-            // Declare = a control-plane message; zenoh `QoSType::DECLARE` = Control.
-            crate::transport_tx::OutboundMessage::declaration(
-                crate::declare_ext_qos::read_declare_qos(declare),
-                reliable,
-                len,
-                as_encoder(&encode_body),
-            ),
-        )
+        crate::owned_send::declare(declare, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// [`Self::dispatch_declare`] for a declaration the caller writes itself, from its
@@ -12048,22 +12012,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         oam: &crate::transport_profile::owned::OamOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = crate::frame_encode::oam_body(oam);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::oam::OamWire::measure(oam).len());
-        self.dispatch_network_message_at(
-            stage,
-            // OAM = a control-plane message; zenoh `QoSType::OAM` = Control.
-            crate::transport_tx::OutboundMessage::oam(
-                crate::declare_ext_qos::read_oam_qos(oam),
-                reliable,
-                len,
-                as_encoder(&encode_body),
-            ),
-        )
+        crate::owned_send::oam(oam, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// See [`Self::dispatch_push`].
@@ -12096,23 +12047,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // and `commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Request(msg) => msg.ext_qos.is_express(),`,
         // and an express message leaves its batch at once
         // (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
+        #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_request_qos(request);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| request.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::request::RequestWire::measure(request).len());
-        let ended = self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::OutboundMessage::query(
-                qos,
-                reliable,
-                len,
-                class,
-                as_encoder(&encode_body),
-            ),
-        )?;
+        let ended = crate::owned_send::request(request, reliable, class, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
             self.flush_express(qos.priority());
@@ -12157,23 +12096,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // answered in the `Data` band. A non-QoS session still clamps the band
         // downstream.
         let qos = crate::declare_ext_qos::read_response_qos(response);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| response.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::response::ResponseWire::measure(response).len());
-        let ended = self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::OutboundMessage::reply(
-                qos,
-                reliable,
-                len,
-                class,
-                as_encoder(&encode_body),
+        let ended = crate::owned_send::response(response, reliable, class, |message| {
+            self.dispatch_network_message_at(
+                stage,
+                message.on(self.reply_conduit(qos.priority(), reliable)),
             )
-            .on(self.reply_conduit(qos.priority(), reliable)),
-        )?;
+        })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
@@ -12211,24 +12139,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // final built with `QosLevel::DEFAULT` carries no ext and lands on the
         // DEFAULT band exactly as before.
         let qos = crate::declare_ext_qos::read_response_final_qos(response_final);
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| response_final.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| {
-            wz_codecs::response_final::ResponseFinalWire::measure(response_final).len()
-        });
-        self.dispatch_network_message_at(
-            stage,
-            crate::transport_tx::OutboundMessage::response_final(
-                qos,
-                reliable,
-                len,
-                as_encoder(&encode_body),
+        crate::owned_send::response_final(response_final, reliable, |message| {
+            self.dispatch_network_message_at(
+                stage,
+                message.on(self.reply_conduit(qos.priority(), reliable)),
             )
-            .on(self.reply_conduit(qos.priority(), reliable)),
-        )
+        })
     }
 
     /// See [`Self::dispatch_push`].
@@ -12264,22 +12180,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &crate::transport_profile::owned::InterestOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        let encode_body = |sink: &mut crate::tx_buf::TxSink<'_>| interest.encode(sink);
-        // Measured only where a frame is sized by it: a lend-only frame asks for the batch budget.
-        #[cfg(feature = "tx-lend-only")]
-        let len = size_hint(|| crate::tx_buf::encoded_len(as_encoder(&encode_body)));
-        #[cfg(not(feature = "tx-lend-only"))]
-        let len = size_hint(|| wz_codecs::interest::InterestWire::measure(interest).len());
-        self.dispatch_network_message_at(
-            stage,
-            // Interest carries `QoSType::DECLARE` = Control (zenoh interests.rs).
-            crate::transport_tx::OutboundMessage::interest(
-                crate::declare_ext_qos::read_interest_qos(interest),
-                reliable,
-                len,
-                as_encoder(&encode_body),
-            ),
-        )
+        crate::owned_send::interest(interest, reliable, |message| {
+            self.dispatch_network_message_at(stage, message)
+        })
     }
 
     /// [`Self::dispatch_interest`] for an interest a lend-only session writes from its parts

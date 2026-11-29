@@ -614,16 +614,19 @@ where
 /// R311jq — the Push body encoder the session's sends share: the unicast dispatch
 /// (`SessionLinkActions`, `Fn` and not `FnOnce` because the batch-overflow retry encodes
 /// twice) and the lend-only count ([`push_capacity_hint`]), so each links one Push writer over
-/// the transmit sink. Gated by those callers: a group writes an item's Push with the item's one
-/// writer (`multicast_tx::multicast_tx_item_body`), and a build that frames a Push only through
-/// `encode_frame_with_push` writes it with the vector's own sink.
+/// the transmit sink, a link's owned sends and a group's alike (`owned_send::push`). Gated by
+/// those callers: a build that frames a Push only through `encode_frame_with_push` writes it with
+/// the vector's own sink.
 #[cfg(all(
     feature = "codec-push",
     feature = "alloc",
     any(
         test,
         feature = "tx-lend-only",
-        all(feature = "storage-profile", feature = "session-unicast")
+        all(
+            feature = "storage-profile",
+            any(feature = "session-unicast", feature = "session-multicast")
+        )
     )
 ))]
 pub(crate) fn push_body(
@@ -646,8 +649,7 @@ pub(crate) fn push_body(
 /// Exact matters, because the lend path asks a link for a slot of this size (`send_lent`) and a slot
 /// too small is a refused send.
 ///
-/// Its callers are the unicast send (`SessionLinkActions::dispatch_push` and `dispatch_push_at`), the
-/// group's bound of an item (`multicast_tx_bytes`, behind `session-multicast`) and a router's leaf
+/// Its callers are the owned send of a link and a group (`owned_send::push`) and a router's leaf
 /// encoding (`encoded_push::LeafPush::encode`), which sizes the vector it writes the Push it
 /// receives into.
 ///
