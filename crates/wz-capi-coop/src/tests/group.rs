@@ -1289,6 +1289,19 @@ mod mapped {
         let second = open_member(&network, 2, redialling(2)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
+        // The first join's ask is answered before the cut, so an answer read after it is the new
+        // join's: knowing each other's JOIN says nothing of the ask that follows it.
+        eventually(
+            "the first to answer the ask of the second's first join",
+            || {
+                network
+                    .datagrams
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(member, datagram)| *member == 1 && carries(datagram.as_slice()))
+            },
+        );
 
         network.cut(2);
         // What the second sends from here on is its new join's: the old one's link is closed.
