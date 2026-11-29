@@ -5752,18 +5752,25 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
     assert!(tables.subscribers().contains(three.handle));
 }
 
+/// A call one pin of the latched tables begins, of either kind.
+type PinnedCall = <Listener<CClosure<u32>, CClosure<u32>> as RowCallback>::Call;
+
 /// The numbers of the rows `calls` were begun on, in their order.
-fn numbers(calls: &[<CClosure<u32> as RowCallback>::Call]) -> Vec<u32> {
-    calls.iter().map(|call| call.call).collect()
+fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
+    calls
+        .iter()
+        .map(|call| match call {
+            crate::row_callback::ListenerCall::Samples(call)
+            | crate::row_callback::ListenerCall::Tokens(call) => call.call,
+        })
+        .collect()
 }
 
 /// End every call of `calls`: whether one was the last call of a row undeclared meanwhile.
-fn end_all<const N: usize>(
-    calls: &mut BoundedVec<<CClosure<u32> as RowCallback>::Call, N, Static>,
-) -> bool {
+fn end_all<const N: usize>(calls: &mut BoundedVec<PinnedCall, N, Static>) -> bool {
     let mut drained = false;
     while let Some(call) = calls.pop() {
-        drained |= ended::<CClosure<u32>>(call);
+        drained |= ended::<Listener<CClosure<u32>, CClosure<u32>>>(call);
     }
     drained
 }
@@ -6073,37 +6080,25 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
     assert_eq!(tables.key_gate_refused().peer_not_allowed, 1);
 }
 
-/// Every liveliness subscriber `fan` pins, each call ended at once: the number each row's
-/// closure was given.
-#[cfg(all(
-    feature = "keyexpr-wildcard-single",
-    feature = "keyexpr-wildcard-double"
-))]
-fn tokens_pinned_in_turn(tables: &LatchedTables, fan: &mut PinnedTokenFan<'_>) -> Vec<u32> {
-    let mut seen = Vec::new();
-    while let Some(call) = tables.pin_next_liveliness_subscriber(fan) {
-        seen.push(call.call);
-        assert!(
-            !ended::<CClosure<u32>>(call),
-            "a live row's call marks nothing"
-        );
-    }
-    seen
-}
-
-/// A peer token's walk pins, one at a time in the table's order, each liveliness subscriber whose
-/// pattern meets its key, and of a historical token only the rows that asked for history; a row
-/// undeclared before the walk reaches it begins no call. The CONTROL is the live token, which
-/// reaches the row that asked no history too. Turned red by a walk that matches by another rule
-/// than the token fan's (`token_reaches`), repeats a row, or pins a row undeclared.
+/// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
+/// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
+/// historical token only the rows that asked for history, each call of the liveliness kind; a
+/// subscriber's row on the same key is passed. A row a callback undeclares after the pin keeps its
+/// slot until its pinned call ended; a row declared after the pin is not among its calls. The
+/// CONTROL is the message's fan on the key, which pins the subscriber's row alone. Turned red by
+/// a token fan that matches by another rule than `token_reaches`, pins the other kind
+/// (`fan_reaches`), or pins a row at a time so that a row declared meanwhile is reached.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
 #[cfg(all(
     feature = "keyexpr-wildcard-single",
     feature = "keyexpr-wildcard-double"
 ))]
 #[test]
-fn a_tokens_walk_pins_each_liveliness_subscriber_it_reaches_in_turn() {
+fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
     let mut tables = latched_tables();
+    tables
+        .declare_subscriber("demo/t", Locality::Any, KeyForm::default(), latched(9))
+        .unwrap();
     tables
         .declare_liveliness_subscriber("demo/**", false, KeyForm::default(), latched(1))
         .unwrap();
@@ -6113,31 +6108,54 @@ fn a_tokens_walk_pins_each_liveliness_subscriber_it_reaches_in_turn() {
     let asked = tables
         .declare_liveliness_subscriber("demo/*", true, KeyForm::default(), latched(3))
         .unwrap();
+    let pinned = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        assert!(tables.pin_subscribers(&mut fan, &mut calls));
+        let kinds: Vec<bool> = calls
+            .iter()
+            .map(|call| matches!(call, crate::row_callback::ListenerCall::Tokens(_)))
+            .collect();
+        (numbers(&calls), kinds, calls)
+    };
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::local("demo/t"));
     assert_eq!(
-        tokens_pinned_in_turn(&tables, &mut PinnedTokenFan::new("demo/t", false)),
-        [1, 3],
-        "CONTROL: a live token reaches every row its key meets"
+        (rows, kinds),
+        (std::vec![9], std::vec![false]),
+        "CONTROL: a message reaches the subscriber's row alone"
     );
+    assert!(!end_all(&mut calls));
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::token("demo/t", true));
     assert_eq!(
-        tokens_pinned_in_turn(&tables, &mut PinnedTokenFan::new("demo/t", true)),
-        [3],
+        (rows, kinds),
+        (std::vec![3], std::vec![true]),
         "a historical token reaches only the rows that asked for history"
     );
-    let mut fan = PinnedTokenFan::new("demo/t", false);
-    let first = tables
-        .pin_next_liveliness_subscriber(&mut fan)
-        .expect("the first row");
-    assert_eq!(first.call, 1);
-    assert!(!ended::<CClosure<u32>>(first));
-    assert!(tables
-        .undeclare_liveliness_subscriber(asked.handle)
-        .unwrap()
-        .taken
-        .is_some());
-    assert!(
-        tables.pin_next_liveliness_subscriber(&mut fan).is_none(),
-        "a row undeclared between two pins begins no call"
+    assert!(!end_all(&mut calls));
+    let (rows, kinds, mut calls) = pinned(&mut tables, PinnedFanOut::token("demo/t", false));
+    assert_eq!(
+        (rows, kinds),
+        (std::vec![1, 3], std::vec![true, true]),
+        "a live token reaches every liveliness subscriber its key meets"
     );
+    assert!(
+        tables
+            .undeclare_liveliness_subscriber(asked.handle)
+            .unwrap()
+            .taken
+            .is_none(),
+        "its pinned call holds the undeclared row"
+    );
+    tables
+        .declare_liveliness_subscriber("demo/t", false, KeyForm::default(), latched(4))
+        .unwrap();
+    assert_eq!(
+        numbers(&calls),
+        std::vec![1, 3],
+        "a row declared after the pin is not among its calls"
+    );
+    assert!(end_all(&mut calls), "the last call of the undeclared row");
+    assert!(tables.release_drained_subscriber(&mut 0).is_some());
+    assert!(!tables.liveliness_subscribers().holds_slot(asked.handle));
 }
 
 /// A declaration's row is counted at its own address by the generation its holder's row was taken

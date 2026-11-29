@@ -4786,19 +4786,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         None
     }
 
-    /// Every subscriber `fan` reaches from its place on, each with a call begun on its row, in one
-    /// hold of the tables: the calls pushed to `calls` in the table's order, matched and gated as
-    /// [`Self::pin_next_subscriber`] matches and gates one. Whether the walk reached the table's
-    /// end; `false` only when `calls` had no room for a row reached, where `fan` is left so that
-    /// the next pin begins with that row. The calls are what the message is handed to once the
-    /// tables are let go: a row declared after this pin is not among them, and a row undeclared
-    /// after it keeps its slot until its call here has ended. End each call with
-    /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
-    /// go with [`Self::release_drained_subscriber`].
+    /// Every row `fan` reaches from its place on, each with a call begun on its row, in one hold
+    /// of the tables: the calls pushed to `calls` in the table's order, each of its row's kind. A
+    /// message's fan reaches the subscribers, matched and gated as [`Self::pin_next_subscriber`]
+    /// matches and gates one; a peer token's fan ([`PinnedFanOut::token`]) reaches the liveliness
+    /// subscribers, by the rule every token fan keeps (`token_reaches`). One walk of the one table
+    /// serves both, as zenoh-pico's one trigger of its subscriptions takes the kind as data
+    /// (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
+    /// Whether the walk reached the table's end; `false` only when `calls` had no room for a row
+    /// reached, where `fan` is left so that the next pin begins with that row. The calls are what
+    /// the message or the token is handed to once the tables are let go: a row declared after this
+    /// pin is not among them, and a row undeclared after it keeps its slot until its call here has
+    /// ended. End each call with [`RowCallback::end`]; when it was the last call of a row
+    /// undeclared meanwhile, let the row go with [`Self::release_drained_subscriber`].
     pub fn pin_subscribers<const N: usize>(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
-        calls: &mut BoundedVec<<F::Subscriber as RowCallback>::Call, N, Static>,
+        calls: &mut BoundedVec<<SubscriberCallback<F> as RowCallback>::Call, N, Static>,
     ) -> bool {
         const {
             assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
@@ -4813,9 +4818,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 fan.next = cursor;
                 return true;
             };
-            let Some(callback) = row.callback.samples() else {
-                continue;
-            };
             if !fan_reaches(fan, row) {
                 continue;
             }
@@ -4823,7 +4825,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 fan.next = place;
                 return false;
             }
-            if let Some(call) = callback.begin() {
+            if let Some(call) = row.callback.begin() {
                 let kept = calls.push(call).is_ok();
                 debug_assert!(kept, "room for the call was found before it began");
             }
@@ -4964,34 +4966,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             )),
             DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
         }
-    }
-
-    /// The next liveliness subscriber the peer token `fan` walks reaches, with a call begun on its
-    /// row, with the tables held: [`Self::pin_next_subscriber`] for a token, the rows matched by
-    /// the rule every token fan keeps (`token_reaches`). End each call with
-    /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
-    /// go with [`Self::release_drained_subscriber`].
-    pub fn pin_next_liveliness_subscriber(
-        &self,
-        fan: &mut PinnedTokenFan<'_>,
-    ) -> Option<<F::LivelinessSubscriber as RowCallback>::Call> {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        let mut cursor = fan.next;
-        while let Some((_, row)) = self.subscribers.next_from(&mut cursor) {
-            let Some(callback) = row.callback.tokens() else {
-                continue;
-            };
-            if !token_reaches(row, fan.key, fan.historical) {
-                continue;
-            }
-            if let Some(call) = callback.begin() {
-                fan.next = cursor;
-                return Some(call);
-            }
-        }
-        None
     }
 
     /// Begin a call of the matching listener `handle` names, with the tables held: what the call is made
@@ -5660,16 +5634,16 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     }
 }
 
-/// A message's walk of the subscribers it reaches, one row pinned at a time
-/// ([`SessionTables::pin_next_subscriber`]): the key, read once, where the message came from, and
-/// the place the next row is looked for from. Held by whoever delivers the message, beside the key,
-/// across the calls it makes with the tables let go, so the tables keep nothing of a delivery under
-/// way.
+/// A walk of the rows of the subscribers' one table a message or a peer token reaches
+/// ([`SessionTables::pin_subscribers`]): the key, read once, the kind of row it reaches and what
+/// that kind's rule reads, and the place the next row is looked for from. Held by whoever delivers
+/// the message or the token, beside the key, across the calls it makes with the tables let go, so
+/// the tables keep nothing of a delivery under way.
 pub struct PinnedFanOut<'k> {
     key: &'k str,
     facts: KeyFacts,
-    /// The message is a peer's, not the session's own: which origins of the rows admit it.
-    remote: bool,
+    /// The kind of row the walk reaches, and what its rule reads.
+    reach: FanReach,
     /// The row of the image's allowance the session found for the peer the message came from.
     class: Option<ClassId>,
     /// A peer's message the key gate has not been asked of yet: asked at the first pin, so that a
@@ -5681,42 +5655,27 @@ pub struct PinnedFanOut<'k> {
     next: usize,
 }
 
-/// The calls of the subscribers one message reaches, pinned in one hold of the tables
-/// ([`SessionTables::pin_subscribers`]), in the table's order: room for a call on every row the
-/// table can hold, so one pin takes them all.
+/// The calls of the rows one message or one peer token reaches, pinned in one hold of the tables
+/// ([`SessionTables::pin_subscribers`]), in the table's order: room for a call on every row of
+/// one kind the table can hold, so one pin takes them all.
 ///
 /// A fixed array the delivery holds in its own frame while it makes the calls with the tables let
-/// go of, so it takes no heap; its cost is stack: `MAX_SUBSCRIPTIONS` calls of a row's address
-/// each and a length, at the build's default of 100 subscribers 808 bytes on a 64-bit target and
-/// 404 on a 32-bit one. A callback that puts on its own session from inside the call holds a second
-/// one in a frame above the first, as a put holds the calls the round captured for it.
-pub type PinnedSubscribers<F> = BoundedVec<
-    <<F as RowCallbacks>::Subscriber as RowCallback>::Call,
-    { caps::MAX_SUBSCRIPTIONS },
-    Static,
->;
+/// go of, so it takes no heap; its cost is stack: [`PINNED_ROWS`] calls and a length. A call is a
+/// row's address where the build keeps no liveliness subscriber (100 subscribers, 808 bytes on a
+/// 64-bit target), and that address and its kind where it keeps them. A callback that puts on its
+/// own session from inside the call holds a second one in a frame above the first, as a put holds
+/// the calls the round captured for it.
+pub type PinnedSubscribers<F> =
+    BoundedVec<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS, Static>;
 
-/// A peer token's walk of the liveliness subscribers it reaches, one row pinned at a time
-/// ([`SessionTables::pin_next_liveliness_subscriber`]): its key, whether it is historical (an
-/// answer to a CURRENT interest), and the place the next row is looked for from. Held by whoever
-/// hands the token out, beside the key, as [`PinnedFanOut`] is.
-pub struct PinnedTokenFan<'k> {
-    key: &'k str,
-    historical: bool,
-    /// The place the next row is looked for from: the one after the row pinned last.
-    next: usize,
-}
-
-impl<'k> PinnedTokenFan<'k> {
-    /// The walk of the liveliness subscribers a token on `key` reaches, from the table's first row.
-    pub fn new(key: &'k str, historical: bool) -> Self {
-        Self {
-            key,
-            historical,
-            next: 0,
-        }
-    }
-}
+/// The most rows of one kind the subscribers' one table holds: what one pin takes at once
+/// ([`PinnedSubscribers`]).
+pub const PINNED_ROWS: usize =
+    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > caps::MAX_SUBSCRIPTIONS {
+        caps::MAX_LIVELINESS_SUBSCRIPTIONS
+    } else {
+        caps::MAX_SUBSCRIPTIONS
+    };
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
 /// intersects the key, and, of a historical token, only one that asked for history. Whether the
@@ -5729,15 +5688,42 @@ fn token_reaches<Key: KeyBacking, Cb>(
     (!historical || row.history) && keyexpr_intersects(text(&row.key.key), key)
 }
 
-/// Whether the message `fan` walks reaches the subscriber `row`, by the rule every walk of the
-/// subscribers keeps (`row_reaches`).
-fn fan_reaches<Key: KeyBacking, Cb>(fan: &PinnedFanOut<'_>, row: &SubscriberRow<Key, Cb>) -> bool {
-    let found = RowRef {
-        pattern: text(&row.key.key),
-        facts: row.facts,
-        origin: row.origin,
-    };
-    row_reaches(&found, fan.key, fan.facts, fan.remote)
+/// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
+/// subscribers, for a peer token.
+#[derive(Clone, Copy, Debug)]
+enum FanReach {
+    /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
+    /// of the rows admit it.
+    Samples { remote: bool },
+    /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
+    /// that asked for history.
+    Tokens { historical: bool },
+}
+
+/// Whether `fan` reaches `row`: a row of the fan's kind, matched by the rule every walk of that
+/// kind keeps (`row_reaches` for a message, `token_reaches` for a peer token).
+fn fan_reaches<Key: KeyBacking, S, L>(
+    fan: &PinnedFanOut<'_>,
+    row: &SubscriberRow<Key, Listener<S, L>>,
+) -> bool {
+    match fan.reach {
+        FanReach::Samples { remote } => {
+            row.callback.samples().is_some()
+                && row_reaches(
+                    &RowRef {
+                        pattern: text(&row.key.key),
+                        facts: row.facts,
+                        origin: row.origin,
+                    },
+                    fan.key,
+                    fan.facts,
+                    remote,
+                )
+        }
+        FanReach::Tokens { historical } => {
+            row.callback.tokens().is_some() && token_reaches(row, fan.key, historical)
+        }
+    }
 }
 
 impl<'k> PinnedFanOut<'k> {
@@ -5755,12 +5741,26 @@ impl<'k> PinnedFanOut<'k> {
         Self::from_origin(key, false, None)
     }
 
+    /// The walk of the liveliness subscribers a peer token on `key` reaches, from the table's first
+    /// row, `historical` when it answers a CURRENT interest. A token is put to no key gate.
+    pub fn token(key: &'k str, historical: bool) -> Self {
+        Self {
+            key,
+            facts: KeyFacts::of(key),
+            reach: FanReach::Tokens { historical },
+            class: None,
+            ungated: false,
+            reaches_none: false,
+            next: 0,
+        }
+    }
+
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
         let facts = KeyFacts::of(key);
         Self {
             key,
             facts,
-            remote,
+            reach: FanReach::Samples { remote },
             class,
             ungated: remote,
             reaches_none: past_matcher_depth(key, facts),

@@ -24,14 +24,12 @@
 
 use super::*;
 
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::liveliness_subscriber::TokenNews;
 use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
-#[cfg(feature = "liveliness")]
-use {
-    wz_session_core::declare::liveliness_subscriber::TokenNews,
-    wz_session_core::session_tables::PinnedTokenFan,
-};
 
 use super::registry::PeerRoom;
 
@@ -166,7 +164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .take_owned_token(face, declare, &mut news)
                 {
                     drop(held);
-                    self.hand_token_row_by_row(&news, false);
+                    self.hand_peer_token(&news, false);
                     continue;
                 }
             }
@@ -251,8 +249,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
-    /// once the lock is let go of (`Self::hand_token_row_by_row`). A session the loss ended is
-    /// owed them too: they are taken whether it is open or closed.
+    /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
+    /// them too: they are taken whether it is open or closed.
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
@@ -264,47 +262,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .registry
             .take_lost_token(&mut news)
         {
-            self.hand_token_row_by_row(&news, true);
+            self.hand_peer_token(&news, true);
         }
     }
 
-    /// Hand the peer token `news` tells of to each liveliness subscriber it reaches, one call at
-    /// a time with the session let go of: each row is pinned under the session's lock, from the
-    /// place after the last, so a callback finds the session free and a row undeclared by an
-    /// earlier call is passed. A closed session pins no row, unless `past_close`: the retractions
-    /// of a link whose loss ended the session.
+    /// Hand the peer token `news` tells of to each liveliness subscriber it reaches, by the one
+    /// pinned walk a sample takes ([`Self::hand_pinned`]): every row it reaches is pinned in one
+    /// hold of the session's lock and handed the token after it, so a row a callback declares is
+    /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
+    /// the retractions of a link whose loss ended the session.
     #[cfg(feature = "liveliness")]
-    pub(super) fn hand_token_row_by_row(&self, news: &TokenNews, past_close: bool) {
+    pub(super) fn hand_peer_token(&self, news: &TokenNews, past_close: bool) {
         let sample = news.sample();
-        let mut fan = PinnedTokenFan::new(sample.keyexpr, news.historical());
-        // A read a callback makes reads nothing, so no record is handed out inside another's call.
-        self.deliveries.within(|_| loop {
-            let next = if past_close {
-                let guard = self.core.lock();
-                tables(&guard.0.session.registry).pin_next_liveliness_subscriber(&mut fan)
-            } else {
-                self.live().and_then(|held| {
-                    tables(&held.0.session.registry).pin_next_liveliness_subscriber(&mut fan)
-                })
+        let mut fan = PinnedFanOut::token(sample.keyexpr, news.historical());
+        let mut calls = PinnedSubscribers::<CoopRows>::new_static();
+        let whole = if past_close {
+            let mut guard = self.core.lock();
+            tables_mut(&mut guard.0.session.registry).pin_subscribers(&mut fan, &mut calls)
+        } else {
+            let Some(mut held) = self.live() else {
+                return;
             };
-            let Some(call) = next else {
-                break;
-            };
-            let call = LivelinessCall::new(call);
-            call.hand(sample);
-            self.end_liveliness_call(call);
-        });
+            tables_mut(&mut held.0.session.registry).pin_subscribers(&mut fan, &mut calls)
+        };
+        self.hand_pinned(calls, whole, Handed::Token(sample), &mut fan, past_close);
     }
 
     /// Hand `sample` to each subscriber `fan` reaches, one call at a time with the session let go
     /// of: how many were handed it. Every row it reaches is pinned under `held`, a call begun on
-    /// each, and the calls are made after the lock in the table's order, as zenoh-pico's delivery
-    /// takes the subscriptions a key reaches under its lock and calls each of them after it
-    /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos` and
-    /// `_z_trigger_subscriptions_impl`). So a subscriber a callback declares is handed the samples
-    /// after this one and not this one, and one a callback undeclares is still handed this one, its
-    /// row kept in its slot until that call ended and let go of then with no lock held. A callback
-    /// that closes the session leaves the rows after its own unhanded.
+    /// each, and the calls are made after the lock in the table's order ([`Self::hand_pinned`]).
     fn hand_row_by_row(
         &self,
         mut held: LiveCore<'_, L, C>,
@@ -312,8 +298,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: &mut PinnedFanOut<'_>,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows>::new_static();
-        let mut whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
+        let whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
         drop(held);
+        self.hand_pinned(calls, whole, Handed::Sample(sample), fan, false)
+    }
+
+    /// Make the calls one pin of the subscribers' one table began, `calls`, with no lock held, in
+    /// the table's order, handing each what `handed` names: a sample to a subscriber's, a token to
+    /// a liveliness subscriber's. How many subscribers were handed a sample. As zenoh-pico's
+    /// delivery takes the subscriptions a key reaches under its lock and calls each of them after
+    /// it (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos` and
+    /// `_z_trigger_subscriptions_impl`), a row a callback declares is handed the next record and
+    /// not this one, and one a callback undeclares keeps its slot until its call here ended and is
+    /// let go of then with no lock held. A subscriber undeclared meanwhile is still handed the
+    /// sample; a liveliness subscriber is not handed the token, as no call follows its
+    /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows after its own
+    /// unhanded, unless `past_close`. `whole` says whether the pin reached the table's end;
+    /// a pin that did not is taken up again where it stopped.
+    fn hand_pinned(
+        &self,
+        mut calls: PinnedSubscribers<CoopRows>,
+        mut whole: bool,
+        handed: Handed<'_, '_>,
+        fan: &mut PinnedFanOut<'_>,
+        past_close: bool,
+    ) -> usize {
         let mut reached: usize = 0;
         let mut drained = false;
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
@@ -322,22 +331,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // Pinned in the table's order, and taken from the back.
                 calls.reverse();
                 while let Some(call) = calls.pop() {
-                    let call = SubscriberCall::new(call);
-                    if !self.closed.load(Ordering::Acquire) {
-                        call.hand_pinned(sample);
-                        reached = reached.saturating_add(1);
-                    }
-                    drained |= call.end();
+                    let open = past_close || !self.closed.load(Ordering::Acquire);
+                    drained |= match call {
+                        ListenerCall::Samples(call) => {
+                            let call = SubscriberCall::new(call);
+                            if let (true, Handed::Sample(sample)) = (open, handed) {
+                                call.hand_pinned(sample);
+                                reached = reached.saturating_add(1);
+                            }
+                            call.end()
+                        }
+                        #[cfg(feature = "liveliness")]
+                        ListenerCall::Tokens(call) => {
+                            let call = LivelinessCall::new(call);
+                            if let (true, Handed::Token(sample)) = (open, handed) {
+                                call.hand(sample);
+                            }
+                            call.end()
+                        }
+                        #[cfg(not(feature = "liveliness"))]
+                        ListenerCall::Tokens(call) => match call {},
+                    };
                 }
                 if whole {
                     break;
                 }
-                // Room for a call on every row the table can hold, so only a table past its
-                // build's bound would leave rows to pin again.
-                let Some(mut held) = self.live() else {
-                    break;
+                // Room for a call on every row of a kind the table can hold, so only a table past
+                // its build's bound would leave rows to pin again.
+                whole = if past_close {
+                    let mut guard = self.core.lock();
+                    tables_mut(&mut guard.0.session.registry).pin_subscribers(fan, &mut calls)
+                } else {
+                    let Some(mut held) = self.live() else {
+                        break;
+                    };
+                    tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls)
                 };
-                whole = tables_mut(&mut held.0.session.registry).pin_subscribers(fan, &mut calls);
             }
             if drained {
                 self.let_go_of_drained_rows(DeclaredTable::Subscribers);
@@ -345,6 +374,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         reached
     }
+}
+
+/// What one pinned walk hands each call it makes: a sample to a subscriber's, or a peer token's
+/// news to a liveliness subscriber's.
+#[derive(Clone, Copy)]
+enum Handed<'h, 's> {
+    /// A sample, for the subscribers.
+    Sample(&'h SampleRef<'s>),
+    /// A token's news, for the liveliness subscribers.
+    #[cfg(feature = "liveliness")]
+    Token(wz_session_core::declare::liveliness_sample::LivelinessSample<'h>),
 }
 
 /// `sample`, read under the session's lock, held past it for as long as the read lends `_frame`.

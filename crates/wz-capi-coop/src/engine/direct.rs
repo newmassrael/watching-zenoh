@@ -4063,7 +4063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.dispatch_records(&mut held, records, event, Planes::All);
         drop(held);
         if told {
-            self.hand_token_row_by_row(&news, false);
+            self.hand_peer_token(&news, false);
         }
     }
 
